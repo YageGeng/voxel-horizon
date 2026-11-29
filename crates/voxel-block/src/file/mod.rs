@@ -1,0 +1,35 @@
+//! Content file formats, as read from disk.
+//!
+//! MC formats (block states, models, tags, mcmeta) ignore fields this
+//! engine does not read, as MC does; this engine's own block data format
+//! rejects unknown fields to catch typos.
+
+mod block_data;
+mod blockstate;
+mod mcmeta;
+mod model;
+mod tag;
+
+use serde::de::DeserializeOwned;
+
+pub use block_data::{BlockDataFile, Layer};
+pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
+pub use mcmeta::{AnimationMeta, McMeta};
+pub use model::{ElementFile, FaceFile, ModelFile, RotationFile};
+pub use tag::{TagEntry, TagFile};
+
+/// Parsing for every JSON content format.
+///
+/// Implemented for every deserializable type, so any format reads as
+/// `ModelFile::from_json(src)`.
+pub trait FromJson: DeserializeOwned {
+    /// Parses `src`.
+    ///
+    /// # Errors
+    /// Returns the JSON error with its line and column.
+    fn from_json(src: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(src)
+    }
+}
+
+impl<T: DeserializeOwned> FromJson for T {}

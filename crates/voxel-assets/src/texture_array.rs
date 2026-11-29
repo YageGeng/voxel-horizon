@@ -11,7 +11,7 @@ use bevy::math::UVec2;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{AnimFile, TextureRef, TextureTable};
+use voxel_block::{ResourceLocation, TextureRef, TextureTable};
 
 use crate::ContentError;
 
@@ -22,74 +22,70 @@ pub struct TextureArrayBuilder {
     size: Option<u32>,
     /// RGBA8 pixels of each layer with its `[frames, frame_ms]`.
     layers: Vec<(Vec<u8>, [u32; 2])>,
-    /// Name to array location.
-    table: HashMap<String, TextureRef>,
+    /// Texture id to array location.
+    table: HashMap<ResourceLocation, TextureRef>,
 }
 
 impl TextureArrayBuilder {
     /// Bytes per RGBA8 texel.
     const TEXEL: usize = 4;
 
-    /// Adds a texture; animated textures are vertical strips of square
-    /// frames, each becoming its own layer.
+    /// Adds texture `id`; with `frame_ms` (milliseconds per frame) it is
+    /// a vertical strip of square frames, each becoming its own layer.
     ///
     /// # Errors
     /// Size mismatches, partial animation frames or unsupported formats.
     pub fn push(
         &mut self,
-        name: &str,
+        id: &ResourceLocation,
         image: &Image,
-        anim: Option<&AnimFile>,
+        frame_ms: Option<u32>,
     ) -> Result<(), ContentError> {
+        // Names are built only on the error paths.
+        let name = || id.to_string();
         let actual = image.size();
         let size = *self.size.get_or_insert(actual.x);
         let expected = UVec2::new(size, size);
-        let frames = match anim {
+        let frames = match frame_ms {
             None if actual == expected => 1,
             Some(_) if actual.x == size && actual.y.is_multiple_of(size) => {
                 actual.y / size
             }
             Some(_) if actual.x == size => {
-                return Err(ContentError::BadAnimStrip {
-                    texture: name.to_owned(),
-                });
+                return Err(ContentError::BadAnimStrip { texture: name() });
             }
             _ => {
                 return Err(ContentError::TextureSize {
-                    texture: name.to_owned(),
+                    texture: name(),
                     expected,
                     actual,
                 });
             }
         };
-        let bad_strip = || ContentError::BadAnimStrip {
-            texture: name.to_owned(),
-        };
+        let bad_strip = || ContentError::BadAnimStrip { texture: name() };
         let frame_count = u8::try_from(frames).map_err(|_e| bad_strip())?;
-        let rgba =
-            image.rgba8().ok_or_else(|| ContentError::TextureFormat {
-                texture: name.to_owned(),
-            })?;
+        let rgba = image
+            .rgba8()
+            .ok_or_else(|| ContentError::TextureFormat { texture: name() })?;
         let base_layer =
             u16::try_from(self.layers.len()).map_err(|_e| bad_strip())?;
-        // Negative or NaN frame times fall back to the slowest speed.
-        let frame_ms = anim.map_or(0, |a| {
-            std::time::Duration::try_from_secs_f32(a.frame_time)
-                .ok()
-                .and_then(|d| u16::try_from(d.as_millis()).ok())
-                .unwrap_or(u16::MAX)
-                .max(1)
-        });
+        // Frame times beyond u16 milliseconds play at the slowest speed.
+        let frame_ms = frame_ms
+            .map_or(0, |ms| u16::try_from(ms).unwrap_or(u16::MAX).max(1));
         let frame_bytes = (size * size) as usize * TextureArrayBuilder::TEXEL;
         // Every frame layer carries its animation's parameters; still
         // textures are one frame lasting 1 ms (never advances).
         let animation = [u32::from(frame_count), u32::from(frame_ms).max(1)];
-        self.layers.extend(
-            rgba.chunks_exact(frame_bytes)
-                .map(|frame| (frame.to_vec(), animation)),
-        );
-        self.table
-            .insert(name.to_owned(), TextureRef { base_layer });
+        if frames == 1 {
+            // A still texture is one layer: keep its pixels without a copy.
+            self.layers.push((rgba, animation));
+        } else {
+            self.layers.extend(
+                rgba.chunks_exact(frame_bytes)
+                    .map(|frame| (frame.to_vec(), animation)),
+            );
+        }
+        self.table.insert(id.clone(), TextureRef { base_layer });
         Ok(())
     }
 
@@ -188,6 +184,48 @@ pub struct TextureArray {
     pub animations: Vec<[u32; 2]>,
 }
 
+impl TextureArray {
+    /// Animated textures listed in a layer-limit error.
+    const LARGEST_SHOWN: usize = 3;
+
+    /// Checks the layer count against the device limit `limit`.
+    ///
+    /// # Errors
+    /// [`ContentError::TooManyLayers`], naming the animated textures with
+    /// the most frames, since frames are what usually exhausts layers.
+    pub fn check_layers(&self, limit: u32) -> Result<(), ContentError> {
+        let layers = self.image.texture_descriptor.size.depth_or_array_layers;
+        if layers <= limit {
+            return Ok(());
+        }
+        let mut animated: Vec<(u32, String)> = self
+            .table
+            .0
+            .iter()
+            .filter_map(|(id, texture)| {
+                let [frames, _] =
+                    self.animations.get(usize::from(texture.base_layer))?;
+                (*frames > 1).then(|| (*frames, id.to_string()))
+            })
+            .collect();
+        animated.sort_unstable_by(|a, b| b.cmp(a));
+        let largest: Vec<String> = animated
+            .iter()
+            .take(TextureArray::LARGEST_SHOWN)
+            .map(|(frames, id)| format!("{id} ({frames} frames)"))
+            .collect();
+        Err(ContentError::TooManyLayers {
+            layers,
+            limit,
+            largest: if largest.is_empty() {
+                "none".to_owned()
+            } else {
+                largest.join(", ")
+            },
+        })
+    }
+}
+
 /// RGBA8 access to images of any loadable format.
 trait Rgba8 {
     /// RGBA8 pixels, converting other formats; `None` if unsupported.
@@ -213,10 +251,15 @@ mod tests {
     use bevy::render::render_resource::{
         Extent3d, TextureDimension, TextureFormat,
     };
-    use voxel_block::{AnimFile, TextureRef};
+    use voxel_block::{ResourceLocation, TextureRef};
 
     use super::*;
     use crate::ContentError;
+
+    /// Texture id `block/<name>`.
+    fn id(name: &str) -> ResourceLocation {
+        format!("block/{name}").parse().unwrap()
+    }
 
     fn image(w: u32, h: u32, value: u8) -> Image {
         Image::new_fill(
@@ -235,27 +278,23 @@ mod tests {
     #[test]
     fn rejects_mismatched_texture_size() {
         let mut b = TextureArrayBuilder::default();
-        b.push("a", &image(128, 128, 1), None).unwrap();
-        let err = b.push("b", &image(64, 64, 1), None).unwrap_err();
+        b.push(&id("a"), &image(128, 128, 1), None).unwrap();
+        let err = b.push(&id("b"), &image(64, 64, 1), None).unwrap_err();
         assert!(
-            matches!(err, ContentError::TextureSize { ref texture, .. } if texture == "b")
+            matches!(err, ContentError::TextureSize { ref texture, .. } if texture == "horizon:block/b")
         );
-        assert!(err.to_string().contains("`b`"));
+        assert!(err.to_string().contains("`horizon:block/b`"));
     }
 
     #[test]
     fn anim_strip_occupies_consecutive_layers() {
         let mut b = TextureArrayBuilder::default();
-        b.push("a", &image(128, 128, 1), None).unwrap();
-        b.push(
-            "water",
-            &image(128, 1024, 2),
-            Some(&AnimFile { frame_time: 0.15 }),
-        )
-        .unwrap();
+        b.push(&id("a"), &image(128, 128, 1), None).unwrap();
+        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+            .unwrap();
         let built = b.finish();
         let (array, table) = (built.image, built.table);
-        assert_eq!(table.get("water"), Some(TextureRef { base_layer: 1 }));
+        assert_eq!(table.get(&id("water")), Some(TextureRef { base_layer: 1 }));
         assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 9);
         assert_eq!(array.texture_descriptor.mip_level_count, 8);
     }
@@ -263,13 +302,9 @@ mod tests {
     #[test]
     fn animation_table_covers_every_layer() {
         let mut b = TextureArrayBuilder::default();
-        b.push("a", &image(128, 128, 1), None).unwrap();
-        b.push(
-            "water",
-            &image(128, 1024, 2),
-            Some(&AnimFile { frame_time: 0.15 }),
-        )
-        .unwrap();
+        b.push(&id("a"), &image(128, 128, 1), None).unwrap();
+        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+            .unwrap();
         let built = b.finish();
         assert_eq!(built.animations.len(), 9);
         assert_eq!(built.animations[0], [1, 1]);
@@ -280,11 +315,7 @@ mod tests {
     fn rejects_strip_with_partial_frame() {
         let mut b = TextureArrayBuilder::default();
         let err = b
-            .push(
-                "w",
-                &image(128, 200, 1),
-                Some(&AnimFile { frame_time: 0.1 }),
-            )
+            .push(&id("w"), &image(128, 200, 1), Some(100))
             .unwrap_err();
         assert!(matches!(err, ContentError::BadAnimStrip { .. }));
     }
@@ -292,15 +323,43 @@ mod tests {
     #[test]
     fn still_texture_must_be_square() {
         let mut b = TextureArrayBuilder::default();
-        let err = b.push("tall", &image(128, 256, 1), None).unwrap_err();
+        let err = b.push(&id("tall"), &image(128, 256, 1), None).unwrap_err();
         assert!(matches!(err, ContentError::TextureSize { .. }));
+    }
+
+    /// Too many layers name the count, the limit and the largest
+    /// animation; a fitting array passes.
+    #[test]
+    fn layer_limit_error_names_counts() {
+        let mut b = TextureArrayBuilder::default();
+        b.push(&id("a"), &image(128, 128, 1), None).unwrap();
+        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+            .unwrap();
+        let built = b.finish();
+        built.check_layers(9).unwrap();
+        let err = built.check_layers(8).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ContentError::TooManyLayers {
+                    layers: 9,
+                    limit: 8,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("horizon:block/water (8 frames)"),
+            "{err}"
+        );
     }
 
     /// Tiled quads need repeat addressing within each layer.
     #[test]
     fn sampler_repeats_for_tiled_quads() {
         let mut b = TextureArrayBuilder::default();
-        b.push("a", &image(4, 4, 1), None).unwrap();
+        b.push(&id("a"), &image(4, 4, 1), None).unwrap();
         let ImageSampler::Descriptor(d) = b.finish().image.sampler else {
             panic!("expected an explicit sampler");
         };
@@ -313,7 +372,7 @@ mod tests {
     #[test]
     fn mip_chain_averages_texels() {
         let mut b = TextureArrayBuilder::default();
-        b.push("grey", &image(4, 4, 100), None).unwrap();
+        b.push(&id("grey"), &image(4, 4, 100), None).unwrap();
         let data = b.finish().image.data.unwrap();
         // 4x4 + 2x2 + 1x1 texels of RGBA8.
         assert_eq!(data.len(), (16 + 4 + 1) * 4);

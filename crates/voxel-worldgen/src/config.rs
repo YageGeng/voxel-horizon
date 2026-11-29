@@ -1,7 +1,8 @@
-//! Worldgen settings loaded from `worldgen.ron`.
+//! Worldgen settings loaded from `data/<ns>/worldgen/settings.json`.
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
+use voxel_block::ResourceLocation;
 
 /// Noise parameters and block choices for terrain generation.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
@@ -65,8 +66,8 @@ impl WorldgenConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct OreConfig {
-    /// Ore block name.
-    pub block: String,
+    /// Ore block id.
+    pub block: ResourceLocation,
     /// Lowest world y.
     pub min_y: i32,
     /// Highest world y.
@@ -75,24 +76,24 @@ pub struct OreConfig {
     pub chance: f32,
 }
 
-/// Block names for each terrain role.
+/// Block ids for each terrain role.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct WorldgenBlocks {
     /// Plains surface.
-    pub grass: String,
+    pub grass: ResourceLocation,
     /// Snowy biome surface below the snow line.
-    pub snowy_grass: String,
+    pub snowy_grass: ResourceLocation,
     /// Soil under grass.
-    pub dirt: String,
+    pub dirt: ResourceLocation,
     /// Bedrock-free underground filler.
-    pub stone: String,
+    pub stone: ResourceLocation,
     /// Desert surface and soil.
-    pub sand: String,
+    pub sand: ResourceLocation,
     /// Surface at or above the snow line.
-    pub snow: String,
+    pub snow: ResourceLocation,
     /// Tree trunk (default state, vertical).
-    pub log: String,
+    pub log: ResourceLocation,
     /// Tree canopy.
-    pub leaves: String,
+    pub leaves: ResourceLocation,
 }

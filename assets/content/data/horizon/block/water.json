@@ -1,0 +1,6 @@
+{
+  "solid": false,
+  "selectable": false,
+  "render_layer": "translucent",
+  "cull_same": true
+}

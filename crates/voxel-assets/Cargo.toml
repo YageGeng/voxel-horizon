@@ -15,8 +15,8 @@ voxel-worldgen = { workspace = true }
 bevy = { workspace = true }
 
 # Serialization
-ron = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 # Infrastructure
 thiserror = { workspace = true }

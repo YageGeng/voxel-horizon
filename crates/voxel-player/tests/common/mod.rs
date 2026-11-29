@@ -11,8 +11,8 @@ use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
 use voxel_assets::{Blocks, GameState, Hotbar, WorldgenSettings};
 use voxel_block::{
-    BlockFile, BlockId, BlockRegistry, FromRon, ModelFile, RegistryBuilder,
-    TextureRef, TextureTable,
+    BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson, ModelFile,
+    RegistryBuilder, ResourceLocation, TagFile, TextureRef, TextureTable,
 };
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_player::{PhysicsPos, Player, VoxelPlayerPlugin};
@@ -31,45 +31,86 @@ const NAMES: &[&str] = &[
     "stone",
 ];
 
-const CUBE: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
-    Up: (texture: "all", cull: true), Down: (texture: "all", cull: true),
-    North: (texture: "all", cull: true), South: (texture: "all", cull: true),
-    East: (texture: "all", cull: true), West: (texture: "all", cull: true)}))"#;
+/// Full cube with one dummy texture on every side.
+const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+    "up":{"texture":"block/t","cullface":"up"},
+    "down":{"texture":"block/t","cullface":"down"},
+    "north":{"texture":"block/t","cullface":"north"},
+    "south":{"texture":"block/t","cullface":"south"},
+    "east":{"texture":"block/t","cullface":"east"},
+    "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
-const LOG: &str = r#"(properties: {"axis": ["y", "x", "z"]},
-    variants: [(when: {"axis": "y"}, model: "cube"),
-               (when: {"axis": "x"}, model: "cube", rotate_x: 90, rotate_y: 90),
-               (when: {"axis": "z"}, model: "cube", rotate_x: 90)],
-    textures: {"all": "t"}, solid: true, layer: Opaque)"#;
+const LOG: &str = r#"{"variants":{
+    "axis=y":{"model":"block/cube"},
+    "axis=x":{"model":"block/cube","x":90,"y":90},
+    "axis=z":{"model":"block/cube","x":90}}}"#;
+
+const SOLID: &str = r#"{"solid":true,"render_layer":"opaque"}"#;
 
 /// Full-cube registry plus an axis-rotatable log.
 pub fn registry() -> BlockRegistry {
-    let mut blocks: BTreeMap<String, BlockFile> = NAMES
+    let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
+    let cube_state = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+    let mut states: BTreeMap<_, _> = NAMES
         .iter()
         .map(|n| {
-            let src = r#"(model: "cube", textures: {"all": "t"}, solid: true, layer: Opaque)"#;
-            ((*n).to_owned(), BlockFile::from_ron(src).expect("block parses"))
+            (
+                id(n),
+                BlockStateFile::from_json(cube_state).expect("state parses"),
+            )
         })
         .collect();
-    blocks.insert(
-        "log".to_owned(),
-        BlockFile::from_ron(LOG).expect("log parses"),
+    let mut data: BTreeMap<_, _> = NAMES
+        .iter()
+        .map(|n| (id(n), BlockDataFile::from_json(SOLID).expect("data parses")))
+        .collect();
+    states.insert(
+        id("log"),
+        BlockStateFile::from_json(LOG).expect("log parses"),
     );
+    data.insert(
+        id("log"),
+        BlockDataFile::from_json(
+            r#"{"properties":{"axis":["y","x","z"]},"solid":true,"render_layer":"opaque"}"#,
+        )
+        .expect("log data parses"),
+    );
+    // Non-solid, unselectable blocks: water may be replaced, rail not.
+    for (name, layer) in [("water", "translucent"), ("rail", "cutout")] {
+        states.insert(
+            id(name),
+            BlockStateFile::from_json(cube_state).expect("state parses"),
+        );
+        data.insert(
+            id(name),
+            BlockDataFile::from_json(&format!(
+                r#"{{"solid":false,"selectable":false,"render_layer":"{layer}"}}"#
+            ))
+            .expect("data parses"),
+        );
+    }
+    let tags = BTreeMap::from([(
+        id("replaceable"),
+        TagFile::from_json(r#"{"values":["horizon:water"]}"#)
+            .expect("tag parses"),
+    )]);
     let models = HashMap::from([(
-        "cube".to_owned(),
-        ModelFile::from_ron(CUBE).expect("model parses"),
+        id("block/cube"),
+        ModelFile::from_json(CUBE).expect("model parses"),
     )]);
     let textures = TextureTable(HashMap::from([(
-        "t".to_owned(),
+        id("block/t"),
         TextureRef { base_layer: 0 },
     )]));
-    RegistryBuilder {
-        blocks: &blocks,
-        models: &models,
-        textures: &textures,
-    }
-    .build()
-    .expect("registry builds")
+    RegistryBuilder::builder()
+        .states(&states)
+        .data(&data)
+        .models(&models)
+        .textures(&textures)
+        .tags(&tags)
+        .build()
+        .build()
+        .expect("registry builds")
 }
 
 /// State id of `name`.
@@ -93,8 +134,8 @@ pub fn player_app(with_floor: bool) -> App {
         Duration::from_secs_f64(1.0 / 64.0),
     ));
     let registry = Arc::new(registry());
-    let config: WorldgenConfig = WorldgenConfig::from_ron(include_str!(
-        "../../../../assets/worldgen.ron"
+    let config: WorldgenConfig = WorldgenConfig::from_json(include_str!(
+        "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
     .expect("worldgen parses");
     let ids = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)

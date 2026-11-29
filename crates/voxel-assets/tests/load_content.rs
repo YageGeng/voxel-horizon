@@ -61,6 +61,15 @@ fn real_content_reaches_in_game() {
     // 16 content blocks plus air.
     assert_eq!(blocks.0.block_count(), 17);
     assert_eq!(app.world().resource::<Hotbar>().0.len(), 9);
+    // Placement may replace water and tall grass.
+    let replaceable = blocks.0.tag(&"horizon:replaceable".parse().unwrap());
+    let replaceable = replaceable.expect("replaceable tag");
+    for name in ["water", "tall_grass"] {
+        let state = blocks
+            .0
+            .default_state(blocks.0.block_by_name(name).unwrap());
+        assert!(blocks.0.has_tag(state, replaceable), "{name}");
+    }
     assert_eq!(app.world().resource::<WorldgenSettings>().0.seed, 20261128);
     let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
@@ -88,9 +97,29 @@ fn broken_content_exits_with_error() {
     run_until_settled(&mut app);
     assert!(matches!(app.should_exit(), Some(AppExit::Error(_))));
     let failure = app.world().resource::<ContentFailure>();
-    assert_eq!(failure.0, "block `granite`: texture `granite` not found");
+    assert_eq!(
+        failure.0,
+        "block `horizon:granite`: texture `horizon:block/granite` not found"
+    );
     assert_eq!(
         *app.world().resource::<State<GameState>>().get(),
         GameState::Loading
+    );
+}
+
+/// Readme and note files inside a pack are ignored.
+#[test]
+fn notes_files_in_pack_are_ignored() {
+    let mut app = app_for("tests/fixtures/notes");
+    run_until_settled(&mut app);
+    assert_eq!(
+        app.world()
+            .get_resource::<ContentFailure>()
+            .map(|f| f.0.clone()),
+        None
+    );
+    assert_eq!(
+        *app.world().resource::<State<GameState>>().get(),
+        GameState::InGame
     );
 }

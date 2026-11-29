@@ -1,28 +1,57 @@
 //! Errors raised while turning content files into a registry.
 
-/// A content error; every variant names the offending block file stem.
+/// A content error; every variant names the offending block, model or
+/// tag id.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum RegistryError {
-    /// A variant or block refers to a model file that does not exist.
-    #[error("block `{block}`: model `{model}` not found")]
+    /// A block or model refers to a model that does not exist.
+    #[error("`{referrer}`: model `{model}` not found")]
     MissingModel {
-        /// Block file stem.
-        block: String,
-        /// Missing model name.
+        /// Block or model holding the reference.
+        referrer: String,
+        /// Missing model id.
         model: String,
     },
-    /// A model texture slot has no entry in the block's `textures`.
-    #[error("block `{block}`: texture slot `{slot}` not defined")]
-    MissingTextureSlot {
-        /// Block file stem.
-        block: String,
-        /// Missing slot name.
-        slot: String,
+    /// A model's `parent` chain loops.
+    #[error("model parent cycle: {chain}")]
+    ModelCycle {
+        /// The chain, `a -> b -> a`.
+        chain: String,
     },
-    /// A texture name has no image in the texture folder.
+    /// A model's `parent` chain is longer than the limit.
+    #[error("model `{model}`: parent chain longer than {limit} models", limit = crate::resolve::ModelResolver::MAX_CHAIN)]
+    ModelTooDeep {
+        /// Model whose chain is too long.
+        model: String,
+    },
+    /// A `#variable` is bound nowhere in the model's chain.
+    #[error("model `{model}`: texture variable `#{variable}` is not defined")]
+    UnresolvedTexture {
+        /// Model being resolved.
+        model: String,
+        /// Unbound variable.
+        variable: String,
+    },
+    /// Texture variables refer to each other in a loop.
+    #[error("model `{model}`: texture variable `#{variable}` refers to itself")]
+    TextureVariableCycle {
+        /// Model being resolved.
+        model: String,
+        /// First variable seen twice.
+        variable: String,
+    },
+    /// A content id is malformed.
+    #[error("`{referrer}`: {source}")]
+    InvalidId {
+        /// File or id holding the bad reference.
+        referrer: String,
+        /// What is wrong with the id.
+        source: crate::LocationError,
+    },
+    /// A model face uses a texture that is not in the texture array.
     #[error("block `{block}`: texture `{texture}` not found")]
     MissingTexture {
-        /// Block file stem.
+        /// Block id.
         block: String,
         /// Missing texture name.
         texture: String,
@@ -30,7 +59,7 @@ pub enum RegistryError {
     /// No variant matches one of the block's states.
     #[error("block `{block}`: no variant matches state `{state}`")]
     UncoveredState {
-        /// Block file stem.
+        /// Block id.
         block: String,
         /// State written as `name=value,...`.
         state: String,
@@ -40,7 +69,7 @@ pub enum RegistryError {
         "block `{block}`: unknown value `{value}` for property `{property}`"
     )]
     UnknownPropertyValue {
-        /// Block file stem.
+        /// Block id.
         block: String,
         /// Property name.
         property: String,
@@ -50,18 +79,72 @@ pub enum RegistryError {
     /// A rotation is not a multiple of 90 degrees.
     #[error("block `{block}`: rotation {value} is not a multiple of 90")]
     BadRotation {
-        /// Block file stem.
+        /// Block id.
         block: String,
         /// Offending angle.
         value: u16,
     },
-    /// The block gives both or neither of `model` and `variants`.
-    #[error(
-        "block `{block}`: exactly one of `model` or `variants` is required"
-    )]
-    ModelAndVariants {
-        /// Block file stem.
+    /// A block has a data file but no blockstate file.
+    #[error("block `{block}`: no blockstate file")]
+    MissingBlockState {
+        /// Block id.
         block: String,
+    },
+    /// A block has a blockstate file but no data file.
+    #[error("block `{block}`: no block data file")]
+    MissingBlockData {
+        /// Block id.
+        block: String,
+    },
+    /// Content uses a feature this version does not support yet.
+    #[error("`{block}`: {feature} is not supported yet")]
+    UnsupportedFeature {
+        /// Block or tag id.
+        block: String,
+        /// The feature and where it will be supported.
+        feature: &'static str,
+    },
+    /// An element rotation angle other than -45, -22.5, 0, 22.5 or 45.
+    #[error(
+        "model `{model}`: element rotation {angle} is not one of -45, -22.5, 0, 22.5, 45"
+    )]
+    BadElementRotation {
+        /// Model holding the element.
+        model: String,
+        /// Offending angle.
+        angle: String,
+    },
+    /// A variant value does not parse.
+    #[error("block `{block}`: variant `{key}`: {reason}")]
+    BadVariant {
+        /// Block id.
+        block: String,
+        /// The variant key as written.
+        key: String,
+        /// Why the value does not parse.
+        reason: String,
+    },
+    /// A variant key is not `property=value,...`.
+    #[error("block `{block}`: malformed variant key `{key}`")]
+    BadVariantKey {
+        /// Block id.
+        block: String,
+        /// Offending key.
+        key: String,
+    },
+    /// Block tags refer to each other in a loop.
+    #[error("tag cycle: {chain}")]
+    TagCycle {
+        /// The chain, `a -> b -> a`.
+        chain: String,
+    },
+    /// A tag entry names a block or tag that does not exist.
+    #[error("tag `{tag}`: unknown entry `{entry}`")]
+    MissingTagEntry {
+        /// Tag holding the entry.
+        tag: String,
+        /// The entry with its namespace filled in, `#` kept for tags.
+        entry: String,
     },
     /// The total state count does not fit in a [`crate::BlockId`].
     #[error("too many block states: {count}")]
@@ -69,4 +152,18 @@ pub enum RegistryError {
         /// Total number of states requested.
         count: usize,
     },
+}
+
+/// A reference cycle written as `a -> b -> a`, for error messages.
+pub(crate) struct CycleChain(pub(crate) String);
+
+impl<'a> FromIterator<&'a crate::ResourceLocation> for CycleChain {
+    /// Joins the ids in order with ` -> `.
+    fn from_iter<I: IntoIterator<Item = &'a crate::ResourceLocation>>(
+        ids: I,
+    ) -> Self {
+        let ids: Vec<String> =
+            ids.into_iter().map(ToString::to_string).collect();
+        CycleChain(ids.join(" -> "))
+    }
 }

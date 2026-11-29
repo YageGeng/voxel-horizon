@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/cross",
+  "textures": {
+    "cross": "horizon:block/grass_plant"
+  }
+}

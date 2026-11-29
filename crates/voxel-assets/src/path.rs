@@ -1,0 +1,182 @@
+//! Mapping file paths under `content/` to content kinds and ids.
+
+use std::path::Path;
+
+use voxel_block::{LocationError, ResourceLocation};
+
+/// What a file under `content/` is.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum ContentKind {
+    /// `assets/<ns>/blockstates/<block>.json`.
+    BlockState,
+    /// `assets/<ns>/models/<path>.json`.
+    Model,
+    /// `assets/<ns>/textures/<path>.png`.
+    Texture,
+    /// `assets/<ns>/textures/<path>.png.mcmeta`.
+    McMeta,
+    /// `data/<ns>/block/<block>.json`.
+    BlockData,
+    /// `data/<ns>/tags/block/<tag>.json`.
+    Tag,
+    /// `data/<ns>/worldgen/settings.json`.
+    Worldgen,
+    /// `data/<ns>/hotbar.json`.
+    Hotbar,
+}
+
+impl ContentKind {
+    /// The pack folder every content path starts with.
+    pub(crate) const ROOT: &str = "content";
+
+    /// Classifies `content/<assets|data>/<ns>/...` into a kind and id.
+    ///
+    /// Returns `Ok(None)` for files outside the layout.
+    ///
+    /// # Errors
+    /// A layout file whose name is not a valid id.
+    pub(crate) fn classify(
+        path: &Path,
+    ) -> Result<Option<(ContentKind, ResourceLocation)>, LocationError> {
+        let parts: Vec<&str> =
+            path.iter().filter_map(|part| part.to_str()).collect();
+        let [root, side, namespace, rest @ ..] = parts.as_slice() else {
+            return Ok(None);
+        };
+        if *root != ContentKind::ROOT {
+            return Ok(None);
+        }
+        let rest = rest.join("/");
+        let found = match *side {
+            "assets" => ContentKind::asset(&rest),
+            "data" => ContentKind::data(&rest),
+            _ => None,
+        };
+        found
+            .map(|(kind, id_path)| {
+                Ok((kind, ResourceLocation::new(namespace, &id_path)?))
+            })
+            .transpose()
+    }
+
+    /// Kind and id path of a file under `assets/<ns>/`.
+    fn asset(rest: &str) -> Option<(ContentKind, String)> {
+        if let Some(name) = rest.strip_prefix("blockstates/") {
+            return Some((
+                ContentKind::BlockState,
+                name.strip_suffix(".json")?.to_owned(),
+            ));
+        }
+        if let Some(name) = rest.strip_prefix("models/") {
+            return Some((
+                ContentKind::Model,
+                name.strip_suffix(".json")?.to_owned(),
+            ));
+        }
+        let name = rest.strip_prefix("textures/")?;
+        if let Some(texture) = name.strip_suffix(".png.mcmeta") {
+            return Some((ContentKind::McMeta, texture.to_owned()));
+        }
+        Some((ContentKind::Texture, name.strip_suffix(".png")?.to_owned()))
+    }
+
+    /// Kind and id path of a file under `data/<ns>/`.
+    fn data(rest: &str) -> Option<(ContentKind, String)> {
+        match rest {
+            "worldgen/settings.json" => {
+                return Some((
+                    ContentKind::Worldgen,
+                    "worldgen/settings".to_owned(),
+                ));
+            }
+            "hotbar.json" => {
+                return Some((ContentKind::Hotbar, "hotbar".to_owned()));
+            }
+            _ => {}
+        }
+        if let Some(name) = rest.strip_prefix("block/") {
+            return Some((
+                ContentKind::BlockData,
+                name.strip_suffix(".json")?.to_owned(),
+            ));
+        }
+        let name = rest.strip_prefix("tags/block/")?;
+        Some((ContentKind::Tag, name.strip_suffix(".json")?.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Classifies `path`, unwrapping the id.
+    fn kind_of(path: &str) -> Option<(ContentKind, String)> {
+        ContentKind::classify(Path::new(path))
+            .unwrap()
+            .map(|(kind, id)| (kind, id.to_string()))
+    }
+
+    /// Every layout path maps to its kind and id; others are skipped.
+    #[test]
+    fn classifies_layout_paths() {
+        let cases = [
+            (
+                "content/assets/horizon/blockstates/log.json",
+                ContentKind::BlockState,
+                "horizon:log",
+            ),
+            (
+                "content/assets/horizon/models/block/cube.json",
+                ContentKind::Model,
+                "horizon:block/cube",
+            ),
+            (
+                "content/assets/horizon/textures/block/stone.png",
+                ContentKind::Texture,
+                "horizon:block/stone",
+            ),
+            (
+                "content/assets/horizon/textures/block/water.png.mcmeta",
+                ContentKind::McMeta,
+                "horizon:block/water",
+            ),
+            (
+                "content/data/horizon/block/log.json",
+                ContentKind::BlockData,
+                "horizon:log",
+            ),
+            (
+                "content/data/horizon/tags/block/replaceable.json",
+                ContentKind::Tag,
+                "horizon:replaceable",
+            ),
+            (
+                "content/data/horizon/worldgen/settings.json",
+                ContentKind::Worldgen,
+                "horizon:worldgen/settings",
+            ),
+            (
+                "content/data/horizon/hotbar.json",
+                ContentKind::Hotbar,
+                "horizon:hotbar",
+            ),
+        ];
+        for (path, kind, id) in cases {
+            assert_eq!(kind_of(path), Some((kind, id.to_owned())), "{path}");
+        }
+        assert_eq!(kind_of("content/readme.txt"), None);
+        assert_eq!(kind_of("content/assets/horizon/sounds/a.ogg"), None);
+    }
+
+    /// Malformed names are errors, not silently skipped files.
+    #[test]
+    fn bad_file_name_is_error() {
+        let err = ContentKind::classify(Path::new(
+            "content/assets/horizon/blockstates/Log.json",
+        ))
+        .unwrap_err();
+        assert!(err.text.contains("Log"));
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/cube_all",
+  "textures": {
+    "all": "horizon:block/glass"
+  }
+}

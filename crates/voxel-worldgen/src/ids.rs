@@ -1,7 +1,7 @@
-//! Worldgen block names resolved to state ids.
+//! Worldgen block ids resolved to state ids.
 
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry};
+use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
 
 use crate::{OreConfig, WorldgenBlocks};
 
@@ -13,8 +13,8 @@ pub enum WorldgenError {
     UnknownBlock {
         /// Config field, e.g. `sand` or `ores[1]`.
         field: String,
-        /// Unknown block name.
-        name: String,
+        /// Unknown block id.
+        name: ResourceLocation,
     },
 }
 
@@ -43,13 +43,13 @@ impl WorldgenIds {
         ores: &[OreConfig],
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
-        let lookup = |field: &str, name: &str| {
+        let lookup = |field: &str, name: &ResourceLocation| {
             registry
-                .block_by_name(name)
+                .block_by_id(name)
                 .map(|b| registry.default_state(b))
                 .ok_or_else(|| WorldgenError::UnknownBlock {
                     field: field.to_owned(),
-                    name: name.to_owned(),
+                    name: name.clone(),
                 })
         };
         let ores = ores

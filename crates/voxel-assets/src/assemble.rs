@@ -1,23 +1,28 @@
-//! Turns loaded content assets into engine resources.
+//! Turns the loaded content pack into engine resources.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::asset::{LoadedFolder, RecursiveDependencyLoadState, UntypedAssetId};
+use bevy::asset::{LoadedFolder, RecursiveDependencyLoadState, UntypedHandle};
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::prelude::*;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
-use voxel_block::{AnimFile, BlockFile, ModelFile, RegistryBuilder};
-use voxel_worldgen::WorldgenIds;
+use typed_builder::TypedBuilder;
+use voxel_block::{
+    AnimationMeta, BlockDataFile, BlockStateFile, McMeta, ModelFile,
+    RegistryBuilder, ResourceLocation, TagFile,
+};
+use voxel_worldgen::{WorldgenConfig, WorldgenIds};
 
 use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
+use crate::path::ContentKind;
 use crate::{
-    AnimAsset, BlockAsset, BlockTextures, Blocks, ContentError, Hotbar,
-    HotbarAsset, ModelAsset, TextureArrayBuilder, WorldgenAsset,
-    WorldgenSettings,
+    BlockTextures, Blocks, ContentError, Hotbar, TextAsset,
+    TextureArrayBuilder, WorldgenSettings,
 };
 
 /// Progress of the content load.
@@ -30,73 +35,167 @@ pub(crate) enum LoadStatus {
     Failed(ContentError),
 }
 
+/// Content files parsed from the pack, by id.
+#[derive(TypedBuilder)]
+struct ContentFiles {
+    #[builder(default)]
+    states: BTreeMap<ResourceLocation, BlockStateFile>,
+    #[builder(default)]
+    data: BTreeMap<ResourceLocation, BlockDataFile>,
+    #[builder(default)]
+    models: HashMap<ResourceLocation, ModelFile>,
+    #[builder(default)]
+    tags: BTreeMap<ResourceLocation, TagFile>,
+    /// Image handles in id order, which fixes their texture array layers;
+    /// the pixels stay in `Assets<Image>` until the array is built.
+    #[builder(default)]
+    textures: BTreeMap<ResourceLocation, Handle<Image>>,
+    #[builder(default)]
+    mcmeta: BTreeMap<ResourceLocation, McMeta>,
+    #[builder(default)]
+    worldgen: Option<WorldgenConfig>,
+    #[builder(default)]
+    hotbar: Option<Vec<ResourceLocation>>,
+    #[builder(default)]
+    namespaces: BTreeSet<String>,
+}
+
+impl ContentFiles {
+    /// Parses one JSON file of `kind` into its table.
+    ///
+    /// Worldgen and hotbar files count only in the default namespace.
+    fn parse(
+        &mut self,
+        kind: ContentKind,
+        id: ResourceLocation,
+        text: &str,
+    ) -> Result<(), serde_json::Error> {
+        let default_ns = id.namespace() == ResourceLocation::DEFAULT_NAMESPACE;
+        match kind {
+            ContentKind::BlockState => {
+                self.states.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::BlockData => {
+                self.data.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Model => {
+                self.models.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Tag => {
+                self.tags.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::McMeta => {
+                self.mcmeta.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Worldgen if default_ns => {
+                self.worldgen = Some(serde_json::from_str(text)?);
+            }
+            ContentKind::Hotbar if default_ns => {
+                self.hotbar = Some(serde_json::from_str(text)?);
+            }
+            ContentKind::Worldgen
+            | ContentKind::Hotbar
+            | ContentKind::Texture => {}
+        }
+        Ok(())
+    }
+
+    /// Animation of texture `id`, warning once about fields this engine
+    /// ignores.
+    fn animation(&self, id: &ResourceLocation) -> Option<&AnimationMeta> {
+        let anim = self.mcmeta.get(id)?.animation.as_ref()?;
+        if !anim.other.is_empty() {
+            let fields: Vec<&str> =
+                anim.other.keys().map(String::as_str).collect();
+            tracing::warn!(
+                "texture {}: ignoring unsupported animation fields: {}",
+                id,
+                fields.join(", ")
+            );
+        }
+        Some(anim)
+    }
+}
+
 /// Asset storages needed to assemble content.
 #[derive(SystemParam)]
 pub(crate) struct ContentAssets<'w> {
     server: Res<'w, AssetServer>,
     folders: Res<'w, Assets<LoadedFolder>>,
-    blocks: Res<'w, Assets<BlockAsset>>,
-    models: Res<'w, Assets<ModelAsset>>,
-    anims: Res<'w, Assets<AnimAsset>>,
-    worldgen: Res<'w, Assets<WorldgenAsset>>,
-    hotbar: Res<'w, Assets<HotbarAsset>>,
+    texts: Res<'w, Assets<TextAsset>>,
     shader_buffers: ResMut<'w, Assets<ShaderBuffer>>,
     images: ResMut<'w, Assets<Image>>,
+    /// The GPU, absent in headless apps (no layer check there).
+    device: Option<Res<'w, RenderDevice>>,
 }
 
 impl ContentAssets<'_> {
-    /// Combined load state of every root handle and its dependencies.
+    /// Load state of the content folder and everything in it.
     pub(crate) fn status(&self, handles: &LoadingHandles) -> LoadStatus {
-        let mut ready = true;
-        for id in handles.roots() {
-            match self.server.recursive_dependency_load_state(id) {
-                RecursiveDependencyLoadState::Failed(err) => {
-                    return LoadStatus::Failed(ContentError::Load {
-                        path: self.path(id),
-                        reason: err.to_string(),
-                    });
-                }
-                RecursiveDependencyLoadState::Loaded => {}
-                _ => ready = false,
+        let id = handles.content.id().untyped();
+        match self.server.recursive_dependency_load_state(id) {
+            RecursiveDependencyLoadState::Failed(err) => {
+                LoadStatus::Failed(ContentError::Load {
+                    path: ContentKind::ROOT.to_owned(),
+                    reason: err.to_string(),
+                })
             }
-        }
-        if ready {
-            LoadStatus::Ready
-        } else {
-            LoadStatus::Loading
+            RecursiveDependencyLoadState::Loaded => LoadStatus::Ready,
+            _ => LoadStatus::Loading,
         }
     }
 
-    /// Asset path of `id` for messages.
-    fn path(&self, id: UntypedAssetId) -> String {
+    /// Asset path of `handle` for messages.
+    fn path(&self, handle: &UntypedHandle) -> String {
         self.server
-            .get_path(id)
-            .map_or_else(|| format!("{id:?}"), |p| p.to_string())
+            .get_path(handle.id())
+            .map_or_else(|| format!("{:?}", handle.id()), |p| p.to_string())
     }
 
-    /// Content name of an asset: its file name up to the first dot.
-    fn stem(&self, id: UntypedAssetId) -> Option<String> {
-        let path = self.server.get_path(id)?;
-        let file = path.path().file_name()?.to_str()?;
-        file.split('.').next().map(str::to_owned)
-    }
-
-    /// Typed assets of a folder by content name.
-    fn folder<A: Asset + Clone>(
+    /// Parses every file of the content folder by its path.
+    fn collect(
         &self,
-        folder: &Handle<LoadedFolder>,
-        assets: &Assets<A>,
-    ) -> BTreeMap<String, A> {
-        self.folders
-            .get(folder)
+        handles: &LoadingHandles,
+    ) -> Result<ContentFiles, ContentError> {
+        let mut files = ContentFiles::builder().build();
+        let folder = self
+            .folders
+            .get(&handles.content)
             .map(|f| f.handles.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|h| {
-                let typed = h.clone().try_typed::<A>().ok()?;
-                Some((self.stem(h.id())?, assets.get(&typed)?.clone()))
-            })
-            .collect()
+            .unwrap_or_default();
+        for handle in folder {
+            let Some(asset_path) = self.server.get_path(handle.id()) else {
+                continue;
+            };
+            let failed = |reason: String| ContentError::Load {
+                path: self.path(handle),
+                reason,
+            };
+            let Some((kind, id)) = ContentKind::classify(asset_path.path())
+                .map_err(|e| failed(e.to_string()))?
+            else {
+                continue;
+            };
+            files.namespaces.insert(id.namespace().to_owned());
+            if kind == ContentKind::Texture {
+                let image = handle
+                    .clone()
+                    .try_typed::<Image>()
+                    .map_err(|_e| failed("not an image".to_owned()))?;
+                files.textures.insert(id, image);
+                continue;
+            }
+            let text = handle
+                .clone()
+                .try_typed::<TextAsset>()
+                .ok()
+                .and_then(|h| self.texts.get(&h))
+                .ok_or_else(|| failed("not a text file".to_owned()))?;
+            files
+                .parse(kind, id, &text.text)
+                .map_err(|e| failed(e.to_string()))?;
+        }
+        Ok(files)
     }
 
     /// Builds the registry, texture array, worldgen and hotbar.
@@ -104,61 +203,60 @@ impl ContentAssets<'_> {
         &mut self,
         handles: &LoadingHandles,
     ) -> Result<Content, ContentError> {
-        let blocks: BTreeMap<String, BlockFile> = self
-            .folder(&handles.blocks, &self.blocks)
-            .into_iter()
-            .map(|(k, v)| (k, v.0))
-            .collect();
-        let models: HashMap<String, ModelFile> = self
-            .folder(&handles.models, &self.models)
-            .into_iter()
-            .map(|(k, v)| (k, v.0))
-            .collect();
-        let anims: HashMap<String, AnimFile> = self
-            .folder(&handles.textures, &self.anims)
-            .into_iter()
-            .map(|(k, v)| (k, v.0))
-            .collect();
-        let images = self.folder(&handles.textures, &self.images);
+        let mut files = self.collect(handles)?;
 
         let mut array = TextureArrayBuilder::default();
-        for (name, image) in &images {
-            array.push(name, image, anims.get(name))?;
+        let mut animated = 0;
+        for (id, handle) in &files.textures {
+            let image =
+                self.images.get(handle).ok_or_else(|| ContentError::Load {
+                    path: id.to_string(),
+                    reason: "image not loaded".to_owned(),
+                })?;
+            let frame_ms = files.animation(id).map(AnimationMeta::frame_ms);
+            animated += usize::from(frame_ms.is_some());
+            array.push(id, image, frame_ms)?;
         }
         let built = array.finish();
-        let table = built.table;
+        if let Some(device) = &self.device {
+            built.check_layers(device.limits().max_texture_array_layers)?;
+        }
         let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
-        let registry = RegistryBuilder {
-            blocks: &blocks,
-            models: &models,
-            textures: &table,
-        }
-        .build()?;
+        let registry = RegistryBuilder::builder()
+            .states(&files.states)
+            .data(&files.data)
+            .models(&files.models)
+            .textures(&built.table)
+            .tags(&files.tags)
+            .build()
+            .build()?;
 
-        let worldgen = self
-            .worldgen
-            .get(&handles.worldgen)
-            .map(|w| w.0.clone())
-            .ok_or_else(|| ContentError::Load {
-                path: self.path(handles.worldgen.id().untyped()),
-                reason: "not loaded".to_owned(),
+        let worldgen =
+            files.worldgen.take().ok_or_else(|| ContentError::Load {
+                path: format!(
+                    "{}/data/{}/worldgen/settings.json",
+                    ContentKind::ROOT,
+                    ResourceLocation::DEFAULT_NAMESPACE
+                ),
+                reason: "missing".to_owned(),
             })?;
         // Fail at startup rather than when the first chunk generates.
         WorldgenIds::resolve(&worldgen.blocks, &worldgen.ores, &registry)?;
+        let hotbar = Hotbar::resolve(
+            files.hotbar.take().unwrap_or_default(),
+            &registry,
+        )?;
 
-        let names = self
-            .hotbar
-            .get(&handles.hotbar)
-            .map(|h| h.0.clone())
-            .unwrap_or_default();
-        let hotbar = Hotbar::resolve(names, &registry)?;
-
+        let namespaces: Vec<&str> =
+            files.namespaces.iter().map(String::as_str).collect();
         let stats = ContentStats::builder()
-            .block_files(blocks.len())
-            .model_files(models.len())
-            .textures(images.len())
-            .animated(images.keys().filter(|n| anims.contains_key(*n)).count())
+            .namespaces(namespaces.join(", "))
+            .block_files(files.data.len())
+            .model_files(files.models.len())
+            .textures(files.textures.len())
+            .animated(animated)
+            .tags(files.tags.len())
             .states(registry.state_count())
             .layers(layers as usize)
             .build();

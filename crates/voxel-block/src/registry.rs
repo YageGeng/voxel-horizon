@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use glam::Vec3;
 use typed_builder::TypedBuilder;
 
-use crate::{BlockId, BlockState, Face};
+use crate::tags::TagTable;
+use crate::{BlockId, BlockState, Face, ResourceLocation, TagId};
 
 /// One block kind and its contiguous range of state ids.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct BlockDef {
-    /// File stem of the block definition.
-    pub name: String,
+    /// Block id, e.g. `horizon:stone`.
+    pub name: ResourceLocation,
     /// First state id of the block (its default state).
     pub first_state: BlockId,
     /// Number of states; the product of all property value counts.
@@ -37,6 +38,19 @@ impl BlockDef {
         })
     }
 
+    /// `(property, value)` of every property in state offset `offset`,
+    /// in property order; the one decode shared by baking and lookups.
+    pub(crate) fn state_values(
+        &self,
+        offset: usize,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        self.properties.iter().zip(self.value_indices(offset)).map(
+            |((name, values), index)| {
+                (name.as_str(), values.get(index).map_or("", String::as_str))
+            },
+        )
+    }
+
     /// Offset contribution (stride) of property number `position`.
     fn stride(&self, position: usize) -> usize {
         self.properties
@@ -48,11 +62,12 @@ impl BlockDef {
 }
 
 /// All blocks and baked states; state `0` is air.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, TypedBuilder)]
 pub struct BlockRegistry {
     pub(crate) blocks: Vec<BlockDef>,
     pub(crate) states: Vec<BlockState>,
-    pub(crate) by_name: HashMap<String, u16>,
+    pub(crate) by_name: HashMap<ResourceLocation, u16>,
+    pub(crate) tags: TagTable,
 }
 
 impl BlockRegistry {
@@ -81,10 +96,29 @@ impl BlockRegistry {
             .unwrap_or(&AIR_DEF)
     }
 
-    /// Index of the block named `name`.
+    /// Index of the block with id `id`.
+    #[must_use]
+    pub fn block_by_id(&self, id: &ResourceLocation) -> Option<u16> {
+        self.by_name.get(id).copied()
+    }
+
+    /// Index of the block named `name` (`ns:path`, or a path in the
+    /// default namespace); `None` for unknown or malformed names.
     #[must_use]
     pub fn block_by_name(&self, name: &str) -> Option<u16> {
-        self.by_name.get(name).copied()
+        self.block_by_id(&name.parse().ok()?)
+    }
+
+    /// Index of block tag `id`.
+    #[must_use]
+    pub fn tag(&self, id: &ResourceLocation) -> Option<TagId> {
+        self.tags.tag(id)
+    }
+
+    /// Whether `state` belongs to `tag`; O(1).
+    #[must_use]
+    pub fn has_tag(&self, state: BlockId, tag: TagId) -> bool {
+        self.tags.contains(tag, state)
     }
 
     /// Default (first) state of a block.
@@ -198,7 +232,7 @@ static AIR_STATE: BlockState = BlockState {
 
 /// Fallback air block for an (impossible) empty registry.
 static AIR_DEF: BlockDef = BlockDef {
-    name: String::new(),
+    name: ResourceLocation::EMPTY,
     first_state: BlockId::AIR,
     state_count: 1,
     properties: Vec::new(),

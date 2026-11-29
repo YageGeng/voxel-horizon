@@ -9,57 +9,76 @@ use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{Blocks, GameState, WorldgenSettings};
 use voxel_block::{
-    BlockFile, BlockRegistry, FromRon, ModelFile, RegistryBuilder, TextureRef,
-    TextureTable,
+    BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ModelFile,
+    RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::{StreamingAnchor, StreamingConfig, VoxelWorldPlugin};
 
 /// Every block the worldgen config names, plus glass and water.
 const NAMES: &[(&str, &str)] = &[
-    ("coal_ore", "Opaque"),
-    ("dirt", "Opaque"),
-    ("glass", "Translucent"),
-    ("grass", "Opaque"),
-    ("iron_ore", "Opaque"),
-    ("leaves", "Cutout"),
-    ("log", "Opaque"),
-    ("sand", "Opaque"),
-    ("snow", "Opaque"),
-    ("snowy_grass", "Opaque"),
-    ("stone", "Opaque"),
+    ("coal_ore", "opaque"),
+    ("dirt", "opaque"),
+    ("glass", "translucent"),
+    ("grass", "opaque"),
+    ("iron_ore", "opaque"),
+    ("leaves", "cutout"),
+    ("log", "opaque"),
+    ("sand", "opaque"),
+    ("snow", "opaque"),
+    ("snowy_grass", "opaque"),
+    ("stone", "opaque"),
 ];
+
+/// Full cube with one dummy texture on every side.
+const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+    "up":{"texture":"block/t","cullface":"up"},
+    "down":{"texture":"block/t","cullface":"down"},
+    "north":{"texture":"block/t","cullface":"north"},
+    "south":{"texture":"block/t","cullface":"south"},
+    "east":{"texture":"block/t","cullface":"east"},
+    "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
 /// Full-cube registry with one dummy texture.
 pub fn registry() -> BlockRegistry {
-    let blocks: BTreeMap<String, BlockFile> = NAMES
+    let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
+    let states: BTreeMap<_, _> = NAMES
         .iter()
-        .map(|(n, layer)| {
-            let src = format!(
-                r#"(model: "cube", textures: {{"all": "t"}}, solid: true, layer: {layer})"#
-            );
-            ((*n).to_owned(), BlockFile::from_ron(&src).expect("test block parses"))
+        .map(|(n, _)| {
+            let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+            (
+                id(n),
+                BlockStateFile::from_json(src).expect("test state parses"),
+            )
         })
         .collect();
-    let cube = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
-        Up: (texture: "all", cull: true), Down: (texture: "all", cull: true),
-        North: (texture: "all", cull: true), South: (texture: "all", cull: true),
-        East: (texture: "all", cull: true), West: (texture: "all", cull: true)}))"#;
+    let data: BTreeMap<_, _> = NAMES
+        .iter()
+        .map(|(n, layer)| {
+            let src = format!(r#"{{"solid":true,"render_layer":"{layer}"}}"#);
+            (
+                id(n),
+                BlockDataFile::from_json(&src).expect("test data parses"),
+            )
+        })
+        .collect();
     let models = HashMap::from([(
-        "cube".to_owned(),
-        ModelFile::from_ron(cube).expect("test model parses"),
+        id("block/cube"),
+        ModelFile::from_json(CUBE).expect("test model parses"),
     )]);
     let textures = TextureTable(HashMap::from([(
-        "t".to_owned(),
+        id("block/t"),
         TextureRef { base_layer: 0 },
     )]));
-    RegistryBuilder {
-        blocks: &blocks,
-        models: &models,
-        textures: &textures,
-    }
-    .build()
-    .expect("test setup")
+    RegistryBuilder::builder()
+        .states(&states)
+        .data(&data)
+        .models(&models)
+        .textures(&textures)
+        .tags(&BTreeMap::new())
+        .build()
+        .build()
+        .expect("test setup")
 }
 
 /// A headless in-game app streaming around an anchor at the origin.
@@ -72,10 +91,10 @@ pub fn test_app(radius: i32) -> App {
         translucent: Handle::default(),
     });
     app.insert_resource(Blocks(Arc::new(registry())));
-    let config = voxel_worldgen::WorldgenConfig::from_ron(include_str!(
-        "../../../../assets/worldgen.ron"
+    let config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
+        "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
-    .expect("worldgen.ron parses");
+    .expect("worldgen settings parse");
     app.insert_resource(WorldgenSettings(Arc::new(config)));
     app.insert_resource(
         StreamingConfig::builder()

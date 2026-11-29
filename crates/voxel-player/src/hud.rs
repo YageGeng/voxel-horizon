@@ -60,7 +60,8 @@ impl HotbarLabel {
         let name = hotbar
             .0
             .get(selection.0)
-            .map_or("", |b| blocks.0.block(*b).name.as_str());
+            // The label shows the path only: `horizon:stone` reads `stone`.
+            .map_or("", |b| blocks.0.block(*b).name.path());
         let label = Text(format!("[{}] {}", selection.0 + 1, name));
         for (mut text, _) in &mut labels {
             text.set_if_neq(label.clone());

@@ -177,15 +177,17 @@ mod tests {
 
     use glam::IVec3;
     use voxel_block::{
-        BlockFile, BlockId, BlockRegistry, FromRon, ModelFile, RegistryBuilder,
-        TextureRef, TextureTable,
+        BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
+        ModelFile, RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
     };
     use voxel_chunk::ChunkPos;
 
     use super::*;
     use crate::{WorldgenConfig, WorldgenError, WorldgenIds};
 
-    const CONFIG: &str = include_str!("../../../assets/worldgen.ron");
+    const CONFIG: &str = include_str!(
+        "../../../assets/content/data/horizon/worldgen/settings.json"
+    );
 
     const NAMES: &[&str] = &[
         "coal_ore",
@@ -200,37 +202,47 @@ mod tests {
         "stone",
     ];
 
+    /// A registry of opaque cubes named after every worldgen block.
     fn registry() -> BlockRegistry {
-        let blocks: BTreeMap<String, BlockFile> = NAMES
+        let id = |s: &str| s.parse::<ResourceLocation>().unwrap();
+        let states: BTreeMap<_, _> = NAMES
             .iter()
             .map(|n| {
-                let src = r#"(model: "cube", textures: {"all": "t"},
-                    solid: true, layer: Opaque)"#;
-                ((*n).to_owned(), BlockFile::from_ron(src).unwrap())
+                let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+                (id(n), BlockStateFile::from_json(src).unwrap())
             })
             .collect();
-        let cube = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16),
-            faces: { Up: (texture: "all", cull: true) }))"#;
+        let data: BTreeMap<_, _> = NAMES
+            .iter()
+            .map(|n| {
+                let src = r#"{"solid":true,"render_layer":"opaque"}"#;
+                (id(n), BlockDataFile::from_json(src).unwrap())
+            })
+            .collect();
+        let cube = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],
+            "faces":{"up":{"texture":"block/t","cullface":"up"}}}]}"#;
         let models = HashMap::from([(
-            "cube".to_owned(),
-            ModelFile::from_ron(cube).unwrap(),
+            id("block/cube"),
+            ModelFile::from_json(cube).unwrap(),
         )]);
         let textures = TextureTable(HashMap::from([(
-            "t".to_owned(),
+            id("block/t"),
             TextureRef::default(),
         )]));
-        RegistryBuilder {
-            blocks: &blocks,
-            models: &models,
-            textures: &textures,
-        }
-        .build()
-        .unwrap()
+        RegistryBuilder::builder()
+            .states(&states)
+            .data(&data)
+            .models(&models)
+            .textures(&textures)
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap()
     }
 
     fn generator_with_seed(seed: i32) -> (TerrainGenerator, BlockRegistry) {
         let mut config: WorldgenConfig =
-            WorldgenConfig::from_ron(CONFIG).unwrap();
+            WorldgenConfig::from_json(CONFIG).unwrap();
         config.seed = seed;
         let r = registry();
         let ids =
@@ -244,7 +256,7 @@ mod tests {
     }
 
     fn name_of(r: &BlockRegistry, id: BlockId) -> &str {
-        r.block_of(id).name.as_str()
+        r.block_of(id).name.path()
     }
 
     #[test]
@@ -267,7 +279,7 @@ mod tests {
     #[test]
     fn column_layers_follow_surface() {
         let (g, r) = generator_with_seed(7);
-        let config: WorldgenConfig = WorldgenConfig::from_ron(CONFIG).unwrap();
+        let config: WorldgenConfig = WorldgenConfig::from_json(CONFIG).unwrap();
         for (x, z) in [(10, 10), (-200, 37), (513, -1024)] {
             let h = g.surface_height(x, z);
             let top = name_of(&r, block_at(&g, IVec3::new(x, h, z))).to_owned();
@@ -319,8 +331,8 @@ mod tests {
     #[test]
     fn unknown_block_name_reports_field() {
         let mut config: WorldgenConfig =
-            WorldgenConfig::from_ron(CONFIG).unwrap();
-        config.blocks.sand = "sandd".to_owned();
+            WorldgenConfig::from_json(CONFIG).unwrap();
+        config.blocks.sand = "sandd".parse().unwrap();
         let err =
             WorldgenIds::resolve(&config.blocks, &config.ores, &registry())
                 .unwrap_err();
@@ -328,22 +340,34 @@ mod tests {
             err,
             WorldgenError::UnknownBlock {
                 field: "sand".to_owned(),
-                name: "sandd".to_owned()
+                name: "sandd".parse().unwrap()
             }
         );
+    }
+
+    /// Unknown blocks are reported with their full id.
+    #[test]
+    fn unknown_block_reports_full_id() {
+        let mut config: WorldgenConfig =
+            WorldgenConfig::from_json(CONFIG).unwrap();
+        config.blocks.stone = "granite".parse().unwrap();
+        let err =
+            WorldgenIds::resolve(&config.blocks, &config.ores, &registry())
+                .unwrap_err();
+        assert!(err.to_string().contains("`horizon:granite`"), "{err}");
     }
 
     #[test]
     fn unknown_ore_reports_field() {
         let mut config: WorldgenConfig =
-            WorldgenConfig::from_ron(CONFIG).unwrap();
-        config.ores[1].block = "gold_ore".to_owned();
+            WorldgenConfig::from_json(CONFIG).unwrap();
+        config.ores[1].block = "gold_ore".parse().unwrap();
         let err =
             WorldgenIds::resolve(&config.blocks, &config.ores, &registry())
                 .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "worldgen field `ores[1]`: unknown block `gold_ore`"
+            "worldgen field `ores[1]`: unknown block `horizon:gold_ore`"
         );
     }
 

@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "axis=y": {
+      "model": "horizon:block/log"
+    },
+    "axis=x": {
+      "model": "horizon:block/log",
+      "x": 90,
+      "y": 90
+    },
+    "axis=z": {
+      "model": "horizon:block/log",
+      "x": 90
+    }
+  }
+}

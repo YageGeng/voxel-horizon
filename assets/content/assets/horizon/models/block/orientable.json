@@ -1,0 +1,12 @@
+{
+  "parent": "horizon:block/cube",
+  "textures": {
+    "particle": "#front",
+    "down": "#top",
+    "up": "#top",
+    "north": "#front",
+    "south": "#side",
+    "west": "#side",
+    "east": "#side"
+  }
+}

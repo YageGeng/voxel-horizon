@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "half": [
+      "bottom",
+      "top"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque"
+}

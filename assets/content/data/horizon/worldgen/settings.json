@@ -1,0 +1,28 @@
+{
+  "seed": 20261128,
+  "continent_frequency": 0.002,
+  "detail_frequency": 0.02,
+  "mountain_frequency": 0.006,
+  "biome_frequency": 0.0015,
+  "height_spline": [[-1.0, 10.0], [-0.2, 40.0], [0.3, 70.0], [1.0, 180.0]],
+  "snow_line": 140,
+  "dirt_depth": 3,
+  "cave_frequency": 0.03,
+  "cave_threshold": 0.08,
+  "cave_min_depth": 4,
+  "tree_chance": 0.02,
+  "ores": [
+    { "block": "horizon:coal_ore", "min_y": -128, "max_y": 120, "chance": 0.012 },
+    { "block": "horizon:iron_ore", "min_y": -128, "max_y": 60, "chance": 0.006 }
+  ],
+  "blocks": {
+    "grass": "horizon:grass",
+    "snowy_grass": "horizon:snowy_grass",
+    "dirt": "horizon:dirt",
+    "stone": "horizon:stone",
+    "sand": "horizon:sand",
+    "snow": "horizon:snow",
+    "log": "horizon:log",
+    "leaves": "horizon:leaves"
+  }
+}

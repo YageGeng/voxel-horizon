@@ -1,6 +1,0 @@
-(
-    model: "cube_all",
-    textures: { "all": "leaves" },
-    solid: true,
-    layer: Cutout,
-)

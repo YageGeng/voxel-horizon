@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "half=bottom": {
+      "model": "horizon:block/stone_slab"
+    },
+    "half=top": {
+      "model": "horizon:block/stone_slab_top"
+    }
+  }
+}

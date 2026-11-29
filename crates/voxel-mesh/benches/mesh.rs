@@ -7,45 +7,60 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use voxel_block::{
-    BlockFile, BlockId, BlockRegistry, FromRon, ModelFile, RegistryBuilder,
-    TextureRef, TextureTable,
+    BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson, ModelFile,
+    RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
 };
 use voxel_chunk::{Chunk, ChunkNeighborhood};
 use voxel_mesh::{ChunkMesher, MeshScratch};
 
 /// Full cube model shared by every benchmark block.
-const CUBE: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
-    Up: (texture: "t", cull: true), Down: (texture: "t", cull: true),
-    North: (texture: "t", cull: true), South: (texture: "t", cull: true),
-    East: (texture: "t", cull: true), West: (texture: "t", cull: true)}))"#;
+const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+    "up":{"texture":"block/t","cullface":"up"},
+    "down":{"texture":"block/t","cullface":"down"},
+    "north":{"texture":"block/t","cullface":"north"},
+    "south":{"texture":"block/t","cullface":"south"},
+    "east":{"texture":"block/t","cullface":"east"},
+    "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
 /// Builds a registry with stone, leaves and glass.
 fn registry() -> Option<BlockRegistry> {
-    let block = |layer: &str| {
-        BlockFile::from_ron(&format!(
-            r#"(model: "cube", textures: {{"t": "t"}}, solid: true,
-                layer: {layer}, cull_same: true)"#
-        ))
-        .ok()
-    };
-    let blocks = BTreeMap::from([
-        ("glass".to_owned(), block("Translucent")?),
-        ("leaves".to_owned(), block("Cutout")?),
-        ("stone".to_owned(), block("Opaque")?),
-    ]);
+    let id = |s: &str| s.parse::<ResourceLocation>().ok();
+    let blocks = [
+        ("glass", "translucent"),
+        ("leaves", "cutout"),
+        ("stone", "opaque"),
+    ];
+    let states = blocks
+        .iter()
+        .map(|(n, _)| {
+            let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+            Some((id(n)?, BlockStateFile::from_json(src).ok()?))
+        })
+        .collect::<Option<BTreeMap<_, _>>>()?;
+    let data = blocks
+        .iter()
+        .map(|(n, layer)| {
+            let src = format!(
+                r#"{{"solid":true,"render_layer":"{layer}","cull_same":true}}"#
+            );
+            Some((id(n)?, BlockDataFile::from_json(&src).ok()?))
+        })
+        .collect::<Option<BTreeMap<_, _>>>()?;
     let models =
-        HashMap::from([("cube".to_owned(), ModelFile::from_ron(CUBE).ok()?)]);
+        HashMap::from([(id("block/cube")?, ModelFile::from_json(CUBE).ok()?)]);
     let textures = TextureTable(HashMap::from([(
-        "t".to_owned(),
+        id("block/t")?,
         TextureRef { base_layer: 0 },
     )]));
-    RegistryBuilder {
-        blocks: &blocks,
-        models: &models,
-        textures: &textures,
-    }
-    .build()
-    .ok()
+    RegistryBuilder::builder()
+        .states(&states)
+        .data(&data)
+        .models(&models)
+        .textures(&textures)
+        .tags(&BTreeMap::new())
+        .build()
+        .build()
+        .ok()
 }
 
 /// Deterministic xorshift generator so runs are comparable.

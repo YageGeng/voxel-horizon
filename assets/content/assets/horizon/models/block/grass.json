@@ -1,0 +1,8 @@
+{
+  "parent": "horizon:block/cube_bottom_top",
+  "textures": {
+    "top": "horizon:block/grass_top",
+    "side": "horizon:block/dirt_grass",
+    "bottom": "horizon:block/dirt"
+  }
+}

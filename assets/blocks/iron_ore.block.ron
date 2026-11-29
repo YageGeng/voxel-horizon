@@ -1,6 +1,0 @@
-(
-    model: "cube_all",
-    textures: { "all": "stone_iron" },
-    solid: true,
-    layer: Opaque,
-)

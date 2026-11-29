@@ -208,82 +208,144 @@ mod tests {
 
     use glam::{IVec3, Vec3};
     use voxel_block::{
-        BlockFile, BlockId, BlockRegistry, FromRon, ModelFile, RegistryBuilder,
-        TextureRef, TextureTable,
+        BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
+        ModelFile, RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
     };
     use voxel_chunk::{Chunk, ChunkNeighborhood, LocalPos};
 
     use super::*;
     use crate::ChunkMeshData;
 
-    const CUBE: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
-        Up: (texture: "all", cull: true), Down: (texture: "all", cull: true),
-        North: (texture: "all", cull: true), South: (texture: "all", cull: true),
-        East: (texture: "all", cull: true), West: (texture: "all", cull: true)}))"#;
-
-    const COLUMN: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
-        Up: (texture: "end", cull: true), Down: (texture: "end", cull: true),
-        North: (texture: "side", cull: true), South: (texture: "side", cull: true),
-        East: (texture: "side", cull: true), West: (texture: "side", cull: true)}))"#;
-
-    const LOG: &str = r#"(properties: {"axis": ["y", "x", "z"]},
-        variants: [
-          (when: {"axis": "y"}, model: "column"),
-          (when: {"axis": "x"}, model: "column", rotate_x: 90, rotate_y: 90),
-          (when: {"axis": "z"}, model: "column", rotate_x: 90)],
-        textures: {"end": "leaves", "side": "stone"},
-        solid: true, layer: Opaque)"#;
-
-    const SLAB: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,8,16), faces: {
-        Up: (texture: "all", cull: false), Down: (texture: "all", cull: true),
-        North: (texture: "all", cull: true), South: (texture: "all", cull: true),
-        East: (texture: "all", cull: true), West: (texture: "all", cull: true)}))"#;
-
-    fn registry() -> BlockRegistry {
-        let block = |tex: &str, layer: &str, extra: &str| {
-            BlockFile::from_ron(&format!(
-                r#"(model: "cube", textures: {{"all": "{tex}"}},
-                    solid: true, layer: {layer} {extra})"#
-            ))
-            .unwrap()
+    /// Six-face box from the origin to `(16, to_y, 16)` using `#all`,
+    /// culled on every side except `up` when `open_top`.
+    fn box_model(to_y: u8, open_top: bool) -> String {
+        let face = |side: &str| {
+            let cull = if open_top && side == "up" {
+                String::new()
+            } else {
+                format!(r#","cullface":"{side}""#)
+            };
+            format!(r##""{side}":{{"texture":"#all"{cull}}}"##)
         };
-        let blocks = BTreeMap::from([
-            (
-                "glass".to_owned(),
-                block("glass", "Translucent", ", cull_same: true"),
-            ),
-            ("leaves".to_owned(), block("leaves", "Cutout", "")),
-            ("stone".to_owned(), block("stone", "Opaque", "")),
-            ("log".to_owned(), BlockFile::from_ron(LOG).unwrap()),
-            // Same texture as stone, so only the render layer differs.
-            ("tinted".to_owned(), block("stone", "Translucent", "")),
-            (
-                "slab".to_owned(),
-                BlockFile::from_ron(
-                    r#"(model: "slab", textures: {"all": "stone"},
-                        solid: true, layer: Opaque)"#,
-                )
-                .unwrap(),
-            ),
-        ]);
-        let models = HashMap::from([
-            ("cube".to_owned(), ModelFile::from_ron(CUBE).unwrap()),
-            ("slab".to_owned(), ModelFile::from_ron(SLAB).unwrap()),
-            ("column".to_owned(), ModelFile::from_ron(COLUMN).unwrap()),
-        ]);
-        let still = |layer| TextureRef { base_layer: layer };
-        let textures = TextureTable(HashMap::from([
-            ("stone".to_owned(), still(0)),
-            ("leaves".to_owned(), still(1)),
-            ("glass".to_owned(), TextureRef { base_layer: 3 }),
-        ]));
-        RegistryBuilder {
-            blocks: &blocks,
-            models: &models,
-            textures: &textures,
+        let faces: Vec<String> =
+            ["up", "down", "north", "south", "east", "west"]
+                .into_iter()
+                .map(face)
+                .collect();
+        format!(
+            r#"{{"elements":[{{"from":[0,0,0],"to":[16,{to_y},16],"faces":{{{}}}}}]}}"#,
+            faces.join(",")
+        )
+    }
+
+    const COLUMN: &str = r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+        "up":{"texture":"#end","cullface":"up"},"down":{"texture":"#end","cullface":"down"},
+        "north":{"texture":"#side","cullface":"north"},"south":{"texture":"#side","cullface":"south"},
+        "east":{"texture":"#side","cullface":"east"},"west":{"texture":"#side","cullface":"west"}}}]}"##;
+
+    const LOG: &str = r#"{"variants":{
+        "axis=y":{"model":"block/log"},
+        "axis=x":{"model":"block/log","x":90,"y":90},
+        "axis=z":{"model":"block/log","x":90}}}"#;
+
+    /// Content files for the test registry.
+    #[derive(Default)]
+    struct Files {
+        states: BTreeMap<ResourceLocation, BlockStateFile>,
+        data: BTreeMap<ResourceLocation, BlockDataFile>,
+        models: HashMap<ResourceLocation, ModelFile>,
+    }
+
+    impl Files {
+        /// Adds a model.
+        fn model(&mut self, id: &str, src: &str) {
+            self.models.insert(
+                id.parse().unwrap(),
+                ModelFile::from_json(src).unwrap(),
+            );
         }
-        .build()
-        .unwrap()
+
+        /// Adds a block with its blockstate and data JSON.
+        fn block(&mut self, name: &str, states: &str, data: &str) {
+            self.states.insert(
+                name.parse().unwrap(),
+                BlockStateFile::from_json(states).unwrap(),
+            );
+            self.data.insert(
+                name.parse().unwrap(),
+                BlockDataFile::from_json(data).unwrap(),
+            );
+        }
+
+        /// A single-model block using `parent` with `#all` bound to
+        /// `texture`.
+        fn simple(
+            &mut self,
+            name: &str,
+            parent: &str,
+            texture: &str,
+            data: &str,
+        ) {
+            self.model(
+                &format!("block/{name}"),
+                &format!(
+                    r#"{{"parent":"{parent}","textures":{{"all":"block/{texture}"}}}}"#
+                ),
+            );
+            self.block(
+                name,
+                &format!(r#"{{"variants":{{"":{{"model":"block/{name}"}}}}}}"#),
+                data,
+            );
+        }
+    }
+
+    /// Registry with glass, leaves, stone, a translucent stone-textured
+    /// block, a slab and an axis-rotatable log.
+    fn registry() -> BlockRegistry {
+        let mut f = Files::default();
+        f.model("base/cube", &box_model(16, false));
+        f.model("base/slab", &box_model(8, true));
+        f.model("base/column", COLUMN);
+        f.model(
+            "block/log",
+            r#"{"parent":"base/column","textures":{"end":"block/leaves","side":"block/stone"}}"#,
+        );
+        let solid = |layer: &str, extra: &str| {
+            format!(r#"{{"solid":true,"render_layer":"{layer}"{extra}}}"#)
+        };
+        f.simple(
+            "glass",
+            "base/cube",
+            "glass",
+            &solid("translucent", r#","cull_same":true"#),
+        );
+        f.simple("leaves", "base/cube", "leaves", &solid("cutout", ""));
+        f.simple("stone", "base/cube", "stone", &solid("opaque", ""));
+        // Same texture as stone, so only the render layer differs.
+        f.simple("tinted", "base/cube", "stone", &solid("translucent", ""));
+        f.simple("slab", "base/slab", "stone", &solid("opaque", ""));
+        f.block(
+            "log",
+            LOG,
+            r#"{"properties":{"axis":["y","x","z"]},"solid":true,"render_layer":"opaque"}"#,
+        );
+        let still = |layer| TextureRef { base_layer: layer };
+        let tex = |name: &str| name.parse::<ResourceLocation>().unwrap();
+        let textures = TextureTable(HashMap::from([
+            (tex("block/stone"), still(0)),
+            (tex("block/leaves"), still(1)),
+            (tex("block/glass"), TextureRef { base_layer: 3 }),
+        ]));
+        RegistryBuilder::builder()
+            .states(&f.states)
+            .data(&f.data)
+            .models(&f.models)
+            .textures(&textures)
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap()
     }
 
     fn near<const N: usize>(a: [f32; N], b: [f32; N]) -> bool {

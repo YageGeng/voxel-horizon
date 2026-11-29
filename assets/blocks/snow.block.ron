@@ -1,6 +1,0 @@
-(
-    model: "cube_all",
-    textures: { "all": "snow" },
-    solid: true,
-    layer: Opaque,
-)

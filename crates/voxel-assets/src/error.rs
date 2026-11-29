@@ -38,14 +38,26 @@ pub enum ContentError {
     /// The hotbar names an unknown block.
     #[error("hotbar: unknown block `{name}`")]
     UnknownHotbarBlock {
-        /// Unknown block name.
-        name: String,
+        /// Unknown block id.
+        name: voxel_block::ResourceLocation,
     },
     /// The hotbar lists more blocks than it has slots.
     #[error("hotbar: {len} entries, at most 9 allowed")]
     HotbarTooLong {
-        /// Number of entries in `hotbar.ron`.
+        /// Number of entries in `hotbar.json`.
         len: usize,
+    },
+    /// The texture array needs more layers than the GPU allows.
+    #[error(
+        "texture array needs {layers} layers but the GPU allows {limit}; largest animations: {largest}"
+    )]
+    TooManyLayers {
+        /// Layers needed, animation frames included.
+        layers: u32,
+        /// The device's `max_texture_array_layers`.
+        limit: u32,
+        /// Up to three animated textures with the most frames.
+        largest: String,
     },
     /// An asset failed to load.
     #[error("failed to load `{path}`: {reason}")]

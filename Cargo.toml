@@ -75,8 +75,8 @@ bevy = { version = "0.20.1", features = ["free_camera"] }
 glam = "=0.33"
 
 # Serialization
-ron = "0.12"
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # Terrain
 fastnoise-lite = "1.1"

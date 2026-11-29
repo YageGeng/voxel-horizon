@@ -6,26 +6,15 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use glam::IVec3;
 use voxel_block::{
-    BlockFile, BlockRegistry, FromRon, ModelFile, RegistryBuilder, TextureRef,
-    TextureTable,
+    BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ModelFile,
+    RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
 };
 use voxel_chunk::ChunkPos;
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig, WorldgenIds};
 
-/// Worldgen settings matching `assets/worldgen.ron`.
-const CONFIG: &str = r#"(
-    seed: 20261128,
-    continent_frequency: 0.002, detail_frequency: 0.02,
-    mountain_frequency: 0.006, biome_frequency: 0.0015,
-    height_spline: [(-1.0, 10.0), (-0.2, 40.0), (0.3, 70.0), (1.0, 180.0)],
-    snow_line: 140, dirt_depth: 3,
-    cave_frequency: 0.03, cave_threshold: 0.08, cave_min_depth: 4,
-    tree_chance: 0.02,
-    ores: [(block: "coal_ore", min_y: -128, max_y: 120, chance: 0.012)],
-    blocks: (grass: "grass", snowy_grass: "snowy_grass", dirt: "dirt",
-             stone: "stone", sand: "sand", snow: "snow", log: "log",
-             leaves: "leaves"),
-)"#;
+/// Worldgen settings matching the built-in content.
+const CONFIG: &str =
+    include_str!("../../../assets/content/data/horizon/worldgen/settings.json");
 
 /// Registry holding every block the config names.
 fn registry() -> Option<BlockRegistry> {
@@ -33,6 +22,7 @@ fn registry() -> Option<BlockRegistry> {
         "coal_ore",
         "dirt",
         "grass",
+        "iron_ore",
         "leaves",
         "log",
         "sand",
@@ -40,35 +30,46 @@ fn registry() -> Option<BlockRegistry> {
         "snowy_grass",
         "stone",
     ];
-    let src = r#"(model: "cube", textures: {"all": "t"}, solid: true,
-        layer: Opaque)"#;
-    let blocks = names
+    let id = |s: &str| s.parse::<ResourceLocation>().ok();
+    let states = names
         .iter()
-        .map(|n| Some(((*n).to_owned(), BlockFile::from_ron(src).ok()?)))
+        .map(|n| {
+            let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+            Some((id(n)?, BlockStateFile::from_json(src).ok()?))
+        })
         .collect::<Option<_>>()?;
-    let cube = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16),
-        faces: { Up: (texture: "all", cull: true) }))"#;
-    let models = [("cube".to_owned(), ModelFile::from_ron(cube).ok()?)]
+    let data = names
+        .iter()
+        .map(|n| {
+            let src = r#"{"solid":true,"render_layer":"opaque"}"#;
+            Some((id(n)?, BlockDataFile::from_json(src).ok()?))
+        })
+        .collect::<Option<_>>()?;
+    let cube = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],
+        "faces":{"up":{"texture":"block/t","cullface":"up"}}}]}"#;
+    let models = [(id("block/cube")?, ModelFile::from_json(cube).ok()?)]
         .into_iter()
         .collect();
     let textures = TextureTable(
-        [("t".to_owned(), TextureRef::default())]
+        [(id("block/t")?, TextureRef::default())]
             .into_iter()
             .collect(),
     );
-    RegistryBuilder {
-        blocks: &blocks,
-        models: &models,
-        textures: &textures,
-    }
-    .build()
-    .ok()
+    RegistryBuilder::builder()
+        .states(&states)
+        .data(&data)
+        .models(&models)
+        .textures(&textures)
+        .tags(&std::collections::BTreeMap::new())
+        .build()
+        .build()
+        .ok()
 }
 
 /// Registers surface and underground generation benchmarks.
 fn bench_generate(c: &mut Criterion) {
     let Some(registry) = registry() else { return };
-    let Ok(config) = WorldgenConfig::from_ron(CONFIG) else {
+    let Ok(config) = WorldgenConfig::from_json(CONFIG) else {
         return;
     };
     let Ok(ids) = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)

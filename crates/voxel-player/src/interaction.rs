@@ -4,7 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::Hotbar;
-use voxel_block::{Aabb, BlockId, BlockRegistry};
+use voxel_block::{Aabb, BlockId, BlockRegistry, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
@@ -106,27 +106,33 @@ impl Target {
 
     /// Right click places the selected hotbar block against the targeted
     /// face, oriented by the placement rules, unless it would overlap the
-    /// player or replace a solid block.
+    /// player or the cell holds a block other than air or a member of
+    /// [`Placement::REPLACEABLE`].
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
-        hotbar: Res<'_, Hotbar>,
-        selection: Res<'_, HotbarSelection>,
+        held: HeldBlock<'_>,
         players: Query<'_, '_, &PhysicsPos, With<Player>>,
         cameras: Query<'_, '_, &GlobalTransform, With<PlayerCamera>>,
         mut world: VoxelWorld<'_, '_>,
+        mut replaceable: Local<'_, Option<Option<TagId>>>,
     ) {
         let Some(hit) = clicks.clicked(MouseButton::Right) else {
             return;
         };
-        let Some(&block) = hotbar.0.get(selection.0) else {
+        let Some(block) = held.block() else {
             return;
         };
         let look = cameras
             .iter()
             .next()
             .map_or(Vec3::NEG_Z, |c| c.forward().into());
+        // Content loads once per run, so the tag lookup is cached on the
+        // first click instead of parsing the id on every click.
+        let tag = *replaceable.get_or_insert_with(|| {
+            Placement::replaceable_tag(world.registry())
+        });
         let placement = Placement::new(world.registry(), hit, block, look);
-        if placement.replaces_solid(&world) {
+        if placement.blocked(&world, tag) {
             return;
         }
         if placement
@@ -144,6 +150,20 @@ impl Target {
     }
 }
 
+/// The block in the selected hotbar slot.
+#[derive(SystemParam)]
+pub(crate) struct HeldBlock<'w> {
+    hotbar: Res<'w, Hotbar>,
+    selection: Res<'w, HotbarSelection>,
+}
+
+impl HeldBlock<'_> {
+    /// Block index in the selected slot; `None` for an empty slot.
+    fn block(&self) -> Option<u16> {
+        self.hotbar.0.get(self.selection.0).copied()
+    }
+}
+
 /// A block about to be placed: where, and in which state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
@@ -154,6 +174,9 @@ struct Placement {
 }
 
 impl Placement {
+    /// Tag of blocks a placement may overwrite (water, plants).
+    const REPLACEABLE: &str = "horizon:replaceable";
+
     /// Placement of `block` against the clicked face of `hit`, oriented
     /// for a player looking along `look`.
     fn new(
@@ -168,12 +191,27 @@ impl Placement {
         }
     }
 
-    /// Whether a solid block already occupies the cell (fluids and
-    /// plants may be replaced).
-    fn replaces_solid(&self, world: &VoxelWorld<'_, '_>) -> bool {
-        world
-            .block(self.cell)
-            .is_some_and(|id| world.registry().state(id).solid)
+    /// The [`Placement::REPLACEABLE`] tag of `registry`, if it defines it.
+    fn replaceable_tag(registry: &BlockRegistry) -> Option<TagId> {
+        Placement::REPLACEABLE
+            .parse()
+            .ok()
+            .and_then(|tag| registry.tag(&tag))
+    }
+
+    /// Whether the cell holds a block placement may not overwrite: any
+    /// block except air and members of `replaceable`. Without that tag
+    /// only air is replaceable.
+    fn blocked(
+        &self,
+        world: &VoxelWorld<'_, '_>,
+        replaceable: Option<TagId>,
+    ) -> bool {
+        let registry = world.registry();
+        world.block(self.cell).is_some_and(|id| {
+            id != BlockId::AIR
+                && !replaceable.is_some_and(|tag| registry.has_tag(id, tag))
+        })
     }
 
     /// Whether the placed block would intersect any of `bodies`.

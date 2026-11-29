@@ -2,54 +2,32 @@
 
 use std::time::Instant;
 
-use bevy::asset::{Handle, LoadedFolder, UntypedAssetId};
+use bevy::asset::{Handle, LoadedFolder};
 use bevy::prelude::*;
-use typed_builder::TypedBuilder;
 
 use crate::assemble::{ContentAssets, LoadStatus};
-use crate::{ContentFailure, GameState, HotbarAsset, WorldgenAsset};
+use crate::path::ContentKind;
+use crate::{ContentFailure, GameState};
 
-/// Root handles of every content file, plus the load start time.
-#[derive(Debug, Resource, TypedBuilder)]
+/// The content folder handle, kept alive while it loads, plus the load
+/// start time.
+#[derive(Debug, Resource)]
 pub(crate) struct LoadingHandles {
-    pub(crate) blocks: Handle<LoadedFolder>,
-    pub(crate) models: Handle<LoadedFolder>,
-    pub(crate) textures: Handle<LoadedFolder>,
-    pub(crate) worldgen: Handle<WorldgenAsset>,
-    pub(crate) hotbar: Handle<HotbarAsset>,
+    pub(crate) content: Handle<LoadedFolder>,
     pub(crate) started: Instant,
 }
 
 impl LoadingHandles {
-    /// Ids of all root handles, for load-state checks.
-    pub(crate) fn roots(&self) -> [UntypedAssetId; 5] {
-        [
-            self.blocks.id().untyped(),
-            self.models.id().untyped(),
-            self.textures.id().untyped(),
-            self.worldgen.id().untyped(),
-            self.hotbar.id().untyped(),
-        ]
-    }
-
-    /// Starts loading every content folder and file.
+    /// Starts loading the whole content pack.
     pub(crate) fn start(
         mut commands: Commands<'_, '_>,
         server: Res<'_, AssetServer>,
     ) {
-        tracing::info!(
-            "loading content: blocks/, models/, textures/blocks/, worldgen.ron, hotbar.ron"
-        );
-        commands.insert_resource(
-            LoadingHandles::builder()
-                .blocks(server.load_folder("blocks"))
-                .models(server.load_folder("models"))
-                .textures(server.load_folder("textures/blocks"))
-                .worldgen(server.load("worldgen.ron"))
-                .hotbar(server.load("hotbar.ron"))
-                .started(Instant::now())
-                .build(),
-        );
+        tracing::info!("loading content pack `{}/`", ContentKind::ROOT);
+        commands.insert_resource(LoadingHandles {
+            content: server.load_folder(ContentKind::ROOT),
+            started: Instant::now(),
+        });
     }
 
     /// Once everything loaded, assembles content resources and enters

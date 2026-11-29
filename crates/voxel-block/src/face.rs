@@ -7,6 +7,7 @@ use serde::Deserialize;
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
+#[serde(rename_all = "lowercase")]
 pub enum Face {
     /// +Y.
     Up,
@@ -84,7 +85,8 @@ impl Face {
 }
 
 /// A coordinate axis.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum Axis {
     /// The X axis.
     X,
@@ -92,6 +94,18 @@ pub enum Axis {
     Y,
     /// The Z axis.
     Z,
+}
+
+impl Axis {
+    /// Unit vector along the axis.
+    #[must_use]
+    pub const fn unit(self) -> Vec3 {
+        match self {
+            Axis::X => Vec3::X,
+            Axis::Y => Vec3::Y,
+            Axis::Z => Vec3::Z,
+        }
+    }
 }
 
 /// A rotation by a multiple of 90 degrees.

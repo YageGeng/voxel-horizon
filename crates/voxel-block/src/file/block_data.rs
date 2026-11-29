@@ -1,0 +1,69 @@
+//! `data/<ns>/block/*.json`: what MC defines in code (properties,
+//! collision, render layer).
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use typed_builder::TypedBuilder;
+
+/// Render layer of a block.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    /// Fully opaque; can hide neighbouring faces.
+    #[default]
+    Opaque,
+    /// Alpha-tested (leaves, plants).
+    Cutout,
+    /// Alpha-blended (water, glass).
+    Translucent,
+}
+
+/// A `data/<ns>/block/*.json` file: what MC defines in code.
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDataFile {
+    /// Property name to allowed values; the first value is the default.
+    #[serde(default)]
+    #[builder(default)]
+    pub properties: BTreeMap<String, Vec<String>>,
+    /// Whether the block collides with bodies.
+    pub solid: bool,
+    /// Whether rays (block targeting) stop at the block.
+    #[serde(default = "default_true")]
+    #[builder(default = true)]
+    pub selectable: bool,
+    /// Render layer.
+    pub render_layer: Layer,
+    /// Hide faces between two blocks of this kind.
+    #[serde(default)]
+    #[builder(default)]
+    pub cull_same: bool,
+}
+
+/// Blocks are targetable unless a file says otherwise.
+const fn default_true() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FromJson;
+
+    /// Block data rejects typos.
+    #[test]
+    fn block_data_rejects_unknown_fields() {
+        let e = BlockDataFile::from_json(
+            r#"{"solid":true,"render_layer":"opaque","colour":1}"#,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("colour"));
+        let ok = BlockDataFile::from_json(
+            r#"{"solid":false,"render_layer":"cutout"}"#,
+        )
+        .unwrap();
+        assert!(ok.selectable && !ok.cull_same);
+        assert_eq!(ok.render_layer, crate::Layer::Cutout);
+    }
+}

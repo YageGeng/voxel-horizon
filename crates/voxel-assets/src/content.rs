@@ -7,7 +7,7 @@ use bevy::image::Image;
 use bevy::prelude::Resource;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
-use voxel_block::BlockRegistry;
+use voxel_block::{BlockRegistry, ResourceLocation};
 use voxel_worldgen::WorldgenConfig;
 
 use crate::ContentError;
@@ -37,12 +37,12 @@ impl Hotbar {
     /// Most slots the hotbar can show (number keys 1-9).
     pub const SLOTS: usize = 9;
 
-    /// Resolves block names from `hotbar.ron` in slot order.
+    /// Resolves block ids from `hotbar.json` in slot order.
     ///
     /// # Errors
     /// More than [`Hotbar::SLOTS`] entries, or an unknown block name.
     pub fn resolve(
-        names: Vec<String>,
+        names: Vec<ResourceLocation>,
         registry: &BlockRegistry,
     ) -> Result<Self, ContentError> {
         if names.len() > Hotbar::SLOTS {
@@ -52,7 +52,7 @@ impl Hotbar {
             .into_iter()
             .map(|name| {
                 registry
-                    .block_by_name(&name)
+                    .block_by_id(&name)
                     .ok_or(ContentError::UnknownHotbarBlock { name })
             })
             .collect::<Result<_, _>>()
@@ -66,12 +66,15 @@ impl Hotbar {
 pub struct ContentFailure(pub String);
 
 /// File and texture counts of the assembled content, for logging.
-#[derive(Clone, Copy, Debug, TypedBuilder)]
+#[derive(Clone, Debug, TypedBuilder)]
 pub(crate) struct ContentStats {
+    /// Namespaces found, comma separated.
+    namespaces: String,
     block_files: usize,
     model_files: usize,
     textures: usize,
     animated: usize,
+    tags: usize,
     states: usize,
     layers: usize,
 }
@@ -81,13 +84,15 @@ impl std::fmt::Display for ContentStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} block files ({} states), {} model files, {} textures ({} animated) in {} array layers",
+            "namespaces [{}]: {} blocks ({} states), {} models, {} textures ({} animated) in {} array layers, {} tags",
+            self.namespaces,
             self.block_files,
             self.states,
             self.model_files,
             self.textures,
             self.animated,
-            self.layers
+            self.layers,
+            self.tags
         )
     }
 }
@@ -108,43 +113,50 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use voxel_block::{
-        BlockFile, FromRon, ModelFile, RegistryBuilder, TextureRef,
-        TextureTable,
+        BlockDataFile, BlockStateFile, FromJson, ModelFile, RegistryBuilder,
+        ResourceLocation, TextureTable,
     };
 
     use super::*;
     use crate::ContentError;
 
+    /// Id from `text`.
+    fn id(text: &str) -> ResourceLocation {
+        text.parse().unwrap()
+    }
+
+    /// A registry with two blocks, `dirt` and `stone`, without faces.
     fn registry() -> BlockRegistry {
-        let src = r#"(model: "cube", textures: {"all": "t"}, solid: true, layer: Opaque)"#;
-        let blocks: BTreeMap<String, BlockFile> = ["dirt", "stone"]
+        let id = |s: &str| s.parse::<ResourceLocation>().unwrap();
+        let state = r#"{"variants":{"":{"model":"block/empty"}}}"#;
+        let data = r#"{"solid":true,"render_layer":"opaque"}"#;
+        let states: BTreeMap<_, _> = ["dirt", "stone"]
             .iter()
-            .map(|n| ((*n).to_owned(), BlockFile::from_ron(src).unwrap()))
+            .map(|n| (id(n), BlockStateFile::from_json(state).unwrap()))
             .collect();
-        let cube =
-            r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {}))"#;
+        let data: BTreeMap<_, _> = ["dirt", "stone"]
+            .iter()
+            .map(|n| (id(n), BlockDataFile::from_json(data).unwrap()))
+            .collect();
         let models = HashMap::from([(
-            "cube".to_owned(),
-            ModelFile::from_ron(cube).unwrap(),
+            id("block/empty"),
+            ModelFile::from_json(r#"{"elements":[]}"#).unwrap(),
         )]);
-        let textures = TextureTable(HashMap::from([(
-            "t".to_owned(),
-            TextureRef::default(),
-        )]));
-        RegistryBuilder {
-            blocks: &blocks,
-            models: &models,
-            textures: &textures,
-        }
-        .build()
-        .unwrap()
+        RegistryBuilder::builder()
+            .states(&states)
+            .data(&data)
+            .models(&models)
+            .textures(&TextureTable::default())
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap()
     }
 
     #[test]
     fn hotbar_resolves_names_in_order() {
         let r = registry();
-        let bar =
-            Hotbar::resolve(vec!["stone".into(), "dirt".into()], &r).unwrap();
+        let bar = Hotbar::resolve(vec![id("stone"), id("dirt")], &r).unwrap();
         assert_eq!(
             bar.0,
             vec![
@@ -156,17 +168,16 @@ mod tests {
 
     #[test]
     fn hotbar_rejects_unknown_block() {
-        let err =
-            Hotbar::resolve(vec!["gold".into()], &registry()).unwrap_err();
+        let err = Hotbar::resolve(vec![id("gold")], &registry()).unwrap_err();
         assert!(
-            matches!(err, ContentError::UnknownHotbarBlock { ref name } if name == "gold")
+            matches!(err, ContentError::UnknownHotbarBlock { ref name } if name.to_string() == "horizon:gold")
         );
     }
 
     #[test]
     fn hotbar_rejects_more_than_nine_slots() {
         let err =
-            Hotbar::resolve(vec!["dirt".into(); 10], &registry()).unwrap_err();
+            Hotbar::resolve(vec![id("dirt"); 10], &registry()).unwrap_err();
         assert_eq!(err.to_string(), "hotbar: 10 entries, at most 9 allowed");
     }
 }

@@ -1,7 +1,0 @@
-(
-    model: "cube_all",
-    textures: { "all": "glass" },
-    solid: true,
-    layer: Translucent,
-    cull_same: true,
-)

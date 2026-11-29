@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "horizon:block/carved_log"
+    },
+    "facing=south": {
+      "model": "horizon:block/carved_log",
+      "y": 180
+    },
+    "facing=east": {
+      "model": "horizon:block/carved_log",
+      "y": 90
+    },
+    "facing=west": {
+      "model": "horizon:block/carved_log",
+      "y": 270
+    }
+  }
+}

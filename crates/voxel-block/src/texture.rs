@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::ResourceLocation;
+
 /// Where a texture lives in the block texture array. Animation timing is
 /// per layer, in the texture array's animation table.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -12,13 +14,13 @@ pub struct TextureRef {
 
 /// Texture name to array location, produced when the array is built.
 #[derive(Clone, Debug, Default)]
-pub struct TextureTable(pub HashMap<String, TextureRef>);
+pub struct TextureTable(pub HashMap<ResourceLocation, TextureRef>);
 
 impl TextureTable {
-    /// Looks up a texture by its file stem.
+    /// Looks up a texture by its id.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<TextureRef> {
-        self.0.get(name).copied()
+    pub fn get(&self, id: &ResourceLocation) -> Option<TextureRef> {
+        self.0.get(id).copied()
     }
 }
 
@@ -29,8 +31,9 @@ mod tests {
     #[test]
     fn table_lookup_by_name() {
         let r = TextureRef { base_layer: 2 };
-        let t = TextureTable([("stone".to_owned(), r)].into());
-        assert_eq!(t.get("stone"), Some(r));
-        assert_eq!(t.get("dirt"), None);
+        let id = |s: &str| s.parse::<ResourceLocation>().unwrap();
+        let t = TextureTable([(id("block/stone"), r)].into());
+        assert_eq!(t.get(&id("horizon:block/stone")), Some(r));
+        assert_eq!(t.get(&id("block/dirt")), None);
     }
 }
