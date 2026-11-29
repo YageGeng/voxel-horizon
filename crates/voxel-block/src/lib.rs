@@ -20,5 +20,5 @@ pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
 pub use id::BlockId;
 pub use registry::{BlockDef, BlockRegistry};
-pub use state::{BakedFace, BlockState};
+pub use state::{BakedFace, BlockState, TileKey};
 pub use texture::{TextureRef, TextureTable};

@@ -7,12 +7,15 @@ use voxel_block::{BlockId, BlockRegistry, Layer};
 use voxel_chunk::{ChunkNeighborhood, PaddedBlocks};
 
 use crate::ao::AoSampler;
+use crate::greedy::FaceMask;
 use crate::{ChunkMeshData, MeshBuffers};
 
 /// Reusable per-thread working memory for meshing.
 #[derive(Debug, Default)]
 pub struct MeshScratch {
     padded: PaddedBlocks,
+    /// Full faces awaiting the greedy merge.
+    mask: FaceMask,
     /// Quad counts of the previous build, used as capacity hints.
     last_solid_quads: usize,
     last_translucent_quads: usize,
@@ -49,7 +52,8 @@ pub struct ChunkMesher<'a> {
 
 impl ChunkMesher<'_> {
     /// Emits every visible face, split into solid and translucent
-    /// buffers.
+    /// buffers. Full solid faces with uniform AO are merged greedily into
+    /// tiled quads; all others are emitted one by one.
     #[must_use]
     pub fn build(self) -> ChunkMeshData {
         if self.has_nothing_visible() {
@@ -58,6 +62,7 @@ impl ChunkMesher<'_> {
         let registry = self.registry;
         let scratch = self.scratch;
         self.neighborhood.materialize(&mut scratch.padded);
+        scratch.mask.begin();
         let blocks = &scratch.padded;
         let ao = AoSampler { registry, blocks };
         let mut data = ChunkMeshData {
@@ -85,11 +90,13 @@ impl ChunkMesher<'_> {
                             IVec3::new(x, y, z),
                             id,
                             &mut data,
+                            &mut scratch.mask,
                         );
                     }
                 }
             }
         }
+        scratch.mask.merge_into(&mut data.solid);
         scratch.last_solid_quads = data.solid.quad_count();
         scratch.last_translucent_quads = data.translucent.quad_count();
         data
@@ -132,13 +139,15 @@ struct FaceEmitter<'a> {
 
 impl FaceEmitter<'_> {
     /// Appends the visible faces of block `id` (at flat padded index
-    /// `index`, chunk cell `cell`) to `data`.
+    /// `index`, chunk cell `cell`) to `data`, or records full faces with
+    /// uniform AO in `mask` for merging.
     fn emit(
         &self,
         index: usize,
         cell: IVec3,
         id: BlockId,
         data: &mut ChunkMeshData,
+        mask: &mut FaceMask,
     ) {
         let state = self.registry.state(id);
         if state.faces.is_empty() {
@@ -167,6 +176,19 @@ impl FaceEmitter<'_> {
             let levels = face.ao_face.map_or([3; 4], |side| {
                 self.ao.levels(index, side, &face.corners)
             });
+            // Merging keeps shading exact only when all corners match;
+            // translucent faces stay single so each sorts by its own
+            // centre.
+            let [l0, l1, l2, l3] = levels;
+            if let Some(tile) = face.tile
+                && !translucent
+                && l0 == l1
+                && l1 == l2
+                && l2 == l3
+            {
+                mask.insert(cell, tile, l0);
+                continue;
+            }
             let buffers = if translucent {
                 let center = face.corners.iter().copied().sum::<Vec3>() / 4.0;
                 data.translucent.quad_centers.push(origin + center);
@@ -199,6 +221,19 @@ mod tests {
         North: (texture: "all", cull: true), South: (texture: "all", cull: true),
         East: (texture: "all", cull: true), West: (texture: "all", cull: true)}))"#;
 
+    const COLUMN: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,16,16), faces: {
+        Up: (texture: "end", cull: true), Down: (texture: "end", cull: true),
+        North: (texture: "side", cull: true), South: (texture: "side", cull: true),
+        East: (texture: "side", cull: true), West: (texture: "side", cull: true)}))"#;
+
+    const LOG: &str = r#"(properties: {"axis": ["y", "x", "z"]},
+        variants: [
+          (when: {"axis": "y"}, model: "column"),
+          (when: {"axis": "x"}, model: "column", rotate_x: 90, rotate_y: 90),
+          (when: {"axis": "z"}, model: "column", rotate_x: 90)],
+        textures: {"end": "leaves", "side": "stone"},
+        solid: true, layer: Opaque)"#;
+
     const SLAB: &str = r#"(shape: Cuboid(from: (0,0,0), to: (16,8,16), faces: {
         Up: (texture: "all", cull: false), Down: (texture: "all", cull: true),
         North: (texture: "all", cull: true), South: (texture: "all", cull: true),
@@ -219,6 +254,9 @@ mod tests {
             ),
             ("leaves".to_owned(), block("leaves", "Cutout", "")),
             ("stone".to_owned(), block("stone", "Opaque", "")),
+            ("log".to_owned(), BlockFile::from_ron(LOG).unwrap()),
+            // Same texture as stone, so only the render layer differs.
+            ("tinted".to_owned(), block("stone", "Translucent", "")),
             (
                 "slab".to_owned(),
                 BlockFile::from_ron(
@@ -231,6 +269,7 @@ mod tests {
         let models = HashMap::from([
             ("cube".to_owned(), ModelFile::from_ron(CUBE).unwrap()),
             ("slab".to_owned(), ModelFile::from_ron(SLAB).unwrap()),
+            ("column".to_owned(), ModelFile::from_ron(COLUMN).unwrap()),
         ]);
         let still = |layer| TextureRef { base_layer: layer };
         let textures = TextureTable(HashMap::from([
@@ -295,7 +334,8 @@ mod tests {
             mesh(&r, &[([1, 1, 1], s), ([2, 1, 1], s)])
                 .solid
                 .quad_count(),
-            10
+            // 10 visible faces; the four 2-cell sides merge.
+            6
         );
     }
 
@@ -314,6 +354,8 @@ mod tests {
         let r = registry();
         let g = id(&r, "glass");
         let m = mesh(&r, &[([1, 1, 1], g), ([2, 1, 1], g)]);
+        // Translucent faces are never merged, so each keeps its own centre
+        // for back-to-front sorting.
         assert_eq!(m.translucent.quad_count(), 10);
         assert_eq!(m.solid.quad_count(), 0);
     }
@@ -428,7 +470,8 @@ mod tests {
         let r = registry();
         let hood =
             ChunkNeighborhood::new(Arc::new(Chunk::Uniform(id(&r, "stone"))));
-        assert_eq!(mesh_hood(&r, &hood).solid.quad_count(), 32 * 32 * 6);
+        // Each 32x32 side of the shell merges into one quad.
+        assert_eq!(mesh_hood(&r, &hood).solid.quad_count(), 6);
     }
 
     #[test]
@@ -474,6 +517,128 @@ mod tests {
         // glass sits at base layer 3 with 4 frames; frames no longer ride
         // on vertices.
         assert!(m.translucent.uv1.iter().all(|uv| near(*uv, [3.0, 1.0])));
+    }
+
+    /// Area of quad `q`: the lengths of its two edges from corner 0.
+    fn quad_area(b: &MeshBuffers, q: usize) -> f32 {
+        let p = |i: usize| Vec3::from(b.positions[q * 4 + i]);
+        (p(1) - p(0)).length() * (p(3) - p(0)).length()
+    }
+
+    /// A full 32x32 layer merges each side into one quad tiling 32 times.
+    #[test]
+    fn flat_layer_merges_into_six_quads() {
+        let r = registry();
+        let s = id(&r, "stone");
+        let layer: Vec<_> = (0..32)
+            .flat_map(|x| (0..32).map(move |z| ([x, 0, z], s)))
+            .collect();
+        let m = mesh(&r, &layer);
+        assert_eq!(m.solid.quad_count(), 6);
+        let top = (0..6)
+            .find(|q| near(m.solid.normals[q * 4], [0., 1., 0.]))
+            .unwrap();
+        let max = m.solid.uv0[top * 4..top * 4 + 4]
+            .iter()
+            .fold(0.0f32, |a, uv| a.max(uv[0]).max(uv[1]));
+        assert!((max - 32.0).abs() < 1e-6, "{max}");
+    }
+
+    /// Faces with shaded corners keep their own quad and AO values.
+    #[test]
+    fn non_uniform_ao_faces_stay_single() {
+        let r = registry();
+        let s = id(&r, "stone");
+        // A 5x5 floor with one block on top darkens the floor around it.
+        let mut cells: Vec<_> = (0..5)
+            .flat_map(|x| (0..5).map(move |z| ([x, 0, z], s)))
+            .collect();
+        cells.push(([2, 1, 2], s));
+        let b = mesh(&r, &cells).solid;
+        let shaded: Vec<usize> = (0..b.quad_count())
+            .filter(|q| {
+                let ao = &b.uv1[q * 4..q * 4 + 4];
+                ao.iter().any(|v| (v[1] - ao[0][1]).abs() > 1e-6)
+            })
+            .collect();
+        assert!(shaded.len() >= 8, "{}", shaded.len());
+        assert!(
+            shaded
+                .iter()
+                .all(|q| (quad_area(&b, *q) - 1.0).abs() < 1e-6)
+        );
+    }
+
+    /// Faces of different render layers stay apart even with equal
+    /// textures.
+    #[test]
+    fn translucent_and_solid_never_merge() {
+        let r = registry();
+        let m = mesh(
+            &r,
+            &[([1, 1, 1], id(&r, "stone")), ([1, 1, 2], id(&r, "tinted"))],
+        );
+        // Stone shows all six faces (tinted does not hide its south
+        // face); tinted loses its north face to the stone.
+        assert_eq!(m.solid.quad_count(), 6);
+        assert_eq!(m.translucent.quad_count(), 5);
+        assert_eq!(
+            m.translucent.quad_centers.len(),
+            m.translucent.quad_count()
+        );
+    }
+
+    /// Merging neither drops nor duplicates faces on random terrain.
+    #[test]
+    fn merged_area_matches_visible_faces() {
+        let r = registry();
+        let s = id(&r, "stone");
+        // Fixed-seed LCG fills about half the chunk with stone.
+        let mut seed = 0x2545_f491_u32;
+        let mut solid = vec![false; 32 * 32 * 32];
+        for cell in &mut solid {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *cell = seed >> 31 == 1;
+        }
+        let at = |p: IVec3| {
+            (p.cmpge(IVec3::ZERO).all() && p.cmplt(IVec3::splat(32)).all())
+                && solid[usize::try_from(p.x + p.y * 32 + p.z * 1024).unwrap()]
+        };
+        let mut cells = Vec::new();
+        let mut visible = 0;
+        for z in 0..32 {
+            for y in 0..32 {
+                for x in 0..32 {
+                    let p = IVec3::new(x, y, z);
+                    if !at(p) {
+                        continue;
+                    }
+                    cells.push((p.as_uvec3().to_array(), s));
+                    visible += voxel_block::Face::ALL
+                        .iter()
+                        .filter(|f| !at(p + f.normal()))
+                        .count();
+                }
+            }
+        }
+        let b = mesh(&r, &cells).solid;
+        let area: f32 = (0..b.quad_count()).map(|q| quad_area(&b, q)).sum();
+        assert!((area - visible as f32).abs() < 1e-3, "{area} vs {visible}");
+        assert!(b.quad_count() < visible);
+    }
+
+    /// Logs lying along x merge their shared side faces; next to a log
+    /// along z the same textures are turned, so nothing merges.
+    #[test]
+    fn rotated_logs_merge_only_with_same_axis() {
+        let r = registry();
+        let log = id(&r, "log");
+        let x = r.with_property(log, "axis", "x").unwrap();
+        let z = r.with_property(log, "axis", "z").unwrap();
+        let quads =
+            |cells: &[([u32; 3], BlockId)]| mesh(&r, cells).solid.quad_count();
+        assert_eq!(quads(&[([1, 1, 1], x), ([2, 1, 1], x)]), 6);
+        assert_eq!(quads(&[([1, 1, 1], x), ([2, 1, 1], z)]), 10);
     }
 
     #[test]

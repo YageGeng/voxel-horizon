@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{
-    Image, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
+    Image, ImageAddressMode, ImageFilterMode, ImageSampler,
+    ImageSamplerDescriptor,
 };
 use bevy::math::UVec2;
 use bevy::render::render_resource::{
@@ -159,7 +160,10 @@ impl TextureArrayBuilder {
         );
         image.data = Some(data);
         image.texture_descriptor.mip_level_count = mip_levels;
+        // Merged quads carry UVs past 1, tiling each layer across them.
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
             mag_filter: ImageFilterMode::Nearest,
             min_filter: ImageFilterMode::Linear,
             mipmap_filter: ImageFilterMode::Linear,
@@ -290,6 +294,20 @@ mod tests {
         let mut b = TextureArrayBuilder::default();
         let err = b.push("tall", &image(128, 256, 1), None).unwrap_err();
         assert!(matches!(err, ContentError::TextureSize { .. }));
+    }
+
+    /// Tiled quads need repeat addressing within each layer.
+    #[test]
+    fn sampler_repeats_for_tiled_quads() {
+        let mut b = TextureArrayBuilder::default();
+        b.push("a", &image(4, 4, 1), None).unwrap();
+        let ImageSampler::Descriptor(d) = b.finish().image.sampler else {
+            panic!("expected an explicit sampler");
+        };
+        assert_eq!(
+            (d.address_mode_u, d.address_mode_v),
+            (ImageAddressMode::Repeat, ImageAddressMode::Repeat)
+        );
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Vertex buffers produced by the mesher, in Bevy attribute layout.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::BakedFace;
+use voxel_block::{BakedFace, TileKey};
 
 /// One render layer's vertices; four vertices and six indices per quad.
 #[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
@@ -88,15 +88,59 @@ impl MeshBuffers {
         face: &BakedFace,
         ao: [u8; 4],
     ) {
+        self.push_quad(
+            face.corners.map(|c| origin + c),
+            face.uvs,
+            face.normal,
+            face.texture.base_layer,
+            ao,
+        );
+    }
+
+    /// Appends one merged quad: `tile`'s unit corners scaled by `extent`
+    /// (1 on the normal axis) and placed at `origin`, with uniform AO
+    /// level `ao`. UVs grow with the extent so the texture tiles once per
+    /// cell, keeping the face's own orientation.
+    pub(crate) fn push_tile(
+        &mut self,
+        origin: Vec3,
+        tile: TileKey,
+        extent: Vec3,
+        ao: u8,
+    ) {
+        let corners = tile.corners();
+        let [c0, c1, _, c3] = corners;
+        // uv.x runs along corner 0 -> 1, uv.y along corner 3 -> 0.
+        let scale =
+            Vec2::new(extent.dot((c1 - c0).abs()), extent.dot((c3 - c0).abs()));
+        self.push_quad(
+            corners.map(|c| origin + c * extent),
+            TileKey::UVS.map(|uv| uv * scale),
+            tile.side.normal().as_vec3(),
+            tile.layer,
+            [ao; 4],
+        );
+    }
+
+    /// Writes four vertices and six indices of one quad with chunk-local
+    /// `corners` and per-corner AO levels.
+    fn push_quad(
+        &mut self,
+        corners: [Vec3; 4],
+        uvs: [Vec2; 4],
+        normal: Vec3,
+        layer: u16,
+        ao: [u8; 4],
+    ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
-        let layer = f32::from(face.texture.base_layer);
-        for ((corner, uv), level) in face.corners.iter().zip(face.uvs).zip(ao) {
+        let layer = f32::from(layer);
+        for ((corner, uv), level) in corners.iter().zip(uvs).zip(ao) {
             let b = MeshBuffers::AO_BRIGHTNESS
                 .get(usize::from(level))
                 .copied()
                 .unwrap_or(1.0);
-            self.positions.push((origin + *corner).to_array());
-            self.normals.push(face.normal.to_array());
+            self.positions.push(corner.to_array());
+            self.normals.push(normal.to_array());
             self.uv0.push(uv.to_array());
             self.uv1.push([layer, b]);
         }
@@ -131,9 +175,46 @@ impl ChunkMeshData {
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
-    use voxel_block::{BakedFace, TextureRef};
+    use voxel_block::{BakedFace, Face, TextureRef, TileKey};
 
     use super::*;
+
+    /// Up-face key with the given unit corners and texture layer.
+    fn up_tile(corners: [[f32; 3]; 4], layer: u16) -> TileKey {
+        TileKey::new(Face::Up, &corners.map(Vec3::from), layer)
+    }
+
+    /// Merged quads stretch positions and tile UVs by their extent.
+    #[test]
+    fn push_tile_scales_positions_and_uvs() {
+        // Up face, r = +X, u = -Z; extent 3 (x) by 2 (z).
+        let up = up_tile(
+            [[0., 1., 1.], [1., 1., 1.], [1., 1., 0.], [0., 1., 0.]],
+            7,
+        );
+        let mut b = MeshBuffers::default();
+        b.push_tile(Vec3::new(4., 0., 4.), up, Vec3::new(3., 1., 2.), 3);
+        assert_eq!(b.positions[2], [7.0, 1.0, 4.0]);
+        assert_eq!(b.uv0, vec![[0., 2.], [3., 2.], [3., 0.], [0., 0.]]);
+        assert_eq!(b.uv1, vec![[7.0, 1.0]; 4]);
+        assert_eq!(b.normals, vec![[0.0, 1.0, 0.0]; 4]);
+        assert_eq!(b.indices, vec![0, 1, 2, 0, 2, 3]);
+    }
+
+    /// Rotated faces tile along their own texture axes.
+    #[test]
+    fn push_tile_scales_uv_along_rotated_axes() {
+        // Up face rotated: r = +Z, u = +X; extent 3 (x) by 2 (z) gives
+        // UVs of 2 by 3.
+        let up = up_tile(
+            [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+            0,
+        );
+        let mut b = MeshBuffers::default();
+        b.push_tile(Vec3::ZERO, up, Vec3::new(3., 1., 2.), 3);
+        assert_eq!(b.uv0[2], [2.0, 0.0]);
+        assert_eq!(b.uv0[0], [0.0, 3.0]);
+    }
 
     fn quad_at(buffers: &mut MeshBuffers, center: Vec3, ao: [u8; 4]) {
         let face = BakedFace::builder()

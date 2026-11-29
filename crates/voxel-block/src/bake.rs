@@ -8,7 +8,7 @@ use typed_builder::TypedBuilder;
 use crate::{
     Aabb, Axis, BakedFace, BlockDef, BlockFile, BlockId, BlockRegistry,
     BlockState, Face, InvalidQuarter, Layer, ModelFile, Quarter, RegistryError,
-    Shape, TextureRef, TextureTable,
+    Shape, TextureRef, TextureTable, TileKey,
 };
 
 /// Inputs of a registry build: every loaded content file.
@@ -302,14 +302,22 @@ impl BlockBaker<'_> {
                     if hides && let Some(o) = occludes.get_mut(turned.index()) {
                         *o = true;
                     }
+                    let corners = quad.corners.map(|c| pose.apply(c));
+                    let texture = self.texture(&face_file.texture)?;
+                    // Faces covering a whole side can merge with equal
+                    // neighbours into one tiled quad.
+                    let tile = (quad.on_boundary && quad.full).then(|| {
+                        TileKey::new(turned, &corners, texture.base_layer)
+                    });
                     baked.push(
                         BakedFace::builder()
-                            .corners(quad.corners.map(|c| pose.apply(c)))
+                            .corners(corners)
                             .uvs(quad.uvs)
                             .normal(turned.normal().as_vec3())
                             .cull(face_file.cull.then_some(turned))
                             .ao_face(quad.on_boundary.then_some(turned))
-                            .texture(self.texture(&face_file.texture)?)
+                            .texture(texture)
+                            .tile(tile)
                             .build(),
                     );
                 }
@@ -458,8 +466,8 @@ mod tests {
     use super::*;
     use crate::FromRon;
     use crate::{
-        Aabb, BlockFile, BlockId, Face, Layer, ModelFile, TextureRef,
-        TextureTable,
+        Aabb, BakedFace, BlockFile, BlockId, Face, Layer, ModelFile,
+        TextureRef, TextureTable, TileKey,
     };
 
     const MODELS: &[(&str, &str)] = &[
@@ -591,6 +599,63 @@ mod tests {
         );
         assert_eq!(r.with_property(first, "axis", "w"), None);
         assert_eq!(r.state_count(), 4);
+    }
+
+    /// Every face of a full cube is mergeable and decodes to itself.
+    #[test]
+    fn full_cube_faces_carry_tile_keys() {
+        let r = build_with(&[("stone", &cube("stone", "Opaque"))]).unwrap();
+        let s = r.state(r.default_state(r.block_by_name("stone").unwrap()));
+        assert_eq!(s.faces.len(), 6);
+        assert!(s.faces.iter().all(|f| f.tile.is_some_and(|t| {
+            Some(t.side) == f.ao_face
+                && t.layer == f.texture.base_layer
+                && t.corners() == f.corners
+                && f.uvs == TileKey::UVS
+        })));
+    }
+
+    /// Rotated faces keep exact corners and differ in orientation.
+    #[test]
+    fn rotated_log_tiles_decode_to_baked_corners() {
+        let r = build_with(&[("log", LOG)]).unwrap();
+        let log = r.default_state(r.block_by_name("log").unwrap());
+        let y = r.state(log).faces.clone();
+        let x = r
+            .state(r.with_property(log, "axis", "x").unwrap())
+            .faces
+            .clone();
+        for f in y.iter().chain(&x) {
+            assert_eq!(f.tile.map(TileKey::corners), Some(f.corners));
+        }
+        // Same side, different rotation: different key.
+        let up = |fs: &[BakedFace]| {
+            fs.iter()
+                .find(|f| f.cull == Some(Face::Up))
+                .and_then(|f| f.tile)
+        };
+        assert_ne!(
+            up(&y).map(|t| t.orientation),
+            up(&x).map(|t| t.orientation)
+        );
+    }
+
+    /// Only faces covering a whole cell side are mergeable.
+    #[test]
+    fn partial_and_cross_faces_have_no_tile() {
+        let slab = r#"(model: "slab_bottom", textures: {"all": "stone"},
+            solid: true, layer: Opaque)"#;
+        let cross = r#"(model: "cross", textures: {"plant": "grass"},
+            solid: false, layer: Cutout)"#;
+        let r = build_with(&[("slab", slab), ("plant", cross)]).unwrap();
+        let state = |name: &str| {
+            r.state(r.default_state(r.block_by_name(name).unwrap()))
+        };
+        for f in &state("slab").faces {
+            let full_bottom = f.normal == Vec3::NEG_Y;
+            assert_eq!(f.tile.is_some(), full_bottom, "{:?}", f.normal);
+        }
+        assert!(state("plant").faces.iter().all(|f| f.tile.is_none()));
     }
 
     #[test]

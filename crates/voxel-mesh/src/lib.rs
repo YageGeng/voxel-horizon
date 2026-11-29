@@ -3,6 +3,7 @@
 
 mod ao;
 mod buffers;
+mod greedy;
 mod mesher;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
