@@ -1,0 +1,6 @@
+(
+    model: "cube_all",
+    textures: { "all": "granite" },
+    solid: true,
+    layer: Opaque,
+)

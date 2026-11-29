@@ -1,0 +1,25 @@
+[package]
+name = "voxel-world"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-mesh = { workspace = true }
+voxel-physics = { workspace = true }
+voxel-render = { workspace = true }
+voxel-worldgen = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+tracing = { workspace = true }
+typed-builder = { workspace = true }

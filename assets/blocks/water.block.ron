@@ -1,0 +1,8 @@
+(
+    model: "cube_all",
+    textures: { "all": "water" },
+    solid: false,
+    selectable: false,
+    layer: Translucent,
+    cull_same: true,
+)

@@ -1,0 +1,6 @@
+(
+    model: "cube_top_bottom",
+    textures: { "top": "snow", "side": "dirt_snow", "bottom": "dirt" },
+    solid: true,
+    layer: Opaque,
+)

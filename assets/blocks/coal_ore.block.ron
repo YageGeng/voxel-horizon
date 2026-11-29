@@ -1,0 +1,6 @@
+(
+    model: "cube_all",
+    textures: { "all": "stone_coal" },
+    solid: true,
+    layer: Opaque,
+)

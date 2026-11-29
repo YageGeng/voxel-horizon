@@ -1,0 +1,11 @@
+(
+    properties: { "axis": ["y", "x", "z"] },
+    variants: [
+        (when: { "axis": "y" }, model: "column"),
+        (when: { "axis": "x" }, model: "column", rotate_x: 90, rotate_y: 90),
+        (when: { "axis": "z" }, model: "column", rotate_x: 90),
+    ],
+    textures: { "end": "trunk_top", "side": "trunk_side" },
+    solid: true,
+    layer: Opaque,
+)

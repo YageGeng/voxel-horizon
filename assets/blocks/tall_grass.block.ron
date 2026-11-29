@@ -1,0 +1,6 @@
+(
+    model: "cross",
+    textures: { "plant": "grass_plant" },
+    solid: false,
+    layer: Cutout,
+)

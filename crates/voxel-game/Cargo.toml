@@ -1,0 +1,24 @@
+[package]
+name = "voxel-game"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+dev = ["bevy/dynamic_linking"]
+trace = ["bevy/trace_tracy"]
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-player = { workspace = true }
+voxel-render = { workspace = true }
+voxel-world = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }

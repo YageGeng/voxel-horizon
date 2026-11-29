@@ -1,0 +1,23 @@
+[package]
+name = "voxel-player"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-physics = { workspace = true }
+voxel-render = { workspace = true }
+voxel-world = { workspace = true }
+voxel-worldgen = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }

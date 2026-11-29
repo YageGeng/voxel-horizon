@@ -1,0 +1,184 @@
+//! Vertex buffers produced by the mesher, in Bevy attribute layout.
+
+use glam::Vec3;
+use typed_builder::TypedBuilder;
+use voxel_block::BakedFace;
+
+/// One render layer's vertices; four vertices and six indices per quad.
+#[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
+pub struct MeshBuffers {
+    /// Chunk-local positions.
+    #[builder(default)]
+    pub positions: Vec<[f32; 3]>,
+    /// Unit normals.
+    #[builder(default)]
+    pub normals: Vec<[f32; 3]>,
+    /// Texture coordinates inside one array layer.
+    #[builder(default)]
+    pub uv0: Vec<[f32; 2]>,
+    /// `[base_layer, frames | frame_ms << 8]` for the shader.
+    #[builder(default)]
+    pub uv1: Vec<[f32; 2]>,
+    /// AO brightness as a grey vertex colour.
+    #[builder(default)]
+    pub colors: Vec<[f32; 4]>,
+    /// Triangle list.
+    #[builder(default)]
+    pub indices: Vec<u32>,
+    /// Chunk-local centre per quad; filled only for translucent buffers.
+    #[builder(default)]
+    pub quad_centers: Vec<Vec3>,
+}
+
+impl MeshBuffers {
+    /// Vertex brightness for AO levels 0 (darkest) to 3 (open).
+    pub const AO_BRIGHTNESS: [f32; 4] = [0.45, 0.6, 0.8, 1.0];
+
+    /// Empty buffers with room for `quads` quads.
+    #[must_use]
+    pub fn with_quad_capacity(quads: usize) -> Self {
+        Self::builder()
+            .positions(Vec::with_capacity(quads * 4))
+            .normals(Vec::with_capacity(quads * 4))
+            .uv0(Vec::with_capacity(quads * 4))
+            .uv1(Vec::with_capacity(quads * 4))
+            .colors(Vec::with_capacity(quads * 4))
+            .indices(Vec::with_capacity(quads * 6))
+            .build()
+    }
+
+    /// Whether there is nothing to draw.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Number of quads.
+    #[must_use]
+    pub fn quad_count(&self) -> usize {
+        self.positions.len() / 4
+    }
+
+    /// Reorders quads so the farthest from `eye` (chunk-local) is drawn
+    /// first; each quad keeps its own six indices and diagonal split.
+    pub fn sort_back_to_front(&mut self, eye: Vec3) {
+        let mut order: Vec<usize> = (0..self.quad_centers.len()).collect();
+        order.sort_unstable_by(|a, b| {
+            let da = self.quad_centers.get(*a).map(|c| c.distance_squared(eye));
+            let db = self.quad_centers.get(*b).map(|c| c.distance_squared(eye));
+            let (da, db) = (da.unwrap_or(0.0), db.unwrap_or(0.0));
+            db.total_cmp(&da)
+        });
+        let indices: Vec<u32> = order
+            .iter()
+            .filter_map(|q| self.indices.get(q * 6..q * 6 + 6))
+            .flatten()
+            .copied()
+            .collect();
+        let centers: Vec<Vec3> = order
+            .iter()
+            .filter_map(|q| self.quad_centers.get(*q).copied())
+            .collect();
+        self.indices = indices;
+        self.quad_centers = centers;
+    }
+
+    /// Appends one face placed at `origin` with per-corner AO levels.
+    pub(crate) fn push_face(
+        &mut self,
+        origin: Vec3,
+        face: &BakedFace,
+        ao: [u8; 4],
+    ) {
+        let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        let texture = face.texture;
+        let packed =
+            u32::from(texture.frames) | (u32::from(texture.frame_ms) << 8);
+        // Packed values stay below 2^24, so f32 holds them exactly.
+        let uv1 = [f32::from(texture.base_layer), packed as f32];
+        for ((corner, uv), level) in face.corners.iter().zip(face.uvs).zip(ao) {
+            let b = MeshBuffers::AO_BRIGHTNESS
+                .get(usize::from(level))
+                .copied()
+                .unwrap_or(1.0);
+            self.positions.push((origin + *corner).to_array());
+            self.normals.push(face.normal.to_array());
+            self.uv0.push(uv.to_array());
+            self.uv1.push(uv1);
+            self.colors.push([b, b, b, 1.0]);
+        }
+        let [a0, a1, a2, a3] = ao.map(u16::from);
+        // Split along the brighter diagonal to avoid AO streaks.
+        let quad = if a0 + a2 < a1 + a3 {
+            [0, 1, 3, 1, 2, 3]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
+        self.indices.extend(quad.map(|i| base + i));
+    }
+}
+
+/// Meshes of one chunk, split by render pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChunkMeshData {
+    /// Opaque and cutout faces (alpha-tested pass).
+    pub solid: MeshBuffers,
+    /// Translucent faces (blended pass).
+    pub translucent: MeshBuffers,
+}
+
+impl ChunkMeshData {
+    /// Whether neither pass has anything to draw.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.solid.is_empty() && self.translucent.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+    use voxel_block::{BakedFace, TextureRef};
+
+    use super::*;
+
+    fn quad_at(buffers: &mut MeshBuffers, center: Vec3, ao: [u8; 4]) {
+        let face = BakedFace::builder()
+            .corners([
+                Vec3::new(0.0, 0.0, 0.5),
+                Vec3::new(1.0, 0.0, 0.5),
+                Vec3::new(1.0, 1.0, 0.5),
+                Vec3::new(0.0, 1.0, 0.5),
+            ])
+            .uvs([glam::Vec2::ZERO; 4])
+            .normal(Vec3::Z)
+            .texture(TextureRef::default())
+            .build();
+        buffers.push_face(center - Vec3::splat(0.5), &face, ao);
+        buffers.quad_centers.push(center);
+    }
+
+    #[test]
+    fn sorts_far_quads_first() {
+        let mut b = MeshBuffers::default();
+        quad_at(&mut b, Vec3::new(10.0, 0.0, 0.0), [3; 4]);
+        quad_at(&mut b, Vec3::ZERO, [3; 4]);
+        b.sort_back_to_front(Vec3::new(12.0, 0.0, 0.0));
+        // The quad at the origin (vertices 4..8) is farthest from the eye.
+        assert!(b.indices[..6].iter().all(|i| (4..8).contains(i)));
+        assert!(b.indices[6..].iter().all(|i| (0..4).contains(i)));
+        assert_eq!(b.quad_centers[0], Vec3::ZERO);
+    }
+
+    #[test]
+    fn sorting_preserves_triangle_split() {
+        let mut b = MeshBuffers::default();
+        quad_at(&mut b, Vec3::ZERO, [3; 4]);
+        // Dark corner 0 makes this quad split along the 1-3 diagonal.
+        quad_at(&mut b, Vec3::new(5.0, 0.0, 0.0), [0, 3, 3, 3]);
+        let flipped: Vec<u32> = b.indices[6..].to_vec();
+        b.sort_back_to_front(Vec3::new(-10.0, 0.0, 0.0));
+        assert_eq!(&b.indices[..6], flipped.as_slice());
+        assert_eq!(&b.indices[6..], &[0, 1, 2, 0, 2, 3]);
+    }
+}

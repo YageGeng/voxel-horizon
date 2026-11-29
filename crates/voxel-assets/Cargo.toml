@@ -1,0 +1,24 @@
+[package]
+name = "voxel-assets"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+voxel-worldgen = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Serialization
+ron = { workspace = true }
+serde = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+tracing = { workspace = true }
+typed-builder = { workspace = true }

@@ -1,0 +1,35 @@
+//! Voxel rendering: array-texture material, mesh conversion and the sky.
+
+mod environment;
+mod material;
+mod mesh;
+
+use bevy::pbr::MaterialPlugin;
+use bevy::prelude::*;
+use voxel_assets::GameState;
+
+pub use environment::CameraEnvironment;
+pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
+pub use mesh::MeshBuffersExt;
+
+/// Systems that prepare render resources when the world starts.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+pub enum RenderSet {
+    /// Creates [`VoxelMaterials`] and the environment.
+    Materials,
+}
+
+/// Registers the voxel material and sets up materials and the sky on
+/// entering `InGame`.
+pub struct VoxelRenderPlugin;
+
+impl Plugin for VoxelRenderPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(MaterialPlugin::<VoxelMaterial>::default())
+            .add_systems(
+                OnEnter(GameState::InGame),
+                (VoxelMaterials::create, CameraEnvironment::spawn_sky)
+                    .in_set(RenderSet::Materials),
+            );
+    }
+}

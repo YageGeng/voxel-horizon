@@ -1,0 +1,14 @@
+(
+    shape: Cuboid(
+        from: (0, 8, 0),
+        to: (16, 16, 16),
+        faces: {
+            Up: (texture: "all", cull: true),
+            Down: (texture: "all", cull: false),
+            North: (texture: "all", cull: true),
+            South: (texture: "all", cull: true),
+            East: (texture: "all", cull: true),
+            West: (texture: "all", cull: true),
+        },
+    ),
+)

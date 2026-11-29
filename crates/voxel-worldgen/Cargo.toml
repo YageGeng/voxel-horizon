@@ -1,0 +1,33 @@
+[package]
+name = "voxel-worldgen"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+
+# Math
+glam = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+
+# Terrain
+fastnoise-lite = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Development
+criterion = { workspace = true }
+
+[[bench]]
+name = "worldgen"
+harness = false

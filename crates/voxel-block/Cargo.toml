@@ -1,0 +1,19 @@
+[package]
+name = "voxel-block"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Math
+glam = { workspace = true }
+
+# Serialization
+ron = { workspace = true }
+serde = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+typed-builder = { workspace = true }

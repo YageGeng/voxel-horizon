@@ -1,0 +1,6 @@
+(
+    model: "cube_all",
+    textures: { "all": "sand" },
+    solid: true,
+    layer: Opaque,
+)

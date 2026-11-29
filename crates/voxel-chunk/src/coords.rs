@@ -1,0 +1,165 @@
+//! Chunk and in-chunk coordinates.
+
+use glam::{IVec3, UVec3};
+
+use crate::Chunk;
+
+/// Position of a chunk in chunk units.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct ChunkPos(pub IVec3);
+
+impl ChunkPos {
+    /// Lowest chunk y that holds terrain (block y -128).
+    pub const MIN_Y: i32 = -4;
+    /// Chunk y above the world (exclusive; block y 256).
+    pub const MAX_Y: i32 = 8;
+
+    /// Splits a world cell into its chunk and in-chunk position.
+    #[must_use]
+    pub fn from_world(cell: IVec3) -> (ChunkPos, LocalPos) {
+        let size = IVec3::splat(Chunk::SIZE);
+        // rem_euclid is always in 0..32, so the conversion is lossless.
+        let local = cell.rem_euclid(size).as_uvec3();
+        (ChunkPos(cell.div_euclid(size)), LocalPos(local))
+    }
+
+    /// World cell of the chunk's minimum corner.
+    #[must_use]
+    pub fn origin(self) -> IVec3 {
+        self.0 * Chunk::SIZE
+    }
+
+    /// Whether the chunk lies inside the world's vertical range.
+    #[must_use]
+    pub fn in_world(self) -> bool {
+        (ChunkPos::MIN_Y..ChunkPos::MAX_Y).contains(&self.0.y)
+    }
+
+    /// The 26 surrounding chunks with their offsets from this one.
+    pub fn neighbors(self) -> impl Iterator<Item = (IVec3, ChunkPos)> {
+        (-1..=1)
+            .flat_map(|y| {
+                (-1..=1).flat_map(move |z| {
+                    (-1..=1).map(move |x| IVec3::new(x, y, z))
+                })
+            })
+            .filter(|o| *o != IVec3::ZERO)
+            .map(move |o| (o, ChunkPos(self.0 + o)))
+    }
+
+    /// Squared distance to another chunk, in chunk units.
+    #[must_use]
+    pub fn distance_sq(self, other: ChunkPos) -> i32 {
+        (self.0 - other.0).length_squared()
+    }
+}
+
+/// A cell inside a chunk; every component is in `0..32`.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct LocalPos(UVec3);
+
+impl LocalPos {
+    /// Creates a position, or `None` when a component is out of range.
+    #[must_use]
+    pub fn new(x: u32, y: u32, z: u32) -> Option<LocalPos> {
+        let p = UVec3::new(x, y, z);
+        p.cmplt(UVec3::splat(32)).all().then_some(LocalPos(p))
+    }
+
+    /// Storage index: `x + z * 32 + y * 1024`, so x rows are contiguous.
+    #[must_use]
+    pub fn index(self) -> usize {
+        // Components are below 32, so the index fits easily.
+        (self.0.x + self.0.z * 32 + self.0.y * 1024) as usize
+    }
+
+    /// The position as a signed vector.
+    #[must_use]
+    pub fn as_ivec3(self) -> IVec3 {
+        self.0.as_ivec3()
+    }
+
+    /// Offsets of the neighbour chunks that share this cell's faces,
+    /// edges or corners: every non-empty combination of the axes on
+    /// which the cell touches the chunk boundary (0 to 7 offsets).
+    pub fn border_offsets(self) -> impl Iterator<Item = IVec3> {
+        let side = |v: u32| match v {
+            0 => -1,
+            31 => 1,
+            _ => 0,
+        };
+        let s = IVec3::new(side(self.0.x), side(self.0.y), side(self.0.z));
+        // A mask bit may only select an axis that touches the boundary,
+        // which makes every produced offset distinct without a set.
+        let usable = i32::from(s.x != 0)
+            | i32::from(s.y != 0) << 1
+            | i32::from(s.z != 0) << 2;
+        (1..8)
+            .filter(move |mask| mask & !usable == 0)
+            .map(move |mask| {
+                IVec3::new(
+                    s.x * (mask & 1),
+                    s.y * (mask >> 1 & 1),
+                    s.z * (mask >> 2 & 1),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::IVec3;
+
+    #[test]
+    fn negative_world_coords_map_to_previous_chunk() {
+        let (c, l) = ChunkPos::from_world(IVec3::new(-1, -33, 32));
+        assert_eq!(c, ChunkPos(IVec3::new(-1, -2, 1)));
+        assert_eq!(l, LocalPos::new(31, 31, 0).unwrap());
+        assert_eq!(c.origin() + l.as_ivec3(), IVec3::new(-1, -33, 32));
+    }
+
+    #[test]
+    fn local_pos_rejects_out_of_range() {
+        assert!(LocalPos::new(32, 0, 0).is_none());
+        assert_eq!(
+            LocalPos::new(1, 2, 3).unwrap().index(),
+            1 + 3 * 32 + 2 * 1024
+        );
+    }
+
+    #[test]
+    fn chunk_y_outside_world_is_not_in_world() {
+        assert!(!ChunkPos(IVec3::new(0, 8, 0)).in_world());
+        assert!(ChunkPos(IVec3::new(0, -4, 0)).in_world());
+        assert!(!ChunkPos(IVec3::new(0, -5, 0)).in_world());
+    }
+
+    #[test]
+    fn has_26_distinct_neighbors() {
+        let p = ChunkPos(IVec3::new(5, 0, -3));
+        let n: Vec<_> = p.neighbors().collect();
+        assert_eq!(n.len(), 26);
+        assert!(n.iter().all(|(o, c)| c.0 == p.0 + *o && *o != IVec3::ZERO));
+    }
+
+    #[test]
+    fn border_offsets_cover_faces_edges_and_corners() {
+        let count =
+            |x, y, z| LocalPos::new(x, y, z).unwrap().border_offsets().count();
+        assert_eq!(count(5, 5, 5), 0);
+        assert_eq!(count(0, 5, 5), 1);
+        assert_eq!(count(31, 0, 5), 3);
+        assert_eq!(count(0, 31, 0), 7);
+        let corner: Vec<IVec3> =
+            LocalPos::new(31, 0, 31).unwrap().border_offsets().collect();
+        assert!(corner.contains(&IVec3::new(1, -1, 1)));
+        assert!(corner.iter().all(|o| *o != IVec3::ZERO));
+    }
+
+    #[test]
+    fn distance_is_squared_chunk_distance() {
+        let a = ChunkPos(IVec3::new(1, 2, 3));
+        assert_eq!(a.distance_sq(ChunkPos(IVec3::new(4, 2, -1))), 25);
+    }
+}

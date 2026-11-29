@@ -1,0 +1,23 @@
+[package]
+name = "voxel-render"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-mesh = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }

@@ -1,0 +1,171 @@
+//! Terrain generation tasks: dispatch, collection and neighbour marking.
+
+use std::sync::Arc;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::tasks::futures::check_ready;
+use voxel_chunk::{Chunk, ChunkPos};
+
+use crate::streaming::Streaming;
+use crate::task::TaskOutcome;
+use crate::{
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, ChunkPlanner, Edited,
+    GenTask, Generator, NeedsMesh, Retries, StreamingStats,
+};
+
+impl GenTask {
+    /// Starts generation for the nearest queued chunks while fewer than
+    /// `max_in_flight` generations run.
+    pub(crate) fn dispatch(
+        mut commands: Commands<'_, '_>,
+        mut streaming: Streaming<'_>,
+        generator: Res<'_, Generator>,
+        running: Query<'_, '_, (), With<GenTask>>,
+    ) {
+        streaming.spawn_queued(
+            &mut commands,
+            &generator,
+            running.iter().count(),
+        );
+    }
+
+    /// Hands finished generation results to [`GenResults::finish`].
+    pub(crate) fn collect(
+        mut tasks: Query<
+            '_,
+            '_,
+            (Entity, &ChunkCoord, &mut GenTask, Option<&Retries>),
+        >,
+        mut results: GenResults<'_, '_>,
+    ) {
+        for (entity, coord, mut task, retries) in &mut tasks {
+            if let Some(outcome) = check_ready(&mut task.0) {
+                let retried = retries.map_or(0, |r| r.0);
+                results.finish(entity, coord.0, retried, outcome);
+            }
+        }
+    }
+}
+
+impl Streaming<'_> {
+    /// Pops the nearest queued positions and spawns their chunk entities
+    /// until `in_flight` generations run. Positions already loaded or no
+    /// longer in range are skipped; edited chunks come back from
+    /// `EditedChunks` without regenerating.
+    fn spawn_queued(
+        &mut self,
+        commands: &mut Commands<'_, '_>,
+        generator: &Generator,
+        mut in_flight: usize,
+    ) {
+        let reach = ChunkPlanner::data_radius(self.config.radius);
+        while in_flight < self.config.max_in_flight {
+            let Some(std::cmp::Reverse((_, xyz))) = self.planner.queue.pop()
+            else {
+                break;
+            };
+            let pos = ChunkPos(IVec3::from_array(xyz));
+            if self.map.0.contains_key(&pos) || !self.planner.within(pos, reach)
+            {
+                continue;
+            }
+            let at = Transform::from_translation(pos.origin().as_vec3());
+            let mut entity = commands.spawn((ChunkEntity, ChunkCoord(pos), at));
+            if let Some(data) = self.edited.0.remove(&pos) {
+                entity.insert((ChunkData(data), Edited));
+            } else {
+                entity.insert(generator.task(pos));
+                in_flight += 1;
+            }
+            self.map.0.insert(pos, entity.id());
+        }
+        self.stats.queued = self.planner.queue.len();
+    }
+}
+
+/// What finishing a generation task touches.
+#[derive(SystemParam)]
+pub(crate) struct GenResults<'w, 's> {
+    commands: Commands<'w, 's>,
+    map: ResMut<'w, ChunkMap>,
+    stats: ResMut<'w, StreamingStats>,
+    generator: Res<'w, Generator>,
+}
+
+impl GenResults<'_, '_> {
+    /// Stores a generated chunk, or retries a panicked task once before
+    /// dropping the chunk.
+    fn finish(
+        &mut self,
+        entity: Entity,
+        pos: ChunkPos,
+        retried: u8,
+        outcome: TaskOutcome<Chunk>,
+    ) {
+        match outcome.value {
+            Ok(chunk) => {
+                self.stats.record_gen(outcome.elapsed);
+                if outcome.elapsed > StreamingStats::SLOW_TASK {
+                    tracing::warn!(
+                        "chunk {:?} generation took {} ms",
+                        pos.0,
+                        outcome.elapsed.as_millis()
+                    );
+                }
+                self.commands
+                    .entity(entity)
+                    .remove::<GenTask>()
+                    .insert(ChunkData(Arc::new(chunk)));
+            }
+            Err(message) if retried < 1 => {
+                tracing::warn!(
+                    "chunk {:?} generation panicked, retrying: {}",
+                    pos.0,
+                    message
+                );
+                let task = self.generator.task(pos);
+                self.commands.entity(entity).insert((task, Retries(1)));
+            }
+            Err(message) => {
+                tracing::warn!(
+                    "chunk {:?} generation failed twice, skipping: {}",
+                    pos.0,
+                    message
+                );
+                self.commands.entity(entity).despawn();
+                self.map.0.remove(&pos);
+            }
+        }
+    }
+}
+
+impl NeedsMesh {
+    /// Flags new chunks and their loaded neighbours for (re)meshing.
+    pub(crate) fn mark_new_chunks(
+        mut commands: Commands<'_, '_>,
+        added: Query<'_, '_, (Entity, &ChunkCoord), Added<ChunkData>>,
+        loaded: Query<'_, '_, (), With<ChunkData>>,
+        map: Res<'_, ChunkMap>,
+    ) {
+        for (entity, coord) in &added {
+            commands.entity(entity).insert(NeedsMesh);
+            for (_, neighbor) in coord.0.neighbors() {
+                if let Some(&n) = map.0.get(&neighbor)
+                    && loaded.contains(n)
+                {
+                    commands.entity(n).insert(NeedsMesh);
+                }
+            }
+        }
+    }
+}
+
+impl Generator {
+    /// Starts a generation task for `pos`.
+    pub(crate) fn task(&self, pos: ChunkPos) -> GenTask {
+        let generator = Arc::clone(&self.0);
+        let span = tracing::debug_span!("generate", chunk = ?pos.0);
+        GenTask(TaskOutcome::spawn(span, move || generator.generate(pos)))
+    }
+}

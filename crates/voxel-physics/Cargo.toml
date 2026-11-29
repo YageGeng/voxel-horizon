@@ -1,0 +1,14 @@
+[package]
+name = "voxel-physics"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+
+# Math
+glam = { workspace = true }
