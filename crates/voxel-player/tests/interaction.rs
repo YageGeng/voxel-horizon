@@ -8,7 +8,7 @@ use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_block::BlockId;
 use voxel_player::{Look, Player};
-use voxel_world::{VoxelReader, VoxelWorld};
+use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
 fn look(app: &mut App, yaw: f32, pitch: f32) {
     let world = app.world_mut();

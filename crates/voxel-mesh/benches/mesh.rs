@@ -37,11 +37,7 @@ fn registry() -> Option<BlockRegistry> {
         HashMap::from([("cube".to_owned(), ModelFile::from_ron(CUBE).ok()?)]);
     let textures = TextureTable(HashMap::from([(
         "t".to_owned(),
-        TextureRef {
-            base_layer: 0,
-            frames: 1,
-            frame_ms: 0,
-        },
+        TextureRef { base_layer: 0 },
     )]));
     RegistryBuilder {
         blocks: &blocks,

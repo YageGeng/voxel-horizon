@@ -526,11 +526,7 @@ mod tests {
                 .iter()
                 .zip(0u16..)
                 .map(|(name, layer)| {
-                    let r = TextureRef {
-                        base_layer: layer,
-                        frames: 1,
-                        frame_ms: 0,
-                    };
+                    let r = TextureRef { base_layer: layer };
                     ((*name).to_owned(), r)
                 })
                 .collect(),

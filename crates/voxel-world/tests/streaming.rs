@@ -89,14 +89,13 @@ fn world_floor_is_not_drawn() {
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(|a| a.as_float3())
         .expect("positions");
-    let normals = mesh
-        .attribute(Mesh::ATTRIBUTE_NORMAL)
-        .and_then(|a| a.as_float3())
-        .expect("normals");
+    // Normals are compressed; a floor quad is the one whose four corners
+    // all lie at y = 0 (side faces touch it with two corners only).
     let floor_faces = positions
+        .as_chunks::<4>()
+        .0
         .iter()
-        .zip(normals)
-        .filter(|(p, n)| p[1].abs() < 1e-6 && (n[1] + 1.0).abs() < 1e-6)
+        .filter(|quad| quad.iter().all(|p| p[1].abs() < 1e-3))
         .count();
     assert_eq!(floor_faces, 0);
 }
@@ -171,4 +170,9 @@ fn teleporting_keeps_tasks_bounded() {
         let meshing = world.query::<&MeshTask>().iter(world).count();
         assert!(generating <= 4 && meshing <= 4, "{generating} / {meshing}");
     }
+}
+
+#[test]
+fn default_radius_is_twelve() {
+    assert_eq!(voxel_world::StreamingConfig::default().radius, 12);
 }

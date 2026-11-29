@@ -6,7 +6,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::Hotbar;
 use voxel_block::{Aabb, BlockId, BlockRegistry};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
-use voxel_world::{VoxelReader, VoxelWorld};
+use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
 use crate::{CameraMode, HotbarSelection, PhysicsPos, Player, PlayerCamera};
 

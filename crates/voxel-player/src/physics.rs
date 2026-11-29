@@ -4,7 +4,7 @@ use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use voxel_block::Aabb;
 use voxel_physics::{SolidQuery, VoxelCollider};
-use voxel_world::VoxelReader;
+use voxel_world::{ReadVoxels, VoxelReader};
 
 use crate::{Look, MoveIntent, OnGround, PhysicsPos, Player, Velocity};
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use bevy::asset::AssetPlugin;
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
 use bevy::prelude::*;
+use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Hotbar,
@@ -25,6 +26,8 @@ fn app_for(dir: &str) -> App {
     ));
     // bevy_render registers the PNG loader in windowed apps; headless
     // tests register it themselves.
+    // bevy_render owns the storage buffer asset type too.
+    app.init_asset::<ShaderBuffer>();
     app.register_asset_loader(
         ImageLoader::new(CompressedImageFormats::empty()),
     );
@@ -59,14 +62,24 @@ fn real_content_reaches_in_game() {
     assert_eq!(blocks.0.block_count(), 17);
     assert_eq!(app.world().resource::<Hotbar>().0.len(), 9);
     assert_eq!(app.world().resource::<WorldgenSettings>().0.seed, 20261128);
-    let textures = app.world().resource::<BlockTextures>().0.clone();
+    let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
         .world()
         .resource::<Assets<Image>>()
-        .get(&textures)
+        .get(&textures.array)
         .unwrap();
     // 15 still textures plus 8 water frames.
     assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 23);
+    // One `[frames, frame_ms]` pair of u32 per layer.
+    let animations = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&textures.animations)
+        .unwrap();
+    assert!(matches!(
+        animations.data,
+        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 23 * 8
+    ));
 }
 
 #[test]

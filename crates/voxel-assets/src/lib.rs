@@ -22,7 +22,7 @@ pub use loader::{
     WorldgenAsset,
 };
 pub use state::GameState;
-pub use texture_array::TextureArrayBuilder;
+pub use texture_array::{TextureArray, TextureArrayBuilder};
 
 /// Registers content asset types and drives `Loading -> InGame`.
 pub struct VoxelAssetsPlugin;

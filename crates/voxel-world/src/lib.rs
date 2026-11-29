@@ -27,7 +27,7 @@ pub use components::{
     StreamingAnchor,
 };
 pub use config::StreamingConfig;
-pub use edit::{EditError, VoxelReader, VoxelWorld, WorldView};
+pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, Generator, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, TranslucentQuads};
 pub use planner::ChunkPlanner;

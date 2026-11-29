@@ -3,13 +3,14 @@
 mod common;
 
 use bevy::ecs::system::RunSystemOnce;
+use bevy::mesh::{Indices, VertexFormat};
 use bevy::prelude::*;
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::SolidQuery;
 use voxel_world::{
     ChunkData, ChunkMap, ChunkMeshes, EditError, MeshSeq, MeshTask, NeedsMesh,
-    VoxelReader, VoxelWorld,
+    ReadVoxels, VoxelReader, VoxelWorld,
 };
 
 fn entity(app: &App, pos: IVec3) -> Option<Entity> {
@@ -68,6 +69,21 @@ fn chunks_get_mesh_children() {
             .is_some_and(|child| app.world().get::<Mesh3d>(child).is_some())
     });
     assert!(drawn);
+    // Workers hand back meshes that are already compressed.
+    let compressed = (-4..8).any(|y| {
+        entity(&app, IVec3::new(0, y, 0))
+            .and_then(|e| app.world().get::<ChunkMeshes>(e))
+            .and_then(|m| m.solid)
+            .and_then(|child| app.world().get::<Mesh3d>(child))
+            .and_then(|m| app.world().resource::<Assets<Mesh>>().get(&m.0))
+            .is_some_and(|mesh| {
+                mesh.attributes().any(|(a, _)| {
+                    a.id == Mesh::ATTRIBUTE_NORMAL.id
+                        && a.format == VertexFormat::Snorm16x2
+                })
+            })
+    });
+    assert!(compressed);
 }
 
 #[test]
@@ -290,11 +306,19 @@ fn translucent_faces_resort_when_camera_moves() {
     }
     settle(&mut app, &[sky]);
     let e = entity(&app, sky).expect("chunk");
+    // Three chunks above the anchor is beyond the re-sort range: the
+    // translucent mesh lives in the render world only.
+    assert!(app.world().get::<TranslucentQuads>(e).is_none());
     for eye in [Vec3::new(30.5, 100.5, 8.5), Vec3::new(1.5, 100.5, 8.5)] {
         common::move_anchor(&mut app, eye);
+        // Entering the range remeshes the chunk with a re-sortable copy.
         assert!(common::run_until(&mut app, 2000, |app| {
             app.update();
-            app.world().get::<SortTask>(e).is_none()
+            let world = app.world();
+            world.get::<SortTask>(e).is_none()
+                && world.get::<NeedsMesh>(e).is_none()
+                && world.get::<MeshTask>(e).is_none()
+                && world.get::<TranslucentQuads>(e).is_some()
         }));
         let centers = &app
             .world()
@@ -309,6 +333,23 @@ fn translucent_faces_resort_when_camera_moves() {
                 .iter()
                 .all(|c| c.distance_squared(local) <= first + 1e-3),
             "farthest first from {eye}"
+        );
+        // The re-sorted indices keep the mesh's narrow index width.
+        let quads = centers.len();
+        let child = app
+            .world()
+            .get::<ChunkMeshes>(e)
+            .and_then(|m| m.translucent)
+            .expect("translucent child");
+        let handle = app.world().get::<Mesh3d>(child).expect("mesh").0.clone();
+        let mesh = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&handle)
+            .expect("asset");
+        assert!(
+            matches!(mesh.indices(), Some(Indices::U16(i)) if i.len() == quads * 6),
+            "indices widened or resized after re-sorting"
         );
     }
 }

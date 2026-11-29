@@ -16,12 +16,11 @@ pub struct MeshBuffers {
     /// Texture coordinates inside one array layer.
     #[builder(default)]
     pub uv0: Vec<[f32; 2]>,
-    /// `[base_layer, frames | frame_ms << 8]` for the shader.
+    /// `[base_layer, ao_brightness]`: the texture array layer (animation
+    /// frames are looked up per layer in the shader) and the vertex's
+    /// ambient-occlusion brightness from [`MeshBuffers::AO_BRIGHTNESS`].
     #[builder(default)]
     pub uv1: Vec<[f32; 2]>,
-    /// AO brightness as a grey vertex colour.
-    #[builder(default)]
-    pub colors: Vec<[f32; 4]>,
     /// Triangle list.
     #[builder(default)]
     pub indices: Vec<u32>,
@@ -42,7 +41,6 @@ impl MeshBuffers {
             .normals(Vec::with_capacity(quads * 4))
             .uv0(Vec::with_capacity(quads * 4))
             .uv1(Vec::with_capacity(quads * 4))
-            .colors(Vec::with_capacity(quads * 4))
             .indices(Vec::with_capacity(quads * 6))
             .build()
     }
@@ -91,11 +89,7 @@ impl MeshBuffers {
         ao: [u8; 4],
     ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
-        let texture = face.texture;
-        let packed =
-            u32::from(texture.frames) | (u32::from(texture.frame_ms) << 8);
-        // Packed values stay below 2^24, so f32 holds them exactly.
-        let uv1 = [f32::from(texture.base_layer), packed as f32];
+        let layer = f32::from(face.texture.base_layer);
         for ((corner, uv), level) in face.corners.iter().zip(face.uvs).zip(ao) {
             let b = MeshBuffers::AO_BRIGHTNESS
                 .get(usize::from(level))
@@ -104,8 +98,7 @@ impl MeshBuffers {
             self.positions.push((origin + *corner).to_array());
             self.normals.push(face.normal.to_array());
             self.uv0.push(uv.to_array());
-            self.uv1.push(uv1);
-            self.colors.push([b, b, b, 1.0]);
+            self.uv1.push([layer, b]);
         }
         let [a0, a1, a2, a3] = ao.map(u16::from);
         // Split along the brighter diagonal to avoid AO streaks.

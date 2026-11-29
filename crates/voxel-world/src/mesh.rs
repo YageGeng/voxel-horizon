@@ -12,11 +12,12 @@ use voxel_chunk::{ChunkNeighborhood, ChunkPos};
 use voxel_mesh::{ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch};
 use voxel_render::{MeshBuffersExt, VoxelMaterials};
 
+use crate::components::AnchorEye;
 use crate::task::TaskOutcome;
 use crate::translucent::SortTask;
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, NeedsMesh, Retries,
-    StreamingAnchor, StreamingConfig, StreamingStats, WorldFloor,
+    StreamingConfig, StreamingStats, WorldFloor,
 };
 
 /// Meshing in progress for mesh generation `seq`.
@@ -25,7 +26,59 @@ pub struct MeshTask {
     /// Generation this task belongs to.
     pub seq: u32,
     /// The running task.
-    pub task: Task<TaskOutcome<ChunkMeshData>>,
+    pub task: Task<TaskOutcome<BuiltMeshes>>,
+}
+
+/// A chunk's finished meshes, assembled and compressed on a worker.
+#[derive(Debug)]
+pub struct BuiltMeshes {
+    /// Opaque and cutout mesh; `None` when the chunk shows none.
+    pub solid: Option<Mesh>,
+    /// Blended mesh; `None` when the chunk shows none.
+    pub translucent: Option<Mesh>,
+    /// Translucent indices and quad centres, kept for re-sorting; `None`
+    /// when the chunk is too far away to be re-sorted.
+    pub quads: Option<MeshBuffers>,
+}
+
+impl BuiltMeshes {
+    /// Builds both layers' meshes. Solid meshes live in the render world
+    /// only. Translucent meshes of `resortable` chunks also keep a
+    /// main-world copy and their quads, so their indices can be re-sorted
+    /// in place as the camera moves; farther ones need neither.
+    ///
+    /// ponytail: Bevy re-uploads the whole mesh when its indices change;
+    /// an index-only upload needs a custom render-world buffer.
+    fn new(data: ChunkMeshData, resortable: bool) -> Self {
+        let ChunkMeshData {
+            solid,
+            mut translucent,
+        } = data;
+        let quads = (resortable && !translucent.is_empty()).then(|| {
+            // Retained buffers drop the worker scratch's spare capacity.
+            translucent.positions.shrink_to_fit();
+            translucent.indices.shrink_to_fit();
+            let mut centers = std::mem::take(&mut translucent.quad_centers);
+            centers.shrink_to_fit();
+            MeshBuffers::builder()
+                .indices(translucent.indices.clone())
+                .quad_centers(centers)
+                .build()
+        });
+        let translucent_usage = if quads.is_some() {
+            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD
+        } else {
+            RenderAssetUsages::RENDER_WORLD
+        };
+        let build = |buffers: MeshBuffers, usage| {
+            (!buffers.is_empty()).then(|| buffers.into_mesh(usage))
+        };
+        Self {
+            solid: build(solid, RenderAssetUsages::RENDER_WORLD),
+            translucent: build(translucent, translucent_usage),
+            quads,
+        }
+    }
 }
 
 /// Latest mesh generation requested for a chunk.
@@ -41,7 +94,8 @@ pub struct ChunkMeshes {
     pub translucent: Option<Entity>,
 }
 
-/// CPU copy of the translucent indices and quad centres, for re-sorting.
+/// CPU copy of the translucent indices and quad centres, for re-sorting;
+/// present only on chunks meshed within [`SortTask`]'s range.
 #[derive(Clone, Component, Debug)]
 pub struct TranslucentQuads(pub MeshBuffers);
 
@@ -69,7 +123,7 @@ pub(crate) struct MeshContext<'w, 's> {
     floor: Res<'w, WorldFloor>,
     planner: Res<'w, ChunkPlanner>,
     loaded: Query<'w, 's, &'static ChunkData>,
-    anchors: Query<'w, 's, &'static GlobalTransform, With<StreamingAnchor>>,
+    anchor: AnchorEye<'w, 's>,
 }
 
 impl MeshContext<'_, '_> {
@@ -103,9 +157,10 @@ impl MeshContext<'_, '_> {
         pos: ChunkPos,
         hood: ChunkNeighborhood,
         eye: Vec3,
-    ) -> Task<TaskOutcome<ChunkMeshData>> {
+    ) -> Task<TaskOutcome<BuiltMeshes>> {
         let registry = Arc::clone(&self.blocks.0);
         let local_eye = eye - pos.origin().as_vec3();
+        let resortable = SortTask::in_range(pos, eye);
         let span = tracing::debug_span!("mesh", chunk = ?pos.0);
         TaskOutcome::spawn(span, move || {
             let mut data = MeshScratch::with_thread_local(|scratch| {
@@ -117,16 +172,10 @@ impl MeshContext<'_, '_> {
                 .build()
             });
             data.translucent.sort_back_to_front(local_eye);
-            data
+            // Assemble and compress on the worker; the main thread only
+            // adds the finished meshes.
+            BuiltMeshes::new(data, resortable)
         })
-    }
-
-    /// Anchor position, for sorting translucent faces.
-    fn eye(&self) -> Vec3 {
-        self.anchors
-            .iter()
-            .next()
-            .map_or(Vec3::ZERO, GlobalTransform::translation)
     }
 }
 
@@ -150,7 +199,7 @@ impl MeshAssets<'_, '_> {
         pos: ChunkPos,
         retried: u8,
         old: ChunkMeshes,
-        outcome: TaskOutcome<ChunkMeshData>,
+        outcome: TaskOutcome<BuiltMeshes>,
     ) -> bool {
         let data = match outcome.value {
             Ok(data) => data,
@@ -190,13 +239,13 @@ impl MeshAssets<'_, '_> {
         &mut self,
         entity: Entity,
         old: ChunkMeshes,
-        data: ChunkMeshData,
+        built: BuiltMeshes,
     ) {
-        let ChunkMeshData { solid, translucent } = data;
-        let quads = MeshBuffers::builder()
-            .indices(translucent.indices.clone())
-            .quad_centers(translucent.quad_centers.clone())
-            .build();
+        let BuiltMeshes {
+            solid,
+            translucent,
+            quads,
+        } = built;
         let solid = self.swap(entity, old.solid, solid, false);
         let translucent = self.swap(entity, old.translucent, translucent, true);
         let mut chunk = self.commands.entity(entity);
@@ -205,7 +254,8 @@ impl MeshAssets<'_, '_> {
         chunk
             .insert(ChunkMeshes { solid, translucent })
             .remove::<SortTask>();
-        if translucent.is_some() {
+        // Quads exist exactly when a re-sortable translucent mesh does.
+        if let Some(quads) = quads {
             chunk.insert(TranslucentQuads(quads));
         } else {
             chunk.remove::<TranslucentQuads>();
@@ -218,29 +268,21 @@ impl MeshAssets<'_, '_> {
         &mut self,
         chunk: Entity,
         child: Option<Entity>,
-        buffers: MeshBuffers,
+        mesh: Option<Mesh>,
         translucent: bool,
     ) -> Option<Entity> {
-        if buffers.is_empty() {
+        let Some(mesh) = mesh else {
             if let Some(child) = child {
                 self.commands.entity(child).despawn();
             }
             return None;
-        }
-        // Translucent meshes keep a main-world copy so their indices can be
-        // re-sorted in place as the camera moves.
-        let (material, usage) = if translucent {
-            (
-                self.materials.translucent.clone(),
-                RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-            )
-        } else {
-            (
-                self.materials.solid.clone(),
-                RenderAssetUsages::RENDER_WORLD,
-            )
         };
-        let mesh = Mesh3d(self.meshes.add(buffers.into_mesh(usage)));
+        let material = if translucent {
+            self.materials.translucent.clone()
+        } else {
+            self.materials.solid.clone()
+        };
+        let mesh = Mesh3d(self.meshes.add(mesh));
         match child {
             Some(child) => {
                 self.commands.entity(child).insert(mesh);
@@ -292,7 +334,7 @@ impl MeshTask {
                 .filter_map(|(_, entity, pos, data, seq)| {
                     Some((entity, pos, seq, context.neighborhood(pos, data)?))
                 });
-        let eye = context.eye();
+        let eye = context.anchor.eye().unwrap_or_default();
         for (entity, pos, seq, hood) in ready.take(free) {
             let seq = seq.map_or(0, |s| s.0).wrapping_add(1);
             let task = context.task(pos, hood, eye);

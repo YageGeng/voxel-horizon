@@ -51,11 +51,7 @@ pub fn registry() -> BlockRegistry {
     )]);
     let textures = TextureTable(HashMap::from([(
         "t".to_owned(),
-        TextureRef {
-            base_layer: 0,
-            frames: 1,
-            frame_ms: 0,
-        },
+        TextureRef { base_layer: 0 },
     )]));
     RegistryBuilder {
         blocks: &blocks,

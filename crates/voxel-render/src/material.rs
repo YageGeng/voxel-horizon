@@ -3,16 +3,24 @@
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use voxel_assets::BlockTextures;
 
-/// Material extension binding the block texture array.
+/// Material extension binding the block texture array and its
+/// animation table.
 #[derive(Asset, AsBindGroup, Clone, Debug, Reflect)]
 pub struct VoxelExt {
     /// All block textures, one layer per texture or animation frame.
     #[texture(100, dimension = "2d_array")]
     #[sampler(101)]
     pub array: Handle<Image>,
+    /// `[frames, frame_ms]` per array layer, for texture animation.
+    ///
+    /// Read in the fragment stage, so the adapter must support fragment
+    /// storage buffers (not WebGL2 or downlevel GL).
+    #[storage(102, read_only)]
+    pub animations: Handle<ShaderBuffer>,
 }
 
 impl VoxelExt {
@@ -61,7 +69,8 @@ impl VoxelMaterials {
                     ..default()
                 },
                 extension: VoxelExt {
-                    array: textures.0.clone(),
+                    array: textures.array.clone(),
+                    animations: textures.animations.clone(),
                 },
             })
         };

@@ -19,8 +19,8 @@ use crate::ContentError;
 pub struct TextureArrayBuilder {
     /// Edge length shared by every layer, set by the first texture.
     size: Option<u32>,
-    /// RGBA8 pixels of each layer.
-    layers: Vec<Vec<u8>>,
+    /// RGBA8 pixels of each layer with its `[frames, frame_ms]`.
+    layers: Vec<(Vec<u8>, [u32; 2])>,
     /// Name to array location.
     table: HashMap<String, TextureRef>,
 }
@@ -71,9 +71,6 @@ impl TextureArrayBuilder {
             })?;
         let base_layer =
             u16::try_from(self.layers.len()).map_err(|_e| bad_strip())?;
-        let frame_bytes = (size * size) as usize * TextureArrayBuilder::TEXEL;
-        self.layers
-            .extend(rgba.chunks_exact(frame_bytes).map(<[u8]>::to_vec));
         // Negative or NaN frame times fall back to the slowest speed.
         let frame_ms = anim.map_or(0, |a| {
             std::time::Duration::try_from_secs_f32(a.frame_time)
@@ -82,14 +79,16 @@ impl TextureArrayBuilder {
                 .unwrap_or(u16::MAX)
                 .max(1)
         });
-        self.table.insert(
-            name.to_owned(),
-            TextureRef {
-                base_layer,
-                frames: frame_count,
-                frame_ms,
-            },
+        let frame_bytes = (size * size) as usize * TextureArrayBuilder::TEXEL;
+        // Every frame layer carries its animation's parameters; still
+        // textures are one frame lasting 1 ms (never advances).
+        let animation = [u32::from(frame_count), u32::from(frame_ms).max(1)];
+        self.layers.extend(
+            rgba.chunks_exact(frame_bytes)
+                .map(|frame| (frame.to_vec(), animation)),
         );
+        self.table
+            .insert(name.to_owned(), TextureRef { base_layer });
         Ok(())
     }
 
@@ -120,9 +119,10 @@ impl TextureArrayBuilder {
         out
     }
 
-    /// Builds the array image (with a full mip chain) and the name table.
+    /// Builds the array image (with a full mip chain), the name table and
+    /// the per-layer animation table.
     #[must_use]
-    pub fn finish(self) -> (Image, TextureTable) {
+    pub fn finish(self) -> TextureArray {
         let size = self.size.unwrap_or(1).max(1);
         let layer_count = u32::try_from(self.layers.len()).unwrap_or(0).max(1);
         let mip_levels = size.ilog2() + 1;
@@ -132,11 +132,12 @@ impl TextureArrayBuilder {
         let blank =
             vec![0u8; (size * size) as usize * TextureArrayBuilder::TEXEL];
         let layers = if self.layers.is_empty() {
-            vec![blank]
+            vec![(blank, [1, 1])]
         } else {
             self.layers
         };
-        for layer in &layers {
+        let animations = layers.iter().map(|(_, anim)| *anim).collect();
+        for (layer, _) in &layers {
             let mut level = layer.clone();
             let mut edge = size;
             data.extend_from_slice(&level);
@@ -164,8 +165,23 @@ impl TextureArrayBuilder {
             mipmap_filter: ImageFilterMode::Linear,
             ..ImageSamplerDescriptor::default()
         });
-        (image, TextureTable(self.table))
+        TextureArray {
+            image,
+            table: TextureTable(self.table),
+            animations,
+        }
     }
+}
+
+/// The assembled block texture array.
+#[derive(Debug)]
+pub struct TextureArray {
+    /// All layers with full mip chains.
+    pub image: Image,
+    /// Texture name to array location.
+    pub table: TextureTable,
+    /// `[frames, frame_ms]` per layer, indexed by layer.
+    pub animations: Vec<[u32; 2]>,
 }
 
 /// RGBA8 access to images of any loadable format.
@@ -233,17 +249,27 @@ mod tests {
             Some(&AnimFile { frame_time: 0.15 }),
         )
         .unwrap();
-        let (array, table) = b.finish();
-        assert_eq!(
-            table.get("water"),
-            Some(TextureRef {
-                base_layer: 1,
-                frames: 8,
-                frame_ms: 150
-            })
-        );
+        let built = b.finish();
+        let (array, table) = (built.image, built.table);
+        assert_eq!(table.get("water"), Some(TextureRef { base_layer: 1 }));
         assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 9);
         assert_eq!(array.texture_descriptor.mip_level_count, 8);
+    }
+
+    #[test]
+    fn animation_table_covers_every_layer() {
+        let mut b = TextureArrayBuilder::default();
+        b.push("a", &image(128, 128, 1), None).unwrap();
+        b.push(
+            "water",
+            &image(128, 1024, 2),
+            Some(&AnimFile { frame_time: 0.15 }),
+        )
+        .unwrap();
+        let built = b.finish();
+        assert_eq!(built.animations.len(), 9);
+        assert_eq!(built.animations[0], [1, 1]);
+        assert!(built.animations[1..].iter().all(|a| *a == [8, 150]));
     }
 
     #[test]
@@ -270,8 +296,7 @@ mod tests {
     fn mip_chain_averages_texels() {
         let mut b = TextureArrayBuilder::default();
         b.push("grey", &image(4, 4, 100), None).unwrap();
-        let (array, _) = b.finish();
-        let data = array.data.unwrap();
+        let data = b.finish().image.data.unwrap();
         // 4x4 + 2x2 + 1x1 texels of RGBA8.
         assert_eq!(data.len(), (16 + 4 + 1) * 4);
         assert_eq!(&data[data.len() - 4..], &[100, 100, 100, 255]);

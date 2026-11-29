@@ -232,22 +232,11 @@ mod tests {
             ("cube".to_owned(), ModelFile::from_ron(CUBE).unwrap()),
             ("slab".to_owned(), ModelFile::from_ron(SLAB).unwrap()),
         ]);
-        let still = |layer| TextureRef {
-            base_layer: layer,
-            frames: 1,
-            frame_ms: 0,
-        };
+        let still = |layer| TextureRef { base_layer: layer };
         let textures = TextureTable(HashMap::from([
             ("stone".to_owned(), still(0)),
             ("leaves".to_owned(), still(1)),
-            (
-                "glass".to_owned(),
-                TextureRef {
-                    base_layer: 3,
-                    frames: 4,
-                    frame_ms: 150,
-                },
-            ),
+            ("glass".to_owned(), TextureRef { base_layer: 3 }),
         ]));
         RegistryBuilder {
             blocks: &blocks,
@@ -357,7 +346,7 @@ mod tests {
                     && near(b.normals[i], [0.0, 1.0, 0.0])
             })
             .unwrap();
-        assert!((b.colors[i][0] - MeshBuffers::AO_BRIGHTNESS[0]).abs() < 1e-6);
+        assert!((b.uv1[i][1] - MeshBuffers::AO_BRIGHTNESS[0]).abs() < 1e-6);
     }
 
     #[test]
@@ -372,7 +361,7 @@ mod tests {
             .unwrap();
         let tri = &b.indices[top * 6..top * 6 + 6];
         let dark = (0..4u32)
-            .find(|v| b.colors[top * 4 + *v as usize][0] < 1.0)
+            .find(|v| b.uv1[top * 4 + *v as usize][1] < 1.0)
             .unwrap()
             + u32::try_from(top * 4).unwrap();
         // The dark corner must not lie on the shared diagonal.
@@ -402,7 +391,7 @@ mod tests {
                 (b.positions[i][1] - 5.5).abs() < 1e-6
                     && near(b.normals[i], [0.0, 0.0, -1.0])
             })
-            .map(|i| b.colors[i][0])
+            .map(|i| b.uv1[i][1])
             .collect();
         assert_eq!(top_side.len(), 2);
         assert!(
@@ -415,7 +404,7 @@ mod tests {
     fn open_face_has_full_brightness() {
         let r = registry();
         let m = mesh(&r, &[([5, 5, 5], id(&r, "stone"))]);
-        assert!(m.solid.colors.iter().all(|c| (c[0] - 1.0).abs() < 1e-6));
+        assert!(m.solid.uv1.iter().all(|uv| (uv[1] - 1.0).abs() < 1e-6));
     }
 
     #[test]
@@ -461,11 +450,30 @@ mod tests {
     }
 
     #[test]
-    fn uv1_packs_animation() {
+    fn uv1_holds_layer_and_ao() {
+        let r = registry();
+        let s = id(&r, "stone");
+        let m = mesh(&r, &[([1, 0, 1], s), ([0, 1, 1], s), ([1, 1, 0], s)]);
+        let b = &m.solid;
+        // stone uses array layer 0; the occluded corner of its top face is
+        // the darkest.
+        assert!(b.uv1.iter().all(|uv| uv[0].abs() < 1e-6));
+        let i = (0..b.positions.len())
+            .find(|&i| {
+                near(b.positions[i], [1.0, 1.0, 1.0])
+                    && near(b.normals[i], [0.0, 1.0, 0.0])
+            })
+            .unwrap();
+        assert!((b.uv1[i][1] - MeshBuffers::AO_BRIGHTNESS[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glass_uv1_names_its_base_layer() {
         let r = registry();
         let m = mesh(&r, &[([1, 1, 1], id(&r, "glass"))]);
-        let packed = (4u32 | 150 << 8) as f32;
-        assert!(m.translucent.uv1.iter().all(|uv| near(*uv, [3.0, packed])));
+        // glass sits at base layer 3 with 4 frames; frames no longer ride
+        // on vertices.
+        assert!(m.translucent.uv1.iter().all(|uv| near(*uv, [3.0, 1.0])));
     }
 
     #[test]

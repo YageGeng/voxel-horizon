@@ -8,10 +8,10 @@ use typed_builder::TypedBuilder;
 pub struct StreamingConfig {
     /// Horizontal radius, in chunks, of meshed terrain.
     ///
-    /// ponytail: 8, not the spec's 12 — at 12 the 56-byte standard
-    /// vertex layout peaks near 3.5 GB of VRAM and can exhaust 8 GB
-    /// GPUs. Pack vertices into a custom format to afford 12+.
-    #[builder(default = 8)]
+    /// ponytail: compressed vertices (~27 bytes each with indices)
+    /// afford 12 on 8 GB GPUs; farther views need the custom packed
+    /// vertex format (step two).
+    #[builder(default = 12)]
     pub radius: i32,
     /// Extra chunks beyond the data radius kept before unloading.
     #[builder(default = 3)]

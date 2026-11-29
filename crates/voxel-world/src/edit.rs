@@ -63,6 +63,23 @@ impl SolidQuery for WorldView<'_, '_> {
     }
 }
 
+/// Block reads shared by [`VoxelReader`] and [`VoxelWorld`], derived from
+/// their [`WorldView`].
+pub trait ReadVoxels<'s> {
+    /// A physics view of the loaded world.
+    fn view(&self) -> WorldView<'_, 's>;
+
+    /// State at `cell`; see [`WorldView::block`].
+    fn block(&self, cell: IVec3) -> Option<BlockId> {
+        self.view().block(cell)
+    }
+
+    /// The block registry.
+    fn registry(&self) -> &BlockRegistry {
+        self.view().registry
+    }
+}
+
 /// Read-only world access that does not block parallel systems.
 #[derive(SystemParam)]
 pub struct VoxelReader<'w, 's> {
@@ -71,27 +88,13 @@ pub struct VoxelReader<'w, 's> {
     blocks: Res<'w, Blocks>,
 }
 
-impl<'s> VoxelReader<'_, 's> {
-    /// State at `cell`; see [`WorldView::block`].
-    #[must_use]
-    pub fn block(&self, cell: IVec3) -> Option<BlockId> {
-        self.view().block(cell)
-    }
-
-    /// A physics view of the loaded world.
-    #[must_use]
-    pub fn view(&self) -> WorldView<'_, 's> {
+impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
+    fn view(&self) -> WorldView<'_, 's> {
         WorldView {
             map: &self.map,
             chunks: self.chunks.as_readonly(),
             registry: &self.blocks.0,
         }
-    }
-
-    /// The block registry.
-    #[must_use]
-    pub fn registry(&self) -> &BlockRegistry {
-        &self.blocks.0
     }
 }
 
@@ -104,33 +107,21 @@ pub struct VoxelWorld<'w, 's> {
     blocks: Res<'w, Blocks>,
 }
 
-impl<'s> VoxelWorld<'_, 's> {
-    /// State at `cell`; see [`WorldView::block`].
-    #[must_use]
-    pub fn block(&self, cell: IVec3) -> Option<BlockId> {
-        self.view().block(cell)
-    }
-
-    /// A physics view of the loaded world.
-    #[must_use]
-    pub fn view(&self) -> WorldView<'_, 's> {
+impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
+    fn view(&self) -> WorldView<'_, 's> {
         WorldView {
             map: &self.map,
             chunks: self.chunks.as_readonly(),
             registry: &self.blocks.0,
         }
     }
+}
 
-    /// The block registry.
-    #[must_use]
-    pub fn registry(&self) -> &BlockRegistry {
-        &self.blocks.0
-    }
-
+impl VoxelWorld<'_, '_> {
     /// Writes `id` at `cell` and returns the previous state.
     ///
-    /// The chunk is copied only if a worker still holds its snapshot
-    /// (`Arc::make_mut`). Cells on a chunk face, edge or corner also
+    /// Writing the state already there is a no-op. Otherwise the chunk is
+    /// copied only if a worker still holds its snapshot (`Arc::make_mut`). Cells on a chunk face, edge or corner also
     /// remesh the chunks sharing it, so no seams open.
     ///
     /// # Errors
@@ -149,10 +140,13 @@ impl<'s> VoxelWorld<'_, 's> {
             .chunks
             .get_mut(entity)
             .map_err(|_e| EditError::NotLoaded(cell))?;
-        let old = Arc::make_mut(&mut data.0).set(local, id);
+        // Compare through `Deref` first: a no-op must neither copy a shared
+        // snapshot nor mark the chunk changed.
+        let old = data.0.get(local);
         if old == id {
             return Ok(old);
         }
+        Arc::make_mut(&mut data.0).set(local, id);
         self.commands.entity(entity).insert((NeedsMesh, Edited));
         for offset in local.border_offsets() {
             if let Some(&n) = self.map.0.get(&ChunkPos(pos.0 + offset)) {

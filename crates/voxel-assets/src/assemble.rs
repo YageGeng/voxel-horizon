@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use bevy::asset::RenderAssetUsages;
 use bevy::asset::{LoadedFolder, RecursiveDependencyLoadState, UntypedAssetId};
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 use voxel_block::{AnimFile, BlockFile, ModelFile, RegistryBuilder};
 use voxel_worldgen::WorldgenIds;
 
@@ -38,6 +40,7 @@ pub(crate) struct ContentAssets<'w> {
     anims: Res<'w, Assets<AnimAsset>>,
     worldgen: Res<'w, Assets<WorldgenAsset>>,
     hotbar: Res<'w, Assets<HotbarAsset>>,
+    shader_buffers: ResMut<'w, Assets<ShaderBuffer>>,
     images: ResMut<'w, Assets<Image>>,
 }
 
@@ -122,8 +125,9 @@ impl ContentAssets<'_> {
         for (name, image) in &images {
             array.push(name, image, anims.get(name))?;
         }
-        let (array, table) = array.finish();
-        let layers = array.texture_descriptor.size.depth_or_array_layers;
+        let built = array.finish();
+        let table = built.table;
+        let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
         let registry = RegistryBuilder {
             blocks: &blocks,
@@ -154,13 +158,19 @@ impl ContentAssets<'_> {
             .block_files(blocks.len())
             .model_files(models.len())
             .textures(images.len())
-            .animated(table.0.values().filter(|t| t.frames > 1).count())
+            .animated(images.keys().filter(|n| anims.contains_key(*n)).count())
             .states(registry.state_count())
             .layers(layers as usize)
             .build();
         Ok(Content::builder()
             .blocks(Blocks(Arc::new(registry)))
-            .textures(BlockTextures(self.images.add(array)))
+            .textures(BlockTextures {
+                array: self.images.add(built.image),
+                animations: self.shader_buffers.add(ShaderBuffer::new(
+                    built.animations,
+                    RenderAssetUsages::RENDER_WORLD,
+                )),
+            })
             .worldgen(WorldgenSettings(Arc::new(worldgen)))
             .hotbar(hotbar)
             .stats(stats)

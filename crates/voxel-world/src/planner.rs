@@ -4,9 +4,10 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use bevy::prelude::*;
-use voxel_chunk::{Chunk, ChunkPos};
+use voxel_chunk::ChunkPos;
 
-use crate::{ChunkMap, StreamingAnchor, StreamingConfig, StreamingStats};
+use crate::components::AnchorEye;
+use crate::{ChunkMap, StreamingConfig, StreamingStats};
 
 /// Load queue around the current anchor chunk.
 #[derive(Debug, Default, Resource)]
@@ -65,24 +66,15 @@ impl ChunkPlanner {
         self.anchor = Some(anchor);
     }
 
-    /// Chunk containing the anchor, if one exists.
-    pub(crate) fn anchor_of(
-        anchors: &Query<'_, '_, &GlobalTransform, With<StreamingAnchor>>,
-    ) -> Option<ChunkPos> {
-        let translation = anchors.iter().next()?.translation();
-        let cell = translation.floor().as_ivec3();
-        Some(ChunkPos(cell.div_euclid(IVec3::splat(Chunk::SIZE))))
-    }
-
     /// Rebuilds the load queue whenever the anchor enters another chunk.
     pub(crate) fn plan(
-        anchors: Query<'_, '_, &GlobalTransform, With<StreamingAnchor>>,
+        anchor: AnchorEye<'_, '_>,
         map: Res<'_, ChunkMap>,
         config: Res<'_, StreamingConfig>,
         mut planner: ResMut<'_, ChunkPlanner>,
         mut stats: ResMut<'_, StreamingStats>,
     ) {
-        let Some(anchor) = Self::anchor_of(&anchors) else {
+        let Some(anchor) = anchor.chunk() else {
             return;
         };
         if planner.anchor == Some(anchor) {

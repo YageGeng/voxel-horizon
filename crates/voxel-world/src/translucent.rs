@@ -6,9 +6,12 @@ use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use voxel_mesh::MeshBuffers;
 
+use voxel_chunk::ChunkPos;
+
+use crate::components::AnchorEye;
 use crate::mesh::{ChunkMeshes, MeshSeq, TranslucentQuads};
 use crate::task::TaskOutcome;
-use crate::{ChunkCoord, StreamingAnchor};
+use crate::{ChunkCoord, NeedsMesh};
 
 /// A running back-to-front sort for mesh generation `seq`.
 #[derive(Component, Debug)]
@@ -23,20 +26,33 @@ impl SortTask {
     /// Chunks within this distance (in chunks) of the camera are re-sorted.
     const RESORT_RADIUS: i32 = 2;
 
+    /// Whether chunk `pos` is close enough to a camera at `eye` to be
+    /// re-sorted.
+    pub(crate) fn in_range(pos: ChunkPos, eye: Vec3) -> bool {
+        let (anchor, _) = ChunkPos::from_world(eye.floor().as_ivec3());
+        (pos.0 - anchor.0).abs().max_element() <= SortTask::RESORT_RADIUS
+    }
+
     /// When the anchor enters another block cell, re-sorts translucent
-    /// faces of nearby chunks on worker threads.
+    /// faces of nearby chunks on worker threads. Nearby chunks meshed while
+    /// far away have no re-sortable copy and are remeshed instead.
     pub(crate) fn start(
         mut commands: Commands<'_, '_>,
-        anchors: Query<'_, '_, &GlobalTransform, With<StreamingAnchor>>,
+        anchor: AnchorEye<'_, '_>,
         chunks: Query<
             '_,
             '_,
-            (Entity, &ChunkCoord, &TranslucentQuads, &MeshSeq),
+            (
+                Entity,
+                &ChunkCoord,
+                &ChunkMeshes,
+                Option<&TranslucentQuads>,
+                &MeshSeq,
+            ),
         >,
         mut last_cell: Local<'_, Option<IVec3>>,
     ) {
-        let Some(eye) = anchors.iter().next().map(GlobalTransform::translation)
-        else {
+        let Some(eye) = anchor.eye() else {
             return;
         };
         let cell = eye.floor().as_ivec3();
@@ -44,12 +60,18 @@ impl SortTask {
             return;
         }
         *last_cell = Some(cell);
-        let (anchor, _) = voxel_chunk::ChunkPos::from_world(cell);
-        for (entity, coord, quads, seq) in &chunks {
-            let d = (coord.0.0 - anchor.0).abs();
-            if d.max_element() > SortTask::RESORT_RADIUS {
+        for (entity, coord, meshes, quads, seq) in &chunks {
+            if !SortTask::in_range(coord.0, eye) {
                 continue;
             }
+            let Some(quads) = quads else {
+                // ponytail: chunks that leave the range keep their copy
+                // until remeshed or unloaded.
+                if meshes.translucent.is_some() {
+                    commands.entity(entity).insert(NeedsMesh);
+                }
+                continue;
+            };
             let mut buffers = quads.0.clone();
             let local_eye = eye - coord.0.origin().as_vec3();
             let span = tracing::debug_span!("sort", chunk = ?coord.0 .0);
@@ -95,7 +117,18 @@ impl SortTask {
                 .and_then(|child| handles.get(child).ok())
                 .and_then(|handle| meshes.get_mut(&handle.0));
             if let Some(mut mesh) = mesh {
-                mesh.insert_indices(Indices::U32(sorted.indices.clone()));
+                // Keep the mesh's index width, narrowing straight from the
+                // sorted indices (one allocation). They address at most
+                // 65,535 vertices here, so `as u16` is lossless.
+                let indices = if matches!(mesh.indices(), Some(Indices::U16(_)))
+                {
+                    Indices::U16(
+                        sorted.indices.iter().map(|&i| i as u16).collect(),
+                    )
+                } else {
+                    Indices::U32(sorted.indices.clone())
+                };
+                mesh.insert_indices(indices);
                 quads.0 = sorted;
             }
         }

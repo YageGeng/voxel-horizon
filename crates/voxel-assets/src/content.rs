@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bevy::asset::Handle;
 use bevy::image::Image;
 use bevy::prelude::Resource;
+use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::BlockRegistry;
 use voxel_worldgen::WorldgenConfig;
@@ -15,9 +16,14 @@ use crate::ContentError;
 #[derive(Clone, Debug, Resource)]
 pub struct Blocks(pub Arc<BlockRegistry>);
 
-/// The block texture array image.
+/// The block texture array and its per-layer animation table.
 #[derive(Clone, Debug, Resource)]
-pub struct BlockTextures(pub Handle<Image>);
+pub struct BlockTextures {
+    /// Every block texture, one layer per texture or animation frame.
+    pub array: Handle<Image>,
+    /// `[frames, frame_ms]` per layer, read by the voxel shader.
+    pub animations: Handle<ShaderBuffer>,
+}
 
 /// Worldgen settings for new worlds.
 #[derive(Clone, Debug, Resource)]
