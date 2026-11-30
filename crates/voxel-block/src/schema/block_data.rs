@@ -19,6 +19,17 @@ pub enum Layer {
     Translucent,
 }
 
+/// Optical medium inside a block's rendered volume.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMedium {
+    /// The ordinary atmosphere, including transparent solids such as glass.
+    #[default]
+    Air,
+    /// Water attenuates distant scenery and has a visible exit surface.
+    Water,
+}
+
 /// A `data/<ns>/block/*.json` file: what MC defines in code.
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +51,10 @@ pub struct BlockDataFile {
     #[serde(default = "default_true")]
     #[builder(default = true)]
     pub selectable: bool,
+    /// Camera environment inside the rendered block.
+    #[serde(default)]
+    #[builder(default)]
+    pub view_medium: ViewMedium,
     /// Render layer.
     pub render_layer: Layer,
     /// Hide faces between two blocks of this kind.
@@ -52,6 +67,13 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub surface_drop: u8,
+}
+
+impl BlockDataFile {
+    /// Camera sampling and lowered surfaces both assume a closed cube per state.
+    pub(crate) fn requires_cube(&self) -> bool {
+        self.surface_drop > 0 || self.view_medium == ViewMedium::Water
+    }
 }
 
 /// Blocks are targetable unless a file says otherwise.

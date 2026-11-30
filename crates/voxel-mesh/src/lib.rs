@@ -5,6 +5,7 @@ mod ao;
 mod buffers;
 mod greedy;
 mod mesher;
+mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
 pub use mesher::{ChunkMesher, MeshScratch};

@@ -199,15 +199,16 @@ mod tests {
 
     #[test]
     fn compressed_uv1_round_trips() {
+        // Glass and water can share a compressed mesh; the sign identifies water.
         let uv1 = [
             [3.0, 0.45],
             [3.0, 0.6],
             [3.0, 0.8],
             [3.0, 1.0],
-            [7.0, 1.0],
-            [7.0, 0.45],
-            [7.0, 0.8],
-            [7.0, 0.6],
+            [7.0, -1.0],
+            [7.0, -0.45],
+            [7.0, -0.8],
+            [7.0, -0.6],
         ];
         let mesh = quads(&uv1).into_mesh(RenderAssetUsages::RENDER_WORLD);
         for (got, want) in decoded_uv1(&mesh).iter().zip(uv1) {

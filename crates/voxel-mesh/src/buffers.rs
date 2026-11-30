@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{BakedFace, FacePaint, TileKey};
+use voxel_block::{BakedFace, FacePaint, TileKey, ViewMedium};
 
 /// One render layer's vertices; four vertices and six indices per quad.
 #[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
@@ -21,6 +21,7 @@ pub struct MeshBuffers {
     /// `[base_layer, ao_brightness]`: the texture array layer (animation
     /// frames are looked up per layer in the shader) and the vertex's
     /// ambient-occlusion brightness from [`MeshBuffers::AO_BRIGHTNESS`].
+    /// A negative brightness marks a water interface visible from the reverse side.
     #[builder(default)]
     pub uv1: Vec<[f32; 2]>,
     /// Optional sRGB tint and shade flag. Plain chunks omit this vertex stream.
@@ -97,7 +98,7 @@ impl MeshBuffers {
             face.corners.map(|c| origin + c),
             face.uvs,
             face.normal,
-            (face.texture.base_layer, face.paint),
+            (face.texture.base_layer, face.paint, ViewMedium::Air),
             ao,
         );
     }
@@ -109,6 +110,7 @@ impl MeshBuffers {
         face: &BakedFace,
         ao: [u8; 4],
         height: Range<f32>,
+        medium: ViewMedium,
     ) {
         let mut corners = face.corners;
         let mut uvs = face.uvs;
@@ -131,7 +133,7 @@ impl MeshBuffers {
             corners.map(|corner| origin + corner),
             uvs,
             face.normal,
-            (face.texture.base_layer, face.paint),
+            (face.texture.base_layer, face.paint, medium),
             ao,
         );
     }
@@ -156,7 +158,7 @@ impl MeshBuffers {
             corners.map(|c| origin + c * extent),
             TileKey::UVS.map(|uv| uv * scale),
             tile.side.normal().as_vec3(),
-            (tile.layer, tile.paint),
+            (tile.layer, tile.paint, ViewMedium::Air),
             [ao; 4],
         );
     }
@@ -168,7 +170,7 @@ impl MeshBuffers {
         corners: [Vec3; 4],
         uvs: [Vec2; 4],
         normal: Vec3,
-        (layer, paint): (u16, FacePaint),
+        (layer, paint, medium): (u16, FacePaint, ViewMedium),
         ao: [u8; 4],
     ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
@@ -179,6 +181,11 @@ impl MeshBuffers {
             self.colors.extend([paint.vertex(); 4]);
         }
         let layer = f32::from(layer);
+        let ao_sign = if medium == ViewMedium::Water {
+            -1.0
+        } else {
+            1.0
+        };
         for ((corner, uv), level) in corners.iter().zip(uvs).zip(ao) {
             let b = MeshBuffers::AO_BRIGHTNESS
                 .get(usize::from(level))
@@ -187,7 +194,7 @@ impl MeshBuffers {
             self.positions.push(corner.to_array());
             self.normals.push(normal.to_array());
             self.uv0.push(uv.to_array());
-            self.uv1.push([layer, b]);
+            self.uv1.push([layer, ao_sign * b]);
         }
         let [a0, a1, a2, a3] = ao.map(u16::from);
         // Split along the brighter diagonal to avoid AO streaks.
@@ -207,6 +214,8 @@ pub struct ChunkMeshData {
     pub solid: MeshBuffers,
     /// Translucent faces (blended pass).
     pub translucent: MeshBuffers,
+    /// Disjoint world-space boxes occupied by water, including buried water.
+    pub water: Vec<voxel_block::Aabb>,
 }
 
 impl ChunkMeshData {

@@ -25,7 +25,7 @@ pub use registry::{BlockDef, BlockRegistry};
 pub use schema::{
     AnimationMeta, BadVariant, BlockDataFile, BlockStateFile, ElementFile,
     FaceFile, FromJson, Layer, McMeta, ModelFile, RotationFile, TagEntry,
-    TagFile, VariantModel, VariantValue,
+    TagFile, VariantModel, VariantValue, ViewMedium,
 };
 pub use state::{BakedFace, BlockState, FacePaint, TileKey};
 pub use tags::TagId;

@@ -3,6 +3,7 @@
 mod environment;
 mod material;
 mod mesh;
+mod water;
 
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
@@ -11,6 +12,7 @@ use voxel_assets::GameState;
 pub use environment::CameraEnvironment;
 pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::MeshBuffersExt;
+pub use water::WaterRegion;
 
 /// Systems that prepare render resources when the world starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -25,11 +27,15 @@ pub struct VoxelRenderPlugin;
 
 impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<VoxelMaterial>::default())
-            .add_systems(
-                OnEnter(GameState::InGame),
-                (VoxelMaterials::create, CameraEnvironment::spawn_sky)
-                    .in_set(RenderSet::Materials),
-            );
+        app.add_plugins((
+            MaterialPlugin::<VoxelMaterial>::default(),
+            water::WaterPlugin,
+            environment::SkyProbePlugin,
+        ))
+        .add_systems(
+            OnEnter(GameState::InGame),
+            (VoxelMaterials::create, CameraEnvironment::spawn_sky)
+                .in_set(RenderSet::Materials),
+        );
     }
 }

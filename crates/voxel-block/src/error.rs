@@ -130,9 +130,14 @@ pub enum RegistryError {
         "block `{block}`: surface_drop {drop} must be in 0..=15 and nonzero values require the translucent render layer"
     )]
     BadSurfaceDrop { block: String, drop: u8 },
-    /// A lowered state must provide exactly one outward, cullable quad per unit cube face.
+    /// Water interfaces must use the blended pass.
     #[error(
-        "block `{block}`: surface_drop requires one complete unit cube with matching cullfaces in every model choice; check model(s) {models}"
+        "block `{block}`: view_medium water requires the translucent render layer"
+    )]
+    BadWaterLayer { block: String },
+    /// A lowered or water-filled state must provide exactly one outward, cullable quad per unit cube face.
+    #[error(
+        "block `{block}`: surface_drop or water view_medium requires one complete unit cube with matching cullfaces in every model choice; check model(s) {models}"
     )]
     BadSurfaceModel { block: String, models: String },
     /// A variant value does not parse.

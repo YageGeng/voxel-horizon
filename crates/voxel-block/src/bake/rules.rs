@@ -91,7 +91,7 @@ impl BlockBaker<'_> {
                 .filter(|rule| rule.when.matches(&values))
                 .take(if multipart { usize::MAX } else { 1 })
                 .collect();
-            if matching.is_empty() && (!multipart || self.data.surface_drop > 0)
+            if matching.is_empty() && (!multipart || self.data.requires_cube())
             {
                 return Err(RegistryError::UncoveredState {
                     block: self.id.to_string(),
@@ -102,7 +102,7 @@ impl BlockBaker<'_> {
                         .join(","),
                 });
             }
-            if self.data.surface_drop > 0 {
+            if self.data.requires_cube() {
                 self.validate_surface(&matching)?;
             }
             let mut state = BlockState::builder()
@@ -251,7 +251,7 @@ impl BlockBaker<'_> {
                 present |= side;
             }
             tile_sides.0 |= present;
-            if self.data.surface_drop > 0 {
+            if self.data.requires_cube() {
                 let part = LoweredPart::from_choice(&variant.model, &faces);
                 match &mut lowered {
                     None => lowered = Some(part),

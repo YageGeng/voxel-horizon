@@ -8,7 +8,7 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
-use voxel_block::{Aabb, BlockId, BlockRegistry, BlockState};
+use voxel_block::{Aabb, BlockId, BlockRegistry, BlockState, ViewMedium};
 use voxel_chunk::ChunkPos;
 use voxel_physics::SolidQuery;
 
@@ -53,6 +53,26 @@ impl WorldView<'_, '_> {
         }
         let entity = self.map.0.get(&pos)?;
         Some(self.chunks.get(*entity).ok()?.0.get(local))
+    }
+
+    /// Samples the optical medium at a point, including the gap above exposed water.
+    pub(crate) fn view_medium(&self, point: Vec3) -> ViewMedium {
+        let origin = point.floor();
+        let cell = origin.as_ivec3();
+        let Some(id) = self.block(cell) else {
+            return ViewMedium::Air;
+        };
+        let block = self.registry.block_of(id);
+        // The mesher fills the whole cell when its top is covered. Only a point
+        // within the possible air gap needs a second voxel lookup.
+        if block.view_medium != ViewMedium::Air
+            && point.y - origin.y >= block.exposed_height
+            && self.block(cell + IVec3::Y).unwrap_or(BlockId::AIR)
+                == BlockId::AIR
+        {
+            return ViewMedium::Air;
+        }
+        block.view_medium
     }
 
     /// Baked state at `cell`, `None` when unloaded.

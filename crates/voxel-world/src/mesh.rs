@@ -10,7 +10,7 @@ use bevy::tasks::futures::check_ready;
 use voxel_assets::Blocks;
 use voxel_chunk::{ChunkNeighborhood, ChunkPos};
 use voxel_mesh::{ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch};
-use voxel_render::{MeshBuffersExt, VoxelMaterials};
+use voxel_render::{MeshBuffersExt, VoxelMaterials, WaterRegion};
 
 use crate::components::AnchorEye;
 use crate::task::TaskOutcome;
@@ -30,15 +30,21 @@ pub struct MeshTask {
 }
 
 /// A chunk's finished meshes, assembled and compressed on a worker.
-#[derive(Debug)]
+#[derive(Debug, typed_builder::TypedBuilder)]
 pub struct BuiltMeshes {
     /// Opaque and cutout mesh; `None` when the chunk shows none.
+    #[builder(default)]
     pub solid: Option<Mesh>,
     /// Blended mesh; `None` when the chunk shows none.
+    #[builder(default)]
     pub translucent: Option<Mesh>,
     /// Translucent indices and quad centres, kept for re-sorting; `None`
     /// when the chunk is too far away to be re-sorted.
+    #[builder(default)]
     pub quads: Option<MeshBuffers>,
+    /// Optical volumes generated from the same snapshot as the visible faces.
+    #[builder(default)]
+    pub water: Option<WaterRegion>,
 }
 
 impl BuiltMeshes {
@@ -53,6 +59,7 @@ impl BuiltMeshes {
         let ChunkMeshData {
             solid,
             mut translucent,
+            water,
         } = data;
         let quads = (resortable && !translucent.is_empty()).then(|| {
             // Retained buffers drop the worker scratch's spare capacity.
@@ -73,11 +80,12 @@ impl BuiltMeshes {
         let build = |buffers: MeshBuffers, usage| {
             (!buffers.is_empty()).then(|| buffers.into_mesh(usage))
         };
-        Self {
-            solid: build(solid, RenderAssetUsages::RENDER_WORLD),
-            translucent: build(translucent, translucent_usage),
-            quads,
-        }
+        Self::builder()
+            .solid(build(solid, RenderAssetUsages::RENDER_WORLD))
+            .translucent(build(translucent, translucent_usage))
+            .quads(quads)
+            .water((!water.is_empty()).then(|| WaterRegion::from(water)))
+            .build()
     }
 }
 
@@ -246,10 +254,16 @@ impl MeshAssets<'_, '_> {
             solid,
             translucent,
             quads,
+            water,
         } = built;
         let solid = self.swap(entity, old.solid, solid, false);
         let translucent = self.swap(entity, old.translucent, translucent, true);
         let mut chunk = self.commands.entity(entity);
+        if let Some(water) = water {
+            chunk.insert(water);
+        } else {
+            chunk.remove::<WaterRegion>();
+        }
         // Sorts started before this mesh carry its predecessor's quads;
         // dropping them cancels the tasks so they cannot overwrite it.
         chunk

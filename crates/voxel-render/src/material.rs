@@ -1,11 +1,19 @@
 //! The voxel material: StandardMaterial lighting with an array texture.
 
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey,
+    MaterialExtensionPipeline, MeshPipelineKey,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use voxel_assets::BlockTextures;
+
+use crate::water::scene::WaterScene;
 
 /// Material extension binding the block texture array and its
 /// animation table.
@@ -21,6 +29,9 @@ pub struct VoxelExt {
     /// storage buffers (not WebGL2 or downlevel GL).
     #[storage(102, read_only)]
     pub animations: Handle<ShaderBuffer>,
+    /// Water intervals shared across every blended voxel surface.
+    #[storage(103, read_only)]
+    pub water: Handle<ShaderBuffer>,
 }
 
 impl VoxelExt {
@@ -32,6 +43,24 @@ impl VoxelExt {
 }
 
 impl MaterialExtension for VoxelExt {
+    /// Only blended surfaces need to integrate water before alpha composition.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key
+            .mesh_key
+            .intersection(MeshPipelineKey::BLEND_RESERVED_BITS)
+            == MeshPipelineKey::BLEND_ALPHA
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("VOXEL_BLEND".into());
+        }
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         VoxelExt::SHADER.into()
     }
@@ -58,11 +87,17 @@ impl VoxelMaterials {
     pub(crate) fn create(
         mut commands: Commands<'_, '_>,
         textures: Res<'_, BlockTextures>,
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         mut materials: ResMut<'_, Assets<VoxelMaterial>>,
     ) {
+        let water = WaterScene::new(&mut buffers);
         let mut make = |alpha_mode| {
             materials.add(VoxelMaterial {
                 base: StandardMaterial {
+                    // Water and glass share a draw; only water shades its back faces.
+                    cull_mode: (alpha_mode != AlphaMode::Blend)
+                        .then_some(Face::Back),
+                    double_sided: alpha_mode == AlphaMode::Blend,
                     alpha_mode,
                     perceptual_roughness: 1.0,
                     reflectance: 0.1,
@@ -71,11 +106,13 @@ impl VoxelMaterials {
                 extension: VoxelExt {
                     array: textures.array.clone(),
                     animations: textures.animations.clone(),
+                    water: water.0.clone(),
                 },
             })
         };
         let solid = make(AlphaMode::Mask(0.5));
         let translucent = make(AlphaMode::Blend);
+        commands.insert_resource(water);
         commands.insert_resource(VoxelMaterials { solid, translucent });
     }
 }

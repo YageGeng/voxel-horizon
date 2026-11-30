@@ -110,12 +110,20 @@ impl RegistryBuilder<'_> {
                     drop: data.surface_drop,
                 });
             }
+            if data.view_medium == crate::ViewMedium::Water
+                && data.render_layer != Layer::Translucent
+            {
+                return Err(RegistryError::BadWaterLayer {
+                    block: id.to_string(),
+                });
+            }
             let def = BlockDef::builder()
                 .name(id.clone())
                 .first_state(first_state)
                 .state_count(Self::fit_u16(count)?)
                 .properties(properties)
                 .cull_same(data.cull_same)
+                .view_medium(data.view_medium)
                 .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
                 .build();
             states.extend(baker.bake_states(&def)?);
@@ -1616,6 +1624,27 @@ mod tests {
                     drop
                 }
             );
+        }
+    }
+
+    /// Water must have a translucent, closed volume even without a surface drop.
+    #[test]
+    fn water_medium_requires_full_translucent_cubes() {
+        for (model, layer, valid) in [
+            ("block/slab_bottom", "translucent", false),
+            ("block/cube_all", "opaque", false),
+            ("block/cube_all", "translucent", true),
+        ] {
+            let data = format!(
+                r#"{{"solid":false,"render_layer":"{layer}","view_medium":"water"}}"#
+            );
+            let result = Fixture::new()
+                .simple("liquid", model, r#"{"all":"block/stone"}"#, &data)
+                .build();
+            assert_eq!(result.is_ok(), valid, "{model} in {layer}");
+            if let Err(error) = result {
+                assert!(error.to_string().contains("view_medium"), "{error}");
+            }
         }
     }
 

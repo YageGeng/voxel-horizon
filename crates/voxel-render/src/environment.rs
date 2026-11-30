@@ -1,5 +1,7 @@
 //! Sun, atmosphere and fog.
 
+mod probe;
+
 use bevy::camera::Exposure;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
@@ -9,9 +11,20 @@ use bevy::light::{
 };
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
+use bevy::render::RenderApp;
+use bevy::render::extract_component::ExtractComponent;
+
+pub(crate) use probe::SkyProbePlugin;
+use probe::{InactiveSkyView, SkyProbeLuts};
 
 /// Components a world camera needs for sky, exposure and distance fog.
-pub struct CameraEnvironment;
+#[derive(Component, Clone, Copy, Default, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_sync_target((Self, InactiveSkyView, SkyProbeLuts))]
+pub struct CameraEnvironment {
+    /// Whether the eye is inside the rendered volume of a water block.
+    pub underwater: bool,
+}
 
 impl CameraEnvironment {
     /// Spawns the sun and the planet atmosphere.
@@ -39,13 +52,10 @@ impl CameraEnvironment {
     }
 
     /// Camera components for the physically based sky.
-    ///
-    /// ponytail: no `DistanceFog`; the atmosphere's aerial perspective
-    /// hazes distant terrain. Add a fog tuned to the exposure if chunk
-    /// edges at the view distance become distracting.
     #[must_use]
     pub fn bundle() -> impl Bundle {
         (
+            Self::default(),
             AtmosphereSettings::default(),
             AtmosphereEnvironmentMapLight::default(),
             // RAW_SUNLIGHT is very bright; raise exposure to match.

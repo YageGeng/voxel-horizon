@@ -12,7 +12,7 @@ mod tag;
 
 use serde::de::DeserializeOwned;
 
-pub use block_data::{BlockDataFile, Layer};
+pub use block_data::{BlockDataFile, Layer, ViewMedium};
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
 pub use mcmeta::{AnimationMeta, McMeta};
 pub use model::{ElementFile, FaceFile, ModelFile, RotationFile};

@@ -1,6 +1,8 @@
 // Voxel forward fragment shader: samples the block texture array (with
 // per-layer frame animation) and hands the result to Bevy's PBR lighting.
 
+@if(VOXEL_BLEND) import super::water_surface::surface_color;
+@if(VOXEL_BLEND) import bevy_pbr::render::mesh_view_bindings::view;
 @if(VERTEX_COLORS) import bevy_render::color_operations::srgb_to_linear;
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -22,6 +24,10 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    // The sign of AO marks water without another vertex attribute or translucent draw.
+    if !is_front && in.uv_b.y >= 0.0 {
+        discard;
+    }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     // UV_1.x is the base array layer; decompression and interpolation can
@@ -33,7 +39,7 @@ fn fragment(
     let texel = textureSample(block_array, block_sampler, in.uv, i32(base + frame));
 
     // UV_1.y is the ambient-occlusion brightness.
-    var modulation = vec3<f32>(in.uv_b.y);
+    var modulation = vec3<f32>(abs(in.uv_b.y));
     var shaded = true;
 @if(VERTEX_COLORS) {
     // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
@@ -53,5 +59,7 @@ fn fragment(
         out.color = apply_pbr_lighting(pbr_input);
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    @if(VOXEL_BLEND)
+    out.color = surface_color(view, in.world_position.xyz, out.color);
     return out;
 }

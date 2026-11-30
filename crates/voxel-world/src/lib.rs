@@ -13,6 +13,7 @@ mod stats;
 mod streaming;
 mod task;
 mod translucent;
+mod underwater;
 mod unload;
 
 use std::sync::Arc;
@@ -72,6 +73,12 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(resource_exists::<Generator>),
             )
             .add_systems(OnEnter(GameState::InGame), WorldFloor::create)
+            .add_systems(
+                PostUpdate,
+                VoxelReader::update_camera_media
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(in_state(GameState::InGame)),
+            )
             .add_systems(
                 Update,
                 (

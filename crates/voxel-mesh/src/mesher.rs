@@ -2,13 +2,14 @@
 
 use std::cell::RefCell;
 
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry, Face, Layer};
+use voxel_block::{Aabb, BlockId, BlockRegistry, Face, Layer, ViewMedium};
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks};
 
 use crate::ao::AoSampler;
 use crate::greedy::FaceMask;
+use crate::water::WaterRuns;
 use crate::{ChunkMeshData, MeshBuffers};
 
 /// Reusable per-thread working memory for meshing.
@@ -62,7 +63,18 @@ impl ChunkMesher<'_> {
     #[must_use]
     pub fn build_at(self, position: ChunkPos) -> ChunkMeshData {
         if self.has_nothing_visible() {
-            return ChunkMeshData::default();
+            let mut data = ChunkMeshData::default();
+            // A buried uniform ocean chunk still attenuates light through its interior.
+            if self.neighborhood.center().uniform().is_some_and(|id| {
+                self.registry.block_of(id).view_medium == ViewMedium::Water
+            }) {
+                let min = position.origin().as_vec3();
+                data.water.push(Aabb {
+                    min,
+                    max: min + Vec3::splat(voxel_chunk::Chunk::SIZE as f32),
+                });
+            }
+            return data;
         }
         let registry = self.registry;
         let scratch = self.scratch;
@@ -76,7 +88,9 @@ impl ChunkMesher<'_> {
             .ao(&ao)
             .chunk_origin(position.origin())
             .build();
+        let mut water = WaterRuns::default();
         let mut data = ChunkMeshData {
+            water: Vec::new(),
             solid: MeshBuffers::with_quad_capacity(scratch.last_solid_quads),
             translucent: MeshBuffers::with_quad_capacity(
                 scratch.last_translucent_quads,
@@ -91,17 +105,21 @@ impl ChunkMesher<'_> {
                 for (x, index) in (0..32).zip(row..) {
                     let id = blocks.at(index);
                     if id != BlockId::AIR {
-                        emitter.emit(
+                        let cell = IVec3::new(x, y, z);
+                        if let Some(height) = emitter.emit(
                             index,
-                            IVec3::new(x, y, z),
+                            cell,
                             id,
                             &mut data,
                             &mut scratch.mask,
-                        );
+                        ) {
+                            water.push(cell, height);
+                        }
                     }
                 }
             }
         }
+        data.water = water.finish(position.origin().as_vec3());
         scratch.mask.merge_into(&mut data.solid);
         scratch.last_solid_quads = data.solid.quad_count();
         scratch.last_translucent_quads = data.translucent.quad_count();
@@ -129,16 +147,17 @@ impl ChunkMesher<'_> {
             });
         }
         let block = self.registry.block(state.block);
-        // Baking guarantees lowered models have a cull face on every cube side.
-        block.exposed_height < 1.0
-            && block.cull_same
+        let lowered = block.exposed_height < 1.0;
+        // Baking guarantees a cube with six matching cullfaces for water and lowered models.
+        block.cull_same
+            && (lowered || block.view_medium == ViewMedium::Water)
             && Face::ALL
                 .into_iter()
                 .all(|side| uniform(side.normal()) == Some(id))
-            // Air above a horizontal neighbour lowers its top row and exposes a strip.
-            && Face::HORIZONTAL.into_iter().all(|side| {
+            // Only lowered models expose a strip beside a neighbour with air above it.
+            && (!lowered || Face::HORIZONTAL.into_iter().all(|side| {
                 uniform(side.normal() + IVec3::Y).is_some_and(|cap| cap != BlockId::AIR)
-            })
+            }))
     }
 }
 
@@ -162,7 +181,7 @@ impl FaceEmitter<'_> {
         id: BlockId,
         data: &mut ChunkMeshData,
         mask: &mut FaceMask,
-    ) {
+    ) -> Option<f32> {
         let state = self.registry.state(id);
         let block = self.registry.block(state.block);
         let translucent = state.layer == Layer::Translucent;
@@ -223,12 +242,14 @@ impl FaceEmitter<'_> {
                         face,
                         levels,
                         bottom..height,
+                        block.view_medium,
                     );
                 } else {
                     data.solid.push_face(origin, face, levels);
                 }
             }
         });
+        (block.view_medium == ViewMedium::Water).then_some(height)
     }
 
     /// Samples the cell above only for models that lower their exposed surface.
@@ -374,6 +395,16 @@ mod tests {
                 "../../../assets/content/data/horizon/block/water.json"
             ),
         );
+        for (name, cull_same) in
+            [("full_water", true), ("unculled_water", false)]
+        {
+            f.simple(
+                name,
+                "base/cube",
+                "glass",
+                &format!(r#"{{"solid":false,"render_layer":"translucent","view_medium":"water","cull_same":{cull_same},"surface_drop":0}}"#),
+            );
+        }
         f.simple("leaves", "base/cube", "leaves", &solid("cutout", ""));
         f.simple("stone", "base/cube", "stone", &solid("opaque", ""));
         // Same texture as stone, so only the render layer differs.
@@ -552,6 +583,22 @@ mod tests {
         assert_eq!(m.solid.quad_count(), 0);
     }
 
+    /// Only the water interface is visible from inside a blended volume with the same texture.
+    #[test]
+    fn water_and_glass_share_texture_but_only_water_draws_its_back() {
+        let registry = registry();
+        for (name, water) in [("liquid", true), ("glass", false)] {
+            let mesh = mesh(&registry, &[([1, 1, 1], id(&registry, name))]);
+            assert_eq!(mesh.translucent.quad_count(), 6);
+            assert!(
+                mesh.translucent
+                    .uv1
+                    .iter()
+                    .all(|uv| uv[1].is_sign_negative() == water)
+            );
+        }
+    }
+
     /// Air lowers the outer surface and its side walls; adjacent water keeps a closed volume.
     #[test]
     fn exposed_liquid_changes_geometry_and_sort_centers() {
@@ -575,6 +622,31 @@ mod tests {
             let sum: Vec3 = quad.iter().copied().map(Vec3::from_array).sum();
             assert!(center.abs_diff_eq(sum / 4.0, 1e-6));
         }
+    }
+
+    /// Only water contributes optical length; equal columns merge without filling the air gap.
+    #[test]
+    fn water_boxes_preserve_lowered_surfaces_and_dry_intervals() {
+        let r = registry();
+        let water = id(&r, "liquid");
+        let glass = id(&r, "glass");
+        let mut cells = vec![];
+        for x in [2, 3, 5, 6] {
+            for z in 1..3 {
+                for y in 3..5 {
+                    cells.push(([x, y, z], water));
+                }
+            }
+        }
+        cells.push(([4, 3, 1], glass));
+        let boxes = mesh(&r, &cells).water;
+        assert_eq!(
+            boxes,
+            [2.0, 5.0].map(|x| Aabb {
+                min: Vec3::new(x, 3.0, 1.0),
+                max: Vec3::new(x + 2.0, 4.875, 3.0),
+            })
+        );
     }
 
     /// A taller cell owns only the exposed band, even when the adjacent cap is in a diagonal chunk.
@@ -786,20 +858,52 @@ mod tests {
         hood
     }
 
-    /// Enclosed water returns before the mesher copies or scans the chunk.
+    /// Enclosed water needs only one box; full-height cells also ignore air above adjacent chunks.
     #[test]
     fn buried_uniform_liquid_skips_materialization() {
         let r = registry();
-        let hood = buried_uniform(id(&r, "liquid"));
+        for name in ["liquid", "full_water"] {
+            let mut hood = buried_uniform(id(&r, name));
+            if name == "full_water" {
+                for side in Face::HORIZONTAL {
+                    hood.insert(
+                        side.normal() + IVec3::Y,
+                        Arc::new(Chunk::Uniform(BlockId::AIR)),
+                    );
+                }
+            }
+            let mut scratch = MeshScratch::new();
+            let mesh = ChunkMesher {
+                registry: &r,
+                neighborhood: &hood,
+                scratch: &mut scratch,
+            }
+            .build_at(ChunkPos(IVec3::new(-1, 1, 2)));
+            assert!(mesh.is_empty(), "{name}");
+            assert_eq!(
+                mesh.water,
+                [Aabb {
+                    min: Vec3::new(-32.0, 32.0, 64.0),
+                    max: Vec3::new(0.0, 64.0, 96.0),
+                }],
+                "{name}"
+            );
+            assert_eq!(scratch.padded.get(0, 0, 0), BlockId::AIR, "{name}");
+        }
+    }
+
+    /// Full water with same-block culling disabled must still mesh its interior faces.
+    #[test]
+    fn buried_unculled_water_requires_meshing() {
+        let r = registry();
+        let hood = buried_uniform(id(&r, "unculled_water"));
         let mut scratch = MeshScratch::new();
-        let mesh = ChunkMesher {
+        let mesher = ChunkMesher {
             registry: &r,
             neighborhood: &hood,
             scratch: &mut scratch,
-        }
-        .build();
-        assert!(mesh.is_empty());
-        assert_eq!(scratch.padded.get(0, 0, 0), BlockId::AIR);
+        };
+        assert!(!mesher.has_nothing_visible());
     }
 
     /// A slab still draws its uncullable top in every cell of an enclosed chunk.

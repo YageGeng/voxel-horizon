@@ -353,3 +353,77 @@ fn translucent_faces_resort_when_camera_moves() {
         );
     }
 }
+
+/// Camera fog follows the rendered waterline, including edits made while the eye is stationary.
+#[test]
+fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
+    use voxel_render::CameraEnvironment;
+
+    let mut app = common::test_app(1);
+    let cell = IVec3::new(0, 69, 0);
+    settle(&mut app, &[ChunkPos::from_world(cell).0.0]);
+    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+    let water =
+        registry.default_state(registry.block_by_name("water").unwrap());
+    let glass =
+        registry.default_state(registry.block_by_name("glass").unwrap());
+    set(&mut app, cell, water).unwrap();
+    set(&mut app, cell + IVec3::Y, BlockId::AIR).unwrap();
+    set(&mut app, cell + IVec3::X, glass).unwrap();
+
+    let wet = GlobalTransform::from_xyz(0.5, 69.874, 0.5);
+    let waterline = GlobalTransform::from_xyz(0.5, 69.875, 0.5);
+    let air_color = Color::srgb(0.9, 0.3, 0.1);
+    let air_fog = DistanceFog {
+        color: air_color,
+        falloff: FogFalloff::Exponential { density: 0.02 },
+        ..default()
+    };
+    let first = app
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            CameraEnvironment::bundle(),
+            wet,
+            air_fog,
+        ))
+        .id();
+    let second = app
+        .world_mut()
+        .spawn((Camera3d::default(), CameraEnvironment::bundle(), waterline))
+        .id();
+    // Crossing the waterline must never change the mesh pipeline key (presence of DistanceFog).
+    let check = |app: &App, wet: [bool; 2]| {
+        for (entity, submerged) in [first, second].into_iter().zip(wet) {
+            assert_eq!(
+                app.world()
+                    .get::<CameraEnvironment>(entity)
+                    .unwrap()
+                    .underwater,
+                submerged
+            );
+        }
+        let fog = app.world().get::<DistanceFog>(first).unwrap();
+        assert_eq!(fog.color, air_color);
+        assert!(
+            matches!(fog.falloff, FogFalloff::Exponential { density } if (density - 0.02).abs() < f32::EPSILON)
+        );
+        assert!(app.world().get::<DistanceFog>(second).is_none());
+    };
+    app.update();
+    check(&app, [true, false]);
+    app.world_mut().entity_mut(first).insert(waterline);
+    app.update();
+    check(&app, [false, false]);
+
+    // Covering the cell fills its top two pixels for stationary eyes.
+    set(&mut app, cell + IVec3::Y, water).unwrap();
+    app.update();
+    check(&app, [true, true]);
+    set(&mut app, cell + IVec3::Y, BlockId::AIR).unwrap();
+    app.world_mut()
+        .entity_mut(second)
+        .insert(GlobalTransform::from_xyz(1.5, 69.5, 0.5));
+    app.update();
+    check(&app, [false, false]);
+}

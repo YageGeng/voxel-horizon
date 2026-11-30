@@ -6,7 +6,7 @@ use glam::Vec3;
 use typed_builder::TypedBuilder;
 
 use crate::tags::TagTable;
-use crate::{BlockId, BlockState, Face, ResourceLocation, TagId};
+use crate::{BlockId, BlockState, Face, ResourceLocation, TagId, ViewMedium};
 
 /// One block kind and its contiguous range of state ids.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -23,6 +23,9 @@ pub struct BlockDef {
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
+    /// Optical medium inside the rendered volume.
+    #[builder(default)]
+    pub view_medium: ViewMedium,
     /// Rendered height below air, in cell units; collision and selection use the baked model.
     #[builder(default = 1.0)]
     pub exposed_height: f32,
@@ -247,5 +250,6 @@ static AIR_DEF: BlockDef = BlockDef {
     properties: Vec::new(),
     cull_same: false,
     exposed_height: 1.0,
+    view_medium: ViewMedium::Air,
     behavior: None,
 };

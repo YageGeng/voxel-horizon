@@ -5904,6 +5904,7 @@ name = "voxel-render"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "indexmap",
  "tracing",
  "voxel-assets",
  "voxel-block",

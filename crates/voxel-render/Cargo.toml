@@ -9,15 +9,16 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
 voxel-mesh = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
 
 # Infrastructure
+indexmap = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
-voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
