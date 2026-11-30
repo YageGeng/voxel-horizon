@@ -14,11 +14,19 @@ pub(crate) struct TerrainNoise {
     mountain: FastNoiseLite,
     temperature: FastNoiseLite,
     humidity: FastNoiseLite,
+    sediment: FastNoiseLite,
     pub(crate) cave_a: FastNoiseLite,
     pub(crate) cave_b: FastNoiseLite,
 }
 
 impl TerrainNoise {
+    // Validation uses these same V1 octave counts to bound the last lattice sample.
+    pub(super) const CONTINENT_OCTAVES: i32 = 4;
+    pub(super) const DETAIL_OCTAVES: i32 = 3;
+    pub(super) const MOUNTAIN_OCTAVES: i32 = 4;
+    pub(super) const BIOME_OCTAVES: i32 = 2;
+    pub(super) const DETAIL_WARP_DISTANCE: f32 = 20.0;
+
     /// Creates an OpenSimplex2 fractal noise.
     fn fractal(
         seed: i32,
@@ -26,6 +34,17 @@ impl TerrainNoise {
         kind: FractalType,
         octaves: i32,
     ) -> FastNoiseLite {
+        // FastNoiseLite 1.1.1 increments the seed after every fractal octave.
+        // Its 2D OpenSimplex2 gradient uses bits 1..=7 and 16..=22 of the
+        // multiplied hash. Flipping the seed's sign bit preserves those bits
+        // for every octave while allowing the increments in checked builds.
+        let seed = if matches!(kind, FractalType::FBm | FractalType::Ridged)
+            && seed.checked_add(octaves).is_none()
+        {
+            seed ^ i32::MIN
+        } else {
+            seed
+        };
         let mut n = FastNoiseLite::with_seed(seed);
         n.set_noise_type(Some(NoiseType::OpenSimplex2));
         n.set_frequency(Some(frequency));
@@ -43,7 +62,7 @@ impl TerrainNoise {
             FractalType::None,
             1,
         );
-        warp.set_domain_warp_amp(Some(20.0));
+        warp.set_domain_warp_amp(Some(Self::DETAIL_WARP_DISTANCE));
         let field = |offset: i32, frequency: f32, kind, octaves| {
             Self::fractal(s.wrapping_add(offset), frequency, kind, octaves)
         };
@@ -52,20 +71,36 @@ impl TerrainNoise {
                 0,
                 config.continent_frequency,
                 FractalType::FBm,
-                4,
+                Self::CONTINENT_OCTAVES,
             ))
-            .detail(field(1, config.detail_frequency, FractalType::FBm, 3))
+            .detail(field(
+                1,
+                config.detail_frequency,
+                FractalType::FBm,
+                Self::DETAIL_OCTAVES,
+            ))
             .warp(warp)
             .mountain(field(
                 3,
                 config.mountain_frequency,
                 FractalType::Ridged,
-                4,
+                Self::MOUNTAIN_OCTAVES,
             ))
-            .temperature(field(4, config.biome_frequency, FractalType::FBm, 2))
-            .humidity(field(5, config.biome_frequency, FractalType::FBm, 2))
+            .temperature(field(
+                4,
+                config.biome_frequency,
+                FractalType::FBm,
+                Self::BIOME_OCTAVES,
+            ))
+            .humidity(field(
+                5,
+                config.biome_frequency,
+                FractalType::FBm,
+                Self::BIOME_OCTAVES,
+            ))
             .cave_a(field(6, config.cave_frequency, FractalType::None, 1))
             .cave_b(field(7, config.cave_frequency, FractalType::None, 1))
+            .sediment(field(8, 0.045, FractalType::None, 1))
             .build()
     }
 
@@ -93,5 +128,111 @@ impl TerrainNoise {
     /// Humidity in about `-1..=1`.
     pub(crate) fn humidity(&self, x: f32, z: f32) -> f32 {
         self.humidity.get_noise_2d(x, z)
+    }
+
+    /// Samples one octave at world coordinates so nearby columns share deposits.
+    pub(crate) fn sediment(&self, x: i32, z: i32) -> f32 {
+        self.sediment.get_noise_2d(x as f32, z as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_block::FromJson;
+
+    /// Both signs at the accepted frequency limits cover the outer halo and opposite corners.
+    #[test]
+    fn signed_frequency_limits_sample_world_edges() {
+        let mut config = WorldgenConfig::from_json(include_str!(
+            "../../../assets/content/data/horizon/worldgen/settings.json"
+        ))
+        .unwrap();
+        // These V1 settings put the last octave of each field near the i32 lattice limit.
+        for sign in [-1.0, 0.0, 1.0] {
+            config.continent_frequency = sign * 0.072_168_715;
+            config.mountain_frequency = sign * 0.072_168_715;
+            config.detail_frequency = sign * 0.144_337_43;
+            config.biome_frequency = sign * 0.288_674_86;
+            config.cave_frequency = sign * 0.749_999_2;
+            config.validate_frequencies().unwrap();
+            let noise = TerrainNoise::new(&config);
+            let edge = (i64::from(i32::MAX) + 1) as f32;
+            for x in [-edge, edge] {
+                for z in [-edge, edge] {
+                    for y in [
+                        voxel_chunk::ChunkPos::MIN_Y,
+                        voxel_chunk::ChunkPos::MAX_Y,
+                    ]
+                    .map(|cy| (cy * voxel_chunk::Chunk::SIZE) as f32)
+                    {
+                        let samples = [
+                            noise.continent(x, z),
+                            noise.detail(x, z),
+                            noise.mountain(x, z),
+                            noise.temperature(x, z),
+                            noise.humidity(x, z),
+                            noise.cave_a.get_noise_3d(x, y, z),
+                            noise.cave_b.get_noise_3d(x, y, z),
+                        ];
+                        assert!(
+                            samples.iter().all(|v| (-1.01..=1.01).contains(v))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// High octave seeds retain the original release samples in checked builds.
+    #[test]
+    fn extreme_seeds_keep_noise_samples() {
+        let mut config = WorldgenConfig::from_json(include_str!(
+            "../../../assets/content/data/horizon/worldgen/settings.json"
+        ))
+        .unwrap();
+        config.continent_frequency = 0.002;
+        config.detail_frequency = 0.02;
+        config.mountain_frequency = 0.006;
+        config.biome_frequency = 0.0015;
+        config.cave_frequency = 0.03;
+        for (seed, expected) in [
+            (
+                i32::MAX,
+                [
+                    0xbf1267dc, 0x3f0e68d1, 0x3ec9f250, 0x3d84fd38, 0x3f06cec1,
+                    0xbea6b8a1, 0x3e98673e,
+                ],
+            ),
+            (
+                i32::MAX - 4,
+                [
+                    0xbe0012e5, 0xbdf2b781, 0x3dcedfb8, 0xbf3841c3, 0xbee54746,
+                    0xbe9f4ce2, 0xbea130bb,
+                ],
+            ),
+            (
+                i32::MIN,
+                [
+                    0xbedfb9c5, 0xbc77de68, 0x3dd78e8c, 0x3f06cec1, 0xbe6ec380,
+                    0x3e98673e, 0x3f68072a,
+                ],
+            ),
+        ] {
+            config.seed = seed;
+            let noise = TerrainNoise::new(&config);
+            let (x, y, z) = (123., -17., -54.);
+            // Bit patterns recorded with FastNoiseLite 1.1.1 using wrapping overflow.
+            let samples = [
+                noise.continent(x, z),
+                noise.detail(x, z),
+                noise.mountain(x, z),
+                noise.temperature(x, z),
+                noise.humidity(x, z),
+                noise.cave_a.get_noise_3d(x, y, z),
+                noise.cave_b.get_noise_3d(x, y, z),
+            ];
+            assert_eq!(samples.map(f32::to_bits), expected, "seed {seed}");
+        }
     }
 }

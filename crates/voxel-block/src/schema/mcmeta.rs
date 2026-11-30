@@ -9,6 +9,9 @@ use serde::Deserialize;
 pub struct McMeta {
     /// Animation settings; absent for still textures.
     pub animation: Option<AnimationMeta>,
+    /// Optional alpha multiplier in 255ths, applied before building mipmaps.
+    #[serde(rename = "horizon:opacity")]
+    pub opacity: Option<u8>,
 }
 
 /// Animation settings of a vertical frame strip.

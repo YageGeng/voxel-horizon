@@ -1,5 +1,9 @@
 //! Exercises connection propagation through model-dependent occlusion.
 
+#[allow(
+    dead_code,
+    reason = "this suite supplies its own registry for the shared streaming fixture"
+)]
 mod common;
 
 use std::collections::{BTreeMap, HashMap};
@@ -56,8 +60,15 @@ impl ConnectionScene {
             .collision = CollisionShape::Fence;
         let mut data = BTreeMap::new();
         let mut states = BTreeMap::new();
+        let water = BlockDataFile::from_json(common::WATER_DATA)
+            .expect("water block data");
         for (name, behavior, visual) in [
             ("stone", &solid, full),
+            (
+                "water",
+                &water,
+                r#"{"variants":{"":{"model":"block/water"}}}"#,
+            ),
             ("wall", &connected, wall),
             ("fence", &fence, post),
             ("inverter", &connected, inverter),
@@ -69,6 +80,7 @@ impl ConnectionScene {
                 "snowy_grass",
                 "dirt",
                 "sand",
+                "gravel",
                 "snow",
                 "log",
                 "leaves",
@@ -83,7 +95,10 @@ impl ConnectionScene {
                 BlockStateFile::from_json(visual).expect("blockstate"),
             );
         }
-        let mut models = HashMap::new();
+        let mut models = HashMap::from([(
+            "block/water".parse().expect("water model name"),
+            ModelFile::from_json(common::CUBE).expect("water cube"),
+        )]);
         for (name, from, to) in [
             ("block/post", "6,0,6", "10,16,10"),
             ("block/full", "0,0,0", "16,16,16"),
@@ -257,7 +272,6 @@ fn inconsistent_occlusion_cycle_rejects_the_edit() {
 #[test]
 fn restoring_an_oscillating_boundary_preserves_an_independent_chain() {
     use ConnectionScene as S;
-    let mut app = common::test_app(1);
     let registry = S::registry();
     let support = S::WALL;
     let wall = support + IVec3::X;
@@ -279,7 +293,7 @@ fn restoring_an_oscillating_boundary_preserves_an_independent_chain() {
             .or_insert_with(|| Arc::new(Chunk::Uniform(BlockId::AIR)));
         Arc::make_mut(chunk).set(local, S::id(&registry, name));
     }
-    app.insert_resource(Blocks(Arc::new(registry)));
+    let mut app = common::test_app_with_registry(1, registry);
     app.insert_resource(cached);
     // Center on the eastern chunk so the western cache entry is first among its neighbors.
     common::move_anchor(&mut app, wall.as_vec3());

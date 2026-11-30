@@ -2,13 +2,15 @@
 
 mod caves;
 mod config;
+mod error;
 mod generator;
 mod hash;
 mod ids;
 mod noise;
 mod ores;
+mod surface;
 mod trees;
 
-pub use config::{OreConfig, WorldgenBlocks, WorldgenConfig};
+pub use config::{GeneratorVersion, OreConfig, WorldgenBlocks, WorldgenConfig};
+pub use error::WorldgenError;
 pub use generator::{Biome, TerrainGenerator};
-pub use ids::{WorldgenError, WorldgenIds};

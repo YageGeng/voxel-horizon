@@ -15,9 +15,7 @@ use bevy::prelude::*;
 
 use crate::handles::LoadingHandles;
 
-pub use content::{
-    BlockTextures, Blocks, ContentFailure, Hotbar, WorldgenSettings,
-};
+pub use content::{BlockTextures, Blocks, ContentFailure, Generator, Hotbar};
 pub use error::ContentError;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;

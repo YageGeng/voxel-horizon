@@ -125,6 +125,16 @@ pub enum RegistryError {
     /// A behavior references a missing property, tag or incompatible collision shape.
     #[error("block `{block}`: invalid behavior: {reason}")]
     BadBehavior { block: String, reason: String },
+    /// A lowered surface needs a positive remaining height and a translucent model.
+    #[error(
+        "block `{block}`: surface_drop {drop} must be in 0..=15 and nonzero values require the translucent render layer"
+    )]
+    BadSurfaceDrop { block: String, drop: u8 },
+    /// A lowered state must provide exactly one outward, cullable quad per unit cube face.
+    #[error(
+        "block `{block}`: surface_drop requires one complete unit cube with matching cullfaces in every model choice; check model(s) {models}"
+    )]
+    BadSurfaceModel { block: String, models: String },
     /// A variant value does not parse.
     #[error("block `{block}`: variant `{key}`: {reason}")]
     BadVariant {

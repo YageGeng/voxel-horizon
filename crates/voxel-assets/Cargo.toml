@@ -22,3 +22,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-chunk = { workspace = true }

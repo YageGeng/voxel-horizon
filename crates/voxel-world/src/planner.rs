@@ -15,7 +15,7 @@ pub struct ChunkPlanner {
     /// Chunk the queue was built for.
     pub(crate) anchor: Option<ChunkPos>,
     /// Missing chunks keyed by squared distance, nearest first.
-    pub(crate) queue: BinaryHeap<Reverse<(i32, [i32; 3])>>,
+    pub(crate) queue: BinaryHeap<Reverse<(u64, [i32; 3])>>,
 }
 
 impl ChunkPlanner {
@@ -23,8 +23,10 @@ impl ChunkPlanner {
     /// chunks around the anchor.
     pub(crate) fn within(&self, pos: ChunkPos, radius: f32) -> bool {
         self.anchor.is_some_and(|a| {
-            let (dx, dz) = (pos.0.x - a.0.x, pos.0.z - a.0.z);
-            ((dx * dx + dz * dz) as f32) <= radius * radius
+            // Old chunks can be at the opposite world edge after a teleport.
+            let dx = pos.0.x.abs_diff(a.0.x) as f32;
+            let dz = pos.0.z.abs_diff(a.0.z) as f32;
+            dx * dx + dz * dz <= radius * radius
         })
     }
 }
@@ -54,6 +56,7 @@ impl ChunkPlanner {
                     ChunkPos(IVec3::new(anchor.0.x + dx, y, anchor.0.z + dz))
                 })
             })
+            .filter(|pos| pos.in_world())
     }
 
     /// Rebuilds the queue around `anchor` from the chunks of the data
@@ -87,5 +90,33 @@ impl ChunkPlanner {
             planner.queue.len()
         );
         stats.queued = planner.queue.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A radius-one circle has only three representable columns at each world corner.
+    #[test]
+    fn loading_area_stops_at_horizontal_world_edges() {
+        let layers = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) as usize;
+        for edge in [i32::MIN, i32::MAX] {
+            let (anchor, _) = ChunkPos::from_world(IVec3::new(edge, 0, edge));
+            assert_eq!(ChunkPlanner::area(anchor, 1.).count(), 3 * layers);
+        }
+    }
+
+    /// Teleporting across the world evicts the old chunks from the streaming radius.
+    #[test]
+    fn distant_chunks_leave_the_radius_after_an_edge_to_edge_teleport() {
+        let (old, _) = ChunkPos::from_world(IVec3::new(i32::MIN, 0, i32::MIN));
+        let (anchor, _) =
+            ChunkPos::from_world(IVec3::new(i32::MAX, 0, i32::MAX));
+        let planner = ChunkPlanner {
+            anchor: Some(anchor),
+            ..Default::default()
+        };
+        assert!(!planner.within(old, 8.));
     }
 }

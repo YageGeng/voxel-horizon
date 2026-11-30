@@ -2,8 +2,12 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
-use voxel_chunk::ChunkPos;
+use voxel_assets::Blocks;
+use voxel_block::BlockId;
+use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_world::{ChunkData, ChunkMap, GenTask};
 
 fn column_ready(app: &mut App, x: i32, z: i32) -> bool {
@@ -52,6 +56,48 @@ fn moving_anchor_far_unloads_old_chunks() {
     assert!(common::run_until(&mut app, 3000, |app| column_ready(
         app, 312, 0
     )));
+}
+
+/// Regenerating both sides of a natural shoreline preserves the wet and dry parts of the seam.
+#[test]
+fn shoreline_survives_unloading_both_neighboring_chunks() {
+    let mut app = common::test_app(1);
+    // At this edge of the shipped seed, z=32 is underwater and z=37 is on land.
+    let shore = Vec3::new(64.0, 52.0, 32.0);
+    let chunks = [1, 2].map(|x| ChunkPos(IVec3::new(x, 1, 1)));
+    let load = |app: &mut App| {
+        common::move_anchor(app, shore);
+        assert!(common::run_until(app, 3000, |app| {
+            let world = app.world();
+            let map = &world.resource::<ChunkMap>().0;
+            chunks.iter().all(|pos| {
+                map.get(pos)
+                    .is_some_and(|id| world.get::<ChunkData>(*id).is_some())
+            })
+        }));
+        let world = app.world();
+        chunks.map(|pos| {
+            let entity = world.resource::<ChunkMap>().0[&pos];
+            Arc::clone(&world.get::<ChunkData>(entity).expect("shore data").0)
+        })
+    };
+    let first = load(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    let water = registry
+        .default_state(registry.block_by_name("water").expect("water block"));
+    for (chunk, x) in first.iter().zip([31, 0]) {
+        let cell = |y, z| chunk.get(LocalPos::new(x, y, z).expect("edge cell"));
+        assert_eq!(cell(16, 0), water, "wet side at sea level");
+        assert_eq!(cell(17, 0), BlockId::AIR, "air above the water");
+        assert!(registry.state(cell(16, 5)).is_full_occluder(), "dry bank");
+    }
+
+    common::move_anchor(&mut app, Vec3::new(2048.0, 52.0, 32.0));
+    assert!(common::run_until(&mut app, 3000, |app| {
+        let map = &app.world().resource::<ChunkMap>().0;
+        chunks.iter().all(|pos| !map.contains_key(pos))
+    }));
+    assert_eq!(first, load(&mut app));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use bevy::input::InputPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState, Hotbar, WorldgenSettings};
+use voxel_assets::{Blocks, GameState, Hotbar};
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson, ModelFile,
     RegistryBuilder, ResourceLocation, TagFile, TextureRef, TextureTable,
@@ -17,12 +17,13 @@ use voxel_block::{
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_player::{PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig, WorldgenIds};
+use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 const NAMES: &[&str] = &[
     "coal_ore",
     "dirt",
     "grass",
+    "gravel",
     "iron_ore",
     "leaves",
     "sand",
@@ -138,14 +139,9 @@ pub fn player_app(with_floor: bool) -> App {
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
     .expect("worldgen parses");
-    let ids = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)
-        .expect("ids resolve");
-    let config = Arc::new(config);
-    app.insert_resource(Generator(Arc::new(TerrainGenerator::new(
-        Arc::clone(&config),
-        ids,
-    ))));
-    app.insert_resource(WorldgenSettings(config));
+    let generator =
+        TerrainGenerator::new(config, &registry).expect("player test terrain");
+    app.insert_resource(Generator(Arc::new(generator)));
     let log = registry.block_by_name("log").expect("log block");
     app.insert_resource(Hotbar(vec![log]));
     app.insert_resource(Blocks(Arc::clone(&registry)));

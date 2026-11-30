@@ -15,14 +15,14 @@ use voxel_block::{
     AnimationMeta, BlockDataFile, BlockStateFile, McMeta, ModelFile,
     RegistryBuilder, ResourceLocation, TagFile,
 };
-use voxel_worldgen::{WorldgenConfig, WorldgenIds};
+use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
 use crate::path::ContentKind;
 use crate::{
-    BlockTextures, Blocks, ContentError, Hotbar, TextAsset,
-    TextureArrayBuilder, WorldgenSettings,
+    BlockTextures, Blocks, ContentError, Generator, Hotbar, TextAsset,
+    TextureArrayBuilder,
 };
 
 /// Progress of the content load.
@@ -100,11 +100,12 @@ impl ContentFiles {
         Ok(())
     }
 
-    /// Animation of texture `id`, warning once about fields this engine
-    /// ignores.
-    fn animation(&self, id: &ResourceLocation) -> Option<&AnimationMeta> {
-        let anim = self.mcmeta.get(id)?.animation.as_ref()?;
-        if !anim.other.is_empty() {
+    /// Texture metadata, warning once about animation fields this engine ignores.
+    fn metadata(&self, id: &ResourceLocation) -> Option<&McMeta> {
+        let meta = self.mcmeta.get(id)?;
+        if let Some(anim) = &meta.animation
+            && !anim.other.is_empty()
+        {
             let fields: Vec<&str> =
                 anim.other.keys().map(String::as_str).collect();
             tracing::warn!(
@@ -113,7 +114,7 @@ impl ContentFiles {
                 fields.join(", ")
             );
         }
-        Some(anim)
+        Some(meta)
     }
 }
 
@@ -213,9 +214,13 @@ impl ContentAssets<'_> {
                     path: id.to_string(),
                     reason: "image not loaded".to_owned(),
                 })?;
-            let frame_ms = files.animation(id).map(AnimationMeta::frame_ms);
+            let meta = files.metadata(id);
+            let frame_ms = meta
+                .and_then(|m| m.animation.as_ref())
+                .map(AnimationMeta::frame_ms);
+            let opacity = meta.and_then(|m| m.opacity).unwrap_or(u8::MAX);
             animated += usize::from(frame_ms.is_some());
-            array.push(id, image, frame_ms)?;
+            array.push_with_opacity(id, image, frame_ms, opacity)?;
         }
         let built = array.finish();
         if let Some(device) = &self.device {
@@ -241,8 +246,8 @@ impl ContentAssets<'_> {
                 ),
                 reason: "missing".to_owned(),
             })?;
-        // Fail at startup rather than when the first chunk generates.
-        WorldgenIds::resolve(&worldgen.blocks, &worldgen.ores, &registry)?;
+        // Compile against this registry before publishing either resource.
+        let generator = TerrainGenerator::new(worldgen, &registry)?;
         let hotbar = Hotbar::resolve(
             files.hotbar.take().unwrap_or_default(),
             &registry,
@@ -269,7 +274,7 @@ impl ContentAssets<'_> {
                     RenderAssetUsages::RENDER_WORLD,
                 )),
             })
-            .worldgen(WorldgenSettings(Arc::new(worldgen)))
+            .worldgen(Generator(Arc::new(generator)))
             .hotbar(hotbar)
             .stats(stats)
             .build())

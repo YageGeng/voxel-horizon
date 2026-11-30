@@ -1,7 +1,6 @@
 //! Generation throughput for surface and underground chunks.
 
 use std::hint::black_box;
-use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use glam::IVec3;
@@ -10,7 +9,7 @@ use voxel_block::{
     RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
 };
 use voxel_chunk::ChunkPos;
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig, WorldgenIds};
+use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 /// Worldgen settings matching the built-in content.
 const CONFIG: &str =
@@ -22,6 +21,7 @@ fn registry() -> Option<BlockRegistry> {
         "coal_ore",
         "dirt",
         "grass",
+        "gravel",
         "iron_ore",
         "leaves",
         "log",
@@ -29,6 +29,7 @@ fn registry() -> Option<BlockRegistry> {
         "snow",
         "snowy_grass",
         "stone",
+        "water",
     ];
     let id = |s: &str| s.parse::<ResourceLocation>().ok();
     let states = names
@@ -68,15 +69,11 @@ fn registry() -> Option<BlockRegistry> {
 
 /// Registers surface and underground generation benchmarks.
 fn bench_generate(c: &mut Criterion) {
-    let Some(registry) = registry() else { return };
-    let Ok(config) = WorldgenConfig::from_json(CONFIG) else {
-        return;
-    };
-    let Ok(ids) = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)
-    else {
-        return;
-    };
-    let g = TerrainGenerator::new(Arc::new(config), ids);
+    let registry = registry().expect("benchmark block registry");
+    let config =
+        WorldgenConfig::from_json(CONFIG).expect("bundled worldgen settings");
+    let g = TerrainGenerator::new(config, &registry)
+        .expect("benchmark terrain generator");
     for (name, pos) in [
         ("worldgen_surface", IVec3::new(0, 1, 0)),
         ("worldgen_underground", IVec3::new(0, -2, 0)),

@@ -5830,6 +5830,7 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxel-block",
+ "voxel-chunk",
  "voxel-worldgen",
 ]
 
@@ -5935,7 +5936,9 @@ dependencies = [
  "fastnoise-lite",
  "glam",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tracing",
  "typed-builder",
  "voxel-block",
  "voxel-chunk",

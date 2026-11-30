@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState, VoxelAssetsPlugin, WorldgenSettings};
+use voxel_assets::{Blocks, GameState, VoxelAssetsPlugin};
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::VoxelCollider;
@@ -24,7 +24,7 @@ use voxel_world::{
     ChunkMap, Edited, EditedChunks, Generator, ReadVoxels, StreamingConfig,
     VoxelReader, VoxelWorld, VoxelWorldPlugin,
 };
-use voxel_worldgen::WorldgenConfig;
+use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 /// A headless game with production assets and a stationary camera between input events.
 struct FenceScene(App);
@@ -76,10 +76,18 @@ impl FenceScene {
         app.finish();
         app.cleanup();
         let mut scene = Self(app);
-        scene.wait_for(|s| s.0.world().contains_resource::<WorldgenSettings>());
-        configure(std::sync::Arc::make_mut(
-            &mut scene.0.world_mut().resource_mut::<WorldgenSettings>().0,
-        ));
+        scene.wait_for(|s| s.0.world().contains_resource::<Generator>());
+        let generator = scene.0.world().resource::<Generator>();
+        let mut config = generator.0.config().clone();
+        configure(&mut config);
+        if config != *generator.0.config() {
+            let registry = &scene.0.world().resource::<Blocks>().0;
+            let terrain = TerrainGenerator::new(config, registry)
+                .expect("test terrain settings");
+            scene
+                .0
+                .insert_resource(Generator(std::sync::Arc::new(terrain)));
+        }
         scene.wait_for(|s| {
             s.0.world_mut()
                 .query::<&Player>()
@@ -219,7 +227,12 @@ fn place_use_and_reload_connected_fences() {
     let east = gate + IVec3::X;
     let centre = gate.as_vec3() + Vec3::new(0.5, 0.5, 0.5);
     scene.aim(centre + Vec3::Z * 2., centre);
-    scene.wait_for(|s| s.block(west).is_some() && s.block(east).is_some());
+    // The gate is at y=127. Collision queries also need the chunk containing the player's head.
+    scene.wait_for(|s| {
+        [west, east, west + IVec3::Y, east + IVec3::Y]
+            .into_iter()
+            .all(|cell| s.block(cell).is_some())
+    });
     let registry = &scene.0.world().resource::<Blocks>().0;
     let stone =
         registry.default_state(registry.block_by_name("stone").unwrap());

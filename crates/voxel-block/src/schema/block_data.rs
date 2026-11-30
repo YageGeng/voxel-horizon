@@ -46,6 +46,12 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub cull_same: bool,
+    /// Visual drop of an air-exposed translucent cube in sixteenths of a cell (0..=15).
+    /// A nonzero value requires each drawn state to have one complete quad per cell side,
+    /// with the matching outward cullface on each quad.
+    #[serde(default)]
+    #[builder(default)]
+    pub surface_drop: u8,
 }
 
 /// Blocks are targetable unless a file says otherwise.

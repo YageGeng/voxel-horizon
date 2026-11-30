@@ -3,24 +3,13 @@
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
 
-use crate::{OreConfig, WorldgenBlocks};
-
-/// A worldgen block name that is not in the registry.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum WorldgenError {
-    /// `field` names a block that does not exist.
-    #[error("worldgen field `{field}`: unknown block `{name}`")]
-    UnknownBlock {
-        /// Config field, e.g. `sand` or `ores[1]`.
-        field: String,
-        /// Unknown block id.
-        name: ResourceLocation,
-    },
-}
+use crate::generator::Sea;
+use crate::ores::OreRule;
+use crate::{WorldgenConfig, WorldgenError};
 
 /// Default states of every block the generator places.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
-pub struct WorldgenIds {
+pub(crate) struct WorldgenIds {
     pub(crate) grass: BlockId,
     pub(crate) snowy_grass: BlockId,
     pub(crate) dirt: BlockId,
@@ -29,55 +18,176 @@ pub struct WorldgenIds {
     pub(crate) snow: BlockId,
     pub(crate) log: BlockId,
     pub(crate) leaves: BlockId,
-    /// Ore state with its placement rule.
-    pub(crate) ores: Vec<(BlockId, OreConfig)>,
+    /// Inclusive upper water level paired with the registered state.
+    #[builder(default)]
+    pub(crate) sea: Option<Sea>,
+    /// Resolved ore rules in placement priority order.
+    pub(crate) ores: Vec<OreRule>,
     /// Terrain states whose initial connections depend on their neighbors.
     #[builder(default)]
     pub(crate) connecting: Vec<BlockId>,
 }
 
 impl WorldgenIds {
-    /// Resolves every configured block name.
+    /// Resolves each active terrain role and collects all connecting block states.
     ///
     /// # Errors
-    /// [`WorldgenError::UnknownBlock`] for the first unknown name.
-    pub fn resolve(
-        blocks: &WorldgenBlocks,
-        ores: &[OreConfig],
+    /// Returns [`WorldgenError`] for an unknown block or missing water mapping.
+    pub(crate) fn resolve(
+        config: &WorldgenConfig,
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
         let mut connecting = Vec::new();
-        let mut lookup = |field: &str, name: &ResourceLocation| {
-            let id = registry
+        let lookup = |field: &str, name: &ResourceLocation| {
+            registry
                 .block_by_id(name)
                 .map(|b| registry.default_state(b))
-                .ok_or_else(|| WorldgenError::UnknownBlock {
-                    field: field.to_owned(),
-                    name: name.clone(),
-                })?;
+                .ok_or_else(|| {
+                    let error = WorldgenError::UnknownBlock {
+                        field: field.to_owned(),
+                        name: name.clone(),
+                    };
+                    tracing::error!("{}", error);
+                    error
+                })
+        };
+        let mut placed = |id| {
             if registry.has_connections(id) {
                 connecting.push(id);
             }
-            Ok(id)
+            id
         };
-        let ores = ores
-            .iter()
-            .enumerate()
-            .map(|(i, ore)| {
-                Ok((lookup(&format!("ores[{i}]"), &ore.block)?, ore.clone()))
+        let mut ores = Vec::new();
+        for (index, ore) in config.ores.iter().enumerate() {
+            // Even disabled rules must report a misspelled block at load time.
+            let id = lookup(&format!("ores[{index}]"), &ore.block)?;
+            if ore.can_generate() {
+                ores.push(OreRule::from((ore, placed(id))));
+            }
+        }
+        let mut terrain = |field: &str, name: &ResourceLocation| {
+            lookup(field, name).map(&mut placed)
+        };
+
+        let blocks = &config.blocks;
+        // Disabled seas never require water content, including in legacy packs.
+        let sea = if let Some(level) = config.sea_level {
+            let name = blocks.water.as_ref().ok_or_else(|| {
+                tracing::error!("{}", WorldgenError::MissingWaterBlock);
+                WorldgenError::MissingWaterBlock
+            })?;
+            let water = terrain("blocks.water", name)?;
+            let gravel = blocks
+                .gravel
+                .as_ref()
+                .map(|name| terrain("blocks.gravel", name))
+                .transpose()?;
+            Some(Sea {
+                level,
+                water,
+                gravel,
             })
-            .collect::<Result<Vec<_>, WorldgenError>>()?;
-        Ok(Self::builder()
-            .grass(lookup("grass", &blocks.grass)?)
-            .snowy_grass(lookup("snowy_grass", &blocks.snowy_grass)?)
-            .dirt(lookup("dirt", &blocks.dirt)?)
-            .stone(lookup("stone", &blocks.stone)?)
-            .sand(lookup("sand", &blocks.sand)?)
-            .snow(lookup("snow", &blocks.snow)?)
-            .log(lookup("log", &blocks.log)?)
-            .leaves(lookup("leaves", &blocks.leaves)?)
-            .ores(ores)
-            .connecting(connecting)
-            .build())
+        } else {
+            None
+        };
+        let roles = Self::builder()
+            .grass(terrain("grass", &blocks.grass)?)
+            .snowy_grass(terrain("snowy_grass", &blocks.snowy_grass)?)
+            .dirt(terrain("dirt", &blocks.dirt)?)
+            .stone(terrain("stone", &blocks.stone)?)
+            .sand(terrain("sand", &blocks.sand)?)
+            .snow(terrain("snow", &blocks.snow)?)
+            .log(terrain("log", &blocks.log)?)
+            .leaves(terrain("leaves", &blocks.leaves)?)
+            .sea(sea)
+            .ores(ores);
+        // Aliased terrain roles share one entry in the searchable connection palette.
+        connecting.sort_unstable();
+        connecting.dedup();
+        Ok(roles.connecting(connecting).build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_block::{
+        BlockDataFile, BlockStateFile, FromJson, ModelFile, RegistryBuilder,
+        TagFile,
+    };
+
+    /// A disabled fence ore must not enable per-voxel hashing or a connection scan.
+    #[test]
+    fn disabled_rules_do_not_enter_runtime_tables() {
+        // Air covers all ordinary roles so the fence can enter the palette only through the ore.
+        let fence: ResourceLocation = "fence".parse().unwrap();
+        let data = [(
+            fence.clone(),
+            BlockDataFile::from_json(include_str!(
+                "../../../assets/content/data/horizon/block/fence.json"
+            ))
+            .unwrap(),
+        )]
+        .into();
+        let states = [(
+            fence.clone(),
+            BlockStateFile::from_json(r#"{"variants":{"":{"model":"empty"}}}"#)
+                .unwrap(),
+        )]
+        .into();
+        let models = [(
+            "empty".parse().unwrap(),
+            ModelFile::from_json(r#"{"elements":[]}"#).unwrap(),
+        )]
+        .into();
+        let tags = [(
+            "fence_connectable".parse().unwrap(),
+            TagFile::from_json(r#"{"values":["fence"]}"#).unwrap(),
+        )]
+        .into();
+        let registry = RegistryBuilder::builder()
+            .states(&states)
+            .data(&data)
+            .models(&models)
+            .textures(&Default::default())
+            .tags(&tags)
+            .build()
+            .build()
+            .unwrap();
+        let mut settings: serde_json::Value =
+            serde_json::from_str(include_str!(
+                "../../../assets/content/data/horizon/worldgen/settings.json"
+            ))
+            .unwrap();
+        for name in settings["blocks"].as_object_mut().unwrap().values_mut() {
+            *name = "air".into();
+        }
+        let mut config: WorldgenConfig =
+            serde_json::from_value(settings).unwrap();
+        config.ores.truncate(1);
+        let ore = config.ores.first_mut().unwrap();
+        ore.block = fence;
+        for (chance, min_y, max_y) in [
+            (0.0, -128, 255),
+            (0.25, 1, 0),
+            (0.25, i32::MIN, -129),
+            (0.25, 256, i32::MAX),
+        ] {
+            let ore = &mut config.ores[0];
+            (ore.chance, ore.min_y, ore.max_y) = (chance, min_y, max_y);
+            let disabled = WorldgenIds::resolve(&config, &registry).unwrap();
+            assert!(disabled.ores.is_empty(), "{chance} in {min_y}..={max_y}");
+            assert!(disabled.connecting.is_empty());
+        }
+        config.ores[0].min_y = 255;
+        let enabled = WorldgenIds::resolve(&config, &registry).unwrap();
+        assert_eq!(enabled.ores.len(), 1);
+        assert_eq!(
+            enabled.connecting,
+            [
+                registry
+                    .default_state(registry.block_by_name("fence").unwrap())
+            ]
+        );
     }
 }

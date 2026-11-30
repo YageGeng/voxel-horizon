@@ -8,7 +8,7 @@ use bevy::prelude::Resource;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation};
-use voxel_worldgen::WorldgenConfig;
+use voxel_worldgen::TerrainGenerator;
 
 use crate::ContentError;
 
@@ -25,9 +25,9 @@ pub struct BlockTextures {
     pub animations: Handle<ShaderBuffer>,
 }
 
-/// Worldgen settings for new worlds.
-#[derive(Clone, Debug, Resource)]
-pub struct WorldgenSettings(pub Arc<WorldgenConfig>);
+/// Terrain rules compiled against the registry of the loaded content pack.
+#[derive(Clone, Resource)]
+pub struct Generator(pub Arc<TerrainGenerator>);
 
 /// Block indices of the hotbar slots.
 #[derive(Clone, Debug, Resource)]
@@ -98,11 +98,11 @@ impl std::fmt::Display for ContentStats {
 }
 
 /// Everything assembled from content files.
-#[derive(Debug, TypedBuilder)]
+#[derive(TypedBuilder)]
 pub(crate) struct Content {
     pub(crate) blocks: Blocks,
     pub(crate) textures: BlockTextures,
-    pub(crate) worldgen: WorldgenSettings,
+    pub(crate) worldgen: Generator,
     pub(crate) hotbar: Hotbar,
     /// Counts for the load log.
     pub(crate) stats: ContentStats,

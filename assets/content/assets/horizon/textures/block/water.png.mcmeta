@@ -1,4 +1,5 @@
 {
+  "horizon:opacity": 64,
   "animation": {
     "frametime": 3
   }

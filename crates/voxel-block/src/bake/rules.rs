@@ -1,10 +1,14 @@
 //! Compiles blockstate predicates and model choices once at registration.
 
 use serde_json::Value;
+use typed_builder::TypedBuilder;
 
-use super::{BlockBaker, ModelGeometry, SurfaceRect};
+use super::{BlockBaker, FaceQuad, ModelGeometry, SurfaceRect};
 use crate::state::{ModelChoice, ModelPart, StateModel};
-use crate::{BlockDef, BlockState, RegistryError, VariantValue};
+use crate::{
+    Aabb, BakedFace, BlockDef, BlockState, RegistryError, ResourceLocation,
+    VariantValue,
+};
 
 /// An implicit or explicit conjunction, a disjunction, or a property test.
 enum Condition {
@@ -33,10 +37,42 @@ impl Condition {
 }
 
 /// A declared rule and the physical shape common to its model choices.
+#[derive(TypedBuilder)]
 struct Rule {
     when: Condition,
     part: ModelPart,
     geometry: ModelGeometry,
+    #[builder(default)]
+    lowered: Option<LoweredPart>,
+}
+
+/// Boundary faces contributed by one independently selected part of a lowered surface.
+struct LoweredPart {
+    models: String,
+    /// All candidates must contribute the same set of distinct, full-sized faces.
+    sides: Option<u8>,
+}
+
+impl LoweredPart {
+    /// Builds the side mask from geometry, independently of texture coordinates and AO.
+    fn from_choice(model: &ResourceLocation, faces: &[BakedFace]) -> Self {
+        let sides = faces.iter().try_fold(0u8, |mask, face| {
+            let side = face.cull?;
+            let bit = 1 << side.index();
+            if mask & bit != 0 || face.normal != side.normal().as_vec3() {
+                return None;
+            }
+            // Quarter turns change the starting corner but preserve the outward winding.
+            let mut expected = FaceQuad::new(side, &Aabb::FULL).corners;
+            let start = expected.iter().position(|p| *p == face.corners[0])?;
+            expected.rotate_left(start);
+            (face.corners == expected).then_some(mask | bit)
+        });
+        Self {
+            models: model.to_string(),
+            sides,
+        }
+    }
 }
 
 impl BlockBaker<'_> {
@@ -55,7 +91,8 @@ impl BlockBaker<'_> {
                 .filter(|rule| rule.when.matches(&values))
                 .take(if multipart { usize::MAX } else { 1 })
                 .collect();
-            if matching.is_empty() && !multipart {
+            if matching.is_empty() && (!multipart || self.data.surface_drop > 0)
+            {
                 return Err(RegistryError::UncoveredState {
                     block: self.id.to_string(),
                     state: values
@@ -64,6 +101,9 @@ impl BlockBaker<'_> {
                         .collect::<Vec<_>>()
                         .join(","),
                 });
+            }
+            if self.data.surface_drop > 0 {
+                self.validate_surface(&matching)?;
             }
             let mut state = BlockState::builder()
                 .block(self.block)
@@ -95,6 +135,31 @@ impl BlockBaker<'_> {
             states.push(state);
         }
         Ok(states)
+    }
+
+    /// Checks every possible multipart combination by composing the masks shared by its choices.
+    fn validate_surface(
+        &self,
+        matching: &[&Rule],
+    ) -> Result<(), RegistryError> {
+        let parts = matching.iter().filter_map(|rule| rule.lowered.as_ref());
+        let models = match parts.clone().try_fold(0u8, |used, part| {
+            part.sides
+                .filter(|sides| used & sides == 0)
+                .map(|sides| used | sides)
+                .ok_or(part.models.as_str())
+        }) {
+            Ok(0b11_1111) => return Ok(()),
+            Ok(_) => parts
+                .map(|part| part.models.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            Err(model) => model.to_string(),
+        };
+        Err(RegistryError::BadSurfaceModel {
+            block: self.id.to_string(),
+            models,
+        })
     }
 
     /// Compiles the two blockstate formats in file order and validates all candidate models.
@@ -162,6 +227,7 @@ impl BlockBaker<'_> {
         };
         let mut choices = Vec::with_capacity(variants.len());
         let mut geometry: Option<ModelGeometry> = None;
+        let mut lowered: Option<LoweredPart> = None;
         let mut end = 0u32;
         let mut tile_sides = (0u8, 0u8);
         for (candidate, variant) in variants.iter().enumerate() {
@@ -185,6 +251,22 @@ impl BlockBaker<'_> {
                 present |= side;
             }
             tile_sides.0 |= present;
+            if self.data.surface_drop > 0 {
+                let part = LoweredPart::from_choice(&variant.model, &faces);
+                match &mut lowered {
+                    None => lowered = Some(part),
+                    // Different masks cannot both complete the same set of other parts.
+                    Some(first)
+                        if first.sides.is_some()
+                            && first.sides != part.sides =>
+                    {
+                        first.sides = None;
+                        first.models =
+                            format!("{}, {}", first.models, part.models);
+                    }
+                    Some(_) => {}
+                }
+            }
             choices.push(ModelChoice { end, faces });
         }
         let geometry = geometry.ok_or_else(|| {
@@ -193,15 +275,16 @@ impl BlockBaker<'_> {
                 "model array must contain at least one candidate",
             )
         })?;
-        Ok(Rule {
-            when,
-            geometry,
-            part: ModelPart {
+        Ok(Rule::builder()
+            .when(when)
+            .geometry(geometry)
+            .lowered(lowered)
+            .part(ModelPart {
                 index,
                 choices: choices.into(),
                 tile_sides,
-            },
-        })
+            })
+            .build())
     }
 
     /// Parses the nested multipart grammar; sibling entries form an implicit conjunction.

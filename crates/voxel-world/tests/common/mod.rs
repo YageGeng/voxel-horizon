@@ -7,7 +7,7 @@ use std::time::Duration;
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
-use voxel_assets::{Blocks, GameState, WorldgenSettings};
+use voxel_assets::{Blocks, GameState, Generator};
 use voxel_block::{
     BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ModelFile,
     RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
@@ -15,12 +15,17 @@ use voxel_block::{
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::{StreamingAnchor, StreamingConfig, VoxelWorldPlugin};
 
-/// Every block the worldgen config names, plus glass and water.
+/// The same non-solid, self-culling water used by the terrain generator.
+pub const WATER_DATA: &str =
+    include_str!("../../../../assets/content/data/horizon/block/water.json");
+
+/// Every block the worldgen config names, plus glass for edit tests.
 const NAMES: &[(&str, &str)] = &[
     ("coal_ore", "opaque"),
     ("dirt", "opaque"),
     ("glass", "translucent"),
     ("grass", "opaque"),
+    ("gravel", "opaque"),
     ("iron_ore", "opaque"),
     ("leaves", "cutout"),
     ("log", "opaque"),
@@ -28,10 +33,11 @@ const NAMES: &[(&str, &str)] = &[
     ("snow", "opaque"),
     ("snowy_grass", "opaque"),
     ("stone", "opaque"),
+    ("water", "translucent"),
 ];
 
 /// Full cube with one dummy texture on every side.
-const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+pub const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
     "up":{"texture":"block/t","cullface":"up"},
     "down":{"texture":"block/t","cullface":"down"},
     "north":{"texture":"block/t","cullface":"north"},
@@ -55,11 +61,14 @@ pub fn registry() -> BlockRegistry {
     let data: BTreeMap<_, _> = NAMES
         .iter()
         .map(|(n, layer)| {
-            let src = format!(r#"{{"solid":true,"render_layer":"{layer}"}}"#);
-            (
-                id(n),
-                BlockDataFile::from_json(&src).expect("test data parses"),
-            )
+            let data = if *n == "water" {
+                BlockDataFile::from_json(WATER_DATA)
+            } else {
+                BlockDataFile::from_json(&format!(
+                    r#"{{"solid":true,"render_layer":"{layer}"}}"#
+                ))
+            };
+            (id(n), data.expect("test data parses"))
         })
         .collect();
     let models = HashMap::from([(
@@ -83,6 +92,11 @@ pub fn registry() -> BlockRegistry {
 
 /// A headless in-game app streaming around an anchor at the origin.
 pub fn test_app(radius: i32) -> App {
+    test_app_with_registry(radius, registry())
+}
+
+/// Compiles terrain against the exact registry used by chunk reads and edits.
+pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()));
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
@@ -90,12 +104,14 @@ pub fn test_app(radius: i32) -> App {
         solid: Handle::default(),
         translucent: Handle::default(),
     });
-    app.insert_resource(Blocks(Arc::new(registry())));
     let config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
     .expect("worldgen settings parse");
-    app.insert_resource(WorldgenSettings(Arc::new(config)));
+    let terrain = voxel_worldgen::TerrainGenerator::new(config, &registry)
+        .expect("test terrain");
+    app.insert_resource(Generator(Arc::new(terrain)));
+    app.insert_resource(Blocks(Arc::new(registry)));
     app.insert_resource(
         StreamingConfig::builder()
             .radius(radius)

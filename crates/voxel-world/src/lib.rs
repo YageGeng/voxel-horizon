@@ -18,10 +18,10 @@ mod unload;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use voxel_assets::{Blocks, GameState, WorldgenSettings};
+pub use voxel_assets::Generator;
+use voxel_assets::{Blocks, GameState};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
-use voxel_worldgen::{TerrainGenerator, WorldgenIds};
 
 pub use components::{
     ChunkCoord, ChunkData, ChunkEntity, Edited, GenTask, NeedsMesh, Retries,
@@ -29,7 +29,7 @@ pub use components::{
 };
 pub use config::StreamingConfig;
 pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
-pub use map::{ChunkMap, EditedChunks, Generator, WorldFloor};
+pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, TranslucentQuads};
 pub use planner::ChunkPlanner;
 pub use stats::StreamingStats;
@@ -71,7 +71,7 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
             )
-            .add_systems(OnEnter(GameState::InGame), Generator::create)
+            .add_systems(OnEnter(GameState::InGame), WorldFloor::create)
             .add_systems(
                 Update,
                 (
@@ -101,42 +101,27 @@ impl Plugin for VoxelWorldPlugin {
     }
 }
 
-impl Generator {
-    /// Builds the terrain generator from the loaded content.
+impl WorldFloor {
+    /// Initializes streaming for the loaded pack and chooses a solid boundary below the world.
     pub(crate) fn create(
         mut commands: Commands<'_, '_>,
         blocks: Res<'_, Blocks>,
-        settings: Res<'_, WorldgenSettings>,
+        generator: Res<'_, Generator>,
         config: Res<'_, StreamingConfig>,
-        mut exit: MessageWriter<'_, AppExit>,
     ) {
-        let worldgen = &settings.0;
-        match WorldgenIds::resolve(&worldgen.blocks, &worldgen.ores, &blocks.0)
-        {
-            Ok(ids) => {
-                // Any full occluder works as the floor; none means no culling.
-                let floor = (0..blocks.0.state_count())
-                    .filter_map(|i| u16::try_from(i).ok().map(BlockId))
-                    .find(|id| blocks.0.state(*id).is_full_occluder())
-                    .unwrap_or(BlockId::AIR);
-                commands.insert_resource(WorldFloor(Arc::new(Chunk::Uniform(
-                    floor,
-                ))));
-                let generator =
-                    TerrainGenerator::new(Arc::clone(worldgen), ids);
-                commands.insert_resource(Generator(Arc::new(generator)));
-                // Timings start with the world, not with asset loading.
-                commands.insert_resource(StreamingStats::default());
-                tracing::info!(
-                    "world created: seed {}, radius {} chunks",
-                    worldgen.seed,
-                    config.radius
-                );
-            }
-            Err(err) => {
-                tracing::error!("cannot create world: {}", err);
-                exit.write(AppExit::error());
-            }
-        }
+        // Any full occluder works as the floor; an all-transparent pack uses air.
+        let floor = (0..blocks.0.state_count())
+            .filter_map(|i| u16::try_from(i).ok().map(BlockId))
+            .find(|id| blocks.0.state(*id).is_full_occluder())
+            .unwrap_or(BlockId::AIR);
+        commands.insert_resource(Self(Arc::new(Chunk::Uniform(floor))));
+        commands.insert_resource(StreamingStats::default());
+        let worldgen = generator.0.config();
+        tracing::info!(
+            "world created: seed {}, radius {} chunks, sea level {:?}",
+            worldgen.seed,
+            config.radius,
+            worldgen.sea_level
+        );
     }
 }

@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
-    BlockTextures, Blocks, ContentFailure, GameState, Hotbar,
-    VoxelAssetsPlugin, WorldgenSettings,
+    BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
+    VoxelAssetsPlugin,
 };
 
 fn app_for(dir: &str) -> App {
@@ -58,8 +58,9 @@ fn real_content_reaches_in_game() {
         GameState::InGame
     );
     let blocks = app.world().resource::<Blocks>();
-    // Eighteen content blocks and the implicit air block.
-    assert_eq!(blocks.0.block_count(), 19);
+    // Nineteen content blocks and the implicit air block.
+    assert!(blocks.0.block_by_name("gravel").is_some());
+    assert_eq!(blocks.0.block_count(), 20);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
     assert_eq!(
@@ -76,15 +77,18 @@ fn real_content_reaches_in_game() {
             .default_state(blocks.0.block_by_name(name).unwrap());
         assert!(blocks.0.has_tag(state, replaceable), "{name}");
     }
-    assert_eq!(app.world().resource::<WorldgenSettings>().0.seed, 20261128);
+    assert_eq!(
+        app.world().resource::<Generator>().0.config().seed,
+        20261128
+    );
     let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
         .world()
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 15 still textures plus 8 water frames.
-    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 23);
+    // 16 still textures plus 8 water frames.
+    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 24);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -93,8 +97,116 @@ fn real_content_reaches_in_game() {
         .unwrap();
     assert!(matches!(
         animations.data,
-        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 23 * 8
+        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 24 * 8
     ));
+}
+
+/// Pins the shipped world's block names and property values independently of registry IDs.
+#[test]
+fn v1_generation_reproduces_the_reference_chunks() {
+    use std::fmt::Write;
+    use voxel_block::BlockId;
+    use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+    use voxel_worldgen::{GeneratorVersion, TerrainGenerator};
+
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    let serial = &app.world().resource::<Generator>().0;
+    assert_eq!(serial.config().generator_version, GeneratorVersion::V1);
+    let keys: Vec<_> = (0..registry.state_count())
+        .map(|i| {
+            let id = BlockId(u16::try_from(i).unwrap());
+            let def = registry.block_of(id);
+            let mut key = def.name.to_string();
+            for (name, _) in &def.properties {
+                write!(
+                    key,
+                    "[{name}={}]",
+                    registry.property(id, name).unwrap()
+                )
+                .unwrap();
+            }
+            key.push('\0');
+            key
+        })
+        .collect();
+    // FNV-1a over null-terminated semantic keys in dense cell order.
+    let digest = |chunk: Chunk| {
+        (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
+            let id = chunk.get(LocalPos::from_index(i).unwrap());
+            keys[usize::from(id.0)].bytes().fold(hash, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+            })
+        })
+    };
+    let positions = [
+        IVec3::new(0, -1, 0),
+        IVec3::new(-1, 1, -1),
+        IVec3::new(1, 1, -1),
+        IVec3::new(0, 2, 0),
+    ]
+    .map(ChunkPos);
+    let fingerprints = positions.map(|pos| digest(serial.generate(pos)));
+    assert_eq!(
+        fingerprints,
+        [
+            0xa36d_6362_57d1_6bbc,
+            0x1b10_4c9c_d671_b29b,
+            0x1bb5_fcbb_f338_109b,
+            0x8a85_e324_ec46_8096
+        ]
+    );
+    let parallel =
+        &TerrainGenerator::new(serial.config().clone(), registry).unwrap();
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = positions
+            .iter()
+            .rev()
+            .map(|&pos| scope.spawn(move || parallel.generate(pos)))
+            .collect();
+        for (job, expected) in jobs.into_iter().zip(fingerprints.iter().rev()) {
+            assert_eq!(digest(job.join().unwrap()), *expected);
+        }
+    });
+}
+
+/// Each shipped water frame and its mips retain enough transparency to see the bed.
+#[test]
+fn animated_water_stays_translucent_at_every_mip_level() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let registry = &world.resource::<Blocks>().0;
+    let water = registry
+        .default_state(registry.block_by_name("water").expect("water block"));
+    let mut base = None;
+    registry
+        .state(water)
+        .for_each_face_group(IVec3::ZERO, |faces| {
+            base = faces
+                .first()
+                .map(|face| usize::from(face.texture.base_layer));
+        });
+    let base = base.expect("water surface texture");
+    let array = world
+        .resource::<Assets<Image>>()
+        .get(&world.resource::<BlockTextures>().array)
+        .expect("block texture array");
+    let data = array.data.as_deref().expect("packed RGBA");
+    let layer_bytes = data.len()
+        / array.texture_descriptor.size.depth_or_array_layers as usize;
+    let frames = data
+        .get(base * layer_bytes..(base + 8) * layer_bytes)
+        .expect("eight packed water frames");
+    assert!(
+        frames
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|a| (1..=64).contains(a)),
+        "water must remain visible and let the bed show through"
+    );
 }
 
 /// The shipped models and behaviors agree on gate direction and keep open gates targetable.

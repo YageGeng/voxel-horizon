@@ -16,6 +16,15 @@ use crate::{
 };
 
 impl GenTask {
+    /// Starts a generation task for `pos`.
+    fn spawn(generator: &Generator, pos: ChunkPos) -> Self {
+        let generator = Arc::clone(&generator.0);
+        let span = tracing::debug_span!("generate", chunk = ?pos.0);
+        Self(TaskOutcome::spawn(span, move || {
+            generator.generate_with_connections(pos)
+        }))
+    }
+
     /// Starts generation for the nearest queued chunks while fewer than
     /// `max_in_flight` generations run.
     pub(crate) fn dispatch(
@@ -76,7 +85,7 @@ impl Streaming<'_> {
             if let Some(data) = self.edited.0.remove(&pos) {
                 entity.insert((ChunkData(data), Edited));
             } else {
-                entity.insert(generator.task(pos));
+                entity.insert(GenTask::spawn(generator, pos));
                 in_flight += 1;
             }
             self.map.0.insert(pos, entity.id());
@@ -126,7 +135,7 @@ impl GenResults<'_, '_> {
                     pos.0,
                     message
                 );
-                let task = self.generator.task(pos);
+                let task = GenTask::spawn(&self.generator, pos);
                 self.commands.entity(entity).insert((task, Retries(1)));
             }
             Err(message) => {
@@ -160,16 +169,5 @@ impl NeedsMesh {
                 }
             }
         }
-    }
-}
-
-impl Generator {
-    /// Starts a generation task for `pos`.
-    pub(crate) fn task(&self, pos: ChunkPos) -> GenTask {
-        let generator = Arc::clone(&self.0);
-        let span = tracing::debug_span!("generate", chunk = ?pos.0);
-        GenTask(TaskOutcome::spawn(span, move || {
-            generator.generate_with_connections(pos)
-        }))
     }
 }

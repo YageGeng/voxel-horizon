@@ -41,6 +41,17 @@ impl TextureArrayBuilder {
         image: &Image,
         frame_ms: Option<u32>,
     ) -> Result<(), ContentError> {
+        self.push_with_opacity(id, image, frame_ms, u8::MAX)
+    }
+
+    /// Packs the authored RGB and scales alpha once for all frames before mip generation.
+    pub(crate) fn push_with_opacity(
+        &mut self,
+        id: &ResourceLocation,
+        image: &Image,
+        frame_ms: Option<u32>,
+        opacity: u8,
+    ) -> Result<(), ContentError> {
         // Names are built only on the error paths.
         let name = || id.to_string();
         let actual = image.size();
@@ -64,9 +75,15 @@ impl TextureArrayBuilder {
         };
         let bad_strip = || ContentError::BadAnimStrip { texture: name() };
         let frame_count = u8::try_from(frames).map_err(|_e| bad_strip())?;
-        let rgba = image
+        let mut rgba = image
             .rgba8()
             .ok_or_else(|| ContentError::TextureFormat { texture: name() })?;
+        if opacity != u8::MAX {
+            for alpha in rgba.iter_mut().skip(3).step_by(Self::TEXEL) {
+                *alpha = ((u16::from(*alpha) * u16::from(opacity) + 127) / 255)
+                    as u8;
+            }
+        }
         let base_layer =
             u16::try_from(self.layers.len()).map_err(|_e| bad_strip())?;
         // Frame times beyond u16 milliseconds play at the slowest speed.

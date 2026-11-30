@@ -23,16 +23,19 @@ impl ChunkPos {
         (ChunkPos(cell.div_euclid(size)), LocalPos(local))
     }
 
-    /// World cell of the chunk's minimum corner.
+    /// World cell of the chunk's minimum corner, which must fit in `i32`.
     #[must_use]
     pub fn origin(self) -> IVec3 {
         self.0 * Chunk::SIZE
     }
 
-    /// Whether the chunk lies inside the world's vertical range.
+    /// Whether all cells lie in the world's vertical and horizontal coordinate ranges.
     #[must_use]
     pub fn in_world(self) -> bool {
-        (ChunkPos::MIN_Y..ChunkPos::MAX_Y).contains(&self.0.y)
+        let horizontal = i32::MIN / Chunk::SIZE..=i32::MAX / Chunk::SIZE;
+        (Self::MIN_Y..Self::MAX_Y).contains(&self.0.y)
+            && horizontal.contains(&self.0.x)
+            && horizontal.contains(&self.0.z)
     }
 
     /// The 26 surrounding chunks with their offsets from this one.
@@ -47,10 +50,15 @@ impl ChunkPos {
             .map(move |o| (o, ChunkPos(self.0 + o)))
     }
 
-    /// Squared distance to another chunk, in chunk units.
+    /// Squared distance in chunk units, saturating for unrepresentable world positions.
     #[must_use]
-    pub fn distance_sq(self, other: ChunkPos) -> i32 {
-        (self.0 - other.0).length_squared()
+    pub fn distance_sq(self, other: ChunkPos) -> u64 {
+        let delta = self.0.as_i64vec3() - other.0.as_i64vec3();
+        delta
+            .to_array()
+            .into_iter()
+            .map(|d| d.unsigned_abs().pow(2))
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -160,6 +168,26 @@ mod tests {
         assert!(!ChunkPos(IVec3::new(0, 8, 0)).in_world());
         assert!(ChunkPos(IVec3::new(0, -4, 0)).in_world());
         assert!(!ChunkPos(IVec3::new(0, -5, 0)).in_world());
+    }
+
+    /// Only horizontal chunks whose block coordinates fit in i32 are in the world.
+    #[test]
+    fn horizontal_world_edges_exclude_unrepresentable_chunks() {
+        let min = i32::MIN / Chunk::SIZE;
+        let max = i32::MAX / Chunk::SIZE;
+        for (edge, outside) in [(min, min - 1), (max, max + 1)] {
+            assert!(ChunkPos(IVec3::new(edge, 0, edge)).in_world());
+            assert!(!ChunkPos(IVec3::new(outside, 0, 0)).in_world());
+            assert!(!ChunkPos(IVec3::new(0, 0, outside)).in_world());
+        }
+    }
+
+    /// Queue ordering retains the full distance between valid world coordinates.
+    #[test]
+    fn distances_between_world_edges_remain_ordered() {
+        let low = ChunkPos::from_world(IVec3::splat(i32::MIN)).0;
+        let high = ChunkPos::from_world(IVec3::splat(i32::MAX)).0;
+        assert_eq!(low.distance_sq(high), 3 * 134_217_727_u64.pow(2));
     }
 
     #[test]

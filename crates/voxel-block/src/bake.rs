@@ -100,12 +100,23 @@ impl RegistryBuilder<'_> {
             if total > usize::from(u16::MAX) + 1 {
                 return Err(RegistryError::TooManyStates { count: total });
             }
+            // Opaque faces participate in baked occlusion and greedy merging at full height.
+            if data.surface_drop > 15
+                || (data.surface_drop > 0
+                    && data.render_layer != Layer::Translucent)
+            {
+                return Err(RegistryError::BadSurfaceDrop {
+                    block: id.to_string(),
+                    drop: data.surface_drop,
+                });
+            }
             let def = BlockDef::builder()
                 .name(id.clone())
                 .first_state(first_state)
                 .state_count(Self::fit_u16(count)?)
                 .properties(properties)
                 .cull_same(data.cull_same)
+                .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
                 .build();
             states.extend(baker.bake_states(&def)?);
             blocks.push(def);
@@ -522,18 +533,18 @@ mod tests {
         TextureTable, TileKey,
     };
 
-    /// Base models shared by the tests, as MC JSON.
-    const MODELS: &[(&str, &str)] = &[
-        (
-            "block/cube_all",
-            r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+    /// A full cube with outward cullfaces and a shared texture.
+    const CUBE_ALL: &str = r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
                 "up":{"texture":"#all","cullface":"up"},
                 "down":{"texture":"#all","cullface":"down"},
                 "north":{"texture":"#all","cullface":"north"},
                 "south":{"texture":"#all","cullface":"south"},
                 "east":{"texture":"#all","cullface":"east"},
-                "west":{"texture":"#all","cullface":"west"}}}]}"##,
-        ),
+                "west":{"texture":"#all","cullface":"west"}}}]}"##;
+
+    /// Base models shared by the tests, as MC JSON.
+    const MODELS: &[(&str, &str)] = &[
+        ("block/cube_all", CUBE_ALL),
         (
             "block/column",
             r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
@@ -1572,13 +1583,120 @@ mod tests {
     fn non_solid_block_has_selection_but_no_collision() {
         let r = Fixture::new()
             .simple("water", "block/cube_all", r#"{"all":"block/stone"}"#,
-                r#"{"solid":false,"render_layer":"translucent","cull_same":true}"#)
+                r#"{"solid":false,"render_layer":"translucent","cull_same":true,"surface_drop":4}"#)
             .build()
             .unwrap();
         let id = r.default_state(r.block_by_name("water").unwrap());
         assert!(r.state(id).collision.is_empty());
         assert_eq!(r.state(id).selection, vec![Aabb::FULL]);
         assert!(r.block_of(id).cull_same);
+        assert!((r.block_of(id).exposed_height - 0.75).abs() < f32::EPSILON);
+    }
+
+    /// Surface drops must leave visible geometry and use the pass that emits individual quads.
+    #[test]
+    fn invalid_surface_drop_names_its_block() {
+        for (layer, drop) in [("translucent", 16), ("opaque", 2), ("cutout", 2)]
+        {
+            let data = format!(
+                r#"{{"solid":false,"render_layer":"{layer}","surface_drop":{drop}}}"#
+            );
+            let result = Fixture::new()
+                .simple(
+                    "liquid",
+                    "block/cube_all",
+                    r#"{"all":"block/stone"}"#,
+                    &data,
+                )
+                .build();
+            assert_eq!(
+                result.unwrap_err(),
+                RegistryError::BadSurfaceDrop {
+                    block: "horizon:liquid".to_owned(),
+                    drop
+                }
+            );
+        }
+    }
+
+    /// A lowered surface needs all six full boundary faces, including in every weighted choice.
+    #[test]
+    fn surface_drop_rejects_unsupported_model_geometry() {
+        let data = r#"{"solid":false,"selectable":false,"render_layer":"translucent",
+            "surface_drop":2,"properties":{"complete":["yes","no"]}}"#;
+        let top = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"block/stone","cullface":"up"}}}]}"#;
+        let cube = CUBE_ALL.replace("#all", "block/stone");
+        for (states, model) in [
+            (
+                r#"{"variants":{"complete=yes":{"model":"block/log"},"":{"model":"slab"}}}"#,
+                "slab",
+            ),
+            (
+                r#"{"variants":{"":{"model":"misdirected"}}}"#,
+                "misdirected",
+            ),
+            (
+                r#"{"variants":{"":[{"model":"block/log"},{"model":"top"}]}}"#,
+                "top",
+            ),
+            (
+                r#"{"variants":{"":[{"model":"top"},{"model":"block/log"}]}}"#,
+                "top",
+            ),
+            (
+                r#"{"multipart":[{"apply":{"model":"block/log"}},{"apply":{"model":"top"}}]}"#,
+                "top",
+            ),
+            (r#"{"multipart":[{"apply":{"model":"top"}}]}"#, "top"),
+        ] {
+            let error = Fixture::new()
+                // The slab declares all six cullfaces just like the full cube.
+                .model("slab", &cube.replace("[16,16,16]", "[16,8,16]"))
+                .model("top", top)
+                .model(
+                    "misdirected",
+                    &cube.replace(r#""cullface":"up""#, r#""cullface":"down""#),
+                )
+                .block("liquid", states, data)
+                .build()
+                .expect_err(
+                    "unsupported lowered geometry must fail at bake time",
+                )
+                .to_string();
+            assert!(
+                error.contains("horizon:liquid")
+                    && error.contains(&format!("horizon:{model}"))
+                    && error.contains("surface_drop"),
+                "{states}: {error}"
+            );
+        }
+    }
+
+    /// Mutually exclusive poses and partial multipart models may assemble the same complete cube.
+    #[test]
+    fn surface_drop_accepts_complete_composed_cubes() {
+        let mut sides =
+            ModelFile::from_json(&CUBE_ALL.replace("#all", "block/stone"))
+                .unwrap();
+        let element = sides.elements.as_mut().unwrap().first_mut().unwrap();
+        assert!(element.faces.remove(&Face::Up).is_some());
+        let top = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"block/stone","cullface":"up","uv":[1,1,15,15]}}}]}"#;
+        let mut fixture = Fixture::new()
+            .model("top", top)
+            .block("water", r#"{"multipart":[{"apply":{"model":"sides"}},{"apply":[{"model":"top"},{"model":"top","y":90}]}]}"#,
+                r#"{"solid":false,"render_layer":"translucent","cull_same":true,"surface_drop":2}"#);
+        fixture.models.insert("sides".parse().unwrap(), sides);
+        let registry = fixture.build().unwrap();
+        let id =
+            registry.default_state(registry.block_by_name("water").unwrap());
+        assert!(
+            (registry.block_of(id).exposed_height - 0.875).abs() < f32::EPSILON
+        );
+        let mut faces = 0;
+        registry
+            .state(id)
+            .for_each_face_group(IVec3::ZERO, |group| faces += group.len());
+        assert_eq!(faces, 6);
     }
 
     /// Unselectable blocks have no selection box.

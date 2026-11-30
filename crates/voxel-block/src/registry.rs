@@ -23,6 +23,9 @@ pub struct BlockDef {
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
+    /// Rendered height below air, in cell units; collision and selection use the baked model.
+    #[builder(default = 1.0)]
+    pub exposed_height: f32,
     /// Optional interactions compiled once all block tags are available.
     #[builder(default, setter(skip))]
     pub(crate) behavior: Option<Box<crate::behavior::BlockBehavior>>,
@@ -243,5 +246,6 @@ static AIR_DEF: BlockDef = BlockDef {
     state_count: 1,
     properties: Vec::new(),
     cull_same: false,
+    exposed_height: 1.0,
     behavior: None,
 };

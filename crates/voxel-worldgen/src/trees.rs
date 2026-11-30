@@ -4,8 +4,8 @@ use glam::IVec3;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 
+use crate::TerrainGenerator;
 use crate::hash::ColumnHash;
-use crate::{Biome, TerrainGenerator};
 
 /// A tree rooted on the ground cell `root`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,13 +35,15 @@ impl TreePlacer<'_> {
         let g = self.generator;
         let hash = ColumnHash::new(g.config.seed, x, z, TreePlacer::TREE_SALT);
         // Cheap hash test first; noise only for the rare candidates.
-        if hash.unit() >= g.config.tree_chance || g.biome(x, z) != Biome::Plains
-        {
+        if hash.unit() >= g.config.tree_chance {
             return None;
         }
         let h = g.surface_height(x, z);
+        if !g.surface_layers(x, z, h, g.biome(x, z)).supports_trees {
+            return None;
+        }
         let trunk = 4 + (hash.0 >> 32).rem_euclid(3) as i32;
-        let fits = h < g.config.snow_line && h + trunk + Tree::CROWN < 256;
+        let fits = h + trunk + Tree::CROWN < 256;
         fits.then_some(Tree {
             root: IVec3::new(x, h, z),
             trunk,
@@ -55,12 +57,13 @@ impl TreePlacer<'_> {
     pub(crate) fn place_into(&self, pos: ChunkPos, chunk: &mut Chunk) {
         let origin = pos.origin();
         let ids = &self.generator.ids;
-        for x in origin.x - TreePlacer::REACH
-            ..origin.x + Chunk::SIZE + TreePlacer::REACH
-        {
-            for z in origin.z - TreePlacer::REACH
-                ..origin.z + Chunk::SIZE + TreePlacer::REACH
-            {
+        // Include the last representable root when the canopy margin spans a world edge.
+        let roots = |start: i32| {
+            start.saturating_sub(Self::REACH)
+                ..=start.saturating_add(Chunk::SIZE - 1 + Self::REACH)
+        };
+        for x in roots(origin.x) {
+            for z in roots(origin.z) {
                 let Some(tree) = self.tree_at(x, z) else {
                     continue;
                 };
@@ -109,10 +112,13 @@ impl Tree {
                             .rem_euclid(64);
                         let trimmed = corner && (self.hash.0 >> bit) & 1 == 1;
                         let on_trunk = dx == 0 && dz == 0 && dy <= self.trunk;
-                        (!trimmed && !on_trunk).then_some((
-                            self.root + IVec3::new(dx, dy, dz),
-                            false,
-                        ))
+                        if trimmed || on_trunk {
+                            return None;
+                        }
+                        // A canopy ends at the last representable world column.
+                        self.root
+                            .checked_add(IVec3::new(dx, dy, dz))
+                            .map(|cell| (cell, false))
                     })
                 })
             });

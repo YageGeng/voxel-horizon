@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 
-use glam::{IVec3, Vec3};
+use glam::IVec3;
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry, Layer};
+use voxel_block::{BlockId, BlockRegistry, Face, Layer};
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks};
 
 use crate::ao::AoSampler;
@@ -108,8 +108,7 @@ impl ChunkMesher<'_> {
         data
     }
 
-    /// True when the centre is all air, or one full-occluding state
-    /// buried by six identical face neighbours.
+    /// True when uniform chunk metadata proves every face is hidden.
     fn has_nothing_visible(&self) -> bool {
         let Some(id) = self.neighborhood.center().uniform() else {
             return false;
@@ -117,22 +116,29 @@ impl ChunkMesher<'_> {
         if id == BlockId::AIR {
             return true;
         }
-        let buried = [
-            IVec3::X,
-            IVec3::NEG_X,
-            IVec3::Y,
-            IVec3::NEG_Y,
-            IVec3::Z,
-            IVec3::NEG_Z,
-        ]
-        .into_iter()
-        .all(|o| {
+        let uniform = |offset| {
             self.neighborhood
-                .chunk(o)
+                .chunk(offset)
                 .and_then(voxel_chunk::Chunk::uniform)
-                .is_some_and(|n| self.registry.state(n).is_full_occluder())
-        });
-        buried && self.registry.state(id).is_full_occluder()
+        };
+        let state = self.registry.state(id);
+        if state.is_full_occluder() {
+            return Face::ALL.into_iter().all(|side| {
+                uniform(side.normal())
+                    .is_some_and(|n| self.registry.state(n).is_full_occluder())
+            });
+        }
+        let block = self.registry.block(state.block);
+        // Baking guarantees lowered models have a cull face on every cube side.
+        block.exposed_height < 1.0
+            && block.cull_same
+            && Face::ALL
+                .into_iter()
+                .all(|side| uniform(side.normal()) == Some(id))
+            // Air above a horizontal neighbour lowers its top row and exposes a strip.
+            && Face::HORIZONTAL.into_iter().all(|side| {
+                uniform(side.normal() + IVec3::Y).is_some_and(|cap| cap != BlockId::AIR)
+            })
     }
 }
 
@@ -158,24 +164,41 @@ impl FaceEmitter<'_> {
         mask: &mut FaceMask,
     ) {
         let state = self.registry.state(id);
-        let cull_same = self.registry.block(state.block).cull_same;
+        let block = self.registry.block(state.block);
         let translucent = state.layer == Layer::Translucent;
         let origin = cell.as_vec3();
+        let height = self.surface_height(index, block.exposed_height);
         state.for_each_face_group(self.chunk_origin + cell, |faces| {
             for face in faces {
+                let mut bottom = 0.0;
                 if let Some(side) = face.cull {
-                    let neighbor = self.blocks.at(index.wrapping_add_signed(
+                    let neighbor_index = index.wrapping_add_signed(
                         PaddedBlocks::offset(side.normal()),
-                    ));
-                    let neighbor = self.registry.state(neighbor);
+                    );
+                    let neighbor =
+                        self.registry.state(self.blocks.at(neighbor_index));
                     if neighbor
                         .occludes
                         .get(side.opposite().index())
                         .copied()
                         .unwrap_or(false)
-                        || (cull_same && neighbor.block == state.block)
                     {
                         continue;
+                    }
+                    if block.cull_same && neighbor.block == state.block {
+                        // Only the taller cell can have an exposed strip on a shared side.
+                        if height <= block.exposed_height
+                            || matches!(side, Face::Up | Face::Down)
+                        {
+                            continue;
+                        }
+                        bottom = self.surface_height(
+                            neighbor_index,
+                            block.exposed_height,
+                        );
+                        if bottom >= height {
+                            continue;
+                        }
                     }
                 }
                 let levels = face.ao_face.map_or([3; 4], |side| {
@@ -194,17 +217,32 @@ impl FaceEmitter<'_> {
                     mask.insert(cell, tile, l0);
                     continue;
                 }
-                let buffers = if translucent {
-                    let center =
-                        face.corners.iter().copied().sum::<Vec3>() / 4.0;
-                    data.translucent.quad_centers.push(origin + center);
-                    &mut data.translucent
+                if translucent {
+                    data.translucent.push_translucent_face(
+                        origin,
+                        face,
+                        levels,
+                        bottom..height,
+                    );
                 } else {
-                    &mut data.solid
-                };
-                buffers.push_face(origin, face, levels);
+                    data.solid.push_face(origin, face, levels);
+                }
             }
         });
+    }
+
+    /// Samples the cell above only for models that lower their exposed surface.
+    fn surface_height(&self, index: usize, exposed_height: f32) -> f32 {
+        if exposed_height < 1.0
+            && self
+                .blocks
+                .at(index.wrapping_add_signed(PaddedBlocks::offset(IVec3::Y)))
+                == BlockId::AIR
+        {
+            exposed_height
+        } else {
+            1.0
+        }
     }
 }
 
@@ -327,11 +365,25 @@ mod tests {
             "glass",
             &solid("translucent", r#","cull_same":true"#),
         );
+        // Use the shipped liquid settings under another id to exercise content-driven rendering.
+        f.simple(
+            "liquid",
+            "base/cube",
+            "glass",
+            include_str!(
+                "../../../assets/content/data/horizon/block/water.json"
+            ),
+        );
         f.simple("leaves", "base/cube", "leaves", &solid("cutout", ""));
         f.simple("stone", "base/cube", "stone", &solid("opaque", ""));
         // Same texture as stone, so only the render layer differs.
         f.simple("tinted", "base/cube", "stone", &solid("translucent", ""));
-        f.simple("slab", "base/slab", "stone", &solid("opaque", ""));
+        f.simple(
+            "slab",
+            "base/slab",
+            "stone",
+            &solid("opaque", r#","cull_same":true"#),
+        );
         f.block(
             "log",
             LOG,
@@ -500,6 +552,95 @@ mod tests {
         assert_eq!(m.solid.quad_count(), 0);
     }
 
+    /// Air lowers the outer surface and its side walls; adjacent water keeps a closed volume.
+    #[test]
+    fn exposed_liquid_changes_geometry_and_sort_centers() {
+        let r = registry();
+        let water = id(&r, "liquid");
+        let m = mesh(
+            &r,
+            &[([1, 0, 1], water), ([1, 1, 1], water), ([2, 1, 1], water)],
+        );
+        let b = &m.translucent;
+        assert_eq!(b.quad_count(), 14);
+        assert!(b.quad_centers.contains(&Vec3::new(1.5, 1.875, 1.5)));
+        assert!(b.quad_centers.contains(&Vec3::new(2.5, 1.875, 1.5)));
+        assert!(b.quad_centers.contains(&Vec3::new(1.0, 1.4375, 1.5)));
+        assert!(b.quad_centers.contains(&Vec3::new(1.0, 0.5, 1.5)));
+        assert!(b.quad_centers.contains(&Vec3::new(2.5, 1.0, 1.5)));
+        let (quads, tail) = b.positions.as_chunks::<4>();
+        assert!(tail.is_empty());
+        for (quad, center) in quads.iter().zip(&b.quad_centers) {
+            assert!(quad.iter().all(|p| p[1] <= 1.875));
+            let sum: Vec3 = quad.iter().copied().map(Vec3::from_array).sum();
+            assert!(center.abs_diff_eq(sum / 4.0, 1e-6));
+        }
+    }
+
+    /// A taller cell owns only the exposed band, even when the adjacent cap is in a diagonal chunk.
+    #[test]
+    fn liquid_height_step_reads_horizontal_and_vertical_chunk_neighbors() {
+        let r = registry();
+        let water = id(&r, "liquid");
+        let stone = id(&r, "stone");
+        let mut hood = ChunkNeighborhood::new(Arc::new(chunk_with(&[(
+            [31, 31, 5],
+            water,
+        )])));
+        hood.insert(IVec3::X, Arc::new(chunk_with(&[([0, 31, 5], water)])));
+        // Stone keeps the water full and retains its solid underside over the water.
+        let cap = Arc::new(chunk_with(&[([31, 0, 5], stone)]));
+        hood.insert(IVec3::Y, Arc::clone(&cap));
+        let b = mesh_hood(&r, &hood).translucent;
+        let seam = b
+            .quad_centers
+            .iter()
+            .position(|&c| c == Vec3::new(32.0, 31.9375, 5.5))
+            .unwrap();
+        assert!(near(b.normals[seam * 4], [1.0, 0.0, 0.0]));
+        let band = seam * 4..seam * 4 + 4;
+        let positions = &b.positions[band.clone()];
+        assert_eq!(
+            positions
+                .iter()
+                .filter(|p| (p[1] - 31.875).abs() < 1e-6)
+                .count(),
+            2
+        );
+        assert_eq!(
+            positions
+                .iter()
+                .filter(|p| (p[1] - 32.0).abs() < 1e-6)
+                .count(),
+            2
+        );
+        // Only the top two texel rows belong on the exposed side band.
+        for (p, uv) in positions.iter().zip(&b.uv0[band]) {
+            assert!((uv[1] - (32.0 - p[1])).abs() < 1e-6);
+        }
+        assert!(b.quad_centers.contains(&Vec3::new(31.0, 31.5, 5.5)));
+        assert!(b.normals.iter().all(|n| !near(*n, [0.0, 1.0, 0.0])));
+
+        let mut cap_hood = ChunkNeighborhood::new(cap);
+        cap_hood.insert(
+            IVec3::NEG_Y,
+            Arc::new(chunk_with(&[([31, 31, 5], water)])),
+        );
+        assert!(
+            mesh_hood(&r, &cap_hood)
+                .solid
+                .normals
+                .contains(&[0.0, -1.0, 0.0])
+        );
+
+        hood.insert(
+            IVec3::X + IVec3::Y,
+            Arc::new(chunk_with(&[([0, 0, 5], water)])),
+        );
+        let capped = mesh_hood(&r, &hood).translucent;
+        assert!(capped.normals.iter().all(|n| !near(*n, [1.0, 0.0, 0.0])));
+    }
+
     #[test]
     fn translucent_records_quad_centers() {
         let r = registry();
@@ -630,6 +771,65 @@ mod tests {
             hood.insert(o, Arc::clone(&stone));
         }
         assert!(mesh_hood(&r, &hood).is_empty());
+    }
+
+    /// Cover the six shell faces and the four columns above the horizontal shell.
+    fn buried_uniform(id: BlockId) -> ChunkNeighborhood {
+        let chunk = Arc::new(Chunk::Uniform(id));
+        let mut hood = ChunkNeighborhood::new(Arc::clone(&chunk));
+        for side in Face::ALL {
+            hood.insert(side.normal(), Arc::clone(&chunk));
+        }
+        for side in Face::HORIZONTAL {
+            hood.insert(side.normal() + IVec3::Y, Arc::clone(&chunk));
+        }
+        hood
+    }
+
+    /// Enclosed water returns before the mesher copies or scans the chunk.
+    #[test]
+    fn buried_uniform_liquid_skips_materialization() {
+        let r = registry();
+        let hood = buried_uniform(id(&r, "liquid"));
+        let mut scratch = MeshScratch::new();
+        let mesh = ChunkMesher {
+            registry: &r,
+            neighborhood: &hood,
+            scratch: &mut scratch,
+        }
+        .build();
+        assert!(mesh.is_empty());
+        assert_eq!(scratch.padded.get(0, 0, 0), BlockId::AIR);
+    }
+
+    /// A slab still draws its uncullable top in every cell of an enclosed chunk.
+    #[test]
+    fn buried_uniform_cull_same_slab_keeps_interior_faces() {
+        let r = registry();
+        let hood = buried_uniform(id(&r, "slab"));
+        assert_eq!(mesh_hood(&r, &hood).solid.quad_count(), Chunk::VOLUME);
+    }
+
+    /// Each upper diagonal can expose a single side strip along the top chunk edge.
+    #[test]
+    fn buried_uniform_liquid_draws_a_strip_below_each_diagonal_air_gap() {
+        let r = registry();
+        let water = id(&r, "liquid");
+        for (side, gap, center) in [
+            (Face::North, [5, 0, 31], [5.5, 31.9375, 0.0]),
+            (Face::South, [5, 0, 0], [5.5, 31.9375, 32.0]),
+            (Face::East, [0, 0, 5], [32.0, 31.9375, 5.5]),
+            (Face::West, [31, 0, 5], [0.0, 31.9375, 5.5]),
+        ] {
+            let mut hood = buried_uniform(water);
+            let [x, y, z] = gap;
+            let mut cap = Chunk::Uniform(water);
+            cap.set(LocalPos::new(x, y, z).unwrap(), BlockId::AIR);
+            hood.insert(side.normal() + IVec3::Y, Arc::new(cap));
+            let b = mesh_hood(&r, &hood).translucent;
+            assert_eq!(b.quad_centers, [Vec3::from_array(center)], "{side:?}");
+            assert_eq!(b.normals, [side.normal().as_vec3().to_array(); 4]);
+        }
     }
 
     #[test]

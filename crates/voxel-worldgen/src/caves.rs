@@ -24,13 +24,15 @@ impl CaveField {
 
     /// Samples both noises on the grid of the chunk at world `origin`.
     pub(crate) fn sample(noise: &TerrainNoise, origin: IVec3) -> Self {
+        // The outer grid plane lies one cell beyond the chunk's last block.
+        let origin = origin.as_i64vec3();
         let at = |i: usize| {
             let g = IVec3::new(
                 (i % CaveField::POINTS) as i32,
                 (i / (CaveField::POINTS * CaveField::POINTS)) as i32,
                 ((i / CaveField::POINTS) % CaveField::POINTS) as i32,
             );
-            (origin + g * CaveField::SPACING).as_vec3()
+            (origin + (g * CaveField::SPACING).as_i64vec3()).as_vec3()
         };
         Self {
             a: std::array::from_fn(|i| {
@@ -73,5 +75,33 @@ impl CaveField {
             y0 + (y1 - y0) * f.z
         };
         lerp3(&self.a).abs() < threshold && lerp3(&self.b).abs() < threshold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorldgenConfig;
+    use voxel_block::FromJson;
+
+    /// The last interpolation endpoint samples beyond the maximum cell on the same side.
+    #[test]
+    fn cave_grid_at_horizontal_world_edge_keeps_its_positive_endpoint() {
+        let mut config = WorldgenConfig::from_json(include_str!(
+            "../../../assets/content/data/horizon/worldgen/settings.json"
+        ))
+        .unwrap();
+        // These settings give opposite world edges distinct nonzero samples.
+        config.seed = 0;
+        config.cave_frequency = 3e-10;
+        let noise = TerrainNoise::new(&config);
+        let origin = IVec3::new(i32::MAX - 31, 0, 0);
+        let field = CaveField::sample(&noise, origin);
+        let endpoint = CaveField::point(4, 0, 0);
+        let expected = noise.cave_a.get_noise_3d(2_147_483_648., 0., 0.);
+        assert_eq!(
+            field.a.get(endpoint).copied().map(f32::to_bits),
+            Some(expected.to_bits())
+        );
     }
 }

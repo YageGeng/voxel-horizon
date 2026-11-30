@@ -1,5 +1,7 @@
 //! Vertex buffers produced by the mesher, in Bevy attribute layout.
 
+use std::ops::Range;
+
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{BakedFace, FacePaint, TileKey};
@@ -94,6 +96,40 @@ impl MeshBuffers {
         self.push_quad(
             face.corners.map(|c| origin + c),
             face.uvs,
+            face.normal,
+            (face.texture.base_layer, face.paint),
+            ao,
+        );
+    }
+
+    /// Emits a translucent cube's visible height interval and records its actual sorting centre.
+    pub(crate) fn push_translucent_face(
+        &mut self,
+        origin: Vec3,
+        face: &BakedFace,
+        ao: [u8; 4],
+        height: Range<f32>,
+    ) {
+        let mut corners = face.corners;
+        let mut uvs = face.uvs;
+        if height.start > 0.0 || height.end < 1.0 {
+            // The vertical texture gradient follows the authored orientation, including rotated UVs.
+            // On horizontal faces both edge heights are zero, preserving the entire surface texture.
+            let [p0, p1, _, p3] = corners;
+            let [uv0, uv1, _, uv3] = uvs;
+            let uv_per_y =
+                (uv1 - uv0) * (p1.y - p0.y) + (uv3 - uv0) * (p3.y - p0.y);
+            for (corner, uv) in corners.iter_mut().zip(&mut uvs) {
+                let y = height.start + corner.y * (height.end - height.start);
+                *uv += uv_per_y * (y - corner.y);
+                corner.y = y;
+            }
+        }
+        self.quad_centers
+            .push(origin + corners.iter().copied().sum::<Vec3>() / 4.0);
+        self.push_quad(
+            corners.map(|corner| origin + corner),
+            uvs,
             face.normal,
             (face.texture.base_layer, face.paint),
             ao,
