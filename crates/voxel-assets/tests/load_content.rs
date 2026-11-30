@@ -58,10 +58,12 @@ fn real_content_reaches_in_game() {
         GameState::InGame
     );
     let blocks = app.world().resource::<Blocks>();
-    // Nineteen content blocks and the implicit air block.
+    // Twenty content blocks and the implicit air block.
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 20);
+    assert_eq!(blocks.0.block_count(), 21);
     let slots = &app.world().resource::<Hotbar>().0;
+    assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
+    assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
     assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
     assert_eq!(
         blocks.0.block(slots[5]).name.to_string(),
@@ -87,8 +89,8 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 16 still textures plus 8 water frames.
-    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 24);
+    // 17 still textures plus 8 water frames.
+    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 25);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -97,7 +99,7 @@ fn real_content_reaches_in_game() {
         .unwrap();
     assert!(matches!(
         animations.data,
-        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 24 * 8
+        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 25 * 8
     ));
 }
 

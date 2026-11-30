@@ -51,7 +51,7 @@ impl Sea {
             .split_at_mut(wet_layers * layer_size)
             .0
             .fill(self.water);
-        Chunk::Dense(cells)
+        Chunk::from(cells)
     }
 }
 
@@ -171,20 +171,11 @@ impl TerrainGenerator {
         if connecting.is_empty() {
             return (chunk, Vec::new());
         }
-        let cells = match &chunk {
-            Chunk::Uniform(id) if connecting.binary_search(id).is_ok() => {
-                let mut all = Vec::with_capacity(Chunk::VOLUME);
-                all.extend((0..Chunk::VOLUME).filter_map(LocalPos::from_index));
-                all
-            }
-            Chunk::Uniform(_) => Vec::new(),
-            Chunk::Dense(states) => states
-                .iter()
-                .enumerate()
-                .filter(|(_, id)| connecting.binary_search(id).is_ok())
-                .filter_map(|(index, _)| LocalPos::from_index(index))
-                .collect(),
-        };
+        let mut cells = Vec::new();
+        chunk.for_each_matching(
+            |id| connecting.binary_search(&id).is_ok(),
+            |pos, _| cells.push(pos),
+        );
         (chunk, cells)
     }
 

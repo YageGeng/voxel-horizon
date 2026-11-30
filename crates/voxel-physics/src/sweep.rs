@@ -34,17 +34,90 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
         }
     }
 
+    /// Sweeps a grounded body, trying a step when a low obstacle clips horizontal travel.
+    #[must_use]
+    pub fn sweep_with_step(
+        &self,
+        body: Aabb,
+        delta: Vec3,
+        height: f32,
+    ) -> Sweep {
+        let flat = self.sweep(body, delta);
+        // Require actual support this tick; a jumping or falling body keeps its ordinary sweep.
+        if height <= 0.0
+            || delta.y >= 0.0
+            || !flat.blocked.y
+            || !(flat.blocked.x || flat.blocked.z)
+        {
+            return flat;
+        }
+        let grounded = body.translated(Vec3::Y * flat.delta.y);
+        let horizontal = delta.with_y(0.0);
+        let clearance = self.clip_axis(&grounded, 1, height + Sweep::SKIN);
+        let footprint = Aabb {
+            min: grounded.min,
+            max: grounded.max.with_y(grounded.min.y + clearance),
+        };
+        // Try real ledge heights, lowest first, so a low ceiling can admit a half-height step.
+        let mut rises = Vec::new();
+        self.visit_boxes(
+            footprint.union(&footprint.translated(horizontal)),
+            |b| {
+                let rise = b.max.y - grounded.min.y + Sweep::SKIN;
+                if rise > Sweep::SKIN && rise <= clearance {
+                    rises.push(rise);
+                }
+            },
+        );
+        rises.sort_unstable_by(f32::total_cmp);
+        rises.dedup();
+        let mut best = flat;
+        for rise in rises {
+            let raised = grounded.translated(Vec3::Y * rise);
+            let across = self.sweep(raised, horizontal);
+            if across.delta.length_squared()
+                <= best.delta.with_y(0.0).length_squared()
+            {
+                continue;
+            }
+            // An obstacle beside the route can supply a candidate height, but only the
+            // landing sweep can establish that the destination actually supports the body.
+            let down =
+                self.clip_axis(&raised.translated(across.delta), 1, -rise);
+            if rise + down > AxisMove::EPSILON {
+                best = Sweep {
+                    delta: across.delta.with_y(flat.delta.y + rise + down),
+                    blocked: BVec3::new(
+                        across.blocked.x,
+                        true,
+                        across.blocked.z,
+                    ),
+                };
+                if !across.blocked.any() {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
     /// How far `body` may move along `axis` towards `wanted`.
     fn clip_axis(&self, body: &Aabb, axis: usize, wanted: f32) -> f32 {
         let mut step = Vec3::ZERO;
         step[axis] = wanted;
         let swept = body.union(&body.translated(step));
-        let lo = swept.min.floor().as_ivec3();
-        let hi = swept.max.ceil().as_ivec3();
         let mut motion = AxisMove {
             axis,
             allowed: wanted,
         };
+        self.visit_boxes(swept, |b| motion.clip(body, &b));
+        motion.allowed
+    }
+
+    /// Visits world-space collision boxes from cells that can reach the swept volume.
+    fn visit_boxes(&self, swept: Aabb, mut visit: impl FnMut(Aabb)) {
+        let lo = swept.min.floor().as_ivec3();
+        let hi = swept.max.ceil().as_ivec3();
         // A Java fence can project half a block above its owning cell. Only
         // visit that extra row when the swept body could reach the overhang.
         let bottom = if swept.min.y - lo.y as f32 <= 0.5 {
@@ -57,12 +130,11 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
                 for x in lo.x..hi.x {
                     let cell = IVec3::new(x, y, z);
                     for b in self.query.collision_boxes(cell) {
-                        motion.clip(body, &b.translated(cell.as_vec3()));
+                        visit(b.translated(cell.as_vec3()));
                     }
                 }
             }
         }
-        motion.allowed
     }
 }
 

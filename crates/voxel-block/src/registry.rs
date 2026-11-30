@@ -1,6 +1,7 @@
 //! The immutable block registry shared by every engine layer.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 use glam::Vec3;
 use typed_builder::TypedBuilder;
@@ -23,6 +24,9 @@ pub struct BlockDef {
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
+    /// Block light produced by each cell of this kind.
+    #[builder(default)]
+    pub light_emission: u8,
     /// Optical medium inside the rendered volume.
     #[builder(default)]
     pub view_medium: ViewMedium,
@@ -35,6 +39,9 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// Highest block-light level supported by propagation and the vertex format.
+    pub const MAX_LIGHT: u8 = 15;
+
     /// Decodes the value index of every property for state offset
     /// `offset`, in property order.
     fn value_indices(&self, offset: usize) -> impl Iterator<Item = usize> {
@@ -70,9 +77,57 @@ impl BlockDef {
     }
 }
 
+/// Immutable light levels indexed by state ID, shared with chunk snapshots.
+#[derive(Clone, Debug)]
+pub struct EmissionTable {
+    levels: Arc<[u8]>,
+    maximum: u8,
+}
+
+impl FromIterator<u8> for EmissionTable {
+    /// Records the maximum while compiling the registry's state lookup.
+    fn from_iter<I: IntoIterator<Item = u8>>(levels: I) -> Self {
+        let levels: Arc<[u8]> = levels.into_iter().collect();
+        Self {
+            maximum: levels.iter().copied().max().unwrap_or(0),
+            levels,
+        }
+    }
+}
+
+impl EmissionTable {
+    /// Compares content-pack identity without inspecting the level array.
+    #[must_use]
+    pub fn shares_levels(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.levels, &other.levels)
+    }
+
+    /// Identifies this pack in secondary caches without retaining its contents.
+    #[must_use]
+    pub fn weak_levels(&self) -> Weak<[u8]> {
+        Arc::downgrade(&self.levels)
+    }
+
+    /// Unknown states have the same emission as air.
+    #[must_use]
+    #[inline]
+    pub fn level(&self, id: BlockId) -> u8 {
+        self.levels.get(usize::from(id.0)).copied().unwrap_or(0)
+    }
+}
+
+impl PartialEq for EmissionTable {
+    /// Snapshots of the same registry compare in constant time.
+    fn eq(&self, other: &Self) -> bool {
+        self.shares_levels(other) || self.levels == other.levels
+    }
+}
+
 /// All blocks and baked states; state `0` is air.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct BlockRegistry {
+    /// Emission for every baked state.
+    pub(crate) emissions: EmissionTable,
     pub(crate) blocks: Vec<BlockDef>,
     pub(crate) states: Vec<BlockState>,
     pub(crate) by_name: HashMap<ResourceLocation, u16>,
@@ -80,6 +135,18 @@ pub struct BlockRegistry {
 }
 
 impl BlockRegistry {
+    /// Maximum propagation radius supported by the loaded content.
+    #[must_use]
+    pub fn max_light_emission(&self) -> u8 {
+        self.emissions.maximum
+    }
+
+    /// Shared state lookup used to index and update light sources.
+    #[must_use]
+    pub fn emissions(&self) -> &EmissionTable {
+        &self.emissions
+    }
+
     /// Baked data of a state; unknown ids resolve to air so that corrupt
     /// data can never index out of bounds.
     #[must_use]
@@ -236,6 +303,7 @@ static AIR_STATE: BlockState = BlockState {
     faces: crate::state::StateModel::EMPTY,
     overlapping_tiles: 0,
     occludes: [false; 6],
+    partial_sides: None,
     collision: Vec::new(),
     selection: Vec::new(),
     layer: crate::Layer::Opaque,
@@ -249,6 +317,7 @@ static AIR_DEF: BlockDef = BlockDef {
     state_count: 1,
     properties: Vec::new(),
     cull_same: false,
+    light_emission: 0,
     exposed_height: 1.0,
     view_medium: ViewMedium::Air,
     behavior: None,

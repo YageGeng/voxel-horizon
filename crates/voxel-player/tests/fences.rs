@@ -18,7 +18,9 @@ use voxel_assets::{Blocks, GameState, VoxelAssetsPlugin};
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::VoxelCollider;
-use voxel_player::{Look, PhysicsPos, Player, Target, VoxelPlayerPlugin};
+use voxel_player::{
+    Look, OnGround, PhysicsPos, Player, Target, VoxelPlayerPlugin,
+};
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::{
     ChunkMap, Edited, EditedChunks, Generator, ReadVoxels, StreamingConfig,
@@ -216,6 +218,47 @@ impl FenceScene {
             })
             .expect("collision query runs")
     }
+}
+
+/// Walking climbs the shipped bottom slab, then stops at the adjoining closed gate.
+#[test]
+fn walking_steps_onto_a_bottom_slab_and_stops_at_a_gate() {
+    let mut scene = FenceScene::new();
+    let slab_cell = IVec3::new(8, 120, 9);
+    let feet = slab_cell.as_vec3() + Vec3::new(0.5, 0.0, 1.5);
+    scene.aim(feet, feet + Vec3::Y * Player::EYE_HEIGHT - Vec3::Z);
+    scene.wait_for(|s| s.block(slab_cell).is_some());
+    let registry = &scene.0.world().resource::<Blocks>().0;
+    let id = |name| {
+        registry
+            .default_state(registry.block_by_name(name).expect("shipped block"))
+    };
+    let (stone, slab, gate) = (id("stone"), id("stone_slab"), id("fence_gate"));
+    assert_eq!(registry.property(slab, "half"), Some("bottom"));
+    for z in 8..=10 {
+        scene.put(IVec3::new(8, 119, z), stone);
+    }
+    scene.put(slab_cell, slab);
+    scene.put(slab_cell - IVec3::Z, gate);
+    scene.0.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 64.0),
+    ));
+    scene
+        .0
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyW);
+    for _ in 0..64 {
+        scene.0.update();
+    }
+    let world = scene.0.world_mut();
+    let (pos, ground) = world
+        .query::<(&PhysicsPos, &OnGround)>()
+        .single(world)
+        .expect("single player");
+    assert!((pos.curr.y - 120.5).abs() < 0.001, "feet at {}", pos.curr);
+    assert!((pos.curr.z - 8.925).abs() < 0.001, "feet at {}", pos.curr);
+    assert!(ground.0);
 }
 
 /// Builds at intersecting chunk boundaries, uses a gate, and reconciles a fence on reload.

@@ -27,9 +27,11 @@ const NAMES: &[(&str, &str)] = &[
     ("grass", "opaque"),
     ("gravel", "opaque"),
     ("iron_ore", "opaque"),
+    ("lamp", "opaque"),
     ("leaves", "cutout"),
     ("log", "opaque"),
     ("sand", "opaque"),
+    ("slab", "opaque"),
     ("snow", "opaque"),
     ("snowy_grass", "opaque"),
     ("stone", "opaque"),
@@ -51,7 +53,11 @@ pub fn registry() -> BlockRegistry {
     let states: BTreeMap<_, _> = NAMES
         .iter()
         .map(|(n, _)| {
-            let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
+            let src = if *n == "slab" {
+                r#"{"variants":{"":{"model":"block/slab"}}}"#
+            } else {
+                r#"{"variants":{"":{"model":"block/cube"}}}"#
+            };
             (
                 id(n),
                 BlockStateFile::from_json(src).expect("test state parses"),
@@ -63,6 +69,10 @@ pub fn registry() -> BlockRegistry {
         .map(|(n, layer)| {
             let data = if *n == "water" {
                 BlockDataFile::from_json(WATER_DATA)
+            } else if *n == "lamp" {
+                BlockDataFile::from_json(include_str!(
+                    "../../../../assets/content/data/horizon/block/lamp.json"
+                ))
             } else {
                 BlockDataFile::from_json(&format!(
                     r#"{{"solid":true,"render_layer":"{layer}"}}"#
@@ -71,10 +81,14 @@ pub fn registry() -> BlockRegistry {
             (id(n), data.expect("test data parses"))
         })
         .collect();
-    let models = HashMap::from([(
-        id("block/cube"),
-        ModelFile::from_json(CUBE).expect("test model parses"),
-    )]);
+    let models = HashMap::from([
+        (id("block/cube"), ModelFile::from_json(CUBE).expect("cube")),
+        (
+            id("block/slab"),
+            ModelFile::from_json(&CUBE.replace("[16,16,16]", "[16,8,16]"))
+                .expect("slab"),
+        ),
+    ]);
     let textures = TextureTable(HashMap::from([(
         id("block/t"),
         TextureRef { base_layer: 0 },

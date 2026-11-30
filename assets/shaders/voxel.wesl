@@ -38,8 +38,10 @@ fn fragment(
     let frame = (u32(globals.time * 1000.0) / max(anim.y, 1u)) % max(anim.x, 1u);
     let texel = textureSample(block_array, block_sampler, in.uv, i32(base + frame));
 
-    // UV_1.y is the ambient-occlusion brightness.
-    var modulation = vec3<f32>(abs(in.uv_b.y));
+    // Block light is constant on a quad. AO stays in [0.45, 1], safely between levels after compression.
+    let packed_light = abs(in.uv_b.y);
+    let level = floor(packed_light * 0.5);
+    var modulation = vec3<f32>(packed_light - 2.0 * level);
     var shaded = true;
 @if(VERTEX_COLORS) {
     // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
@@ -58,6 +60,9 @@ fn fragment(
     if shaded {
         out.color = apply_pbr_lighting(pbr_input);
     }
+    // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
+    let block_light = level / 15.0;
+    out.color = vec4(out.color.rgb + pbr_input.material.base_color.rgb * vec3(1.0, 0.73, 0.40) * block_light * block_light, out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(VOXEL_BLEND)
     out.color = surface_color(view, in.world_position.xyz, out.color);

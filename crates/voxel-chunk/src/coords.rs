@@ -14,6 +14,14 @@ impl ChunkPos {
     /// Chunk y above the world (exclusive; block y 256).
     pub const MAX_Y: i32 = 8;
 
+    /// Minimum Manhattan distance from a chunk-relative cell to the mesh and its sampled border.
+    #[must_use]
+    #[inline]
+    pub fn mesh_sample_distance(cell: IVec3) -> i32 {
+        let nearest = cell.clamp(IVec3::NEG_ONE, IVec3::splat(Chunk::SIZE));
+        (cell - nearest).abs().element_sum()
+    }
+
     /// Splits a world cell into its chunk and in-chunk position.
     #[must_use]
     pub fn from_world(cell: IVec3) -> (ChunkPos, LocalPos) {
@@ -74,6 +82,24 @@ impl LocalPos {
         p.cmplt(UVec3::splat(32)).all().then_some(LocalPos(p))
     }
 
+    /// Visits the six outer faces in storage order, including each edge and corner exactly once.
+    pub fn shell() -> impl Iterator<Item = Self> {
+        const LAST: u32 = (Chunk::SIZE - 1) as u32;
+        (0..=LAST).flat_map(|y| {
+            (0..=LAST).flat_map(move |z| {
+                // Interior rows contribute only their two end cells.
+                let stride = if matches!(y, 0 | LAST) || matches!(z, 0 | LAST) {
+                    1
+                } else {
+                    LAST as usize
+                };
+                (0..=LAST)
+                    .step_by(stride)
+                    .map(move |x| Self(UVec3::new(x, y, z)))
+            })
+        })
+    }
+
     /// Storage index: `x + z * 32 + y * 1024`, so x rows are contiguous.
     #[must_use]
     pub fn index(self) -> usize {
@@ -83,6 +109,7 @@ impl LocalPos {
 
     /// Decodes a dense storage index, with x rows grouped by z and then y.
     #[must_use]
+    #[inline]
     pub fn from_index(index: usize) -> Option<Self> {
         let edge = Chunk::SIZE as usize;
         (index < Chunk::VOLUME).then(|| {

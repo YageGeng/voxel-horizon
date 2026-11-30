@@ -18,10 +18,8 @@ pub struct MeshBuffers {
     /// Texture coordinates inside one array layer.
     #[builder(default)]
     pub uv0: Vec<[f32; 2]>,
-    /// `[base_layer, ao_brightness]`: the texture array layer (animation
-    /// frames are looked up per layer in the shader) and the vertex's
-    /// ambient-occlusion brightness from [`MeshBuffers::AO_BRIGHTNESS`].
-    /// A negative brightness marks a water interface visible from the reverse side.
+    /// Texture layer and signed (2 × block light + AO brightness). The sign marks water.
+    /// Light is constant across a quad, so interpolating this attribute interpolates only AO.
     #[builder(default)]
     pub uv1: Vec<[f32; 2]>,
     /// Optional sRGB tint and shade flag. Plain chunks omit this vertex stream.
@@ -87,19 +85,19 @@ impl MeshBuffers {
         self.quad_centers = centers;
     }
 
-    /// Appends one face placed at `origin` with per-corner AO levels.
+    /// Appends one face placed at `origin` with packed per-corner light and AO.
     pub(crate) fn push_face(
         &mut self,
         origin: Vec3,
         face: &BakedFace,
-        ao: [u8; 4],
+        shades: [u8; 4],
     ) {
         self.push_quad(
             face.corners.map(|c| origin + c),
             face.uvs,
             face.normal,
             (face.texture.base_layer, face.paint, ViewMedium::Air),
-            ao,
+            shades,
         );
     }
 
@@ -108,7 +106,7 @@ impl MeshBuffers {
         &mut self,
         origin: Vec3,
         face: &BakedFace,
-        ao: [u8; 4],
+        shades: [u8; 4],
         height: Range<f32>,
         medium: ViewMedium,
     ) {
@@ -134,20 +132,20 @@ impl MeshBuffers {
             uvs,
             face.normal,
             (face.texture.base_layer, face.paint, medium),
-            ao,
+            shades,
         );
     }
 
     /// Appends one merged quad: `tile`'s unit corners scaled by `extent`
-    /// (1 on the normal axis) and placed at `origin`, with uniform AO
-    /// level `ao`. UVs grow with the extent so the texture tiles once per
+    /// (1 on the normal axis) and placed at `origin`, with uniform packed
+    /// light and AO. UVs grow with the extent so the texture tiles once per
     /// cell, keeping the face's own orientation.
     pub(crate) fn push_tile(
         &mut self,
         origin: Vec3,
         tile: TileKey,
         extent: Vec3,
-        ao: u8,
+        shade: u8,
     ) {
         let corners = tile.corners();
         let [c0, c1, _, c3] = corners;
@@ -159,19 +157,19 @@ impl MeshBuffers {
             TileKey::UVS.map(|uv| uv * scale),
             tile.side.normal().as_vec3(),
             (tile.layer, tile.paint, ViewMedium::Air),
-            [ao; 4],
+            [shade; 4],
         );
     }
 
     /// Writes four vertices and six indices of one quad with chunk-local
-    /// `corners` and per-corner AO levels.
+    /// `corners` and packed per-corner light and AO.
     fn push_quad(
         &mut self,
         corners: [Vec3; 4],
         uvs: [Vec2; 4],
         normal: Vec3,
         (layer, paint, medium): (u16, FacePaint, ViewMedium),
-        ao: [u8; 4],
+        shades: [u8; 4],
     ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
         // Plain chunks keep the original vertex stride. Backfill preceding quads
@@ -186,17 +184,18 @@ impl MeshBuffers {
         } else {
             1.0
         };
-        for ((corner, uv), level) in corners.iter().zip(uvs).zip(ao) {
-            let b = MeshBuffers::AO_BRIGHTNESS
-                .get(usize::from(level))
-                .copied()
-                .unwrap_or(1.0);
+        for ((corner, uv), level) in corners.iter().zip(uvs).zip(shades) {
+            let b = 2.0 * f32::from(level >> 2)
+                + Self::AO_BRIGHTNESS
+                    .get(usize::from(level & 3))
+                    .copied()
+                    .unwrap_or(1.0);
             self.positions.push(corner.to_array());
             self.normals.push(normal.to_array());
             self.uv0.push(uv.to_array());
             self.uv1.push([layer, ao_sign * b]);
         }
-        let [a0, a1, a2, a3] = ao.map(u16::from);
+        let [a0, a1, a2, a3] = shades.map(u16::from);
         // Split along the brighter diagonal to avoid AO streaks.
         let quad = if a0 + a2 < a1 + a3 {
             [0, 1, 3, 1, 2, 3]

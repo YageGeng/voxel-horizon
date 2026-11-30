@@ -23,6 +23,9 @@ impl Player {
     /// Sprinting speed.
     pub const SPRINT_SPEED: f32 = 5.6;
 
+    /// Maximum obstacle height a grounded player can step onto without jumping.
+    pub const STEP_HEIGHT: f32 = 0.6;
+
     /// Horizontal acceleration on the ground.
     pub const GROUND_ACCEL: f32 = 40.0;
 

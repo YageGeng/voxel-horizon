@@ -4,6 +4,7 @@
 mod ao;
 mod buffers;
 mod greedy;
+mod light;
 mod mesher;
 mod water;
 

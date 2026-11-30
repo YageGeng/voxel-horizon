@@ -80,6 +80,7 @@ impl BlockBaker<'_> {
     pub(super) fn bake_states(
         &self,
         def: &BlockDef,
+        light_shapes: &mut crate::coverage::LightShapePool,
     ) -> Result<Vec<BlockState>, RegistryError> {
         let rules = self.rules()?;
         let multipart = self.states.multipart.is_some();
@@ -130,8 +131,7 @@ impl BlockBaker<'_> {
                     combined.extend_from_slice(part);
                 }
             }
-            state.occludes =
-                surfaces.map(|side| SurfaceRect::FULL.covered_by(&side));
+            (state.occludes, state.partial_sides) = light_shapes.bake(surfaces);
             states.push(state);
         }
         Ok(states)

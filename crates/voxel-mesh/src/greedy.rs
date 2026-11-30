@@ -10,19 +10,19 @@ use crate::MeshBuffers;
 /// Complete merge key for a solid face with uniform AO.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 struct MaskCell {
-    /// Bits 0–15 are the texture layer, 16–21 orientation, 22–23 AO and 24 presence.
+    /// Bits 0–15 are the texture layer, 16–21 orientation, 22–23 AO, 24–27 block light and 28 presence.
     geometry: u32,
     paint: FacePaint,
 }
 
 impl MaskCell {
     /// Packs a face once; the greedy scan compares the complete key.
-    fn new(tile: TileKey, ao: u8) -> Self {
+    fn new(tile: TileKey, shade: u8) -> Self {
         Self {
             geometry: u32::from(tile.layer)
                 | (u32::from(tile.orientation) << 16)
-                | (u32::from(ao) << 22)
-                | (1 << 24),
+                | (u32::from(shade) << 22)
+                | (1 << 28),
             paint: tile.paint,
         }
     }
@@ -37,9 +37,9 @@ impl MaskCell {
             .build()
     }
 
-    /// Uniform AO level of the face.
-    fn ao(self) -> u8 {
-        ((self.geometry >> 22) & 3) as u8
+    /// Packed block light and uniform corner AO of the face.
+    fn shade(self) -> u8 {
+        ((self.geometry >> 22) & 0x3f) as u8
     }
 }
 
@@ -145,15 +145,15 @@ impl FaceMask {
     }
 
     /// Records the full solid face `tile` of chunk cell `cell` with
-    /// uniform AO level `ao`.
-    pub(crate) fn insert(&mut self, cell: IVec3, tile: TileKey, ao: u8) {
+    /// uniform packed block light and AO.
+    pub(crate) fn insert(&mut self, cell: IVec3, tile: TileKey, shade: u8) {
         let [d, a, b] = tile.side.plane(cell.as_uvec3());
         let index = FaceMask::index(tile.side, d, a, b);
         if let (Some(slot), Some(bits)) = (
             self.cells.get_mut(index),
             self.slices.get_mut(tile.side.index()),
         ) {
-            *slot = self.painted.encode(MaskCell::new(tile, ao));
+            *slot = self.painted.encode(MaskCell::new(tile, shade));
             *bits |= 1 << d;
         }
     }
@@ -248,8 +248,12 @@ impl SliceMerger<'_> {
         origin[bx] = b as f32;
         extent[ax] = w as f32;
         extent[bx] = h as f32;
-        self.solid
-            .push_tile(origin, cell.tile(self.side), extent, cell.ao());
+        self.solid.push_tile(
+            origin,
+            cell.tile(self.side),
+            extent,
+            cell.shade(),
+        );
     }
 }
 

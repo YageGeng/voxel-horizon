@@ -221,6 +221,31 @@ mod tests {
         }
     }
 
+    /// Decompression preserves all 16 shader light levels, the water sign and corner AO.
+    #[test]
+    fn compressed_block_light_decodes_across_the_signed_range() {
+        let uv: Vec<_> = (0u8..16)
+            .flat_map(|level| {
+                MeshBuffers::AO_BRIGHTNESS.into_iter().map(move |ao| {
+                    [
+                        0.0,
+                        (2.0 * f32::from(level) + ao)
+                            * if level % 2 == 0 { -1. } else { 1. },
+                    ]
+                })
+            })
+            .collect();
+        let mesh = quads(&uv).into_mesh(RenderAssetUsages::RENDER_WORLD);
+        for (got, want) in decoded_uv1(&mesh).iter().zip(uv) {
+            assert_eq!(got[1].is_sign_negative(), want[1].is_sign_negative());
+            assert_eq!(
+                (got[1].abs() * 0.5) as i32,
+                (want[1].abs() * 0.5) as i32
+            );
+            assert!((got[1] - want[1]).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn degenerate_ranges_round_trip() {
         let mesh =

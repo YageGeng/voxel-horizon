@@ -16,7 +16,7 @@ pub trait SolidQuery {
     fn selection_boxes(&self, cell: IVec3) -> &[Aabb];
 }
 
-/// Result of [`VoxelCollider::sweep`].
+/// Motion and contacts returned by the collider's sweeps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sweep {
     /// Movement actually allowed.
@@ -66,13 +66,17 @@ mod tests {
         min: Vec3::ZERO,
         max: Vec3::new(1.0, 0.5, 1.0),
     }];
+    const OVERHANG: &[Aabb] = &[Aabb {
+        min: Vec3::new(0.0, 0.35, 0.0),
+        max: Vec3::ONE,
+    }];
 
     const TALL_GATE: &[Aabb] = &[Aabb {
         min: Vec3::new(0.375, 0.0, 0.0),
         max: Vec3::new(0.625, 1.5, 1.0),
     }];
 
-    /// Ground below y=0, a wall at (3,0,0) and a bottom slab at (5,0,0).
+    /// Ground below y=0, a wall, bottom slabs under two ceiling heights and a tall gate.
     struct FlatWorld;
 
     impl SolidQuery for FlatWorld {
@@ -80,7 +84,13 @@ mod tests {
             match cell {
                 c if c.y < 0 => FULL,
                 IVec3 { x: 3, y: 0, z: 0 } => FULL,
-                IVec3 { x: 5, y: 0, z: 0 } => SLAB,
+                IVec3 {
+                    x: 5,
+                    y: 0,
+                    z: 0..=1,
+                } => SLAB,
+                IVec3 { x: 5, y: 2, z: 0 } => OVERHANG,
+                IVec3 { x: 5, y: 2, z: 1 } => FULL,
                 IVec3 { x: 1, y: 31, z: 0 } => TALL_GATE,
                 _ => &[],
             }
@@ -90,12 +100,12 @@ mod tests {
         }
     }
 
-    /// Air below x=2, solid (unloaded) from x=2 on.
+    /// A floor up to the solid (unloaded) region beginning at x=2.
     struct UnloadedBeyond;
 
     impl SolidQuery for UnloadedBeyond {
         fn collision_boxes(&self, cell: IVec3) -> &[Aabb] {
-            if cell.x >= 2 { FULL } else { &[] }
+            if cell.x >= 2 || cell.y < 0 { FULL } else { &[] }
         }
         fn selection_boxes(&self, cell: IVec3) -> &[Aabb] {
             self.collision_boxes(cell)
@@ -173,6 +183,43 @@ mod tests {
         assert!((2.0 + s.delta.y - 0.5).abs() < 1e-3);
     }
 
+    /// A slab needs only its own rise in headroom, while a lower ceiling preserves wall sliding.
+    #[test]
+    fn stepping_under_a_ceiling_uses_the_ledge_height() {
+        let c = VoxelCollider::new(&FlatWorld);
+        let walking = Vec3::new(0.08, -0.01, 0.03);
+        for (z, expected_rise, blocked_x) in
+            [(0.5, 0.5, false), (1.5, 0.0, true)]
+        {
+            let step = c.sweep_with_step(
+                player_at(4.69, Sweep::SKIN, z),
+                walking,
+                0.6,
+            );
+            assert!((step.delta.y - expected_rise).abs() < 0.001, "{step:?}");
+            assert_eq!(step.blocked.x, blocked_x);
+            assert!((step.delta.z - 0.03).abs() < 0.001);
+            assert!(step.blocked.y);
+        }
+    }
+
+    /// Airborne motion beside the slab and grounded motion into a full wall keep the ordinary slide.
+    #[test]
+    fn airborne_movement_and_high_walls_keep_the_ordinary_sweep() {
+        let c = VoxelCollider::new(&FlatWorld);
+        let falling = Vec3::new(0.08, -0.01, 0.03);
+        for (feet, delta) in [
+            (player_at(4.69, 0.2, 0.5), falling),
+            (player_at(4.69, 0.0, 0.5), falling.with_y(0.1)),
+            (player_at(2.69, Sweep::SKIN, 0.5), falling),
+        ] {
+            let ordinary = c.sweep(feet, delta);
+            assert!(ordinary.blocked.x && !ordinary.blocked.z);
+            assert_eq!(c.sweep_with_step(feet, delta, 0.6), ordinary);
+        }
+    }
+
+    /// The chunk boundary must remain solid while both sweeping and attempting a step.
     #[test]
     fn moving_into_unloaded_cells_is_blocked() {
         let c = VoxelCollider::new(&UnloadedBeyond);
@@ -180,6 +227,10 @@ mod tests {
         let s = c.sweep(body, Vec3::new(3.0, 0.0, 0.0));
         assert!(s.blocked.x);
         assert!((body.max.x + s.delta.x - (2.0 - Sweep::SKIN)).abs() < 1e-4);
+        let walking = Vec3::new(3.0, -0.01, 0.1);
+        let step = c.sweep_with_step(body, walking, 0.6);
+        assert_eq!(step, c.sweep(body, walking));
+        assert!(step.blocked.x && step.blocked.y && !step.blocked.z);
     }
 
     #[test]

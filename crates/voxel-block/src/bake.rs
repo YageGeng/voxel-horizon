@@ -1,16 +1,14 @@
 //! Bakes block data, blockstate, model and texture files into a
 //! [`BlockRegistry`].
 
-mod coverage;
 mod rules;
-
-use coverage::SurfaceRect;
 
 use std::collections::{BTreeMap, HashMap};
 
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
+use crate::coverage::{LightShapePool, SurfaceRect};
 use crate::resolve::{ModelResolver, ResolvedElement, ResolvedFace};
 use crate::schema::{
     BlockDataFile, BlockStateFile, ModelFile, RotationFile, TagFile,
@@ -74,6 +72,7 @@ impl RegistryBuilder<'_> {
         let mut states = vec![BlockState::builder().block(0).build()];
         let mut by_name = HashMap::from([(air, 0)]);
 
+        let mut light_shapes = LightShapePool::default();
         for (id, data) in self.data {
             let state_file = self.states.get(id).ok_or_else(|| {
                 RegistryError::MissingBlockState {
@@ -117,7 +116,14 @@ impl RegistryBuilder<'_> {
                     block: id.to_string(),
                 });
             }
+            if data.light_emission > BlockDef::MAX_LIGHT {
+                return Err(RegistryError::BadLightEmission {
+                    block: id.to_string(),
+                    level: data.light_emission,
+                });
+            }
             let def = BlockDef::builder()
+                .light_emission(data.light_emission)
                 .name(id.clone())
                 .first_state(first_state)
                 .state_count(Self::fit_u16(count)?)
@@ -126,7 +132,7 @@ impl RegistryBuilder<'_> {
                 .view_medium(data.view_medium)
                 .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
                 .build();
-            states.extend(baker.bake_states(&def)?);
+            states.extend(baker.bake_states(&def, &mut light_shapes)?);
             blocks.push(def);
             by_name.insert(id.clone(), block);
         }
@@ -139,6 +145,17 @@ impl RegistryBuilder<'_> {
             .build()
             .expand()?;
         let mut registry = BlockRegistry::builder()
+            .emissions(
+                blocks
+                    .iter()
+                    .flat_map(|block| {
+                        std::iter::repeat_n(
+                            block.light_emission,
+                            usize::from(block.state_count),
+                        )
+                    })
+                    .collect(),
+            )
             .blocks(blocks)
             .states(states)
             .by_name(by_name)
@@ -173,8 +190,8 @@ impl ModelGeometry {
                 .iter()
                 .zip(&other.surfaces)
                 .all(|(left, right)| {
-                    left.iter().all(|r| r.covered_by(right))
-                        && right.iter().all(|r| r.covered_by(left))
+                    left.iter().all(|r| r.covered_by(right.iter()))
+                        && right.iter().all(|r| r.covered_by(left.iter()))
                 })
     }
 }
@@ -402,6 +419,7 @@ impl<'a> ElementShape<'a> {
             .uvs(uvs)
             .normal(normal)
             .cull(cull)
+            .boundary(aligned.then_some(turned))
             .ao_face((aligned && face.ambient_occlusion).then_some(turned))
             .paint(paint)
             .texture(texture)
@@ -477,7 +495,7 @@ struct FaceQuad {
 
 impl FaceQuad {
     /// Tolerance for comparing baked cell coordinates.
-    const EPSILON: f32 = 1e-6;
+    const EPSILON: f32 = SurfaceRect::EPSILON;
 
     /// Builds the quad of `face` on box `b` (cell units).
     ///
@@ -1231,6 +1249,54 @@ mod tests {
         assert!(!r.state(whole).occludes[Face::Down.index()]);
     }
 
+    /// Editing a partial face preserves light paths across reordered, split, or duplicated model elements.
+    #[test]
+    fn equivalent_partial_faces_share_light_shape() {
+        let model = |panels: &[[u8; 4]]| {
+            let elements = panels.iter().map(|[x0, x1, z0, z1]| format!(
+                r#"{{"from":[{x0},14,{z0}],"to":[{x1},16,{z1}],"faces":{{"up":{{"texture":"block/stone"}}}}}}"#
+            )).collect::<Vec<_>>().join(",");
+            format!(r#"{{"elements":[{elements}]}}"#)
+        };
+        let mut fixture = Fixture::new();
+        for (name, pieces) in [
+            ("original", &[[0, 6, 0, 8], [10, 16, 0, 8]][..]),
+            ("reordered", &[[10, 16, 0, 8], [0, 6, 0, 8]]),
+            (
+                "split",
+                &[
+                    [10, 16, 0, 4],
+                    [10, 16, 3, 8],
+                    [3, 6, 0, 8],
+                    [0, 3, 0, 8],
+                    [0, 3, 0, 8],
+                ],
+            ),
+            ("different", &[[0, 4, 0, 8], [8, 16, 0, 8]]),
+        ] {
+            fixture = fixture
+                .model(&format!("block/{name}"), &model(pieces))
+                .block(
+                    name,
+                    &format!(
+                        r#"{{"variants":{{"":{{"model":"block/{name}"}}}}}}"#
+                    ),
+                    r#"{"solid":true,"render_layer":"opaque"}"#,
+                );
+        }
+        let registry = fixture.build().unwrap();
+        let original = state(&registry, "original");
+        for name in ["reordered", "split"] {
+            let equivalent = state(&registry, name);
+            assert!(original.same_light_shape(equivalent), "{name}");
+            assert!(std::sync::Arc::ptr_eq(
+                original.partial_sides.as_ref().unwrap(),
+                equivalent.partial_sides.as_ref().unwrap()
+            ));
+        }
+        assert!(!original.same_light_shape(state(&registry, "different")));
+    }
+
     /// Each malformed rule reports its location even when its condition would never match.
     #[test]
     fn malformed_state_model_rules_name_block_and_location() {
@@ -1599,6 +1665,43 @@ mod tests {
         assert_eq!(r.state(id).selection, vec![Aabb::FULL]);
         assert!(r.block_of(id).cull_same);
         assert!((r.block_of(id).exposed_height - 0.75).abs() < f32::EPSILON);
+    }
+
+    /// A content pack can emit light from any model within the four-bit propagation range.
+    #[test]
+    fn light_emission_validates_its_authored_range() {
+        for emission in [0, 7, 15, 16, 255] {
+            let data = format!(
+                r#"{{"solid":true,"render_layer":"opaque","light_emission":{emission}}}"#
+            );
+            let result = Fixture::new()
+                .simple(
+                    "test_lamp",
+                    "block/cube_all",
+                    r#"{"all":"block/stone"}"#,
+                    &data,
+                )
+                .build();
+            if emission <= 15 {
+                let registry = result.unwrap();
+                assert_eq!(registry.max_light_emission(), emission);
+                assert_eq!(
+                    registry
+                        .block_of(registry.default_state(
+                            registry.block_by_name("test_lamp").unwrap()
+                        ))
+                        .light_emission,
+                    emission
+                );
+            } else {
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains("horizon:test_lamp")
+                        && message.contains("light_emission"),
+                    "{message}"
+                );
+            }
+        }
     }
 
     /// Surface drops must leave visible geometry and use the pass that emits individual quads.

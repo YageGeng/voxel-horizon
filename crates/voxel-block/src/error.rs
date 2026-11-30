@@ -125,6 +125,9 @@ pub enum RegistryError {
     /// A behavior references a missing property, tag or incompatible collision shape.
     #[error("block `{block}`: invalid behavior: {reason}")]
     BadBehavior { block: String, reason: String },
+    /// Light must fit the four-bit propagation range.
+    #[error("block `{block}`: light_emission {level} must be in 0..=15")]
+    BadLightEmission { block: String, level: u8 },
     /// A lowered surface needs a positive remaining height and a translucent model.
     #[error(
         "block `{block}`: surface_drop {drop} must be in 0..=15 and nonzero values require the translucent render layer"

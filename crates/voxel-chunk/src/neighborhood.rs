@@ -5,7 +5,7 @@ use std::sync::Arc;
 use glam::IVec3;
 use voxel_block::BlockId;
 
-use crate::{Chunk, LocalPos};
+use crate::Chunk;
 
 /// An immutable snapshot of a chunk and its neighbours.
 #[derive(Clone, Debug)]
@@ -70,26 +70,40 @@ impl ChunkNeighborhood {
     /// Writes the centre and a one-cell border from the neighbours into
     /// `out`; missing neighbours become air.
     pub fn materialize(&self, out: &mut PaddedBlocks) {
-        let side = PaddedBlocks::SIDE as usize;
-        for (row_index, row) in out.0.chunks_exact_mut(side).enumerate() {
-            // Padded coordinates run from -1 to 32.
-            let pz = (row_index % side) as i32 - 1;
-            let py = (row_index / side) as i32 - 1;
-            let (oy, ly) = Self::split(py);
-            let (oz, lz) = Self::split(pz);
-            let [first, middle @ .., last] = row else {
+        const SIDE: usize = PaddedBlocks::SIDE as usize;
+        for (y, plane) in out
+            .0
+            .as_chunks_mut::<{ SIDE * SIDE }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (oy, ly) = Self::split(y as i32 - 1);
+            let [north, inside @ .., south] = plane.as_chunks_mut::<SIDE>().0
+            else {
                 continue;
             };
-            let at = |ox: i32, lx: u32| {
-                let p = LocalPos::new(lx, ly, lz).unwrap_or_default();
-                self.chunk(IVec3::new(ox, oy, oz))
-                    .map_or(BlockId::AIR, |c| c.get(p))
-            };
-            *first = at(-1, 31);
-            *last = at(1, 0);
-            match self.chunk(IVec3::new(0, oy, oz)) {
-                Some(c) => c.copy_row(ly as usize, lz as usize, middle),
-                None => middle.fill(BlockId::AIR),
+            // The 32 middle rows share three source chunks, including when this
+            // entire plane is borrowed from a vertical neighbor.
+            for (oz, first_z, rows) in [
+                (-1, 31, std::slice::from_mut(north)),
+                (0, 0, inside),
+                (1, 0, std::slice::from_mut(south)),
+            ] {
+                let [west, center, east] =
+                    [-1, 0, 1].map(|ox| self.chunk(IVec3::new(ox, oy, oz)));
+                for (z, [first, middle @ .., last]) in
+                    rows.iter_mut().enumerate()
+                {
+                    let start = (ly as usize * 32 + first_z + z) * 32;
+                    *first =
+                        west.map_or(BlockId::AIR, |c| c.at_index(start + 31));
+                    *last = east.map_or(BlockId::AIR, |c| c.at_index(start));
+                    match center {
+                        Some(c) => c.copy_row(start, middle),
+                        None => middle.fill(BlockId::AIR),
+                    }
+                }
             }
         }
     }
@@ -193,8 +207,9 @@ mod tests {
         assert_eq!(n.center(), &Chunk::Uniform(BlockId(1)));
     }
 
+    /// A mixed center row decodes both members of its last packed pair.
     #[test]
-    fn materialize_reads_dense_center_rows() {
+    fn materialize_reads_paletted_center_rows() {
         let n = ChunkNeighborhood::new(with_block(
             LocalPos::new(31, 0, 2).unwrap(),
             BlockId(4),
@@ -251,5 +266,38 @@ mod tests {
         let out = PaddedBlocks::new();
         assert_eq!(out.get(-2, 0, 0), BlockId::AIR);
         assert_eq!(out.get(0, 33, 0), BlockId::AIR);
+    }
+
+    /// The entire padded volume agrees with independently sampled paletted and dense neighbors.
+    #[test]
+    fn materialization_preserves_every_axis_across_mixed_storage() {
+        let sample = |chunk: IVec3, local: IVec3| {
+            let distinct = if chunk.z == 1 { 17 } else { 13 };
+            let value =
+                (local.x + 3 * local.y + 5 * local.z).rem_euclid(distinct);
+            // All IDs in one palette share a low byte to exercise full-width state lookups.
+            let key = chunk.x + 1 + 3 * (chunk.y + 1) + 9 * (chunk.z + 1);
+            BlockId(u16::try_from(key + 256 * value).unwrap())
+        };
+        let build =
+            |chunk| Arc::new(Chunk::from_fn(|p| sample(chunk, p.as_ivec3())));
+        let mut neighborhood = ChunkNeighborhood::new(build(IVec3::ZERO));
+        for (offset, _) in crate::ChunkPos::default().neighbors() {
+            neighborhood.insert(offset, build(offset));
+        }
+        let mut out = PaddedBlocks::new();
+        neighborhood.materialize(&mut out);
+        for y in -1..=32 {
+            for z in -1..=32 {
+                for x in -1..=32 {
+                    let cell = IVec3::new(x, y, z);
+                    let size = IVec3::splat(32);
+                    assert_eq!(
+                        out.get(x, y, z),
+                        sample(cell.div_euclid(size), cell.rem_euclid(size))
+                    );
+                }
+            }
+        }
     }
 }

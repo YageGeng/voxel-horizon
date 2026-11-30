@@ -104,6 +104,147 @@ fn editing_border_cell_remeshes_neighbor() {
     );
 }
 
+/// Workers reconstruct the same cross-chunk receiver after both edited snapshots unload and return.
+#[test]
+fn streamed_receiver_recovers_light_after_reload_and_removal() {
+    let mut app = common::test_app(2);
+    let receiver = IVec3::new(33, 208, 16);
+    let source = IVec3::new(27, 208, 16);
+    let neighbors = [
+        ChunkPos::from_world(source).0.0,
+        ChunkPos::from_world(receiver).0.0,
+    ];
+    settle(&mut app, &neighbors);
+    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+    let lamp =
+        registry.default_state(registry.block_by_name("lamp").expect("lamp"));
+    let wall = stone(&app);
+    set(&mut app, receiver, wall).expect("place receiver in empty sky");
+    set(&mut app, source, lamp).expect("place emitter across seam");
+    let brightest_face = |app: &App| {
+        let world = app.world();
+        let chunk = entity(app, neighbors[1]).expect("receiver chunk");
+        let child = world
+            .get::<ChunkMeshes>(chunk)
+            .and_then(|m| m.solid)
+            .expect("drawn receiver");
+        let handle = &world.get::<Mesh3d>(child).expect("mesh handle").0;
+        let mesh = world
+            .resource::<Assets<Mesh>>()
+            .get(handle)
+            .expect("built mesh");
+        let range =
+            mesh.final_uv_ranges[1].expect("compressed light attribute");
+        (range.max.y * 0.5) as i32
+    };
+    settle(&mut app, &neighbors);
+    assert_eq!(brightest_face(&app), 10);
+    common::move_anchor(&mut app, Vec3::X * 5_000.0);
+    assert!(common::run_until(&mut app, 3000, |app| neighbors
+        .iter()
+        .all(|p| entity(app, *p).is_none())));
+    common::move_anchor(&mut app, Vec3::ZERO);
+    settle(&mut app, &neighbors);
+    assert_eq!(brightest_face(&app), 10);
+    set(&mut app, source, BlockId::AIR).expect("remove reloaded emitter");
+    settle(&mut app, &neighbors);
+    assert_eq!(brightest_face(&app), 0);
+}
+
+/// A wall outside a lamp's remaining range must leave the next chunk's mesh alone.
+#[test]
+fn distant_lamp_does_not_dirty_adjacent_mesh() {
+    let mut app = common::test_app(2);
+    let center = IVec3::new(0, 6, 0);
+    let neighbors = [center, center + IVec3::X];
+    settle(&mut app, &neighbors);
+    let r = &app.world().resource::<voxel_assets::Blocks>().0;
+    let lamp = r.default_state(r.block_by_name("lamp").unwrap());
+    let wall = stone(&app);
+    let source = IVec3::new(1, 208, 16);
+    // The second edit is barely lit, but the light cannot reach the receiving mesh via that cell.
+    for (source_x, x) in [(1, 30), (14, 26)] {
+        set(&mut app, source.with_x(source_x), lamp).unwrap();
+        settle(&mut app, &neighbors);
+        set(&mut app, IVec3::new(x, 208, 16), wall).unwrap();
+        let e = entity(&app, neighbors[1]).unwrap();
+        assert!(app.world().get::<NeedsMesh>(e).is_none(), "edit at x={x}");
+    }
+}
+
+/// An edited empty sky chunk sheds its dense storage only when it enters the unload cache.
+#[test]
+fn unload_compacts_an_edited_dense_chunk() {
+    let mut app = common::test_app(1);
+    let pos = ChunkPos(IVec3::new(0, 6, 0));
+    settle(&mut app, &[pos.0]);
+    // Raw state IDs are permitted by the edit API; unknown IDs resolve to air in the registry.
+    for state in 1..=16 {
+        set(
+            &mut app,
+            pos.origin() + IVec3::X * i32::from(state),
+            BlockId(state),
+        )
+        .unwrap();
+    }
+    for x in 1..=16 {
+        set(&mut app, pos.origin() + IVec3::X * x, BlockId::AIR).unwrap();
+    }
+    let loaded = app
+        .world()
+        .get::<ChunkData>(entity(&app, pos.0).unwrap())
+        .unwrap();
+    assert!(matches!(loaded.0.as_ref(), voxel_chunk::Chunk::Dense(_)));
+    common::move_anchor(&mut app, Vec3::X * 5000.);
+    assert!(
+        common::run_until(&mut app, 3000, |app| entity(app, pos.0).is_none())
+    );
+    assert!(common::run_until(&mut app, 10, |app| {
+        app.world().resource::<voxel_world::EditedChunks>().0[&pos].uniform()
+            == Some(BlockId::AIR)
+    }));
+}
+
+/// Interior source and wall edits remesh receivers across the seam, including on removal.
+#[test]
+fn light_edits_remesh_reachable_neighbors() {
+    let mut app = common::test_app(2);
+    let near = [IVec3::ZERO, IVec3::X, IVec3::NEG_X];
+    settle(&mut app, &near);
+    let r = &app.world().resource::<voxel_assets::Blocks>().0;
+    let lamp = r.default_state(r.block_by_name("lamp").expect("lamp"));
+    let slab = r.default_state(r.block_by_name("slab").unwrap());
+    let wall = stone(&app);
+    let source = IVec3::new(27, 16, 16);
+    let shutter = source + IVec3::X;
+    for (at, id) in [(source, BlockId::AIR), (shutter, BlockId::AIR)] {
+        set(&mut app, at, id).expect("prepare tunnel");
+    }
+    settle(&mut app, &near);
+    for (at, id, lights_neighbor) in [
+        (source, lamp, true),
+        // Only the sealed bottom changes between air and a bottom slab.
+        (shutter, slab, true),
+        (shutter, BlockId::AIR, true),
+        (shutter, wall, true),
+        (shutter, BlockId::AIR, true),
+        (source, BlockId::AIR, true),
+        (shutter, wall, false),
+    ] {
+        set(&mut app, at, id).expect("edit loaded chunk");
+        for (pos, dirty) in [(IVec3::X, lights_neighbor), (IVec3::NEG_X, false)]
+        {
+            let e = entity(&app, pos).expect("loaded neighbor");
+            assert_eq!(
+                app.world().get::<NeedsMesh>(e).is_some(),
+                dirty,
+                "{at} {id:?} -> {pos}"
+            );
+        }
+        settle(&mut app, &near);
+    }
+}
+
 #[test]
 fn editing_corner_cell_marks_seven_neighbors() {
     let mut app = common::test_app(2);

@@ -66,7 +66,20 @@ impl PlayerBodyItem<'_, '_> {
             v.y = Player::JUMP_SPEED;
         }
         let falling = v.y <= 0.0;
-        let sweep = collider.sweep(self.pos.body(), *v * dt);
+        let body = self.pos.body();
+        let delta = *v * dt;
+        let sweep = if self.on_ground.0 && falling {
+            collider.sweep_with_step(body, delta, Player::STEP_HEIGHT)
+        } else {
+            collider.sweep(body, delta)
+        };
+        if falling && sweep.delta.y > 0.0 {
+            tracing::debug!(
+                "player stepped up {} blocks at {}",
+                sweep.delta.y,
+                self.pos.curr
+            );
+        }
         if sweep.blocked.x {
             v.x = 0.0;
         }

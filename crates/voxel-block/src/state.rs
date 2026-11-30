@@ -47,6 +47,9 @@ pub struct BakedFace {
     /// Side whose full opaque neighbour hides this face.
     #[builder(default)]
     pub cull: Option<Face>,
+    /// Cell boundary on which this quad lies, including models with ambient occlusion disabled.
+    #[builder(default)]
+    pub boundary: Option<Face>,
     /// Side used for ambient occlusion sampling; set only for
     /// axis-aligned faces lying on the cell boundary.
     #[builder(default)]
@@ -208,6 +211,10 @@ pub struct BlockState {
     /// face touching that side.
     #[builder(default)]
     pub occludes: [bool; 6],
+    /// Opaque rectangles on partially covered boundaries, in the same tangential axes on opposite sides.
+    #[builder(default, setter(skip))]
+    pub(crate) partial_sides: Option<Arc<crate::coverage::PartialSides>>,
+
     /// Collision boxes in cell units.
     #[builder(default)]
     pub collision: Vec<Aabb>,
@@ -248,6 +255,51 @@ impl BlockState {
         face.tile.filter(|tile| {
             self.overlapping_tiles & (1 << tile.side.index()) == 0
         })
+    }
+
+    /// Whether a change between these states can alter a light path across one of their boundaries.
+    #[must_use]
+    pub fn same_light_shape(&self, other: &Self) -> bool {
+        self.occludes == other.occludes
+            && match (&self.partial_sides, &other.partial_sides) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    /// Level that can cross a shared boundary, before the one-cell distance attenuation.
+    #[must_use]
+    #[inline]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "each face indexes a six-sided array"
+    )]
+    pub fn transmitted_light(
+        &self,
+        side: Face,
+        neighbor: &Self,
+        level: u8,
+        emission: u8,
+    ) -> u8 {
+        let opposite = side.opposite().index();
+        if neighbor.occludes[opposite] {
+            return 0;
+        }
+        // Local emission can leave the emitter's shell; light received from elsewhere cannot.
+        if level <= emission {
+            return level;
+        }
+        if self.occludes[side.index()] {
+            return emission;
+        }
+        if let (Some(left), Some(right)) =
+            (&self.partial_sides, &neighbor.partial_sides)
+            && left.seals(side, right)
+        {
+            return emission;
+        }
+        level
     }
 
     /// Whether the state hides neighbours on all six sides; used for

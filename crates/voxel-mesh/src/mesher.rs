@@ -9,12 +9,19 @@ use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks};
 
 use crate::ao::AoSampler;
 use crate::greedy::FaceMask;
+use crate::light::BlockLight;
 use crate::water::WaterRuns;
 use crate::{ChunkMeshData, MeshBuffers};
 
 /// Reusable per-thread working memory for meshing.
-#[derive(Debug, Default)]
+#[derive(Debug, TypedBuilder)]
+#[builder(
+    field_defaults(default, setter(skip)),
+    builder_method(vis = ""),
+    builder_type(vis = "")
+)]
 pub struct MeshScratch {
+    light: BlockLight,
     padded: PaddedBlocks,
     /// Full faces awaiting the greedy merge.
     mask: FaceMask,
@@ -33,12 +40,19 @@ impl MeshScratch {
     /// Fresh scratch with an all-air padded array.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::builder().build()
     }
 
     /// Runs `f` with the calling thread's scratch.
     pub fn with_thread_local<R>(f: impl FnOnce(&mut MeshScratch) -> R) -> R {
         SCRATCH.with(|scratch| f(&mut scratch.borrow_mut()))
+    }
+}
+
+impl Default for MeshScratch {
+    /// Creates the same reusable buffers as an explicit worker scratch.
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -80,12 +94,14 @@ impl ChunkMesher<'_> {
         let scratch = self.scratch;
         self.neighborhood.materialize(&mut scratch.padded);
         scratch.mask.begin();
+        let light = scratch.light.rebuild(self.neighborhood, registry);
         let blocks = &scratch.padded;
         let ao = AoSampler { registry, blocks };
         let emitter = FaceEmitter::builder()
             .registry(registry)
             .blocks(blocks)
             .ao(&ao)
+            .light(light)
             .chunk_origin(position.origin())
             .build();
         let mut water = WaterRuns::default();
@@ -167,6 +183,8 @@ struct FaceEmitter<'a> {
     registry: &'a BlockRegistry,
     blocks: &'a PaddedBlocks,
     ao: &'a AoSampler<'a>,
+    #[builder(default)]
+    light: Option<&'a BlockLight>,
     chunk_origin: IVec3,
 }
 
@@ -220,9 +238,17 @@ impl FaceEmitter<'_> {
                         }
                     }
                 }
-                let levels = face.ao_face.map_or([3; 4], |side| {
+                let mut levels = face.ao_face.map_or([3; 4], |side| {
                     self.ao.levels(index, side, &face.corners)
                 });
+                if let Some(light) = self.light {
+                    let level = light.face_level(
+                        cell,
+                        face.boundary,
+                        block.light_emission,
+                    );
+                    levels = levels.map(|ao| (level << 2) | ao);
+                }
                 // Merging keeps shading exact only when all corners match;
                 // translucent faces stay single so each sorts by its own
                 // centre.
@@ -372,6 +398,10 @@ mod tests {
         let mut f = Files::default();
         f.model("base/cube", &box_model(16, false));
         f.model("base/slab", &box_model(8, true));
+        f.model(
+            "base/upper_slab",
+            &box_model(16, false).replace("[0,0,0]", "[0,8,0]"),
+        );
         f.model("base/column", COLUMN);
         f.model(
             "block/log",
@@ -405,7 +435,25 @@ mod tests {
                 &format!(r#"{{"solid":false,"render_layer":"translucent","view_medium":"water","cull_same":{cull_same},"surface_drop":0}}"#),
             );
         }
+        f.simple(
+            "upper_slab",
+            "base/upper_slab",
+            "stone",
+            &solid("opaque", ""),
+        );
         f.simple("leaves", "base/cube", "leaves", &solid("cutout", ""));
+        f.simple(
+            "lamp",
+            "base/cube",
+            "stone",
+            &solid("opaque", r#","light_emission":15"#),
+        );
+        f.simple(
+            "glow_glass",
+            "base/cube",
+            "glass",
+            &solid("translucent", r#","light_emission":15"#),
+        );
         f.simple("stone", "base/cube", "stone", &solid("opaque", ""));
         // Same texture as stone, so only the render layer differs.
         f.simple("tinted", "base/cube", "stone", &solid("translucent", ""));
@@ -466,6 +514,219 @@ mod tests {
 
     fn mesh(r: &BlockRegistry, cells: &[([u32; 3], BlockId)]) -> ChunkMeshData {
         mesh_hood(r, &ChunkNeighborhood::new(Arc::new(chunk_with(cells))))
+    }
+
+    /// Only an opaque neighbor can omit its buried emitters; the receiving halo still sees its whole shell.
+    #[test]
+    fn uniform_emitter_shell_preserves_face_edge_and_corner_light() {
+        let registry = registry();
+        let stone = id(&registry, "stone");
+        for (name, buried) in [("lamp", 0), ("glow_glass", 15)] {
+            let emitter = id(&registry, name);
+            let mut light = BlockLight::default();
+            for offset in [IVec3::X, IVec3::new(-1, 0, -1), IVec3::ONE] {
+                let boundary = IVec3::from_array(offset.to_array().map(
+                    |axis| match axis {
+                        1 => Chunk::SIZE,
+                        -1 => -1,
+                        _ => Chunk::SIZE / 2,
+                    },
+                ));
+                let inner = boundary + offset;
+                let receiver = (boundary - offset * 3).as_uvec3().to_array();
+                let mut hood =
+                    ChunkNeighborhood::new(Arc::new(chunk_with(&[(
+                        receiver, stone,
+                    )])));
+                hood.insert(offset, Arc::new(Chunk::Uniform(emitter)));
+                let field = light.rebuild(&hood, &registry).unwrap();
+                assert_eq!(field.face_level(inner, None, 0), buried);
+                assert_eq!(field.face_level(boundary, None, 0), 15);
+                if name == "lamp" {
+                    let mesh = mesh_hood(&registry, &hood).solid;
+                    let shell = Chunk::from_fn(|p| {
+                        let v = p.as_ivec3();
+                        if v.min_element() == 0
+                            || v.max_element() == Chunk::SIZE - 1
+                        {
+                            emitter
+                        } else {
+                            stone
+                        }
+                    });
+                    hood.insert(offset, Arc::new(shell));
+                    let reference = mesh_hood(&registry, &hood).solid;
+                    assert!(mesh.uv1.iter().any(|uv| uv[1] >= 2.0));
+                    assert_eq!(mesh.positions, reference.positions);
+                    assert_eq!(mesh.uv1, reference.uv1);
+                }
+            }
+        }
+    }
+
+    /// A lamp behind the west boundary lights a receiving face through glass, even after reload.
+    #[test]
+    fn lamp_crosses_seams_and_rebuilds_from_current_sources() {
+        let r = registry();
+        let stone = id(&r, "stone");
+        let lamp = id(&r, "lamp");
+        let mut center =
+            chunk_with(&[([2, 8, 8], stone), ([0, 8, 8], id(&r, "glass"))]);
+        let mut west = chunk_with(&[([30, 8, 8], lamp)]);
+        let level = |center: &Chunk, west: &Chunk| {
+            let mut hood = ChunkNeighborhood::new(Arc::new(center.clone()));
+            hood.insert(IVec3::NEG_X, Arc::new(west.clone()));
+            let mesh = mesh_hood(&r, &hood).solid;
+            mesh.positions
+                .iter()
+                .zip(&mesh.normals)
+                .zip(&mesh.uv1)
+                .find(|((p, n), _)| {
+                    (p[0] - 2.0).abs() < f32::EPSILON
+                        && near(**n, [-1., 0., 0.])
+                })
+                .map(|(_, uv)| (uv[1].abs() * 0.5) as i32)
+                .expect("receiving face")
+        };
+        assert_eq!(level(&center, &west), 12);
+        // A full wall cuts off every detour within the lamp's range.
+        for y in 0..32 {
+            for z in 0..32 {
+                center.set(LocalPos::new(0, y, z).unwrap(), stone);
+            }
+        }
+        assert_eq!(level(&center, &west), 0);
+        center.set(LocalPos::new(0, 8, 8).unwrap(), BlockId::AIR);
+        assert_eq!(level(&center, &west), 12);
+        center.set(LocalPos::new(1, 8, 12).unwrap(), lamp);
+        assert_eq!(level(&center, &west), 12);
+        west.set(LocalPos::new(30, 8, 8).unwrap(), BlockId::AIR);
+        assert_eq!(level(&center, &west), 11);
+        center.set(LocalPos::new(1, 8, 12).unwrap(), BlockId::AIR);
+        assert_eq!(level(&center, &west), 0);
+    }
+
+    /// A continuous opaque slab floor blocks light both entering and leaving its sealed bottom.
+    #[test]
+    fn slab_floor_blocks_both_directions_and_light_passes_through_a_hole() {
+        let r = registry();
+        let slab = id(&r, "slab");
+        let stone = id(&r, "stone");
+        let lamp = id(&r, "lamp");
+        for (source_y, receiver_y, normal, surface_y) in
+            [(7, 10, -1.0, 10.), (10, 6, 1.0, 7.)]
+        {
+            let mut chunk = Chunk::from_fn(|p| {
+                if p.as_ivec3().y == 8 {
+                    slab
+                } else {
+                    BlockId::AIR
+                }
+            });
+            chunk.set(LocalPos::new(16, source_y, 16).unwrap(), lamp);
+            chunk.set(LocalPos::new(16, receiver_y, 16).unwrap(), stone);
+            for open in [false, true] {
+                if open {
+                    chunk.set(LocalPos::new(16, 8, 16).unwrap(), BlockId::AIR);
+                }
+                let m = mesh_hood(
+                    &r,
+                    &ChunkNeighborhood::new(Arc::new(chunk.clone())),
+                )
+                .solid;
+                let level = m
+                    .positions
+                    .iter()
+                    .zip(&m.normals)
+                    .zip(&m.uv1)
+                    .find(|((p, n), _)| {
+                        (p[1] - surface_y).abs() < f32::EPSILON
+                            && (n[1] - normal).abs() < f32::EPSILON
+                    })
+                    .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                    .expect("receiver face");
+                assert_eq!(
+                    level,
+                    if open {
+                        16 - source_y.abs_diff(receiver_y) as i32
+                    } else {
+                        0
+                    }
+                );
+            }
+        }
+    }
+
+    /// Two partial sides can close the shared plane even though neither side is a full occluder.
+    #[test]
+    fn complementary_slab_edges_seal_but_matching_halves_leave_a_gap() {
+        let r = registry();
+        let lower = id(&r, "slab");
+        for (right, expected) in [(id(&r, "upper_slab"), 0), (lower, 12)] {
+            let mut chunk = Chunk::from_fn(|p| match p.as_ivec3().x {
+                15 => lower,
+                16 => right,
+                _ => BlockId::AIR,
+            });
+            chunk.set(LocalPos::new(14, 16, 16).unwrap(), id(&r, "lamp"));
+            chunk.set(LocalPos::new(18, 16, 16).unwrap(), id(&r, "stone"));
+            let m =
+                mesh_hood(&r, &ChunkNeighborhood::new(Arc::new(chunk))).solid;
+            let level = m
+                .positions
+                .iter()
+                .zip(&m.normals)
+                .zip(&m.uv1)
+                .find(|((p, n), _)| {
+                    (p[0] - 18.).abs() < f32::EPSILON
+                        && (n[0] + 1.).abs() < f32::EPSILON
+                })
+                .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                .expect("receiver face");
+            assert_eq!(level, expected);
+        }
+    }
+
+    /// Water transmits light, keeps its signed backface flag, and a reused worker clears removed light.
+    #[test]
+    fn water_transmits_light_and_dark_rebuild_clears_worker_scratch() {
+        let r = registry();
+        let stone = id(&r, "stone");
+        let water = id(&r, "liquid");
+        let mut center = chunk_with(&[
+            ([8, 8, 8], id(&r, "lamp")),
+            ([9, 8, 8], water),
+            ([10, 8, 8], stone),
+        ]);
+        let mut scratch = MeshScratch::new();
+        for expected in [14, 0] {
+            let hood = ChunkNeighborhood::new(Arc::new(center.clone()));
+            let m = ChunkMesher {
+                registry: &r,
+                neighborhood: &hood,
+                scratch: &mut scratch,
+            }
+            .build();
+            let received = m
+                .solid
+                .positions
+                .iter()
+                .zip(&m.solid.normals)
+                .zip(&m.solid.uv1)
+                .find(|((p, n), _)| {
+                    (p[0] - 10.).abs() < f32::EPSILON
+                        && near(**n, [-1., 0., 0.])
+                })
+                .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                .expect("receiving face");
+            assert_eq!(received, expected);
+            assert!(m.translucent.uv1.iter().all(|uv| uv[1] < 0.));
+            assert_eq!(
+                m.translucent.uv1.iter().any(|uv| uv[1] < -2.),
+                expected > 0
+            );
+            center.set(LocalPos::new(8, 8, 8).unwrap(), BlockId::AIR);
+        }
     }
 
     /// World coordinates choose repeatable weights independently for each declared part.

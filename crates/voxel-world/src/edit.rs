@@ -9,11 +9,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
 use voxel_block::{Aabb, BlockId, BlockRegistry, BlockState, ViewMedium};
-use voxel_chunk::ChunkPos;
+use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
 use crate::{ChunkData, ChunkMap, Edited, NeedsMesh};
-use propagation::{BlockChanges, ConnectionUpdate};
+use propagation::{BlockChange, BlockChanges, ConnectionUpdate};
 
 /// Why a block could not be edited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -227,6 +227,63 @@ impl VoxelWorld<'_, '_> {
         }
     }
 
+    /// Bounds the light that can change at an edited cell, including paths opened or closed by a wall.
+    fn edit_light_range(
+        &self,
+        pos: ChunkPos,
+        local: LocalPos,
+        change: &BlockChange,
+    ) -> u8 {
+        let registry = &self.blocks.0;
+        let max = registry.max_light_emission();
+        if max == 0 {
+            return 0;
+        }
+        let before = registry.emissions().level(change.before);
+        let after = registry.emissions().level(change.after);
+        let direct = if before == after {
+            0
+        } else {
+            before.max(after)
+        };
+        if direct == max
+            || registry
+                .state(change.before)
+                .same_light_shape(registry.state(change.after))
+        {
+            return direct;
+        }
+        // Each step to the edited face consumes one level before light can travel onward.
+        // Work in chunk-relative coordinates to avoid overflow at horizontal world limits.
+        let mut range = direct;
+        for (offset, candidate) in
+            std::iter::once((IVec3::ZERO, pos)).chain(pos.neighbors())
+        {
+            let relative = local.as_ivec3() - ChunkPos(offset).origin();
+            if ChunkPos::mesh_sample_distance(relative)
+                >= i32::from(max - range)
+            {
+                continue;
+            }
+            if let Some(data) = self
+                .map
+                .0
+                .get(&candidate)
+                .and_then(|e| self.chunks.get(*e).ok())
+            {
+                range = range.max(
+                    data.0
+                        .light_sources(registry.emissions())
+                        .level_at(relative),
+                );
+                if range == max {
+                    break;
+                }
+            }
+        }
+        range
+    }
+
     /// Writes validated changes and schedules each affected chunk for meshing once.
     fn apply_changes(
         &mut self,
@@ -244,6 +301,7 @@ impl VoxelWorld<'_, '_> {
                 .get(&pos)
                 .copied()
                 .expect("staged chunk is mapped");
+            let light_range = self.edit_light_range(pos, local, &change);
             let mut data =
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
             Arc::make_mut(&mut data.0).set(local, change.after);
@@ -257,6 +315,19 @@ impl VoxelWorld<'_, '_> {
                 );
             }
             dirty.insert(entity);
+            if light_range > 0 {
+                dirty.extend(pos.neighbors().filter_map(
+                    |(offset, neighbor)| {
+                        // A face can sample one cell beyond the receiving chunk's geometry.
+                        let relative =
+                            local.as_ivec3() - ChunkPos(offset).origin();
+                        (ChunkPos::mesh_sample_distance(relative)
+                            < i32::from(light_range))
+                        .then(|| self.map.0.get(&neighbor).copied())
+                        .flatten()
+                    },
+                ));
+            }
             dirty.extend(local.border_offsets().filter_map(|offset| {
                 self.map.0.get(&ChunkPos(pos.0 + offset)).copied()
             }));

@@ -61,6 +61,10 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub cull_same: bool,
+    /// Emitted block-light level, attenuated by one per cell.
+    #[serde(default)]
+    #[builder(default)]
+    pub light_emission: u8,
     /// Visual drop of an air-exposed translucent cube in sixteenths of a cell (0..=15).
     /// A nonzero value requires each drawn state to have one complete quad per cell side,
     /// with the matching outward cullface on each quad.

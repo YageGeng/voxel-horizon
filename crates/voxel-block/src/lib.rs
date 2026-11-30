@@ -3,6 +3,7 @@
 mod aabb;
 mod bake;
 mod behavior;
+mod coverage;
 mod error;
 mod face;
 mod id;
@@ -21,7 +22,7 @@ pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
 pub use id::BlockId;
 pub use location::{LocationError, ResourceLocation};
-pub use registry::{BlockDef, BlockRegistry};
+pub use registry::{BlockDef, BlockRegistry, EmissionTable};
 pub use schema::{
     AnimationMeta, BadVariant, BlockDataFile, BlockStateFile, ElementFile,
     FaceFile, FromJson, Layer, McMeta, ModelFile, RotationFile, TagEntry,
