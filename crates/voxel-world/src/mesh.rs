@@ -112,6 +112,7 @@ type FinishedMesh<'a> = (
     &'a MeshSeq,
     Option<&'a ChunkMeshes>,
     Option<&'a Retries>,
+    Has<NeedsMesh>,
 );
 
 /// World state needed to start meshing.
@@ -169,7 +170,7 @@ impl MeshContext<'_, '_> {
                     neighborhood: &hood,
                     scratch,
                 }
-                .build()
+                .build_at(pos)
             });
             data.translucent.sort_back_to_front(local_eye);
             // Assemble and compress on the worker; the main thread only
@@ -353,7 +354,8 @@ impl MeshTask {
         mut assets: MeshAssets<'_, '_>,
     ) {
         let mut swaps = 0;
-        for (entity, coord, mut task, seq, meshes, retries) in &mut tasks {
+        for (entity, coord, mut task, seq, meshes, retries, dirty) in &mut tasks
+        {
             if swaps >= assets.config.mesh_swaps_per_frame {
                 break;
             }
@@ -361,7 +363,7 @@ impl MeshTask {
                 continue;
             };
             assets.commands.entity(entity).remove::<MeshTask>();
-            if task.seq != seq.0 {
+            if dirty || task.seq != seq.0 {
                 assets.stats.stale_dropped += 1;
                 continue;
             }

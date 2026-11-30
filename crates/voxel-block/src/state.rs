@@ -1,9 +1,38 @@
 //! Per-state data baked from content files, ready for meshing and physics.
 
-use glam::{Vec2, Vec3};
+use std::sync::Arc;
+
+use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
 use crate::{Aabb, Face, Layer, TextureRef};
+
+/// Per-face color and lighting; RGB channels use the source texture's sRGB encoding.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FacePaint {
+    /// Color multiplier before conversion to linear light.
+    pub tint: [u8; 3],
+    /// Whether the surface participates in directional lighting.
+    pub shade: bool,
+}
+
+impl Default for FacePaint {
+    /// White with the normal material lighting preserves legacy models.
+    fn default() -> Self {
+        Self {
+            tint: [255; 3],
+            shade: true,
+        }
+    }
+}
+
+impl FacePaint {
+    /// Packs the color and lighting switch for a normalized vertex attribute.
+    pub fn vertex(self) -> [u8; 4] {
+        let [r, g, b] = self.tint;
+        [r, g, b, if self.shade { 255 } else { 0 }]
+    }
+}
 
 /// One quad of a block model, already rotated into its final pose.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -24,6 +53,9 @@ pub struct BakedFace {
     pub ao_face: Option<Face>,
     /// Texture array location.
     pub texture: TextureRef,
+    /// Resolved paint shared by every vertex of this face.
+    #[builder(default)]
+    pub paint: FacePaint,
     /// Merge key; set only for faces covering a whole cell side.
     #[builder(default)]
     pub tile: Option<TileKey>,
@@ -31,7 +63,7 @@ pub struct BakedFace {
 
 /// A face covering a whole cell side, as the greedy mesher sees it: equal
 /// keys on neighbouring cells tile into one quad.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, TypedBuilder)]
 pub struct TileKey {
     /// Cell side the face lies on.
     pub side: Face,
@@ -40,6 +72,9 @@ pub struct TileKey {
     pub orientation: u8,
     /// First texture array layer.
     pub layer: u16,
+    /// Merging requires identical surface paint as well as identical UVs.
+    #[builder(default)]
+    pub paint: FacePaint,
 }
 
 impl TileKey {
@@ -56,11 +91,11 @@ impl TileKey {
     #[must_use]
     pub fn new(side: Face, corners: &[Vec3; 4], layer: u16) -> TileKey {
         let [c0, c1, _, _] = *corners;
-        TileKey {
-            side,
-            orientation: TileKey::pack(c0) | (TileKey::pack(c1) << 3),
-            layer,
-        }
+        TileKey::builder()
+            .side(side)
+            .orientation(TileKey::pack(c0) | (TileKey::pack(c1) << 3))
+            .layer(layer)
+            .build()
     }
 
     /// Unit-cell corners: bottom-left, bottom-right, top-right, top-left.
@@ -88,14 +123,87 @@ impl TileKey {
     }
 }
 
+/// A pre-baked model and the exclusive end of its weighted interval.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModelChoice {
+    pub(crate) end: u32,
+    pub(crate) faces: Vec<BakedFace>,
+}
+
+/// Choices for one matched rule, shared across all states that use it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPart {
+    pub(crate) index: usize,
+    pub(crate) choices: Arc<[ModelChoice]>,
+    /// Sides with a tile in any choice, and sides repeated in a single choice.
+    pub(crate) tile_sides: (u8, u8),
+}
+
+impl ModelPart {
+    /// Selects one model using absolute cell coordinates and the rule's declaration index.
+    fn faces_at(&self, cell: IVec3) -> &[BakedFace] {
+        let choices = &*self.choices;
+        if let [only] = choices {
+            return &only.faces;
+        }
+        let Some(total) = choices.last().map(|choice| choice.end) else {
+            return &[];
+        };
+        // Mix signed coordinate bits on distinct axes, then avalanche with the
+        // SplitMix64 finalizer. This is stable across platforms and chunk rebuilds.
+        let [x, y, z] = cell.to_array().map(|v| u64::from(v.cast_unsigned()));
+        let mut hash = x.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ y.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            ^ z.wrapping_mul(0x94d0_49bb_1331_11eb)
+            ^ (self.index as u64).wrapping_mul(0xd6e8_feb8_6659_fd93);
+        hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let ticket = (hash ^ (hash >> 31)) % u64::from(total);
+        let index =
+            choices.partition_point(|choice| u64::from(choice.end) <= ticket);
+        choices.get(index).map_or(&[], |choice| &choice.faces)
+    }
+}
+
+/// Fixed geometry is contiguous; weighted geometry retains one choice group per rule.
+/// The public builder carries this type in its inferred return type. The private
+/// state module keeps the representation behind the coordinate-aware visitor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateModel {
+    Fixed(Vec<BakedFace>),
+    Weighted(Vec<ModelPart>),
+}
+
+impl StateModel {
+    /// Air and unmatched multipart states have an empty fixed model.
+    pub(crate) const EMPTY: Self = Self::Fixed(Vec::new());
+
+    /// Flattens fixed parts once at bake time and preserves rule order for weighted draws.
+    pub(crate) fn from_parts<'a>(
+        parts: impl Iterator<Item = &'a ModelPart> + Clone,
+    ) -> Self {
+        if parts.clone().any(|part| part.choices.len() > 1) {
+            return Self::Weighted(parts.cloned().collect());
+        }
+        let faces = parts
+            .flat_map(|part| part.choices.iter())
+            .flat_map(|choice| choice.faces.iter().cloned())
+            .collect();
+        Self::Fixed(faces)
+    }
+}
+
 /// Everything the engine needs to know about one block state.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct BlockState {
     /// Index of the owning block in the registry.
     pub block: u16,
-    /// Model faces to draw.
-    #[builder(default)]
-    pub faces: Vec<BakedFace>,
+    /// The builder accepts fixed faces; traversal resolves this model at an absolute cell.
+    #[builder(default = StateModel::EMPTY, setter(transform = |faces: Vec<BakedFace>| StateModel::Fixed(faces)))]
+    pub(crate) faces: StateModel,
+    /// Sides that must emit all quads separately to preserve coincident parts.
+    #[builder(default, setter(skip))]
+    pub(crate) overlapping_tiles: u8,
     /// Per [`Face::index`]: whether this state fully hides the neighbour
     /// face touching that side.
     #[builder(default)]
@@ -115,9 +223,37 @@ pub struct BlockState {
 }
 
 impl BlockState {
+    /// Visits the contiguous faces of each selected part in declaration order.
+    /// Fixed states take one direct call with their baked slice.
+    #[inline]
+    pub fn for_each_face_group<'a>(
+        &'a self,
+        cell: IVec3,
+        mut draw: impl FnMut(&'a [BakedFace]),
+    ) {
+        match &self.faces {
+            StateModel::Fixed(faces) => draw(faces),
+            StateModel::Weighted(parts) => {
+                for part in parts {
+                    draw(part.faces_at(cell));
+                }
+            }
+        }
+    }
+
+    /// Returns the merge key when no other selected face could occupy the same mask cell.
+    #[must_use]
+    #[inline]
+    pub fn merge_tile(&self, face: &BakedFace) -> Option<TileKey> {
+        face.tile.filter(|tile| {
+            self.overlapping_tiles & (1 << tile.side.index()) == 0
+        })
+    }
+
     /// Whether the state hides neighbours on all six sides; used for
     /// ambient occlusion and whole-chunk culling.
     #[must_use]
+    #[inline]
     pub fn is_full_occluder(&self) -> bool {
         self.occludes.iter().all(|o| *o)
     }

@@ -3,6 +3,7 @@
 
 mod components;
 mod config;
+mod connections;
 mod edit;
 mod generate;
 mod map;
@@ -79,7 +80,11 @@ impl Plugin for VoxelWorldPlugin {
                         .in_set(StreamingSet::Plan),
                     (GenTask::dispatch, MeshTask::dispatch)
                         .in_set(StreamingSet::Dispatch),
-                    (GenTask::collect, NeedsMesh::mark_new_chunks)
+                    (
+                        GenTask::collect,
+                        connections::LoadedConnections::reconcile,
+                        NeedsMesh::mark_new_chunks,
+                    )
                         .chain()
                         .in_set(StreamingSet::Collect),
                     (

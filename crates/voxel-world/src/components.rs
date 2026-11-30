@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::tasks::Task;
-use voxel_chunk::{Chunk, ChunkPos};
+use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::task::TaskOutcome;
 
@@ -46,9 +46,9 @@ pub struct ChunkCoord(pub ChunkPos);
 #[derive(Clone, Component, Debug)]
 pub struct ChunkData(pub Arc<Chunk>);
 
-/// Terrain generation in progress.
+/// Terrain generation in progress, including the cells needing initial connections.
 #[derive(Component, Debug)]
-pub struct GenTask(pub Task<TaskOutcome<Chunk>>);
+pub struct GenTask(pub Task<TaskOutcome<(Chunk, Vec<LocalPos>)>>);
 
 /// The chunk's mesh is out of date.
 #[derive(Clone, Copy, Component, Debug, Default)]

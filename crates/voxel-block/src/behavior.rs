@@ -1,0 +1,358 @@
+//! Data-driven state transitions and collision shapes compiled with the registry.
+
+use std::collections::BTreeMap;
+
+use glam::Vec3;
+use serde::Deserialize;
+use typed_builder::TypedBuilder;
+
+use crate::tags::TagTable;
+use crate::{
+    Aabb, BlockDataFile, BlockDef, BlockId, BlockRegistry, Face, RegistryError,
+    ResourceLocation, TagId,
+};
+
+/// Movement shape for a block. Selection always comes from the visual model.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionShape {
+    #[default]
+    Model,
+    Fence,
+    Gate,
+}
+
+/// Optional, composable behaviors in a block data file.
+#[derive(Clone, Debug, Default, Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub struct BehaviorFile {
+    /// Property initialized from the player's horizontal look direction.
+    #[builder(default)]
+    pub look_facing: Option<String>,
+    /// Boolean property switched by using the block.
+    #[builder(default)]
+    pub toggle: Option<String>,
+    /// Tag of compatible fences and gates; full solid sides connect as well.
+    #[builder(default)]
+    pub connects_to: Option<ResourceLocation>,
+    /// Shape used for movement; the model remains selectable when a gate opens.
+    #[serde(default)]
+    #[builder(default)]
+    pub collision: CollisionShape,
+}
+
+/// A mixed-radix property digit. Indices map semantic values to the file's order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Property<const N: usize> {
+    base: u16,
+    stride: u16,
+    indices: [u16; N],
+}
+
+impl<const N: usize> Property<N> {
+    /// Validates a behavior's entire property domain and compiles constant-time transitions.
+    fn resolve(
+        def: &BlockDef,
+        name: &str,
+        domain: [&str; N],
+    ) -> Result<Self, RegistryError> {
+        let invalid = || RegistryError::BadBehavior {
+            block: def.name.to_string(),
+            reason: format!(
+                "property `{name}` must contain exactly {}",
+                domain.join(", ")
+            ),
+        };
+        let (position, (_, values)) = def
+            .properties
+            .iter()
+            .enumerate()
+            .find(|(_, (p, _))| p == name)
+            .ok_or_else(invalid)?;
+        if values.len() != N {
+            return Err(invalid());
+        }
+        let mut indices = [0; N];
+        for (index, value) in indices.iter_mut().zip(domain) {
+            *index = values
+                .iter()
+                .position(|v| v == value)
+                .and_then(|i| u16::try_from(i).ok())
+                .ok_or_else(invalid)?;
+        }
+        Ok(Self {
+            base: def.first_state.0,
+            stride: u16::try_from(def.stride(position))
+                .map_err(|_overflow| invalid())?,
+            indices,
+        })
+    }
+
+    /// Reads the underlying value index from an id belonging to this block.
+    fn digit(&self, id: BlockId) -> u16 {
+        ((id.0 - self.base) / self.stride) % N as u16
+    }
+
+    /// Replaces only this digit, retaining the other properties of the state.
+    fn set(&self, id: BlockId, index: u16) -> BlockId {
+        BlockId(id.0 - self.digit(id) * self.stride + index * self.stride)
+    }
+}
+
+/// Compiled tag lookup and boolean properties in horizontal face order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FenceLinks {
+    tag: TagId,
+    sides: [Property<2>; 4],
+}
+
+/// Only blocks which opt into behaviors allocate one of these descriptors.
+#[derive(Clone, Debug, PartialEq, TypedBuilder)]
+pub(crate) struct BlockBehavior {
+    #[builder(default)]
+    facing: Option<Property<4>>,
+    #[builder(default)]
+    toggle: Option<Property<2>>,
+    #[builder(default)]
+    links: Option<FenceLinks>,
+    shape: CollisionShape,
+}
+
+impl BlockBehavior {
+    /// Horizontal state values in the same order as Face::HORIZONTAL.
+    const DIRECTIONS: [&'static str; 4] = ["north", "east", "south", "west"];
+
+    /// Resolves content references while the registry is still being built.
+    fn compile(
+        file: &BehaviorFile,
+        def: &BlockDef,
+        tags: &TagTable,
+        solid: bool,
+    ) -> Result<Self, RegistryError> {
+        let boolean =
+            |name: &str| Property::resolve(def, name, ["false", "true"]);
+        let facing = file
+            .look_facing
+            .as_deref()
+            .map(|name| Property::resolve(def, name, Self::DIRECTIONS))
+            .transpose()?;
+        let toggle = file.toggle.as_deref().map(boolean).transpose()?;
+        let links = if let Some(tag) = &file.connects_to {
+            // Neighbor updates rewrite every side, so a user toggle needs its own property.
+            if let Some(property) = file.toggle.as_deref()
+                && Self::DIRECTIONS.contains(&property)
+            {
+                return Err(RegistryError::BadBehavior {
+                    block: def.name.to_string(),
+                    reason: format!(
+                        "toggle cannot write property `{property}` because connects_to manages it"
+                    ),
+                });
+            }
+            let tag =
+                tags.tag(tag).ok_or_else(|| RegistryError::BadBehavior {
+                    block: def.name.to_string(),
+                    reason: format!("connection tag `{tag}` does not exist"),
+                })?;
+            let [north, east, south, west] = Self::DIRECTIONS;
+            Some(FenceLinks {
+                tag,
+                sides: [
+                    boolean(north)?,
+                    boolean(east)?,
+                    boolean(south)?,
+                    boolean(west)?,
+                ],
+            })
+        } else {
+            None
+        };
+        let valid = match file.collision {
+            CollisionShape::Model => true,
+            CollisionShape::Fence => solid && links.is_some(),
+            CollisionShape::Gate => {
+                solid && facing.is_some() && toggle.is_some()
+            }
+        };
+        if !valid {
+            return Err(RegistryError::BadBehavior {
+                block: def.name.to_string(),
+                reason: format!(
+                    "{:?} collision requires a solid block with matching behavior properties",
+                    file.collision
+                ),
+            });
+        }
+        Ok(Self::builder()
+            .facing(facing)
+            .toggle(toggle)
+            .links(links)
+            .shape(file.collision)
+            .build())
+    }
+
+    /// Whether this gate admits passage along Z (and accepts fence arms along X).
+    fn passage_along_z(&self, id: BlockId) -> bool {
+        self.facing.as_ref().is_some_and(|p| {
+            let facing = p.digit(id);
+            facing == p.indices[0] || facing == p.indices[2]
+        })
+    }
+
+    /// Bakes 24/16-high movement shapes independently of the model's selection boxes.
+    fn bake_collision(&self, id: BlockId, boxes: &mut Vec<Aabb>) {
+        const LO: f32 = 6.0 / 16.0;
+        const HI: f32 = 10.0 / 16.0;
+        const HEIGHT: f32 = 24.0 / 16.0;
+        let slab = |x, z, xx, zz| Aabb {
+            min: Vec3::new(x, 0., z),
+            max: Vec3::new(xx, HEIGHT, zz),
+        };
+        match self.shape {
+            CollisionShape::Model => {}
+            CollisionShape::Gate => {
+                boxes.clear();
+                if self
+                    .toggle
+                    .as_ref()
+                    .is_some_and(|p| p.digit(id) == p.indices[0])
+                {
+                    boxes.push(if self.passage_along_z(id) {
+                        slab(0., LO, 1., HI)
+                    } else {
+                        slab(LO, 0., HI, 1.)
+                    });
+                }
+            }
+            CollisionShape::Fence => {
+                let Some(links) = &self.links else { return };
+                let [north, east, south, west] =
+                    links.sides.each_ref().map(|p| p.digit(id) == p.indices[1]);
+                // Grow the central post along Z, then add only the X arms that exist.
+                boxes.clear();
+                boxes.push(slab(
+                    LO,
+                    if north { 0. } else { LO },
+                    HI,
+                    if south { 1. } else { HI },
+                ));
+                if west {
+                    boxes.push(slab(0., LO, LO, HI));
+                }
+                if east {
+                    boxes.push(slab(HI, LO, 1., HI));
+                }
+            }
+        }
+    }
+}
+
+impl BlockRegistry {
+    /// Resolves behavior tags after tag expansion and precomputes movement shapes once.
+    pub(crate) fn install_behaviors(
+        &mut self,
+        files: &BTreeMap<ResourceLocation, BlockDataFile>,
+    ) -> Result<(), RegistryError> {
+        for def in &mut self.blocks {
+            let Some(data) = files.get(&def.name) else {
+                continue;
+            };
+            let Some(file) = &data.behaviors else {
+                continue;
+            };
+            let behavior =
+                BlockBehavior::compile(file, def, &self.tags, data.solid)?;
+            let states = self
+                .states
+                .iter_mut()
+                .skip(usize::from(def.first_state.0))
+                .take(usize::from(def.state_count));
+            for (id, state) in (def.first_state.0..=u16::MAX).zip(states) {
+                behavior.bake_collision(BlockId(id), &mut state.collision);
+            }
+            def.behavior = Some(Box::new(behavior));
+        }
+        Ok(())
+    }
+
+    /// Sets a declared facing property from the direction the placing player looks.
+    pub(crate) fn orient_by_look(&self, id: BlockId, look: Vec3) -> BlockId {
+        let Some(p) = self
+            .block_of(id)
+            .behavior
+            .as_ref()
+            .and_then(|b| b.facing.as_ref())
+        else {
+            return id;
+        };
+        let [north, east, south, west] = p.indices;
+        let value = if look.x.abs() > look.z.abs() {
+            if look.x > 0.0 { east } else { west }
+        } else if look.z > 0.0 {
+            south
+        } else {
+            north
+        };
+        p.set(id, value)
+    }
+
+    /// State reached on use, or None if a right click should place the held block.
+    #[must_use]
+    pub fn toggled(&self, id: BlockId) -> Option<BlockId> {
+        let p = self.block_of(id).behavior.as_ref()?.toggle.as_ref()?;
+        Some(p.set(id, 1 - p.digit(id)))
+    }
+
+    /// Whether horizontal changes in the neighborhood affect this state.
+    #[must_use]
+    pub fn has_connections(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|b| b.links.is_some())
+    }
+
+    /// Resolves a fence's four connections, preserving the stored bit for unavailable neighbors.
+    #[must_use]
+    pub fn connected_state(
+        &self,
+        mut id: BlockId,
+        mut neighbor: impl FnMut(Face) -> Option<BlockId>,
+    ) -> BlockId {
+        let block = self.state(id).block;
+        let Some(links) = self
+            .block(block)
+            .behavior
+            .as_ref()
+            .and_then(|b| b.links.as_ref())
+        else {
+            return id;
+        };
+        for (side, prop) in Face::HORIZONTAL.into_iter().zip(&links.sides) {
+            let Some(other) = neighbor(side) else {
+                continue;
+            };
+            let state = self.state(other);
+            let tagged = self.has_tag(other, links.tag);
+            let connects = if let Some(gate) = self
+                .block(state.block)
+                .behavior
+                .as_ref()
+                .filter(|b| b.shape == CollisionShape::Gate)
+            {
+                tagged
+                    && (gate.passage_along_z(other)
+                        == matches!(side, Face::East | Face::West))
+            } else {
+                tagged
+                    || block == state.block
+                    || (state.solid
+                        && state.occludes.get(side.opposite().index())
+                            == Some(&true))
+            };
+            let [off, on] = prop.indices;
+            id = prop.set(id, if connects { on } else { off });
+        }
+        id
+    }
+}

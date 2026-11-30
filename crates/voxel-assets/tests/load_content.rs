@@ -58,8 +58,14 @@ fn real_content_reaches_in_game() {
         GameState::InGame
     );
     let blocks = app.world().resource::<Blocks>();
-    // 16 content blocks plus air.
-    assert_eq!(blocks.0.block_count(), 17);
+    // Eighteen content blocks and the implicit air block.
+    assert_eq!(blocks.0.block_count(), 19);
+    let slots = &app.world().resource::<Hotbar>().0;
+    assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
+    assert_eq!(
+        blocks.0.block(slots[5]).name.to_string(),
+        "horizon:fence_gate"
+    );
     assert_eq!(app.world().resource::<Hotbar>().0.len(), 9);
     // Placement may replace water and tall grass.
     let replaceable = blocks.0.tag(&"horizon:replaceable".parse().unwrap());
@@ -89,6 +95,147 @@ fn real_content_reaches_in_game() {
         animations.data,
         ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 23 * 8
     ));
+}
+
+/// The shipped models and behaviors agree on gate direction and keep open gates targetable.
+#[test]
+fn fence_and_gate_geometry_matches_their_connected_states() {
+    use voxel_block::{Aabb, BlockId, Face};
+
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    let default_id =
+        |name| registry.default_state(registry.block_by_name(name).unwrap());
+    let fence = default_id("fence");
+    let gate = default_id("fence_gate");
+    let stone = default_id("stone");
+    let bounds = |lo: [f32; 3], hi: [f32; 3]| Aabb {
+        min: Vec3::from_array(lo) / 16.,
+        max: Vec3::from_array(hi) / 16.,
+    };
+    let post = bounds([6., 0., 6.], [10., 24., 10.]);
+    assert_eq!(registry.state(fence).collision, [post]);
+    // The post has two weighted grain directions. Both must occur across a chunk
+    // boundary and a second sample at the same cell must use the identical vertices.
+    let grain_corner = |x| {
+        let mut corner = None;
+        registry.state(fence).for_each_face_group(
+            IVec3::new(x, 31, 10),
+            |faces| {
+                corner = faces
+                    .iter()
+                    .find(|face| face.normal == Vec3::Y)
+                    .map(|face| face.corners[0]);
+            },
+        );
+        corner.expect("standalone post has a top face")
+    };
+    let mut directions = Vec::new();
+    for x in -32..64 {
+        let corner = grain_corner(x);
+        assert_eq!(grain_corner(x), corner);
+        if !directions.contains(&corner) {
+            directions.push(corner);
+        }
+    }
+    assert_eq!(directions.len(), 2);
+    assert_eq!(
+        registry.state(fence).selection,
+        [bounds([6., 0., 6.], [10., 16., 10.])]
+    );
+    for (side, property, axis, low) in [
+        (Face::North, "north", 2, true),
+        (Face::East, "east", 0, false),
+        (Face::South, "south", 2, false),
+        (Face::West, "west", 0, true),
+    ] {
+        let arm = registry.connected_state(fence, |face| {
+            Some(if face == side { stone } else { BlockId::AIR })
+        });
+        assert_eq!(registry.property(arm, property), Some("true"));
+        let state = registry.state(arm);
+        let edge = if low { 0. } else { 1. };
+        // Both visible rails reach the adjacent cell, while movement sees one full-height arm.
+        assert_eq!(state.selection.len(), 3);
+        for rail in &state.selection[1..] {
+            let end = if low { rail.min } else { rail.max };
+            assert!((end[axis] - edge).abs() < 1e-6);
+        }
+        for b in &state.collision {
+            assert_eq!(b.min.y, 0.);
+            assert_eq!(b.max.y, 1.5);
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                let probe =
+                    Vec3::new(x as f32 + 0.5, 23.5, z as f32 + 0.5) / 16.;
+                let inside = state.collision.iter().any(|b| {
+                    probe.cmpge(b.min).all() && probe.cmplt(b.max).all()
+                });
+                let central_x = (6..10).contains(&x);
+                let central_z = (6..10).contains(&z);
+                let extends = match side {
+                    Face::North => central_x && z < 6,
+                    Face::East => central_z && x >= 10,
+                    Face::South => central_x && z >= 10,
+                    Face::West => central_z && x < 6,
+                    _ => false,
+                };
+                assert_eq!(
+                    inside,
+                    (central_x && central_z) || extends,
+                    "{side:?} {probe:?}"
+                );
+            }
+        }
+    }
+    for facing in ["north", "east", "south", "west"] {
+        let closed = registry.with_property(gate, "facing", facing).unwrap();
+        let open = registry.toggled(closed).unwrap();
+        let along_x = matches!(facing, "north" | "south");
+        let barrier = if along_x {
+            bounds([0., 0., 6.], [16., 24., 10.])
+        } else {
+            bounds([6., 0., 0.], [10., 24., 16.])
+        };
+        assert_eq!(registry.state(closed).collision, [barrier]);
+        assert!(registry.state(open).collision.is_empty());
+        assert_eq!(registry.toggled(open), Some(closed));
+        let selection = &registry.state(open).selection;
+        // Posts remain targetable from either end; folded leaves extend beyond the post plane.
+        for edge in [1., 15.] {
+            let point = if along_x {
+                Vec3::new(edge, 8., 8.)
+            } else {
+                Vec3::new(8., 8., edge)
+            };
+            assert!(selection.iter().any(|b| (point / 16.).cmpge(b.min).all()
+                && (point / 16.).cmple(b.max).all()));
+        }
+        let depth = if along_x { 2 } else { 0 };
+        assert!(
+            selection
+                .iter()
+                .any(|b| b.min[depth] < 0.25 || b.max[depth] > 0.75)
+        );
+        assert!(
+            selection
+                .iter()
+                .all(|b| !b.intersects(&bounds([4., 0., 4.], [12., 16., 12.])))
+        );
+        for state in [closed, open] {
+            let linked = registry.connected_state(fence, |_| Some(state));
+            assert_eq!(
+                registry.property(linked, "east"),
+                Some(if along_x { "true" } else { "false" })
+            );
+            assert_eq!(
+                registry.property(linked, "north"),
+                Some(if along_x { "false" } else { "true" })
+            );
+        }
+    }
 }
 
 #[test]

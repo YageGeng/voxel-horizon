@@ -1,0 +1,18 @@
+{
+  "parent": "horizon:block/block",
+  "textures": {"wood": "horizon:block/wood"},
+  "elements": [
+    {
+      "from": [6, 0, 6],
+      "to": [10, 16, 10],
+      "faces": {
+        "down": {"texture": "#wood", "cullface": "down"},
+        "up": {"texture": "#wood", "cullface": "up"},
+        "north": {"texture": "#wood"},
+        "south": {"texture": "#wood"},
+        "west": {"texture": "#wood"},
+        "east": {"texture": "#wood"}
+      }
+    }
+  ]
+}

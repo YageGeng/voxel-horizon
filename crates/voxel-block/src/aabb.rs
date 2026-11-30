@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 
-/// An axis-aligned box; inside a cell its coordinates are in `0..=1`.
+/// An axis-aligned box in block units. Tall collision shapes extend above their cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {
     /// Minimum corner.

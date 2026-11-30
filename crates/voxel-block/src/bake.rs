@@ -1,16 +1,21 @@
 //! Bakes block data, blockstate, model and texture files into a
 //! [`BlockRegistry`].
 
+mod coverage;
+mod rules;
+
+use coverage::SurfaceRect;
+
 use std::collections::{BTreeMap, HashMap};
 
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
-use crate::file::{
-    BlockDataFile, BlockStateFile, ModelFile, RotationFile, TagFile,
-    VariantValue,
-};
 use crate::resolve::{ModelResolver, ResolvedElement, ResolvedFace};
+use crate::schema::{
+    BlockDataFile, BlockStateFile, ModelFile, RotationFile, TagFile,
+    VariantModel,
+};
 use crate::tags::TagExpander;
 use crate::{
     Aabb, Axis, BakedFace, BlockDef, BlockId, BlockRegistry, BlockState, Face,
@@ -85,9 +90,13 @@ impl RegistryBuilder<'_> {
                 .builder(&self)
                 .build();
             let properties = baker.properties();
-            let count: usize =
-                properties.iter().map(|(_, v)| v.len().max(1)).product();
-            let total = states.len() + count;
+            // Large property products must reach the state-limit error even
+            // when their exact size exceeds the platform's integer range.
+            let count =
+                properties.iter().fold(1usize, |product, (_, values)| {
+                    product.saturating_mul(values.len().max(1))
+                });
+            let total = states.len().saturating_add(count);
             if total > usize::from(u16::MAX) + 1 {
                 return Err(RegistryError::TooManyStates { count: total });
             }
@@ -110,26 +119,45 @@ impl RegistryBuilder<'_> {
             .state_count(states.len())
             .build()
             .expand()?;
-        Ok(BlockRegistry::builder()
+        let mut registry = BlockRegistry::builder()
             .blocks(blocks)
             .states(states)
             .by_name(by_name)
             .tags(tags)
-            .build())
+            .build();
+        registry.install_behaviors(self.data)?;
+        Ok(registry)
     }
 }
 
-/// One variant rule: properties to match and the posed model.
-#[derive(TypedBuilder)]
-struct Rule {
-    /// Property values that must match; empty matches every state.
-    when: BTreeMap<String, String>,
-    /// Model id.
-    model: ResourceLocation,
-    #[builder(default)]
-    rotate_x: Quarter,
-    #[builder(default)]
-    rotate_y: Quarter,
+/// Physics, targeting and opaque sides shared by a part's visual choices.
+struct ModelGeometry {
+    boxes: Vec<Aabb>,
+    surfaces: [Vec<SurfaceRect>; 6],
+}
+
+impl ModelGeometry {
+    /// Element declaration order has no effect on collision or selection.
+    fn equivalent(&self, other: &Self) -> bool {
+        let same_boxes = |a: &[Aabb], b: &[Aabb]| {
+            a.iter().all(|left| {
+                b.iter().any(|right| {
+                    left.min.abs_diff_eq(right.min, FaceQuad::EPSILON)
+                        && left.max.abs_diff_eq(right.max, FaceQuad::EPSILON)
+                })
+            })
+        };
+        same_boxes(&self.boxes, &other.boxes)
+            && same_boxes(&other.boxes, &self.boxes)
+            && self
+                .surfaces
+                .iter()
+                .zip(&other.surfaces)
+                .all(|(left, right)| {
+                    left.iter().all(|r| r.covered_by(right))
+                        && right.iter().all(|r| r.covered_by(left))
+                })
+    }
 }
 
 /// Bakes all states of a single block.
@@ -150,82 +178,6 @@ impl BlockBaker<'_> {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
-    }
-
-    /// Error for content this version does not support yet.
-    fn unsupported(&self, feature: &'static str) -> RegistryError {
-        RegistryError::UnsupportedFeature {
-            block: self.id.to_string(),
-            feature,
-        }
-    }
-
-    /// Bakes every state of `def`, decoded the way the registry decodes
-    /// them at runtime.
-    fn bake_states(
-        &self,
-        def: &BlockDef,
-    ) -> Result<Vec<BlockState>, RegistryError> {
-        let rules = self.rules()?;
-        // States matching the same rule share one baked model, so each
-        // rule is resolved and baked at most once.
-        let mut baked: Vec<Option<BlockState>> = vec![None; rules.len()];
-        let count = usize::from(def.state_count);
-        let mut states = Vec::with_capacity(count);
-        for offset in 0..count {
-            let values: Vec<(&str, &str)> = def.state_values(offset).collect();
-            let matched = rules.iter().zip(&mut baked).find(|(r, _)| {
-                r.when.iter().all(|(k, v)| {
-                    values.iter().any(|(pk, pv)| pk == k && pv == v)
-                })
-            });
-            let (rule, slot) =
-                matched.ok_or_else(|| RegistryError::UncoveredState {
-                    block: self.id.to_string(),
-                    state: values
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join(","),
-                })?;
-            let state = match slot {
-                Some(state) => state.clone(),
-                None => slot.insert(self.bake_model(rule)?).clone(),
-            };
-            states.push(state);
-        }
-        Ok(states)
-    }
-
-    /// Parses the blockstate variants into ordered rules.
-    fn rules(&self) -> Result<Vec<Rule>, RegistryError> {
-        if self.states.multipart.is_some() {
-            return Err(self.unsupported("multipart (sub-project 3)"));
-        }
-        let variants = self.states.variant_list().map_err(|bad| {
-            RegistryError::BadVariant {
-                block: self.id.to_string(),
-                key: bad.key,
-                reason: bad.error.to_string(),
-            }
-        })?;
-        let mut rules = Vec::with_capacity(variants.len());
-        for (key, value) in variants {
-            let VariantValue::One(variant) = value else {
-                return Err(
-                    self.unsupported("weighted variants (sub-project 3)")
-                );
-            };
-            let when = self.parse_key(&key)?;
-            let rule = Rule::builder()
-                .when(when)
-                .model(variant.model)
-                .rotate_x(self.quarter(variant.x)?)
-                .rotate_y(self.quarter(variant.y)?)
-                .build();
-            rules.push(rule);
-        }
-        Ok(rules)
     }
 
     /// Parses `property=value,...` and checks every pair against the
@@ -282,60 +234,48 @@ impl BlockBaker<'_> {
         })
     }
 
-    /// Bakes the model selected by `rule` into a state.
-    fn bake_model(&self, rule: &Rule) -> Result<BlockState, RegistryError> {
-        // Checked here so the error names the block, not the model.
-        if !self.builder.models.contains_key(&rule.model) {
+    /// Bakes one visual candidate and its geometry before any per-state assembly.
+    fn bake_model(
+        &self,
+        variant: &VariantModel,
+    ) -> Result<(Vec<BakedFace>, ModelGeometry), RegistryError> {
+        // Checked here so a missing top-level reference names the owning block.
+        if !self.builder.models.contains_key(&variant.model) {
             return Err(RegistryError::MissingModel {
                 referrer: self.id.to_string(),
-                model: rule.model.to_string(),
+                model: variant.model.to_string(),
             });
         }
         let model = ModelResolver {
             models: self.builder.models,
         }
-        .resolve(&rule.model)?;
+        .resolve(&variant.model)?;
         let pose = Pose {
-            rotate_x: rule.rotate_x,
-            rotate_y: rule.rotate_y,
+            rotate_x: self.quarter(variant.x)?,
+            rotate_y: self.quarter(variant.y)?,
+            uvlock: variant.uvlock,
         };
-        let mut occludes = [false; 6];
+        let mut surfaces: [Vec<SurfaceRect>; 6] = Default::default();
         let mut faces = Vec::new();
         let mut boxes = Vec::with_capacity(model.elements.len());
         for element in &model.elements {
             // Errors name the model that defines the element.
-            let owner = model.source.as_ref().unwrap_or(&rule.model);
+            let owner = model.source.as_ref().unwrap_or(&variant.model);
             let shape = ElementShape::new(element, pose, owner)?;
             for face in &element.faces {
                 let (baked, hides) = shape.bake_face(face, self)?;
                 if let Some(side) = hides
-                    && let Some(o) = occludes.get_mut(side.index())
+                    && let Some(rect) =
+                        SurfaceRect::from_quad(side, &baked.corners)
+                    && let Some(side_surfaces) = surfaces.get_mut(side.index())
                 {
-                    *o = true;
+                    side_surfaces.push(rect);
                 }
                 faces.push(baked);
             }
             boxes.push(shape.bounds());
         }
-        let collision = if self.data.solid {
-            boxes.clone()
-        } else {
-            Vec::new()
-        };
-        let selection = if self.data.selectable {
-            boxes
-        } else {
-            Vec::new()
-        };
-        Ok(BlockState::builder()
-            .block(self.block)
-            .layer(self.data.render_layer)
-            .solid(self.data.solid)
-            .faces(faces)
-            .occludes(occludes)
-            .collision(collision)
-            .selection(selection)
-            .build())
+        Ok((faces, ModelGeometry { boxes, surfaces }))
     }
 }
 
@@ -380,8 +320,7 @@ impl<'a> ElementShape<'a> {
         self.pose.apply(p)
     }
 
-    /// Bakes one face; also returns the side it hides when it is an
-    /// opaque, boundary-flush, full face.
+    /// Bakes one face and identifies its potential contribution to an opaque cell boundary.
     fn bake_face(
         &self,
         face: &ResolvedFace,
@@ -391,13 +330,25 @@ impl<'a> ElementShape<'a> {
         let corners = quad.corners.map(|c| self.place(c));
         let texture = baker.texture(&face.texture)?;
         let [u1, v1, u2, v2] = face.uv.map(|v| v / 16.0);
-        let uvs = [
+        let mut uvs = [
             Vec2::new(u1, v2),
             Vec2::new(u2, v2),
             Vec2::new(u2, v1),
             Vec2::new(u1, v1),
         ];
         let turned = face.side.rotated(self.pose.rotate_x, self.pose.rotate_y);
+        uvs.rotate_left(usize::from(face.rotation.steps()));
+        if self.pose.uvlock {
+            self.pose.lock_uvs(face.side, turned, &mut uvs);
+        }
+        let paint = crate::FacePaint {
+            tint: face
+                .tint
+                .and_then(|index| baker.data.tints.get(index))
+                .copied()
+                .unwrap_or([255; 3]),
+            shade: face.shade,
+        };
         let cull = face
             .cullface
             .map(|c| c.rotated(self.pose.rotate_x, self.pose.rotate_y));
@@ -410,17 +361,30 @@ impl<'a> ElementShape<'a> {
             turned.normal().as_vec3()
         };
         // Merged quads tile the whole texture, so a custom uv opts out.
-        let tile = (aligned && quad.full && face.covers_texture())
-            .then(|| TileKey::new(turned, &corners, texture.base_layer));
-        let hides =
-            (baker.data.render_layer == Layer::Opaque && aligned && quad.full)
-                .then_some(turned);
+        let tile = if aligned
+            && quad.full
+            && face.covers_texture()
+            && let Some(start) =
+                uvs.iter().position(|uv| *uv == TileKey::UVS[0])
+        {
+            // A tile starts at texture bottom-left, even after UV rotation.
+            let mut oriented = corners;
+            oriented.rotate_left(start);
+            let mut tile = TileKey::new(turned, &oriented, texture.base_layer);
+            tile.paint = paint;
+            Some(tile)
+        } else {
+            None
+        };
+        let hides = (baker.data.render_layer == Layer::Opaque && aligned)
+            .then_some(turned);
         let baked = BakedFace::builder()
             .corners(corners)
             .uvs(uvs)
             .normal(normal)
             .cull(cull)
-            .ao_face(aligned.then_some(turned))
+            .ao_face((aligned && face.ambient_occlusion).then_some(turned))
+            .paint(paint)
             .texture(texture)
             .tile(tile)
             .build();
@@ -453,9 +417,29 @@ impl<'a> ElementShape<'a> {
 struct Pose {
     rotate_x: Quarter,
     rotate_y: Quarter,
+    uvlock: bool,
 }
 
 impl Pose {
+    /// Keeps UVs in the destination face basis when the blockstate rotates.
+    fn lock_uvs(self, source: Face, dest: Face, uvs: &mut [Vec2; 4]) {
+        // The transformed unit bottom-left corner identifies the in-plane
+        // quarter turn. Rotate about the texture centre so subrectangles
+        // retain their world-space anchor as well as their orientation.
+        let start = self.apply(FaceQuad::new(source, &Aabb::FULL).corners[0]);
+        let basis = FaceQuad::new(dest, &Aabb::FULL);
+        let turns = basis.corners.iter().position(|p| *p == start).unwrap_or(0);
+        for uv in uvs {
+            let Vec2 { x, y } = *uv;
+            *uv = match turns {
+                1 => Vec2::new(y, 1.0 - x),
+                2 => Vec2::new(1.0 - x, 1.0 - y),
+                3 => Vec2::new(1.0 - y, x),
+                _ => *uv,
+            };
+        }
+    }
+
     /// Rotates a point in cell units around the cell centre.
     fn apply(self, p: Vec3) -> Vec3 {
         let center = Vec3::splat(0.5);
@@ -530,7 +514,7 @@ impl FaceQuad {
 mod tests {
     use std::collections::{BTreeMap, HashMap};
 
-    use glam::Vec3;
+    use glam::{IVec3, Vec3};
 
     use super::*;
     use crate::{
@@ -698,6 +682,20 @@ mod tests {
         }
     }
 
+    impl BlockState {
+        /// Borrows the one contiguous group expected by fixed-model fixtures.
+        fn single_face_group(&self) -> &[BakedFace] {
+            let mut group = None;
+            self.for_each_face_group(IVec3::ZERO, |faces| {
+                assert!(
+                    group.replace(faces).is_none(),
+                    "expected a single face group"
+                );
+            });
+            group.expect("fixed models visit one group, including air")
+        }
+    }
+
     /// Texture layers by id, in `TEXTURES` order.
     fn texture_table() -> TextureTable {
         TextureTable(
@@ -740,7 +738,7 @@ mod tests {
         assert_eq!(r.default_state(dirt), BlockId(1));
         assert_eq!(r.default_state(stone), BlockId(2));
         assert_eq!(r.block(stone).name.to_string(), "horizon:stone");
-        assert!(r.state(BlockId::AIR).faces.is_empty());
+        assert!(r.state(BlockId::AIR).single_face_group().is_empty());
         assert!(!r.state(BlockId::AIR).solid);
     }
 
@@ -761,6 +759,23 @@ mod tests {
         assert_eq!(r.state_count(), 4);
     }
 
+    /// A property product beyond the platform integer range reports the registry limit.
+    #[test]
+    fn overflowing_property_product_reports_too_many_states() {
+        let mut fixture = Fixture::new().cube("stone", "stone", "opaque");
+        let data = fixture.data.values_mut().next().unwrap();
+        for index in 0..usize::BITS {
+            data.properties.insert(
+                format!("switch_{index}"),
+                vec!["off".into(), "on".into()],
+            );
+        }
+        assert!(matches!(
+            fixture.build(),
+            Err(RegistryError::TooManyStates { .. })
+        ));
+    }
+
     /// Every face of a full cube is mergeable and decodes to itself.
     #[test]
     fn full_cube_faces_carry_tile_keys() {
@@ -769,13 +784,160 @@ mod tests {
             .build()
             .unwrap();
         let s = state(&r, "stone");
-        assert_eq!(s.faces.len(), 6);
-        assert!(s.faces.iter().all(|f| f.tile.is_some_and(|t| {
-            Some(t.side) == f.ao_face
-                && t.layer == f.texture.base_layer
-                && t.corners() == f.corners
-                && f.uvs == TileKey::UVS
-        })));
+        assert_eq!(s.single_face_group().len(), 6);
+        assert!(s.single_face_group().iter().all(|f| f.tile.is_some_and(
+            |t| {
+                Some(t.side) == f.ao_face
+                    && t.layer == f.texture.base_layer
+                    && t.corners() == f.corners
+                    && f.uvs == TileKey::UVS
+            }
+        )));
+    }
+
+    /// Invalid behavior references fail at registration with the owning block and property.
+    #[test]
+    fn invalid_behaviors_report_the_declared_block() {
+        for (props, solid, behavior, expected) in [
+            ("{}", true, r#"{"look_facing":"direction"}"#, "direction"),
+            (
+                r#"{"open":["true","ajar"]}"#,
+                true,
+                r#"{"toggle":"open"}"#,
+                "open",
+            ),
+            (
+                "{}",
+                true,
+                r#"{"connects_to":"unknown"}"#,
+                "horizon:unknown",
+            ),
+            ("{}", true, r#"{"collision":"gate"}"#, "Gate collision"),
+            ("{}", true, r#"{"collision":"fence"}"#, "Fence collision"),
+            (
+                r#"{"open":["true","false"],"facing":["east","south","north","west"]}"#,
+                false,
+                r#"{"look_facing":"facing","toggle":"open","collision":"gate"}"#,
+                "Gate collision",
+            ),
+        ] {
+            let data = format!(
+                r#"{{"properties":{props},"solid":{solid},"render_layer":"opaque","behaviors":{behavior}}}"#
+            );
+            let err = Fixture::new()
+                .simple(
+                    "panel",
+                    "block/cube_all",
+                    r#"{"all":"block/stone"}"#,
+                    &data,
+                )
+                .build()
+                .unwrap_err();
+            assert!(matches!(err, RegistryError::BadBehavior { block, reason }
+                if block == "horizon:panel" && reason.contains(expected)));
+        }
+    }
+
+    /// A child can enable AO again and an unconfigured tint slot retains the texture color.
+    #[test]
+    fn child_ao_override_and_missing_tint_keep_independent_defaults() {
+        let r = Fixture::new()
+            .model("block/dark", r#"{"ambientocclusion":false,"elements":[{"from":[0,0,0],"to":[16,16,16],
+                "shade":false,"faces":{"up":{"texture":"block/stone","tintindex":2}}}]}"#)
+            .model("block/bright", r#"{"parent":"block/dark","ambientocclusion":true}"#)
+            .simple("panel","block/bright","{}",r#"{"solid":true,"render_layer":"opaque","tints":[[1,2,3]]}"#)
+            .build().unwrap();
+        let face = &state(&r, "panel").single_face_group()[0];
+        assert_eq!(face.ao_face, Some(Face::Up));
+        assert_eq!(face.paint.tint, [255; 3]);
+        assert!(!face.paint.shade);
+    }
+
+    /// A rotated, tinted face keeps identical UVs and paint after greedy merging.
+    #[test]
+    fn face_rotation_tint_and_lighting_survive_baking() {
+        let r = Fixture::new().model("block/panel_base", r#"{"ambientocclusion":false,
+            "elements":[{"from":[0,0,0],"to":[16,16,16],"shade":false,
+            "faces":{"up":{"texture":"block/stone","rotation":90,"tintindex":0}}}]}"#)
+            .simple("panel", "block/panel_base", "{}", r#"{"solid":true,"render_layer":"opaque","tints":[[128,64,32]]}"#)
+            .build().unwrap();
+        let face = &state(&r, "panel").single_face_group()[0];
+        assert!(face.ao_face.is_none());
+        assert_eq!(face.paint.tint, [128, 64, 32]);
+        assert!(!face.paint.shade);
+        let tile = face.tile.unwrap();
+        assert_eq!(tile.paint, face.paint);
+        for (corner, uv) in tile.corners().into_iter().zip(TileKey::UVS) {
+            let i = face.corners.iter().position(|p| *p == corner).unwrap();
+            assert_eq!(face.uvs[i], uv);
+        }
+        assert_eq!(face.uvs[0], TileKey::UVS[1]);
+        assert!(state(&r, "panel").occludes[Face::Up.index()]);
+    }
+
+    /// Even a small authored crop must keep its rotated sampling rectangle on a full face.
+    #[test]
+    fn near_full_uv_keeps_the_rotated_crop_out_of_the_greedy_mask() {
+        let registry = Fixture::new()
+            .model("block/panel_base", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],
+                "faces":{"up":{"texture":"block/stone","uv":[0.00005,0,16,16],"rotation":90}}}]}"#)
+            .simple("panel","block/panel_base","{}",r#"{"solid":true,"render_layer":"opaque"}"#)
+            .build().unwrap();
+        let face = &state(&registry, "panel").single_face_group()[0];
+        assert_eq!(face.uvs[3], Vec2::new(0.00005 / 16., 1.));
+        assert!(
+            face.tile.is_none(),
+            "a greedy tile would discard the UV crop"
+        );
+    }
+
+    /// UV lock rotates subrectangles about the texture centre while retaining the face turn.
+    #[test]
+    fn locked_subrectangle_respects_face_rotation() {
+        let r = Fixture::new()
+            .model("block/turn", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+                "up":{"texture":"block/stone","uv":[2,4,6,12],"rotation":90}}}]}"#)
+            .block("turn", r#"{"variants":{"":{"model":"block/turn","y":90,"uvlock":true}}}"#,
+                r#"{"solid":true,"render_layer":"opaque"}"#).build().unwrap();
+        let face = &state(&r, "turn").single_face_group()[0];
+        assert_eq!(
+            face.uvs.map(|p| (p * 16.0).to_array()),
+            [[4., 6.], [12., 6.], [12., 2.], [4., 2.]]
+        );
+        assert!(face.tile.is_none());
+    }
+
+    /// For every face and right-angle pose, UV lock gives the destination face's canonical basis.
+    #[test]
+    fn locked_tiles_use_world_axes_after_combined_turns() {
+        for x in [0, 90, 180, 270] {
+            for y in [0, 90, 180, 270] {
+                let r = Fixture::new().model("block/turn",r#"{"parent":"block/cube_all","textures":{"all":"block/stone"}}"#)
+                    .block("turn",&format!(r#"{{"variants":{{"":{{"model":"block/turn","x":{x},"y":{y},"uvlock":true}}}}}}"#),
+                        r#"{"solid":true,"render_layer":"opaque"}"#).build().unwrap();
+                for face in state(&r, "turn").single_face_group() {
+                    let side = face.cull.unwrap();
+                    assert_eq!(
+                        face.tile.unwrap().corners(),
+                        FaceQuad::new(side, &Aabb::FULL).corners
+                    );
+                }
+            }
+        }
+    }
+
+    /// Invalid face parameters report the defining model even when the block inherits it.
+    #[test]
+    fn rejects_bad_model_face_fields() {
+        for (field, value) in [("rotation", 45), ("tintindex", -2)] {
+            let result = Fixture::new()
+                .model("block/base",&format!(r#"{{"elements":[{{"from":[0,0,0],"to":[16,16,16],"faces":{{"up":{{"texture":"block/stone","{field}":{value}}}}}}}]}}"#))
+                .simple("child","block/base","{}",r#"{"solid":true,"render_layer":"opaque"}"#)
+                .build();
+            assert!(
+                matches!(result, Err(RegistryError::BadFace{model, field:f, value:v, ..}) if model=="horizon:block/base" && field==f && value==v)
+            );
+        }
     }
 
     /// Rotated faces keep exact corners and differ in orientation.
@@ -783,12 +945,11 @@ mod tests {
     fn rotated_log_tiles_decode_to_baked_corners() {
         let r = Fixture::new().log().build().unwrap();
         let log = r.default_state(r.block_by_name("log").unwrap());
-        let y = r.state(log).faces.clone();
+        let y = r.state(log).single_face_group();
         let x = r
             .state(r.with_property(log, "axis", "x").unwrap())
-            .faces
-            .clone();
-        for f in y.iter().chain(&x) {
+            .single_face_group();
+        for f in y.iter().chain(x) {
             assert_eq!(f.tile.map(TileKey::corners), Some(f.corners));
         }
         // Same side, different rotation: different key.
@@ -797,10 +958,7 @@ mod tests {
                 .find(|f| f.cull == Some(Face::Up))
                 .and_then(|f| f.tile)
         };
-        assert_ne!(
-            up(&y).map(|t| t.orientation),
-            up(&x).map(|t| t.orientation)
-        );
+        assert_ne!(up(y).map(|t| t.orientation), up(x).map(|t| t.orientation));
     }
 
     /// Only faces covering a whole cell side are mergeable.
@@ -821,11 +979,16 @@ mod tests {
             )
             .build()
             .unwrap();
-        for f in &state(&r, "slab").faces {
+        for f in state(&r, "slab").single_face_group() {
             let full_bottom = f.normal == Vec3::NEG_Y;
             assert_eq!(f.tile.is_some(), full_bottom, "{:?}", f.normal);
         }
-        assert!(state(&r, "plant").faces.iter().all(|f| f.tile.is_none()));
+        assert!(
+            state(&r, "plant")
+                .single_face_group()
+                .iter()
+                .all(|f| f.tile.is_none())
+        );
     }
 
     /// The first matching variant in file order wins.
@@ -839,7 +1002,10 @@ mod tests {
                 r#"{"properties":{"half":["top"]},"solid":true,"render_layer":"opaque"}"#)
             .build()
             .unwrap();
-        let up = state(&r, "odd").faces.iter().find(|f| f.normal == Vec3::Y);
+        let up = state(&r, "odd")
+            .single_face_group()
+            .iter()
+            .find(|f| f.normal == Vec3::Y);
         assert!(up.is_some_and(|f| f.cull.is_none()), "slab top face");
     }
 
@@ -864,7 +1030,7 @@ mod tests {
         // y:90 turns the side texture onto east/west; the end stays up.
         let up = r
             .state(top_x)
-            .faces
+            .single_face_group()
             .iter()
             .find(|f| f.cull == Some(Face::Up));
         assert_eq!(up.map(|f| f.texture), Some(tex("trunk_top")));
@@ -967,21 +1133,193 @@ mod tests {
         );
     }
 
-    /// Multipart and weighted variants are reported, not ignored.
+    /// A present multipart member conflicts with variants even when its value is null.
     #[test]
-    fn unsupported_blockstate_features_are_errors() {
+    fn explicit_null_multipart_is_validated_as_a_declared_section() {
         let data = r#"{"solid":true,"render_layer":"opaque"}"#;
-        for states in [
-            r#"{"multipart":[]}"#,
-            r#"{"variants":{"":[{"model":"block/log"},{"model":"block/log"}]}}"#,
+        let conflict = Fixture::new()
+            .block(
+                "m",
+                r#"{"variants":{"":{"model":"block/log"}},"multipart":null}"#,
+                data,
+            )
+            .build()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            conflict.contains("both variants and multipart"),
+            "{conflict}"
+        );
+        let invalid = Fixture::new()
+            .block("m", r#"{"multipart":null}"#, data)
+            .build()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            invalid.contains("multipart") && invalid.contains("array"),
+            "{invalid}"
+        );
+    }
+
+    /// Nested conditions combine multiple properties and append matching parts in file order.
+    #[test]
+    fn multipart_conditions_compose_faces_and_physical_shapes() {
+        let states = r#"{"multipart":[
+          {"apply":{"model":"post"}},
+          {"when":{"OR":[{"axis":"x|z"},{"AND":[{"axis":"y"},{"open":"true"}]}]},
+           "apply":{"model":"arm"}}
+        ]}"#;
+        let r = Fixture::new()
+            .model("post", r#"{"elements":[{"from":[6,0,6],"to":[10,16,10],"faces":{"up":{"texture":"block/dirt"}}}]}"#)
+            .model("arm", r#"{"elements":[{"from":[0,4,7],"to":[6,6,9],"faces":{"up":{"texture":"block/stone"}}}]}"#)
+            .block("m", states, r#"{"properties":{"axis":["y","x","z"],"open":["false","true"]},"solid":true,"render_layer":"opaque"}"#)
+            .build().unwrap();
+        let base = r.default_state(r.block_by_name("m").unwrap());
+        for (axis, open, count) in [
+            ("y", "false", 1),
+            ("y", "true", 2),
+            ("x", "false", 2),
+            ("z", "false", 2),
         ] {
-            let err =
-                Fixture::new().block("m", states, data).build().unwrap_err();
+            let id = r.with_property(base, "axis", axis).unwrap();
+            let state = r.state(r.with_property(id, "open", open).unwrap());
+            assert_eq!(state.collision.len(), count);
+            assert_eq!(state.selection, state.collision);
+            assert_eq!(state.single_face_group().len(), count);
+            assert_eq!(state.single_face_group()[0].texture, tex("dirt"));
+            if count == 2 {
+                assert_eq!(state.single_face_group()[1].texture, tex("stone"));
+                assert_eq!(
+                    state.selection[1].min,
+                    Vec3::new(0., 0.25, 7. / 16.)
+                );
+            }
+        }
+    }
+
+    /// Complementary partial surfaces occlude a whole side, while duplicate halves leave a gap.
+    #[test]
+    fn multipart_occlusion_requires_complete_surface_coverage() {
+        let r = Fixture::new()
+            .model("half", r#"{"elements":[{"from":[0,0,0],"to":[8,16,16],"faces":{"up":{"texture":"block/stone"}}}]}"#)
+            .block("m", r#"{"multipart":[{"apply":{"model":"half"}},{"apply":{"model":"half"}},{"when":{"whole":"true"},"apply":{"model":"half","y":180}}]}"#,
+                r#"{"properties":{"whole":["false","true"]},"solid":true,"render_layer":"opaque"}"#)
+            .build().unwrap();
+        let id = r.default_state(r.block_by_name("m").unwrap());
+        assert!(!r.state(id).occludes[Face::Up.index()]);
+        let whole = r.with_property(id, "whole", "true").unwrap();
+        assert!(r.state(whole).occludes[Face::Up.index()]);
+        assert!(!r.state(whole).occludes[Face::Down.index()]);
+    }
+
+    /// Each malformed rule reports its location even when its condition would never match.
+    #[test]
+    fn malformed_state_model_rules_name_block_and_location() {
+        let data = r#"{"properties":{"axis":["y","x"]},"solid":true,"render_layer":"opaque"}"#;
+        for (states, location) in [
+            (r#"{"variants":{},"multipart":[]}"#, "multipart"),
+            (r#"{"variants":{"axis=x":[]}}"#, "axis=x"),
+            (
+                r#"{"variants":{"axis=x":[{"model":"block/log","weight":0}]}}"#,
+                "axis=x",
+            ),
+            (
+                r#"{"variants":{"axis=x":[{"model":"block/log","weight":-1}]}}"#,
+                "axis=x",
+            ),
+            (
+                r#"{"variants":{"axis=x":[{"model":"block/log","weight":4294967295},{"model":"block/log"}]}}"#,
+                "axis=x",
+            ),
+            (r#"{"multipart":[{"apply":[]}]}"#, "multipart[0]"),
+            (
+                r#"{"multipart":[{"when":{},"apply":{"model":"block/log"}}]}"#,
+                "multipart[0]",
+            ),
+            (
+                r#"{"multipart":[{"when":{"OR":[]},"apply":{"model":"block/log"}}]}"#,
+                "multipart[0]",
+            ),
+            (
+                r#"{"multipart":[{"when":{"axis":"x|"},"apply":{"model":"block/log"}}]}"#,
+                "multipart[0]",
+            ),
+            (
+                r#"{"multipart":[{"when":{"axis":"z"},"apply":{"model":"block/log"}}]}"#,
+                "multipart[0]",
+            ),
+            (
+                r#"{"multipart":[{"when":{"power":"on"},"apply":{"model":"block/log"}}]}"#,
+                "multipart[0]",
+            ),
+            (r#"{"multipart":[{"when":{"axis":"x"}}]}"#, "multipart[0]"),
+        ] {
+            let error = Fixture::new()
+                .block("m", states, data)
+                .build()
+                .unwrap_err()
+                .to_string();
             assert!(
-                matches!(err, RegistryError::UnsupportedFeature { .. }),
-                "{err}"
+                error.contains("horizon:m") && error.contains(location),
+                "{states}: {error}"
             );
-            assert!(err.to_string().contains("sub-project 3"), "{err}");
+        }
+    }
+
+    /// Fixed states draw one contiguous slice and weighted states draw each matched part in order.
+    #[test]
+    fn fixed_and_weighted_states_visit_all_selected_faces() {
+        let r = Fixture::new()
+            .cube("stone", "stone", "opaque")
+            .cube("dirt", "dirt", "opaque")
+            .block("mixed", r#"{"multipart":[
+                {"apply":{"model":"block/stone"}},
+                {"apply":[{"model":"block/dirt"},{"model":"block/dirt","y":90}]}]}"#,
+                r#"{"solid":true,"render_layer":"opaque"}"#)
+            .build().unwrap();
+        for (name, expected) in [
+            ("stone", vec![vec![tex("stone"); 6]]),
+            ("mixed", vec![vec![tex("stone"); 6], vec![tex("dirt"); 6]]),
+        ] {
+            let mut groups = Vec::new();
+            state(&r, name).for_each_face_group(IVec3::ZERO, |faces| {
+                groups.push(
+                    faces.iter().map(|face| face.texture).collect::<Vec<_>>(),
+                );
+            });
+            assert_eq!(groups, expected, "{name}");
+        }
+    }
+
+    /// Visually distinct candidates may share physical geometry, including rotated full cubes.
+    #[test]
+    fn weighted_candidates_must_agree_on_bounds_and_occlusion() {
+        let f = Fixture::new()
+            .model("top", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"block/dirt"}}}]}"#)
+            .model("half", r#"{"elements":[{"from":[0,0,0],"to":[16,8,16],"faces":{"up":{"texture":"block/dirt"}}}]}"#);
+        for (model, valid) in
+            [("block/log", true), ("top", false), ("half", false)]
+        {
+            let states = format!(
+                r#"{{"variants":{{"":[{{"model":"block/log","weight":4}},{{"model":"{model}","y":90}}]}}}}"#
+            );
+            let built = Fixture {
+                models: f.models.clone(),
+                ..Fixture::default()
+            }
+            .block("m", &states, r#"{"solid":true,"render_layer":"opaque"}"#)
+            .build();
+            if valid {
+                let r = built.unwrap();
+                assert_eq!(state(&r, "m").selection, [Aabb::FULL]);
+                assert!(state(&r, "m").is_full_occluder());
+            } else {
+                let error = built.unwrap_err().to_string();
+                assert!(
+                    error.contains("horizon:m") && error.contains("candidate"),
+                    "{error}"
+                );
+            }
         }
     }
 
@@ -1043,11 +1381,11 @@ mod tests {
             .build()
             .unwrap();
         let s = state(&r, "tall_grass");
-        assert_eq!(s.faces.len(), 4);
+        assert_eq!(s.single_face_group().len(), 4);
         let near = |v: f32, targets: &[f32]| {
             targets.iter().any(|t| (v - t).abs() < 1e-5)
         };
-        for f in &s.faces {
+        for f in s.single_face_group() {
             assert!(
                 f.ao_face.is_none() && f.cull.is_none() && f.tile.is_none()
             );
@@ -1107,7 +1445,7 @@ mod tests {
             )
             .build()
             .unwrap();
-        let face = &state(&r, "q").faces[0];
+        let face = &state(&r, "q").single_face_group()[0];
         assert_eq!(
             face.uvs.map(|v| v.to_array()),
             [[0.0, 0.5], [0.5, 0.5], [0.5, 0.0], [0.0, 0.0]]
@@ -1153,12 +1491,18 @@ mod tests {
         let r = Fixture::new().log().build().unwrap();
         let log = r.default_state(r.block_by_name("log").unwrap());
         let s = r.state(r.with_property(log, "axis", "x").unwrap());
-        let east = s.faces.iter().find(|f| f.cull == Some(Face::East));
+        let east = s
+            .single_face_group()
+            .iter()
+            .find(|f| f.cull == Some(Face::East));
         assert_eq!(east.map(|f| f.texture), Some(tex("trunk_top")));
-        let up = s.faces.iter().find(|f| f.cull == Some(Face::Up));
+        let up = s
+            .single_face_group()
+            .iter()
+            .find(|f| f.cull == Some(Face::Up));
         assert_eq!(up.map(|f| f.texture), Some(tex("trunk_side")));
         // Rotated faces keep their normal and AO side consistent.
-        assert!(s.faces.iter().all(|f| {
+        assert!(s.single_face_group().iter().all(|f| {
             f.cull.is_some_and(|c| c.normal().as_vec3() == f.normal)
                 && f.ao_face == f.cull
         }));
@@ -1183,7 +1527,7 @@ mod tests {
         let east = r.with_property(first, "facing", "east").unwrap();
         let front = r
             .state(east)
-            .faces
+            .single_face_group()
             .iter()
             .find(|f| f.texture == tex("trunk_top"));
         assert_eq!(front.and_then(|f| f.cull), Some(Face::East));
@@ -1195,7 +1539,7 @@ mod tests {
         let r = Fixture::new().log().build().unwrap();
         for i in 0..r.state_count() {
             let id = BlockId(u16::try_from(i).unwrap());
-            for f in &r.state(id).faces {
+            for f in r.state(id).single_face_group() {
                 let [a, b, _, d] = f.corners;
                 let n = (b - a).cross(d - a).normalize();
                 assert!((n - f.normal).length() < 1e-5, "{f:?}");
@@ -1298,7 +1642,7 @@ mod tests {
     #[test]
     fn out_of_range_state_is_air() {
         let r = Fixture::new().build().unwrap();
-        assert!(r.state(BlockId(999)).faces.is_empty());
+        assert!(r.state(BlockId(999)).single_face_group().is_empty());
         assert!(r.same_block(BlockId(999), BlockId::AIR));
     }
 }

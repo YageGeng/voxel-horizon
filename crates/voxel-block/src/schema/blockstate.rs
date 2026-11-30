@@ -1,6 +1,9 @@
 //! `assets/<ns>/blockstates/*.json`: state-to-model variants.
 
-use serde::Deserialize;
+use std::num::NonZeroU32;
+
+use serde::{Deserialize, Deserializer};
+use typed_builder::TypedBuilder;
 
 use crate::ResourceLocation;
 
@@ -8,12 +11,21 @@ use crate::ResourceLocation;
 #[derive(Clone, Debug, Deserialize)]
 pub struct BlockStateFile {
     /// Variant key (`"axis=x,half=top"`) to model, in file order.
+    #[serde(default, deserialize_with = "BlockStateFile::section")]
     pub variants: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Multipart definition; not supported yet, kept to report it.
+    /// Multipart rules, retained as JSON for diagnostics with the part index.
+    #[serde(default, deserialize_with = "BlockStateFile::section")]
     pub multipart: Option<serde_json::Value>,
 }
 
 impl BlockStateFile {
+    /// Records a present section even if its JSON value is null. Only a missing key uses None.
+    fn section<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
+    }
+
     /// Variants in file order, each value parsed.
     ///
     /// # Errors
@@ -28,13 +40,7 @@ impl BlockStateFile {
             .map(|(key, value)| {
                 // Parsed by shape rather than as an untagged enum, so the
                 // error keeps serde's real message.
-                let parsed = if value.is_array() {
-                    Vec::<VariantModel>::deserialize(value)
-                        .map(VariantValue::Weighted)
-                } else {
-                    VariantModel::deserialize(value).map(VariantValue::One)
-                };
-                parsed
+                VariantValue::try_from(value)
                     .map(|v| (key.clone(), v))
                     .map_err(|error| BadVariant {
                         key: key.clone(),
@@ -60,21 +66,51 @@ pub struct BadVariant {
 pub enum VariantValue {
     /// A single model.
     One(VariantModel),
-    /// Weighted random models; not supported yet, kept to report it.
+    /// Weighted model choices in declaration order.
     Weighted(Vec<VariantModel>),
 }
 
+impl TryFrom<&serde_json::Value> for VariantValue {
+    type Error = serde_json::Error;
+
+    /// Parses by shape to preserve the specific serde error inside each candidate.
+    fn try_from(value: &serde_json::Value) -> Result<Self, Self::Error> {
+        if value.is_array() {
+            Vec::<VariantModel>::deserialize(value).map(Self::Weighted)
+        } else {
+            VariantModel::deserialize(value).map(Self::One)
+        }
+    }
+}
+
 /// A model with the state rotation applied to it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
 pub struct VariantModel {
     /// Model id.
     pub model: ResourceLocation,
     /// Rotation about X in degrees, applied first.
     #[serde(default)]
+    #[builder(default)]
     pub x: u16,
     /// Rotation about Y in degrees, applied second.
     #[serde(default)]
+    #[builder(default)]
     pub y: u16,
+    /// Compensates the model rotation in the face texture coordinates.
+    #[serde(default)]
+    #[builder(default)]
+    pub uvlock: bool,
+    /// Relative likelihood within a model list.
+    #[serde(default = "VariantModel::default_weight")]
+    #[builder(default = NonZeroU32::MIN)]
+    pub weight: NonZeroU32,
+}
+
+impl VariantModel {
+    /// An unspecified weight counts as one copy of the model.
+    const fn default_weight() -> NonZeroU32 {
+        NonZeroU32::MIN
+    }
 }
 
 #[cfg(test)]

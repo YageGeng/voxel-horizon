@@ -1,7 +1,10 @@
 //! Reading and editing blocks of loaded chunks.
 
+mod propagation;
+
 use std::sync::Arc;
 
+use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
@@ -10,6 +13,7 @@ use voxel_chunk::ChunkPos;
 use voxel_physics::SolidQuery;
 
 use crate::{ChunkData, ChunkMap, Edited, NeedsMesh};
+use propagation::{BlockChanges, ConnectionUpdate};
 
 /// Why a block could not be edited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -17,6 +21,12 @@ pub enum EditError {
     /// The chunk holding the cell has no data yet.
     #[error("chunk of cell {0} is not loaded")]
     NotLoaded(IVec3),
+    /// A proposed collision shape was rejected before any cells were changed.
+    #[error("new shape at {0} is obstructed")]
+    Obstructed(IVec3),
+    /// Model-dependent connections repeat without reaching a stable state.
+    #[error("connections near {0} have no stable update")]
+    UnstableConnections(IVec3),
     /// The cell lies above or below the world.
     #[error("cell {0} is outside the world")]
     OutOfWorld(IVec3),
@@ -121,39 +131,118 @@ impl VoxelWorld<'_, '_> {
     /// Writes `id` at `cell` and returns the previous state.
     ///
     /// Writing the state already there is a no-op. Otherwise the chunk is
-    /// copied only if a worker still holds its snapshot (`Arc::make_mut`). Cells on a chunk face, edge or corner also
-    /// remesh the chunks sharing it, so no seams open.
+    /// copied only if a worker still holds its snapshot (`Arc::make_mut`).
+    /// Border edits also remesh the chunks that share that border.
     ///
     /// # Errors
-    /// [`EditError::OutOfWorld`] or [`EditError::NotLoaded`].
+    /// The cell is unavailable or its connections cannot settle.
     pub fn set_block(
         &mut self,
         cell: IVec3,
         id: BlockId,
     ) -> Result<BlockId, EditError> {
-        let (pos, local) = ChunkPos::from_world(cell);
-        if !pos.in_world() {
+        self.set_block_if(cell, id, |_, _| true)
+    }
+
+    /// Applies the edit and its connection changes only if every new shape is accepted.
+    ///
+    /// # Errors
+    /// The cell is unavailable, its connections cannot settle, or a final shape is obstructed.
+    pub fn set_block_if(
+        &mut self,
+        cell: IVec3,
+        id: BlockId,
+        mut accepts: impl FnMut(IVec3, &BlockState) -> bool,
+    ) -> Result<BlockId, EditError> {
+        if !ChunkPos::from_world(cell).0.in_world() {
+            tracing::debug!(
+                "rejected block edit outside the world at {}",
+                cell
+            );
             return Err(EditError::OutOfWorld(cell));
         }
-        let entity = *self.map.0.get(&pos).ok_or(EditError::NotLoaded(cell))?;
-        let mut data = self
-            .chunks
-            .get_mut(entity)
-            .map_err(|_e| EditError::NotLoaded(cell))?;
-        // Compare through `Deref` first: a no-op must neither copy a shared
-        // snapshot nor mark the chunk changed.
-        let old = data.0.get(local);
+        let view = self.view();
+        let Some(old) = view.block(cell) else {
+            tracing::debug!("could not edit unloaded cell {}", cell);
+            return Err(EditError::NotLoaded(cell));
+        };
         if old == id {
             return Ok(old);
         }
-        Arc::make_mut(&mut data.0).set(local, id);
-        self.commands.entity(entity).insert((NeedsMesh, Edited));
-        for offset in local.border_offsets() {
-            if let Some(&n) = self.map.0.get(&ChunkPos(pos.0 + offset)) {
-                self.commands.entity(n).insert(NeedsMesh);
+        let mut update = ConnectionUpdate::from(view);
+        update.replace(cell, old, id);
+        let changes = update.settle(&[]).inspect_err(|err| {
+            tracing::warn!("rejected block edit at {}: {}", cell, err);
+        })?;
+        for (&at, change) in &changes {
+            if !accepts(at, self.blocks.0.state(change.after)) {
+                tracing::debug!("block edit at {} obstructed at {}", cell, at);
+                return Err(EditError::Obstructed(at));
             }
         }
-        tracing::debug!("block {}: {:?} -> {:?}", cell, old, id);
+        self.apply_changes(changes, Some(cell));
         Ok(old)
+    }
+
+    /// Reconciles the newly available connections and any changes they propagate.
+    pub(crate) fn reconnect(&mut self, cells: &[IVec3]) {
+        match ConnectionUpdate::from(self.view()).settle(cells) {
+            Ok(changes) => self.apply_changes(changes, None),
+            Err(err) => {
+                // Independent chunks can arrive together. A malformed connection cycle
+                // must not discard healthy updates elsewhere in the same load batch.
+                tracing::warn!(
+                    "retrying loaded connections individually after {}",
+                    err
+                );
+                for seed in cells {
+                    let update = ConnectionUpdate::from(self.view());
+                    if let Ok(changes) =
+                        update.settle(std::slice::from_ref(seed))
+                    {
+                        self.apply_changes(changes, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes validated changes and schedules each affected chunk for meshing once.
+    fn apply_changes(
+        &mut self,
+        changes: BlockChanges,
+        explicit: Option<IVec3>,
+    ) {
+        let mut dirty = EntityHashSet::default();
+        for (cell, change) in changes {
+            let (pos, local) = ChunkPos::from_world(cell);
+            // Staging read every changed cell using this same system borrow. Chunk
+            // membership and components cannot change between validation and this write.
+            let entity = self
+                .map
+                .0
+                .get(&pos)
+                .copied()
+                .expect("staged chunk is mapped");
+            let mut data =
+                self.chunks.get_mut(entity).expect("staged chunk is loaded");
+            Arc::make_mut(&mut data.0).set(local, change.after);
+            if explicit == Some(cell) {
+                self.commands.entity(entity).insert(Edited);
+                tracing::debug!(
+                    "block {}: {:?} -> {:?}",
+                    cell,
+                    change.before,
+                    change.after
+                );
+            }
+            dirty.insert(entity);
+            dirty.extend(local.border_offsets().filter_map(|offset| {
+                self.map.0.get(&ChunkPos(pos.0 + offset)).copied()
+            }));
+        }
+        for entity in dirty {
+            self.commands.entity(entity).insert(NeedsMesh);
+        }
     }
 }

@@ -1,10 +1,10 @@
 [
   "horizon:grass",
-  "horizon:dirt",
+  "horizon:fence",
   "horizon:stone",
   "horizon:planks",
   "horizon:log",
-  "horizon:carved_log",
+  "horizon:fence_gate",
   "horizon:glass",
   "horizon:water",
   "horizon:stone_slab"

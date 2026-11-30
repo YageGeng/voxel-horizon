@@ -1,0 +1,30 @@
+{
+  "parent": "horizon:block/block",
+  "textures": {"wood": "horizon:block/wood"},
+  "elements": [
+    {
+      "from": [7, 6, 0],
+      "to": [9, 9, 6],
+      "faces": {
+        "down": {"texture": "#wood", "tintindex": 0},
+        "up": {"texture": "#wood", "tintindex": 0, "rotation": 90},
+        "north": {"texture": "#wood", "tintindex": 0, "cullface": "north"},
+        "south": {"texture": "#wood", "tintindex": 0},
+        "west": {"texture": "#wood", "tintindex": 0},
+        "east": {"texture": "#wood", "tintindex": 0}
+      }
+    },
+    {
+      "from": [7, 12, 0],
+      "to": [9, 15, 6],
+      "faces": {
+        "down": {"texture": "#wood", "tintindex": 0},
+        "up": {"texture": "#wood", "tintindex": 0, "rotation": 90},
+        "north": {"texture": "#wood", "tintindex": 0, "cullface": "north"},
+        "south": {"texture": "#wood", "tintindex": 0},
+        "west": {"texture": "#wood", "tintindex": 0},
+        "east": {"texture": "#wood", "tintindex": 0}
+      }
+    }
+  ]
+}

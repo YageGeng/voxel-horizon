@@ -2,7 +2,7 @@
 
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{BakedFace, TileKey};
+use voxel_block::{BakedFace, FacePaint, TileKey};
 
 /// One render layer's vertices; four vertices and six indices per quad.
 #[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
@@ -21,6 +21,9 @@ pub struct MeshBuffers {
     /// ambient-occlusion brightness from [`MeshBuffers::AO_BRIGHTNESS`].
     #[builder(default)]
     pub uv1: Vec<[f32; 2]>,
+    /// Optional sRGB tint and shade flag. Plain chunks omit this vertex stream.
+    #[builder(default)]
+    pub colors: Vec<[u8; 4]>,
     /// Triangle list.
     #[builder(default)]
     pub indices: Vec<u32>,
@@ -92,7 +95,7 @@ impl MeshBuffers {
             face.corners.map(|c| origin + c),
             face.uvs,
             face.normal,
-            face.texture.base_layer,
+            (face.texture.base_layer, face.paint),
             ao,
         );
     }
@@ -117,7 +120,7 @@ impl MeshBuffers {
             corners.map(|c| origin + c * extent),
             TileKey::UVS.map(|uv| uv * scale),
             tile.side.normal().as_vec3(),
-            tile.layer,
+            (tile.layer, tile.paint),
             [ao; 4],
         );
     }
@@ -129,10 +132,16 @@ impl MeshBuffers {
         corners: [Vec3; 4],
         uvs: [Vec2; 4],
         normal: Vec3,
-        layer: u16,
+        (layer, paint): (u16, FacePaint),
         ao: [u8; 4],
     ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        // Plain chunks keep the original vertex stride. Backfill preceding quads
+        // only when the first painted or unshaded face actually appears.
+        if !self.colors.is_empty() || paint != FacePaint::default() {
+            self.colors.resize(self.positions.len(), [255; 4]);
+            self.colors.extend([paint.vertex(); 4]);
+        }
         let layer = f32::from(layer);
         for ((corner, uv), level) in corners.iter().zip(uvs).zip(ao) {
             let b = MeshBuffers::AO_BRIGHTNESS

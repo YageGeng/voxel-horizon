@@ -67,6 +67,11 @@ mod tests {
         max: Vec3::new(1.0, 0.5, 1.0),
     }];
 
+    const TALL_GATE: &[Aabb] = &[Aabb {
+        min: Vec3::new(0.375, 0.0, 0.0),
+        max: Vec3::new(0.625, 1.5, 1.0),
+    }];
+
     /// Ground below y=0, a wall at (3,0,0) and a bottom slab at (5,0,0).
     struct FlatWorld;
 
@@ -76,6 +81,7 @@ mod tests {
                 c if c.y < 0 => FULL,
                 IVec3 { x: 3, y: 0, z: 0 } => FULL,
                 IVec3 { x: 5, y: 0, z: 0 } => SLAB,
+                IVec3 { x: 1, y: 31, z: 0 } => TALL_GATE,
                 _ => &[],
             }
         }
@@ -119,6 +125,19 @@ mod tests {
             min: Vec3::new(x - 0.3, feet, z - 0.3),
             max: Vec3::new(x + 0.3, feet + 1.8, z + 0.3),
         }
+    }
+
+    /// Elevated feet still collide with the fence in the chunk below them.
+    #[test]
+    fn tall_barrier_blocks_both_sides_and_supports_a_landing() {
+        let collider = VoxelCollider::new(&FlatWorld);
+        for (x, dx) in [(0.5, 2.0), (2.5, -2.0)] {
+            let hit = collider.sweep(player_at(x, 32.27, 0.5), Vec3::X * dx);
+            assert!(hit.blocked.x);
+        }
+        let fall = collider.sweep(player_at(1.5, 33.1, 0.5), Vec3::NEG_Y);
+        assert!(fall.blocked.y);
+        assert!((33.1 + fall.delta.y - 32.5).abs() < 0.001);
     }
 
     #[test]

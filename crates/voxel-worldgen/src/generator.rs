@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::IVec3;
 use voxel_block::BlockId;
-use voxel_chunk::{Chunk, ChunkPos};
+use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::caves::CaveField;
 use crate::noise::TerrainNoise;
@@ -50,8 +50,11 @@ impl TerrainGenerator {
 
     /// Creates a generator for one world.
     #[must_use]
-    pub fn new(config: Arc<WorldgenConfig>, ids: WorldgenIds) -> Self {
+    pub fn new(config: Arc<WorldgenConfig>, mut ids: WorldgenIds) -> Self {
         let noise = TerrainNoise::new(&config);
+        // Terrain roles can share block IDs. Prepare one searchable palette for all workers.
+        ids.connecting.sort_unstable();
+        ids.connecting.dedup();
         Self { config, ids, noise }
     }
 
@@ -117,6 +120,36 @@ impl TerrainGenerator {
         chunk
     }
 
+    /// Generates a chunk and collects only the cells whose state needs loaded neighbors.
+    #[must_use]
+    pub fn generate_with_connections(
+        &self,
+        pos: ChunkPos,
+    ) -> (Chunk, Vec<LocalPos>) {
+        let chunk = self.generate(pos);
+        // Read the final terrain after trees have replaced any underlying states.
+        // The built-in palette skips all candidate work.
+        let connecting = &self.ids.connecting;
+        if connecting.is_empty() {
+            return (chunk, Vec::new());
+        }
+        let cells = match &chunk {
+            Chunk::Uniform(id) if connecting.binary_search(id).is_ok() => {
+                let mut all = Vec::with_capacity(Chunk::VOLUME);
+                all.extend((0..Chunk::VOLUME).filter_map(LocalPos::from_index));
+                all
+            }
+            Chunk::Uniform(_) => Vec::new(),
+            Chunk::Dense(states) => states
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| connecting.binary_search(id).is_ok())
+                .filter_map(|(index, _)| LocalPos::from_index(index))
+                .collect(),
+        };
+        (chunk, cells)
+    }
+
     /// Soil profile, caves and ores of the chunk at world `origin`.
     fn fill_terrain(&self, origin: IVec3, columns: &[Column; 1024]) -> Chunk {
         let config = &self.config;
@@ -172,7 +205,7 @@ impl TerrainGenerator {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::Arc;
 
     use glam::IVec3;
@@ -192,17 +225,19 @@ mod tests {
     const NAMES: &[&str] = &[
         "coal_ore",
         "dirt",
+        "fence",
         "grass",
         "iron_ore",
         "leaves",
         "log",
+        "rail",
         "sand",
         "snow",
         "snowy_grass",
         "stone",
     ];
 
-    /// A registry of opaque cubes named after every worldgen block.
+    /// A registry of opaque cubes and an optional connecting terrain block.
     fn registry() -> BlockRegistry {
         let id = |s: &str| s.parse::<ResourceLocation>().unwrap();
         let states: BTreeMap<_, _> = NAMES
@@ -215,7 +250,13 @@ mod tests {
         let data: BTreeMap<_, _> = NAMES
             .iter()
             .map(|n| {
-                let src = r#"{"solid":true,"render_layer":"opaque"}"#;
+                let src = if matches!(*n, "fence" | "rail") {
+                    include_str!(
+                        "../../../assets/content/data/horizon/block/fence.json"
+                    )
+                } else {
+                    r#"{"solid":true,"render_layer":"opaque"}"#
+                };
                 (id(n), BlockDataFile::from_json(src).unwrap())
             })
             .collect();
@@ -234,7 +275,11 @@ mod tests {
             .data(&data)
             .models(&models)
             .textures(&textures)
-            .tags(&BTreeMap::new())
+            .tags(&BTreeMap::from([(
+                id("fence_connectable"),
+                voxel_block::TagFile::from_json(r#"{"values":["fence"]}"#)
+                    .unwrap(),
+            )]))
             .build()
             .build()
             .unwrap()
@@ -264,6 +309,79 @@ mod tests {
         let (g, _) = generator_with_seed(1);
         let p = ChunkPos(IVec3::new(0, 1, 0));
         assert_eq!(g.generate(p), g.generate(p));
+    }
+
+    /// A connecting surface contributes only its actual positions, even when other
+    /// non-uniform chunks were generated with the very same palette.
+    #[test]
+    fn connection_candidates_follow_the_finished_chunk() {
+        let registry = registry();
+        let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+        config.blocks.snow = "fence".parse().unwrap();
+        config.snow_line = i32::MIN;
+        config.detail_frequency = 0.;
+        config.height_spline = vec![[-1., 42.], [1., 42.]];
+        // Both soil and rock reach the lower chunk, independent of ore placement.
+        config.dirt_depth = 16;
+        config.cave_min_depth = 64;
+        config.ores.clear();
+        let ids = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)
+            .unwrap();
+        let fence = ids.snow;
+        let generator = TerrainGenerator::new(Arc::new(config), ids);
+        let surface = ChunkPos(IVec3::Y);
+        let (chunk, candidates) = generator.generate_with_connections(surface);
+        let expected: HashSet<_> = (0..32)
+            .flat_map(|x| (0..32).map(move |z| IVec3::new(x, 10, z)))
+            .collect();
+        assert_eq!(candidates.len(), expected.len());
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|p| p.as_ivec3())
+                .collect::<HashSet<_>>(),
+            expected
+        );
+        assert!(candidates.iter().all(|local| chunk.get(*local) == fence));
+        let (underground, empty) =
+            generator.generate_with_connections(ChunkPos(IVec3::ZERO));
+        assert!(
+            underground.uniform().is_none(),
+            "ordinary soil and rock occupy the lower chunk"
+        );
+        assert!(empty.is_empty());
+    }
+
+    /// A uniform connecting layer enumerates the entire chunk even when configured
+    /// connecting block IDs are resolved in the reverse of registry order.
+    #[test]
+    fn uniform_connecting_rock_yields_every_cell() {
+        let registry = registry();
+        let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+        config.blocks.grass = "rail".parse().unwrap();
+        config.blocks.dirt = "fence".parse().unwrap();
+        config.blocks.stone = "rail".parse().unwrap();
+        config.detail_frequency = 0.;
+        config.height_spline = vec![[-1., 42.], [1., 42.]];
+        config.cave_min_depth = 64;
+        config.ores.clear();
+        let ids = WorldgenIds::resolve(&config.blocks, &config.ores, &registry)
+            .unwrap();
+        let rail = ids.stone;
+        let generator = TerrainGenerator::new(Arc::new(config), ids);
+        let (rock, cells) =
+            generator.generate_with_connections(ChunkPos(IVec3::ZERO));
+        assert_eq!(rock.uniform(), Some(rail));
+        assert_eq!(cells.len(), Chunk::VOLUME);
+        assert_eq!(
+            cells.into_iter().collect::<HashSet<_>>().len(),
+            Chunk::VOLUME
+        );
+
+        let (sky, cells) =
+            generator.generate_with_connections(ChunkPos(IVec3::Y * 7));
+        assert_eq!(sky.uniform(), Some(BlockId::AIR));
+        assert!(cells.is_empty());
     }
 
     #[test]

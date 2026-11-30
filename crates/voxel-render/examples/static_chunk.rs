@@ -92,6 +92,13 @@ fn spawn_scene(
     put(12, 1, 8, state(r, "tall_grass", &[]));
     put(13, 1, 9, state(r, "tall_grass", &[]));
 
+    // The front row shows the same fence line with a closed and an open gate.
+    for (start, open) in [(2, "false"), (9, "true")] {
+        put(start, 1, 12, state(r, "fence", &[("east", "true")]));
+        put(start + 1, 1, 12, state(r, "fence_gate", &[("open", open)]));
+        put(start + 2, 1, 12, state(r, "fence", &[("west", "true")]));
+    }
+
     let hood = ChunkNeighborhood::new(Arc::new(chunk));
     let mut scratch = MeshScratch::new();
     let data = ChunkMesher {
@@ -115,7 +122,7 @@ fn spawn_scene(
         FreeCamera::default(),
         CameraEnvironment::bundle(),
         Transform::from_xyz(8.0, 7.0, 19.0)
-            .looking_at(Vec3::new(8.0, 1.0, 5.0), Vec3::Y),
+            .looking_at(Vec3::new(8.0, 1.0, 8.0), Vec3::Y),
     ));
 }
 

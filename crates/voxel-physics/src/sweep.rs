@@ -45,7 +45,14 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
             axis,
             allowed: wanted,
         };
-        for y in lo.y..hi.y {
+        // A Java fence can project half a block above its owning cell. Only
+        // visit that extra row when the swept body could reach the overhang.
+        let bottom = if swept.min.y - lo.y as f32 <= 0.5 {
+            lo.y.saturating_sub(1)
+        } else {
+            lo.y
+        };
+        for y in bottom..hi.y {
             for z in lo.z..hi.z {
                 for x in lo.x..hi.x {
                     let cell = IVec3::new(x, y, z);

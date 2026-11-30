@@ -27,6 +27,13 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub properties: BTreeMap<String, Vec<String>>,
+    /// Fixed sRGB palette indexed by model face tintindex.
+    #[serde(default)]
+    #[builder(default)]
+    pub tints: Vec<[u8; 3]>,
+    /// State transitions and movement shapes enabled for this block.
+    #[builder(default)]
+    pub behaviors: Option<crate::BehaviorFile>,
     /// Whether the block collides with bodies.
     pub solid: bool,
     /// Whether rays (block targeting) stop at the block.

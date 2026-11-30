@@ -1,13 +1,16 @@
 //! Conversion of mesher output into compressed Bevy meshes.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::mesh::{
+    Indices, Mesh, MeshVertexAttribute, PrimitiveTopology,
+    VertexAttributeValues, VertexFormat,
+};
 use voxel_mesh::MeshBuffers;
 
 /// Turns mesher buffers into a Bevy [`Mesh`].
 pub trait MeshBuffersExt {
     /// Builds a triangle-list mesh with normal and both UV sets
-    /// compressed by Bevy's attribute compression (24 bytes per vertex)
+    /// compressed by Bevy's attribute compression (24 bytes per plain vertex, plus 4 for optional paint)
     /// and the narrowest index width that fits.
     ///
     /// Positions stay `Float32x3`: Bevy 0.20 recomputes `final_aabb` from
@@ -23,6 +26,15 @@ impl MeshBuffersExt for MeshBuffers {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1);
+        if !self.colors.is_empty() {
+            mesh.insert_attribute(
+                MeshVertexAttribute {
+                    format: VertexFormat::Unorm8x4,
+                    ..Mesh::ATTRIBUTE_COLOR
+                },
+                VertexAttributeValues::Unorm8x4(self.colors),
+            );
+        }
         mesh.insert_indices(Indices::U32(self.indices));
         // Bevy narrows to `u16` when at most 65,535 vertices are addressed.
         mesh.compress_indices();
@@ -124,6 +136,20 @@ mod tests {
             Some(VertexFormat::Unorm16x2)
         );
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
+    }
+
+    /// Painted chunks upload four normalized bytes per vertex, including the shade flag.
+    #[test]
+    fn painted_vertices_keep_the_packed_color_stream() {
+        let mut buffers = quads(&[[0.0, 1.0]; 4]);
+        buffers.colors = vec![[17, 42, 201, 0]; 4];
+        let mesh = buffers.into_mesh(RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(
+            format(&mesh, Mesh::ATTRIBUTE_COLOR),
+            Some(VertexFormat::Unorm8x4)
+        );
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+            Some(VertexAttributeValues::Unorm8x4(values)) if *values == [[17,42,201,0];4]));
     }
 
     #[test]

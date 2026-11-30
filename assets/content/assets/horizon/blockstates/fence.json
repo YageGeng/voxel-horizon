@@ -1,0 +1,26 @@
+{
+  "multipart": [
+    {
+      "apply": [
+        {"model": "horizon:block/fence_post", "weight": 3},
+        {"model": "horizon:block/fence_post", "y": 90, "weight": 1}
+      ]
+    },
+    {
+      "when": {"north": "true"},
+      "apply": {"model": "horizon:block/fence_rails", "uvlock": true}
+    },
+    {
+      "when": {"east": "true"},
+      "apply": {"model": "horizon:block/fence_rails", "y": 90, "uvlock": true}
+    },
+    {
+      "when": {"south": "true"},
+      "apply": {"model": "horizon:block/fence_rails", "y": 180, "uvlock": true}
+    },
+    {
+      "when": {"west": "true"},
+      "apply": {"model": "horizon:block/fence_rails", "y": 270, "uvlock": true}
+    }
+  ]
+}

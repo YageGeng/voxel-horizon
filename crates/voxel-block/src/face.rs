@@ -34,6 +34,10 @@ impl Face {
         Face::West,
     ];
 
+    /// Horizontal connection order, clockwise from north.
+    pub const HORIZONTAL: [Face; 4] =
+        [Face::North, Face::East, Face::South, Face::West];
+
     /// Unit outward normal of the face.
     #[must_use]
     pub const fn normal(self) -> IVec3 {
@@ -144,7 +148,7 @@ impl TryFrom<u16> for Quarter {
 
 impl Quarter {
     /// Number of 90 degree steps.
-    const fn steps(self) -> u8 {
+    pub(crate) const fn steps(self) -> u8 {
         self as u8
     }
 

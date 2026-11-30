@@ -114,6 +114,17 @@ pub enum RegistryError {
         /// Offending angle.
         angle: String,
     },
+    /// A face in a model declares an invalid UV rotation or tint index.
+    #[error("model `{model}`: face {side:?} has invalid {field} {value}")]
+    BadFace {
+        model: String,
+        side: crate::Face,
+        field: &'static str,
+        value: i32,
+    },
+    /// A behavior references a missing property, tag or incompatible collision shape.
+    #[error("block `{block}`: invalid behavior: {reason}")]
+    BadBehavior { block: String, reason: String },
     /// A variant value does not parse.
     #[error("block `{block}`: variant `{key}`: {reason}")]
     BadVariant {

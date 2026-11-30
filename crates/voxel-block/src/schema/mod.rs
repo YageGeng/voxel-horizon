@@ -1,4 +1,4 @@
-//! Content file formats, as read from disk.
+//! JSON schemas for block content and texture animation metadata.
 //!
 //! MC formats (block states, models, tags, mcmeta) ignore fields this
 //! engine does not read, as MC does; this engine's own block data format

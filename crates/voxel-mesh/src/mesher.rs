@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 
 use glam::{IVec3, Vec3};
+use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, BlockRegistry, Layer};
-use voxel_chunk::{ChunkNeighborhood, PaddedBlocks};
+use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks};
 
 use crate::ao::AoSampler;
 use crate::greedy::FaceMask;
@@ -51,11 +52,15 @@ pub struct ChunkMesher<'a> {
 }
 
 impl ChunkMesher<'_> {
-    /// Emits every visible face, split into solid and translucent
-    /// buffers. Full solid faces with uniform AO are merged greedily into
-    /// tiled quads; all others are emitted one by one.
+    /// Builds a standalone chunk at the world origin.
     #[must_use]
     pub fn build(self) -> ChunkMeshData {
+        self.build_at(ChunkPos::default())
+    }
+
+    /// Builds a chunk at its absolute position, retaining chunk-local output vertices.
+    #[must_use]
+    pub fn build_at(self, position: ChunkPos) -> ChunkMeshData {
         if self.has_nothing_visible() {
             return ChunkMeshData::default();
         }
@@ -65,6 +70,12 @@ impl ChunkMesher<'_> {
         scratch.mask.begin();
         let blocks = &scratch.padded;
         let ao = AoSampler { registry, blocks };
+        let emitter = FaceEmitter::builder()
+            .registry(registry)
+            .blocks(blocks)
+            .ao(&ao)
+            .chunk_origin(position.origin())
+            .build();
         let mut data = ChunkMeshData {
             solid: MeshBuffers::with_quad_capacity(scratch.last_solid_quads),
             translucent: MeshBuffers::with_quad_capacity(
@@ -80,12 +91,7 @@ impl ChunkMesher<'_> {
                 for (x, index) in (0..32).zip(row..) {
                     let id = blocks.at(index);
                     if id != BlockId::AIR {
-                        FaceEmitter {
-                            registry,
-                            blocks,
-                            ao: &ao,
-                        }
-                        .emit(
+                        emitter.emit(
                             index,
                             IVec3::new(x, y, z),
                             id,
@@ -130,11 +136,13 @@ impl ChunkMesher<'_> {
     }
 }
 
-/// Emits the faces of one block.
+/// Emits block faces from one chunk's world-positioned snapshot.
+#[derive(TypedBuilder)]
 struct FaceEmitter<'a> {
     registry: &'a BlockRegistry,
     blocks: &'a PaddedBlocks,
     ao: &'a AoSampler<'a>,
+    chunk_origin: IVec3,
 }
 
 impl FaceEmitter<'_> {
@@ -150,54 +158,53 @@ impl FaceEmitter<'_> {
         mask: &mut FaceMask,
     ) {
         let state = self.registry.state(id);
-        if state.faces.is_empty() {
-            return;
-        }
-        let cull_same = self.registry.block_of(id).cull_same;
+        let cull_same = self.registry.block(state.block).cull_same;
         let translucent = state.layer == Layer::Translucent;
         let origin = cell.as_vec3();
-        for face in &state.faces {
-            if let Some(side) = face.cull {
-                let neighbor = self.blocks.at(index
-                    .wrapping_add_signed(PaddedBlocks::offset(side.normal())));
-                let hidden = self
-                    .registry
-                    .state(neighbor)
-                    .occludes
-                    .get(side.opposite().index())
-                    .copied()
-                    .unwrap_or(false);
-                if hidden
-                    || (cull_same && self.registry.same_block(id, neighbor))
+        state.for_each_face_group(self.chunk_origin + cell, |faces| {
+            for face in faces {
+                if let Some(side) = face.cull {
+                    let neighbor = self.blocks.at(index.wrapping_add_signed(
+                        PaddedBlocks::offset(side.normal()),
+                    ));
+                    let neighbor = self.registry.state(neighbor);
+                    if neighbor
+                        .occludes
+                        .get(side.opposite().index())
+                        .copied()
+                        .unwrap_or(false)
+                        || (cull_same && neighbor.block == state.block)
+                    {
+                        continue;
+                    }
+                }
+                let levels = face.ao_face.map_or([3; 4], |side| {
+                    self.ao.levels(index, side, &face.corners)
+                });
+                // Merging keeps shading exact only when all corners match;
+                // translucent faces stay single so each sorts by its own
+                // centre.
+                let [l0, l1, l2, l3] = levels;
+                if let Some(tile) = state.merge_tile(face)
+                    && !translucent
+                    && l0 == l1
+                    && l1 == l2
+                    && l2 == l3
                 {
+                    mask.insert(cell, tile, l0);
                     continue;
                 }
+                let buffers = if translucent {
+                    let center =
+                        face.corners.iter().copied().sum::<Vec3>() / 4.0;
+                    data.translucent.quad_centers.push(origin + center);
+                    &mut data.translucent
+                } else {
+                    &mut data.solid
+                };
+                buffers.push_face(origin, face, levels);
             }
-            let levels = face.ao_face.map_or([3; 4], |side| {
-                self.ao.levels(index, side, &face.corners)
-            });
-            // Merging keeps shading exact only when all corners match;
-            // translucent faces stay single so each sorts by its own
-            // centre.
-            let [l0, l1, l2, l3] = levels;
-            if let Some(tile) = face.tile
-                && !translucent
-                && l0 == l1
-                && l1 == l2
-                && l2 == l3
-            {
-                mask.insert(cell, tile, l0);
-                continue;
-            }
-            let buffers = if translucent {
-                let center = face.corners.iter().copied().sum::<Vec3>() / 4.0;
-                data.translucent.quad_centers.push(origin + center);
-                &mut data.translucent
-            } else {
-                &mut data.solid
-            };
-            buffers.push_face(origin, face, levels);
-        }
+        });
     }
 }
 
@@ -376,6 +383,77 @@ mod tests {
 
     fn mesh(r: &BlockRegistry, cells: &[([u32; 3], BlockId)]) -> ChunkMeshData {
         mesh_hood(r, &ChunkNeighborhood::new(Arc::new(chunk_with(cells))))
+    }
+
+    /// World coordinates choose repeatable weights independently for each declared part.
+    #[test]
+    fn weighted_parts_use_world_position_and_part_index() {
+        let mut f = Files::default();
+        let data = r#"{"solid":true,"render_layer":"opaque"}"#;
+        for (name, texture) in [("a", "stone"), ("b", "leaves")] {
+            f.model(name, &format!(r#"{{"elements":[{{"from":[2,0,2],"to":[14,16,14],"faces":{{"up":{{"texture":"block/{texture}"}}}}}}]}}"#));
+        }
+        f.model("top", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"block/stone"}}}]}"#);
+        f.block("overlap", r#"{"multipart":[{"apply":{"model":"top"}},{"apply":{"model":"top"}}]}"#, data);
+        let choices = r#"[{"model":"a","weight":1},{"model":"b","weight":3}]"#;
+        f.block("choice", &format!(r#"{{"multipart":[{{"apply":{choices}}},{{"apply":{choices}}}]}}"#), data);
+        let textures = TextureTable(HashMap::from([
+            ("block/stone".parse().unwrap(), TextureRef { base_layer: 0 }),
+            (
+                "block/leaves".parse().unwrap(),
+                TextureRef { base_layer: 1 },
+            ),
+        ]));
+        let r = RegistryBuilder::builder()
+            .states(&f.states)
+            .data(&f.data)
+            .models(&f.models)
+            .textures(&textures)
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap();
+        // A greedy mask has one slot per side. Both authored faces must survive.
+        assert_eq!(
+            mesh(&r, &[([4, 1, 6], id(&r, "overlap"))])
+                .solid
+                .quad_count(),
+            2
+        );
+        let block = id(&r, "choice");
+        let cells = (0..32).map(|x| ([x, 3, 5], block)).collect::<Vec<_>>();
+        let hood = ChunkNeighborhood::new(Arc::new(chunk_with(&cells)));
+        let build = |x| {
+            let mut scratch = MeshScratch::new();
+            let mesh = ChunkMesher {
+                registry: &r,
+                neighborhood: &hood,
+                scratch: &mut scratch,
+            }
+            .build_at(ChunkPos(IVec3::new(x, -1, 2)));
+            assert_eq!(mesh.solid.quad_count(), 64);
+            mesh.solid
+                .uv1
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|uv| uv[0][0] > 0.5)
+                .collect::<Vec<_>>()
+        };
+        let west = build(-1);
+        assert_eq!(west, build(-1));
+        assert_ne!(west, build(0));
+        assert!(
+            west.as_chunks::<2>()
+                .0
+                .iter()
+                .any(|pair| pair[0] != pair[1])
+        );
+        let common = west.iter().filter(|&&layer| layer).count();
+        assert!(
+            (32..64).contains(&common),
+            "heavy visual frequency: {common}/64"
+        );
     }
 
     #[test]

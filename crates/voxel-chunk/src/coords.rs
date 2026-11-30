@@ -73,6 +73,19 @@ impl LocalPos {
         (self.0.x + self.0.z * 32 + self.0.y * 1024) as usize
     }
 
+    /// Decodes a dense storage index, with x rows grouped by z and then y.
+    #[must_use]
+    pub fn from_index(index: usize) -> Option<Self> {
+        let edge = Chunk::SIZE as usize;
+        (index < Chunk::VOLUME).then(|| {
+            Self(UVec3::new(
+                (index % edge) as u32,
+                (index / (edge * edge)) as u32,
+                (index / edge % edge) as u32,
+            ))
+        })
+    }
+
     /// The position as a signed vector.
     #[must_use]
     pub fn as_ivec3(self) -> IVec3 {
@@ -126,6 +139,20 @@ mod tests {
             LocalPos::new(1, 2, 3).unwrap().index(),
             1 + 3 * 32 + 2 * 1024
         );
+    }
+
+    /// Dense storage indices preserve every axis and reject the end sentinel.
+    #[test]
+    fn local_pos_decodes_dense_storage_indices() {
+        assert_eq!(
+            LocalPos::from_index(4 * 1024 + 3 * 32 + 16),
+            LocalPos::new(16, 4, 3)
+        );
+        assert_eq!(
+            LocalPos::from_index(Chunk::VOLUME - 1),
+            LocalPos::new(31, 31, 31)
+        );
+        assert_eq!(LocalPos::from_index(Chunk::VOLUME), None);
     }
 
     #[test]

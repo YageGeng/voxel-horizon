@@ -4,7 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::Hotbar;
-use voxel_block::{Aabb, BlockId, BlockRegistry, TagId};
+use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
@@ -119,6 +119,26 @@ impl Target {
         let Some(hit) = clicks.clicked(MouseButton::Right) else {
             return;
         };
+        // Include both the placement and neighboring arms in the same collision check.
+        let has_room = |cell: IVec3, state: &BlockState| {
+            !players.iter().any(|player| {
+                let body = player.body();
+                state
+                    .collision
+                    .iter()
+                    .any(|b| b.translated(cell.as_vec3()).intersects(&body))
+            })
+        };
+        // Using a block consumes the click, including when a body prevents closing it.
+        if let Some(state) = world
+            .block(hit.cell)
+            .and_then(|id| world.registry().toggled(id))
+        {
+            if let Err(err) = world.set_block_if(hit.cell, state, has_room) {
+                tracing::debug!("use at {} failed: {}", hit.cell, err);
+            }
+            return;
+        }
         let Some(block) = held.block() else {
             return;
         };
@@ -135,16 +155,9 @@ impl Target {
         if placement.blocked(&world, tag) {
             return;
         }
-        if placement
-            .overlaps(world.registry(), players.iter().map(PhysicsPos::body))
+        if let Err(err) =
+            world.set_block_if(placement.cell, placement.state, has_room)
         {
-            tracing::debug!(
-                "placement at {} blocked by player",
-                placement.cell
-            );
-            return;
-        }
-        if let Err(err) = world.set_block(placement.cell, placement.state) {
             tracing::debug!("place at {} failed: {}", placement.cell, err);
         }
     }
@@ -211,20 +224,6 @@ impl Placement {
         world.block(self.cell).is_some_and(|id| {
             id != BlockId::AIR
                 && !replaceable.is_some_and(|tag| registry.has_tag(id, tag))
-        })
-    }
-
-    /// Whether the placed block would intersect any of `bodies`.
-    fn overlaps(
-        &self,
-        registry: &BlockRegistry,
-        mut bodies: impl Iterator<Item = Aabb>,
-    ) -> bool {
-        let boxes = &registry.state(self.state).collision;
-        bodies.any(|body| {
-            boxes
-                .iter()
-                .any(|b| b.translated(self.cell.as_vec3()).intersects(&body))
         })
     }
 }

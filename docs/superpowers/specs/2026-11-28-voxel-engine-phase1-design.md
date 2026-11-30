@@ -240,13 +240,27 @@ voxel-assets → voxel-render → voxel-world → voxel-player → voxel-game
 
 ### 5.3 材质与着色器
 
-- `VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelExt>`，`VoxelExt` 只绑定纹理数组与采样器
-  （放大用最近邻，缩小用线性 mipmap）。
-- 两个材质实例：solid 用 `AlphaMode::Mask(0.5)`，translucent 用 `AlphaMode::Blend`；材质句柄存放在 `VoxelMaterials` 资源中。
-- `voxel.wesl`（WESL 语法，`import` / `@if`）只覆盖 fragment 和 prepass fragment：
-  1. `layer = base + (u32(globals.time * 1000.0) / frame_ms) % frames`；
-  2. 从纹理数组采样替换 base color，再调用 Bevy PBR 函数完成光照、阴影和雾。
-  prepass 版本只做 alpha 裁剪，让树叶阴影能透光。
+- `VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelExt>`。`VoxelExt` 绑定纹理数组、采样器与动画表。贴图放大用最近邻，缩小用线性 mipmap。
+- 石块和树叶共用 `AlphaMode::Mask(0.5)` 材质，玻璃和水共用 `AlphaMode::Blend` 材质。
+- `voxel.wesl` 在主渲染中选择动画帧，并使用 Bevy PBR 处理光照、阴影和雾。`voxel_prepass.wesl` 在 Bevy 启用 `MAY_DISCARD` 的管线中采样首帧并裁剪透明像素。需要模拟正交深度时，片段着色器写回顶点阶段传来的深度。
+
+#### 为什么纯石块也用遮罩材质
+
+在 Intel Graphics (PTL) 核显、Mesa 26.3.1、Vulkan 下，对比了两种跳过不透明面阴影采样的方式。分辨率为 1280 × 720，方向光使用四级 2048² 阴影。每种方案都与共享遮罩材质单独对照，八轮的顺序为 A B B A B A A B。每轮预热 80 帧，记录 120 帧，每个场景每种模式共 480 个 GPU 时间戳样本。
+
+把纯不透明区块改用独立的 `Opaque` 材质后，得到下列 GPU 耗时中位数，单位为毫秒。箭头左侧为共享遮罩基线，合计按同一帧的两项耗时相加后取中位数。
+
+| 固定视角 | 阴影 | 主渲染（实心与裁剪面） | 两项合计 | 合计变化 |
+|---|---:|---:|---:|---:|
+| 裸岩，16 个纯不透明网格 | 0.735 → 0.578 | 1.679 → 1.479 | 2.416 → 2.059 | −14.8% |
+| 树林，5 个纯不透明、11 个混合网格 | 1.366 → 1.309 | 3.319 → 3.493 | 4.685 → 4.807 | +2.6% |
+| 默认出生点，种子 20261128 | 6.009 → 6.102 | 7.081 → 8.718 | 13.104 → 14.825 | +13.1% |
+
+Vulkan 抓取显示，裸岩的四级阴影和主渲染分别保持 4 条和 1 条间接绘制调用，纯不透明阴影管线只运行顶点阶段。树林的网格数相同，分材质后四级阴影从 4 条增至 7 条，主渲染从 1 条增至 2 条。这里统计 `vkCmdDrawIndexedIndirectCountKHR` 调用次数，每条调用可以包含多个由 GPU 决定的子绘制。
+
+第二种方案让所有实心网格继续共用遮罩材质，用 `MeshTag` 在阴影片段阶段跳过纯不透明网格的纹理采样。与该轮基线相比，裸岩、树林和出生点的阴影耗时分别增加 7.6%、24.5% 和 6.3%，两项合计分别变化 +2.2%、+6.9% 和 −0.8%。出生点的合计数据在各轮间重叠。三个视角的截图在所有方案中逐字节一致。
+
+默认实现保留共享遮罩材质。出生点使用半径 12 的已加载世界，相机位于玩家眼睛 (0.5, 54.62, 0.5)，朝向 −Z。这组数据衡量上述显卡和固定视角下的阴影与主渲染耗时，其他 GPU 或镜头需要单独测量。
 
 ### 5.4 区块实体与环境
 

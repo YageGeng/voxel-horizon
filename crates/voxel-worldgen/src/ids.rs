@@ -31,6 +31,9 @@ pub struct WorldgenIds {
     pub(crate) leaves: BlockId,
     /// Ore state with its placement rule.
     pub(crate) ores: Vec<(BlockId, OreConfig)>,
+    /// Terrain states whose initial connections depend on their neighbors.
+    #[builder(default)]
+    pub(crate) connecting: Vec<BlockId>,
 }
 
 impl WorldgenIds {
@@ -43,14 +46,19 @@ impl WorldgenIds {
         ores: &[OreConfig],
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
-        let lookup = |field: &str, name: &ResourceLocation| {
-            registry
+        let mut connecting = Vec::new();
+        let mut lookup = |field: &str, name: &ResourceLocation| {
+            let id = registry
                 .block_by_id(name)
                 .map(|b| registry.default_state(b))
                 .ok_or_else(|| WorldgenError::UnknownBlock {
                     field: field.to_owned(),
                     name: name.clone(),
-                })
+                })?;
+            if registry.has_connections(id) {
+                connecting.push(id);
+            }
+            Ok(id)
         };
         let ores = ores
             .iter()
@@ -69,6 +77,7 @@ impl WorldgenIds {
             .log(lookup("log", &blocks.log)?)
             .leaves(lookup("leaves", &blocks.leaves)?)
             .ores(ores)
+            .connecting(connecting)
             .build())
     }
 }

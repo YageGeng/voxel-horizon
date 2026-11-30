@@ -1,6 +1,7 @@
 // Voxel forward fragment shader: samples the block texture array (with
 // per-layer frame animation) and hands the result to Bevy's PBR lighting.
 
+@if(VERTEX_COLORS) import bevy_render::color_operations::srgb_to_linear;
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::globals,
@@ -32,15 +33,25 @@ fn fragment(
     let texel = textureSample(block_array, block_sampler, in.uv, i32(base + frame));
 
     // UV_1.y is the ambient-occlusion brightness.
-    let ao = in.uv_b.y;
+    var modulation = vec3<f32>(in.uv_b.y);
+    var shaded = true;
+@if(VERTEX_COLORS) {
+    // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
+    modulation *= srgb_to_linear(in.color.rgb);
+    shaded = in.color.a > 0.5;
+}
+
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
-        texel * vec4(ao, ao, ao, 1.0),
+        texel * vec4(modulation, 1.0),
     );
 
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
+    out.color = pbr_input.material.base_color;
+    if shaded {
+        out.color = apply_pbr_lighting(pbr_input);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

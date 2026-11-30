@@ -5,8 +5,9 @@ use std::sync::Arc;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
-use voxel_chunk::{Chunk, ChunkPos};
+use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
+use crate::connections::GeneratedConnections;
 use crate::streaming::Streaming;
 use crate::task::TaskOutcome;
 use crate::{
@@ -101,10 +102,10 @@ impl GenResults<'_, '_> {
         entity: Entity,
         pos: ChunkPos,
         retried: u8,
-        outcome: TaskOutcome<Chunk>,
+        outcome: TaskOutcome<(Chunk, Vec<LocalPos>)>,
     ) {
         match outcome.value {
-            Ok(chunk) => {
+            Ok((chunk, connections)) => {
                 self.stats.record_gen(outcome.elapsed);
                 if outcome.elapsed > StreamingStats::SLOW_TASK {
                     tracing::warn!(
@@ -113,10 +114,11 @@ impl GenResults<'_, '_> {
                         outcome.elapsed.as_millis()
                     );
                 }
-                self.commands
-                    .entity(entity)
-                    .remove::<GenTask>()
-                    .insert(ChunkData(Arc::new(chunk)));
+                let mut ready = self.commands.entity(entity);
+                ready.remove::<GenTask>().insert(ChunkData(Arc::new(chunk)));
+                if !connections.is_empty() {
+                    ready.insert(GeneratedConnections::from(connections));
+                }
             }
             Err(message) if retried < 1 => {
                 tracing::warn!(
@@ -166,6 +168,8 @@ impl Generator {
     pub(crate) fn task(&self, pos: ChunkPos) -> GenTask {
         let generator = Arc::clone(&self.0);
         let span = tracing::debug_span!("generate", chunk = ?pos.0);
-        GenTask(TaskOutcome::spawn(span, move || generator.generate(pos)))
+        GenTask(TaskOutcome::spawn(span, move || {
+            generator.generate_with_connections(pos)
+        }))
     }
 }

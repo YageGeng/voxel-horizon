@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "facing": [
+      "north",
+      "east",
+      "south",
+      "west"
+    ],
+    "open": [
+      "false",
+      "true"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque",
+  "behaviors": {
+    "look_facing": "facing",
+    "toggle": "open",
+    "collision": "gate"
+  }
+}

@@ -9,15 +9,21 @@ use typed_builder::TypedBuilder;
 use crate::{Axis, Face, ResourceLocation};
 
 /// A `models/**/*.json` file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
 pub struct ModelFile {
     /// Model this one inherits textures and elements from.
+    #[builder(default)]
     pub parent: Option<ResourceLocation>,
     /// Texture variable to a texture id or another `#variable`.
     #[serde(default)]
+    #[builder(default)]
     pub textures: BTreeMap<String, String>,
     /// Boxes; when present they replace the parent's entirely.
+    #[builder(default)]
     pub elements: Option<Vec<ElementFile>>,
+    /// Optional model-level AO override, inherited from the nearest parent.
+    #[builder(default)]
+    pub ambientocclusion: Option<bool>,
 }
 
 /// One box of a model, in 0..16 cell units.
@@ -32,6 +38,9 @@ pub struct ElementFile {
     pub rotation: Option<RotationFile>,
     /// Faces to draw; missing faces are not drawn.
     pub faces: BTreeMap<Face, FaceFile>,
+    /// Whether these faces receive directional lighting.
+    #[builder(default)]
+    pub shade: Option<bool>,
 }
 
 /// Rotation of an element.
@@ -85,14 +94,23 @@ impl RotationFile {
 }
 
 /// One drawn face of an element.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
 pub struct FaceFile {
     /// Texture id or `#variable`.
     pub texture: String,
     /// Side whose full opaque neighbour hides this face.
+    #[builder(default)]
     pub cullface: Option<Face>,
     /// Texture rectangle `[u1, v1, u2, v2]` in 0..16; derived when absent.
+    #[builder(default)]
     pub uv: Option<[f32; 4]>,
+    /// Clockwise rotation inside the UV rectangle, in degrees.
+    #[serde(default)]
+    #[builder(default)]
+    pub rotation: u16,
+    /// Index in the block tint palette; absent or -1 preserves the texture.
+    #[builder(default)]
+    pub tintindex: Option<i32>,
 }
 
 #[cfg(test)]

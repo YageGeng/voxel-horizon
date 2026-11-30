@@ -8,6 +8,8 @@
   - 子项目 3：方块状态增强（multipart、权重随机、uvlock）；
   - 子项目 4：属性与行为。
 
+第 2、3 项和第 4 项的首批行为已通过木栅栏与栅栏门验收。实现范围和验证步骤见[模型、状态与行为实施计划](../plans/2026-11-29-block-models-states-behaviors.md)。
+
 ## 1. 背景与目标
 
 现有内容是自有 RON 格式：
@@ -165,7 +167,7 @@ assets/shaders/                      -> 不变
 ### 4.1 `voxel-block`
 
 - 新增 `ResourceLocation`（`location.rs`）。
-- 新增 `file/` 模块，按内容文件分文件存放数据类型（`blockstate.rs`、`model.rs`、`block_data.rs`、`tag.rs`、`mcmeta.rs`，`FromJson` 在 `mod.rs`）：`BlockStateFile`、`ModelFile`（含 `ElementFile`、`FaceFile`、`RotationFile`）、`BlockDataFile`、`TagFile`、`McMeta`。旧 `def.rs` 的 RON 类型删除；`Face`、`Layer`、`Axis` 直接用小写名反序列化，不另建镜像类型。用 serde 反序列化：
+- 新增 `schema/` 模块，按内容文件分文件存放数据类型（`blockstate.rs`、`model.rs`、`block_data.rs`、`tag.rs`、`mcmeta.rs`，`FromJson` 在 `mod.rs`）：`BlockStateFile`、`ModelFile`（含 `ElementFile`、`FaceFile`、`RotationFile`）、`BlockDataFile`、`TagFile`、`McMeta`。旧 `def.rs` 的 RON 类型删除；`Face`、`Layer`、`Axis` 直接用小写名反序列化，不另建镜像类型。用 serde 反序列化：
   - MC 格式不加 `deny_unknown_fields`；
   - 自有格式加 `deny_unknown_fields`。
 - 新增 `ModelResolver`（操作结构体）：借用模型表，解析 `parent` 链和贴图变量，产出扁平化的 `ResolvedModel`（元素列表 + 已解析为贴图 ID 的面）。

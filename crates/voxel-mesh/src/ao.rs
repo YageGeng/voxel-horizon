@@ -40,22 +40,24 @@ impl AoSampler<'_> {
         let center = corners.iter().copied().sum::<Vec3>() / 4.0;
         let outside =
             index.wrapping_add_signed(PaddedBlocks::offset(face.normal()));
+        // Each tangential side sample belongs to two corners of a full quad.
+        // Load the four side cells once; a diagonal matters only for open corners.
+        let at = |offset| self.occludes(outside.wrapping_add_signed(offset));
+        let (da, db) = (PaddedBlocks::offset(a), PaddedBlocks::offset(b));
+        let (negative_a, positive_a) = (at(-da), at(da));
+        let (negative_b, positive_b) = (at(-db), at(db));
         corners.map(|corner| {
-            let lean = |axis: IVec3| {
-                let along = (corner - center).dot(axis.as_vec3());
-                if along > 0.0 { axis } else { -axis }
-            };
-            let (da, db) = (lean(a), lean(b));
-            let at = |d: IVec3| {
-                self.occludes(
-                    outside.wrapping_add_signed(PaddedBlocks::offset(d)),
-                )
-            };
-            let (side_a, side_b, diagonal) = (at(da), at(db), at(da + db));
+            let delta = corner - center;
+            let toward_a = delta.dot(a.as_vec3()) > 0.0;
+            let toward_b = delta.dot(b.as_vec3()) > 0.0;
+            let side_a = if toward_a { positive_a } else { negative_a };
+            let side_b = if toward_b { positive_b } else { negative_b };
             if side_a && side_b {
                 0
             } else {
-                3 - u8::from(side_a) - u8::from(side_b) - u8::from(diagonal)
+                let diagonal = (if toward_a { da } else { -da })
+                    + (if toward_b { db } else { -db });
+                3 - u8::from(side_a) - u8::from(side_b) - u8::from(at(diagonal))
             }
         })
     }

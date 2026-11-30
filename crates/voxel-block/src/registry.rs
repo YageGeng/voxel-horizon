@@ -23,6 +23,9 @@ pub struct BlockDef {
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
+    /// Optional interactions compiled once all block tags are available.
+    #[builder(default, setter(skip))]
+    pub(crate) behavior: Option<Box<crate::behavior::BlockBehavior>>,
 }
 
 impl BlockDef {
@@ -52,7 +55,7 @@ impl BlockDef {
     }
 
     /// Offset contribution (stride) of property number `position`.
-    fn stride(&self, position: usize) -> usize {
+    pub(crate) fn stride(&self, position: usize) -> usize {
         self.properties
             .iter()
             .take(position)
@@ -74,6 +77,7 @@ impl BlockRegistry {
     /// Baked data of a state; unknown ids resolve to air so that corrupt
     /// data can never index out of bounds.
     #[must_use]
+    #[inline]
     pub fn state(&self, id: BlockId) -> &BlockState {
         self.states
             .get(usize::from(id.0))
@@ -89,6 +93,7 @@ impl BlockRegistry {
 
     /// Block by index; unknown indices resolve to air.
     #[must_use]
+    #[inline]
     pub fn block(&self, index: u16) -> &BlockDef {
         self.blocks
             .get(usize::from(index))
@@ -215,14 +220,15 @@ impl BlockRegistry {
         {
             id = self.with_property(id, name, value).unwrap_or(id);
         }
-        id
+        self.orient_by_look(id, look)
     }
 }
 
 /// Fallback air state for an (impossible) empty registry.
 static AIR_STATE: BlockState = BlockState {
     block: 0,
-    faces: Vec::new(),
+    faces: crate::state::StateModel::EMPTY,
+    overlapping_tiles: 0,
     occludes: [false; 6],
     collision: Vec::new(),
     selection: Vec::new(),
@@ -237,4 +243,5 @@ static AIR_DEF: BlockDef = BlockDef {
     state_count: 1,
     properties: Vec::new(),
     cull_same: false,
+    behavior: None,
 };

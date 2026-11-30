@@ -1,0 +1,172 @@
+//! Reconciles horizontal block connections when neighboring chunk data becomes available.
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use voxel_assets::Blocks;
+use voxel_block::Face;
+use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+
+use crate::{ChunkCoord, ChunkData, ChunkMap, Edited, VoxelWorld};
+
+/// Generated candidates awaiting their first load, plus the borders needed by later loads.
+#[derive(Component, Default)]
+pub(crate) struct GeneratedConnections {
+    pending: Vec<LocalPos>,
+    borders: [Vec<IVec3>; 6],
+}
+
+impl From<Vec<LocalPos>> for GeneratedConnections {
+    /// Carries exact candidate positions from the worker to the chunk entity.
+    fn from(pending: Vec<LocalPos>) -> Self {
+        Self {
+            pending,
+            ..Self::default()
+        }
+    }
+}
+
+impl GeneratedConnections {
+    /// Queues all new candidates once and retains only positions on shared chunk faces.
+    fn collect_new(&mut self, origin: IVec3, cells: &mut Vec<IVec3>) {
+        let edge = Chunk::SIZE - 1;
+        for local in std::mem::take(&mut self.pending) {
+            let p = local.as_ivec3();
+            let cell = origin + p;
+            cells.push(cell);
+            // A corner must be revisited when either horizontal neighbor arrives.
+            for (side, on_border) in [
+                (Face::West, p.x == 0),
+                (Face::East, p.x == edge),
+                (Face::North, p.z == 0),
+                (Face::South, p.z == edge),
+            ] {
+                if on_border
+                    && let Some(border) = self.borders.get_mut(side.index())
+                {
+                    border.push(cell);
+                }
+            }
+        }
+    }
+}
+
+/// Loaded chunk data used to collect a batch before applying connection changes.
+#[derive(SystemParam, typed_builder::TypedBuilder)]
+pub(crate) struct LoadedConnections<'w, 's> {
+    added: Query<'w, 's, (Entity, &'static ChunkCoord), Added<ChunkData>>,
+    loaded: Query<
+        'w,
+        's,
+        (
+            &'static ChunkData,
+            Option<&'static mut GeneratedConnections>,
+            Has<Edited>,
+        ),
+    >,
+    map: Res<'w, ChunkMap>,
+    registry: Res<'w, Blocks>,
+}
+
+impl LoadedConnections<'_, '_> {
+    /// Rechecks horizontal borders before new chunk data can be meshed.
+    pub(crate) fn reconcile(
+        mut access: ParamSet<
+            '_,
+            '_,
+            (LoadedConnections<'_, '_>, VoxelWorld<'_, '_>),
+        >,
+        mut cells: Local<'_, Vec<IVec3>>,
+    ) {
+        access.p0().collect(&mut cells);
+        if !cells.is_empty() {
+            access.p1().reconnect(&cells);
+            cells.clear();
+        }
+    }
+
+    /// Collects generated candidates, restored borders, and the already-loaded side of a join.
+    fn collect(&mut self, cells: &mut Vec<IVec3>) {
+        for (entity, coord) in &self.added {
+            let Ok((_, generated, edited)) = self.loaded.get_mut(entity) else {
+                continue;
+            };
+            if let Some(mut generated) = generated {
+                generated.collect_new(coord.0.origin(), cells);
+            }
+            for side in Face::HORIZONTAL {
+                let other = ChunkPos(coord.0.0 + side.normal());
+                let Some(&neighbor) = self.map.0.get(&other) else {
+                    continue;
+                };
+                if !self.loaded.contains(neighbor) {
+                    continue;
+                }
+                // Edited data keeps its internal states while cached. Only a newly
+                // available neighbor can have changed the saved border connections.
+                if edited {
+                    self.collect_border(entity, coord.0, side, cells);
+                }
+                // A second new chunk queues its own candidates in this same batch.
+                if !self.added.contains(neighbor) {
+                    self.collect_border(
+                        neighbor,
+                        other,
+                        side.opposite(),
+                        cells,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Reads exact generated border candidates, or checks current blocks on an edited face.
+    fn collect_border(
+        &self,
+        entity: Entity,
+        pos: ChunkPos,
+        side: Face,
+        cells: &mut Vec<IVec3>,
+    ) {
+        let Ok((data, generated, edited)) = self.loaded.get(entity) else {
+            return;
+        };
+        if !edited {
+            if let Some(border) =
+                generated.and_then(|g| g.borders.get(side.index()))
+            {
+                cells.extend_from_slice(border);
+            }
+            return;
+        }
+        if data
+            .0
+            .uniform()
+            .is_some_and(|id| !self.registry.0.has_connections(id))
+        {
+            return;
+        }
+        // The cache can include placements and removals made after generation.
+        let edge = Chunk::SIZE as u32;
+        let xs = match side {
+            Face::West => 0..1,
+            Face::East => edge - 1..edge,
+            _ => 0..edge,
+        };
+        let zs = match side {
+            Face::North => 0..1,
+            Face::South => edge - 1..edge,
+            _ => 0..edge,
+        };
+        for y in 0..edge {
+            for z in zs.clone() {
+                for x in xs.clone() {
+                    if let Some(local) = LocalPos::new(x, y, z)
+                        && self.registry.0.has_connections(data.0.get(local))
+                    {
+                        cells.push(pos.origin() + local.as_ivec3());
+                    }
+                }
+            }
+        }
+    }
+}

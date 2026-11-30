@@ -1,61 +1,97 @@
 //! Greedy merging of full faces into tiled quads.
 
+use std::collections::HashMap;
+
 use glam::{IVec3, UVec3, Vec3};
-use voxel_block::{Face, TileKey};
+use voxel_block::{Face, FacePaint, TileKey};
 
 use crate::MeshBuffers;
 
-/// One recorded face, packed into a `u32`; 0 means empty.
-///
-/// Bits 0-15 texture layer, 16-21 orientation, 22-23 AO level,
-/// 24 present.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MaskCell(u32);
+/// Complete merge key for a solid face with uniform AO.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+struct MaskCell {
+    /// Bits 0–15 are the texture layer, 16–21 orientation, 22–23 AO and 24 presence.
+    geometry: u32,
+    paint: FacePaint,
+}
 
 impl MaskCell {
-    /// Bit offset of the orientation.
-    const ORIENTATION_SHIFT: u32 = 16;
-    /// Bit offset of the AO level.
-    const AO_SHIFT: u32 = 22;
-    /// Set on every recorded face, so no face packs to 0.
-    const PRESENT: u32 = 1 << 24;
-
-    /// Packs a face; faces merge only when their cells are equal.
-    fn new(tile: TileKey, ao: u8) -> MaskCell {
-        let layer = u32::from(tile.layer);
-        let orientation = u32::from(tile.orientation & 0x3f);
-        let ao = u32::from(ao & 3);
-        MaskCell(
-            layer
-                | (orientation << MaskCell::ORIENTATION_SHIFT)
-                | (ao << MaskCell::AO_SHIFT)
-                | MaskCell::PRESENT,
-        )
+    /// Packs a face once; the greedy scan compares the complete key.
+    fn new(tile: TileKey, ao: u8) -> Self {
+        Self {
+            geometry: u32::from(tile.layer)
+                | (u32::from(tile.orientation) << 16)
+                | (u32::from(ao) << 22)
+                | (1 << 24),
+            paint: tile.paint,
+        }
     }
 
-    /// The face's key, given the side its mask belongs to.
+    /// Restores the full-face data needed to emit the merged quad.
     fn tile(self, side: Face) -> TileKey {
-        TileKey {
-            side,
-            orientation: ((self.0 >> MaskCell::ORIENTATION_SHIFT) & 0x3f) as u8,
-            layer: (self.0 & 0xffff) as u16,
-        }
+        TileKey::builder()
+            .side(side)
+            .orientation(((self.geometry >> 16) & 0x3f) as u8)
+            .layer(self.geometry as u16)
+            .paint(self.paint)
+            .build()
     }
 
     /// Uniform AO level of the face.
     fn ao(self) -> u8 {
-        ((self.0 >> MaskCell::AO_SHIFT) & 3) as u8
+        ((self.geometry >> 22) & 3) as u8
+    }
+}
+
+/// Per-build palette for the exceptional keys that cannot fit a plain geometry word.
+#[derive(Default)]
+struct PaintedTiles {
+    codes: HashMap<MaskCell, u32>,
+    keys: Vec<MaskCell>,
+}
+
+impl PaintedTiles {
+    /// Palette codes set the top bit, disjoint from packed geometry words and the empty slot.
+    const PAINTED: u32 = 1 << 31;
+
+    /// Leaves plain tiles inline; only painted keys allocate a reusable palette entry.
+    fn encode(&mut self, key: MaskCell) -> u32 {
+        if key.paint == FacePaint::default() {
+            return key.geometry;
+        }
+        *self.codes.entry(key).or_insert_with(|| {
+            // There are at most six eligible tiles per cell in one chunk.
+            let code = Self::PAINTED | self.keys.len() as u32;
+            self.keys.push(key);
+            code
+        })
+    }
+
+    /// Recovers the complete key immediately before emitting a rectangle.
+    fn decode(&self, code: u32) -> MaskCell {
+        if code & Self::PAINTED == 0 {
+            MaskCell {
+                geometry: code,
+                paint: FacePaint::default(),
+            }
+        } else {
+            self.keys
+                .get((code ^ Self::PAINTED) as usize)
+                .copied()
+                .unwrap_or_default()
+        }
     }
 }
 
 /// Full solid faces recorded during a chunk build: one 32x32 mask per
-/// side and slice (6 x 32^3 cells, ~768 KB), reused per worker thread.
+/// side and slice (6 x 32^3 cells, 768 KiB), reused per worker thread.
 ///
 /// Translucent faces are never recorded: each keeps its own centre so
 /// back-to-front sorting stays per face.
 pub(crate) struct FaceMask {
-    /// Packed [`MaskCell`]s, indexed by [`FaceMask::index`].
+    /// Packed geometry words or painted palette codes, indexed by [`FaceMask::index`].
     cells: Box<[u32]>,
+    painted: PaintedTiles,
     /// Per side, bit `d` set when slice `d` holds a face; lets merging and
     /// clearing skip empty slices.
     slices: [u32; 6],
@@ -65,6 +101,7 @@ impl Default for FaceMask {
     fn default() -> Self {
         FaceMask {
             cells: vec![0; 6 * FaceMask::SIDE].into_boxed_slice(),
+            painted: PaintedTiles::default(),
             slices: [0; 6],
         }
     }
@@ -90,6 +127,8 @@ impl FaceMask {
     /// Clears cells left behind by a build that panicked before merging;
     /// a normal merge already leaves the mask empty.
     pub(crate) fn begin(&mut self) {
+        self.painted.codes.clear();
+        self.painted.keys.clear();
         for (side, bits) in self.slices.iter_mut().enumerate() {
             let mut used = std::mem::take(bits);
             while used != 0 {
@@ -114,7 +153,7 @@ impl FaceMask {
             self.cells.get_mut(index),
             self.slices.get_mut(tile.side.index()),
         ) {
-            *slot = MaskCell::new(tile, ao).0;
+            *slot = self.painted.encode(MaskCell::new(tile, ao));
             *bits |= 1 << d;
         }
     }
@@ -139,7 +178,7 @@ impl FaceMask {
                         d,
                         solid: &mut *solid,
                     }
-                    .merge(slice);
+                    .merge(slice, &self.painted);
                 }
             }
         }
@@ -167,12 +206,12 @@ struct SliceMerger<'a> {
 impl SliceMerger<'_> {
     /// Grows each run along `a`, then extends it along `b` while whole
     /// rows match; every merged cell is cleared.
-    fn merge(mut self, slice: &mut [u32]) {
+    fn merge(mut self, slice: &mut [u32], painted: &PaintedTiles) {
         let edge = FaceMask::EDGE;
         for b in 0..edge {
             let mut a = 0;
             while a < edge {
-                let key = slice.get(b * edge + a).copied().unwrap_or(0);
+                let key = slice.get(b * edge + a).copied().unwrap_or_default();
                 if key == 0 {
                     a += 1;
                     continue;
@@ -192,7 +231,7 @@ impl SliceMerger<'_> {
                         row.fill(0);
                     }
                 }
-                self.emit([a, b], [w, h], MaskCell(key));
+                self.emit([a, b], [w, h], painted.decode(key));
                 a += w;
             }
         }
@@ -257,6 +296,33 @@ mod tests {
             ],
             0,
         )
+    }
+
+    /// Matching paint merges; a lighting or tint boundary starts a separate quad.
+    #[test]
+    fn greedy_merge_keeps_paint_boundaries_and_packed_colors() {
+        let mut mask = FaceMask::default();
+        let mut tile = up_tile();
+        mask.insert(IVec3::ZERO, tile, 3);
+        tile.paint.tint = [90, 180, 24];
+        mask.insert(IVec3::X, tile, 3);
+        mask.insert(IVec3::X * 2, tile, 3);
+        tile.paint.shade = false;
+        mask.insert(IVec3::X * 3, tile, 3);
+        let mut mesh = MeshBuffers::default();
+        mask.merge_into(&mut mesh);
+        assert_eq!(mesh.quad_count(), 3);
+        let colors = mesh
+            .colors
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|quad| {
+                assert!(quad.iter().all(|c| *c == quad[0]));
+                quad[0]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(colors, [[255; 4], [90, 180, 24, 255], [90, 180, 24, 0]]);
     }
 
     /// A mask left dirty by a panicked build is empty after `begin`.

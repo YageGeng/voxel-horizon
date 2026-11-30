@@ -6,8 +6,8 @@ use glam::Vec3;
 use typed_builder::TypedBuilder;
 
 use crate::error::CycleChain;
-use crate::file::{ModelFile, RotationFile};
-use crate::{Face, RegistryError, ResourceLocation};
+use crate::schema::{ModelFile, RotationFile};
+use crate::{Face, Quarter, RegistryError, ResourceLocation};
 
 /// A model with its parent chain applied: concrete elements and textures.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,15 @@ pub struct ResolvedFace {
     pub cullface: Option<Face>,
     /// Texture rectangle `[u1, v1, u2, v2]` in 0..16.
     pub uv: [f32; 4],
+    /// Clockwise texture rotation independent of the element pose.
+    pub rotation: Quarter,
+    /// Optional palette slot on the owning block.
+    #[builder(default)]
+    pub tint: Option<usize>,
+    /// Enables directional surface lighting.
+    pub shade: bool,
+    /// Enables vertex AO on eligible faces.
+    pub ambient_occlusion: bool,
 }
 
 impl ResolvedFace {
@@ -52,11 +61,12 @@ impl ResolvedFace {
 
     /// Whether the face shows the whole texture unmirrored, so equal
     /// neighbours can merge into one quad that tiles it.
+    #[expect(
+        clippy::float_cmp_const,
+        reason = "merged quads always sample this exact rectangle"
+    )]
     pub(crate) fn covers_texture(&self) -> bool {
-        self.uv
-            .iter()
-            .zip(ResolvedFace::FULL_UV)
-            .all(|(a, b)| (a - b).abs() < 1e-4)
+        self.uv == ResolvedFace::FULL_UV
     }
 
     /// MC's default texture rectangle for `side` of the box `from..to`.
@@ -94,6 +104,10 @@ impl ModelResolver<'_> {
         id: &ResourceLocation,
     ) -> Result<ResolvedModel, RegistryError> {
         let chain = self.chain(id)?;
+        let ambient_occlusion = chain
+            .iter()
+            .find_map(|(_, m)| m.ambientocclusion)
+            .unwrap_or(true);
         let binding = TextureBinding::new(id, &chain);
         let Some((source, elements)) =
             chain.iter().find_map(|(owner, model)| {
@@ -114,7 +128,25 @@ impl ModelResolver<'_> {
                     .faces
                     .iter()
                     .map(|(side, face)| {
+                        let invalid = |field, value| RegistryError::BadFace {
+                            model: source.to_string(),
+                            side: *side,
+                            field,
+                            value,
+                        };
+                        let rotation = Quarter::try_from(face.rotation)
+                            .map_err(|crate::InvalidQuarter(angle)| {
+                                invalid("rotation", i32::from(angle))
+                            })?;
+                        let index = face.tintindex.unwrap_or(-1);
+                        if index < -1 {
+                            return Err(invalid("tintindex", index));
+                        }
                         Ok(ResolvedFace::builder()
+                            .rotation(rotation)
+                            .tint(usize::try_from(index).ok())
+                            .shade(element.shade.unwrap_or(true))
+                            .ambient_occlusion(ambient_occlusion)
                             .side(*side)
                             .texture(binding.resolve(&face.texture)?)
                             .cullface(face.cullface)
@@ -234,7 +266,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::file::{FromJson, ModelFile};
+    use crate::schema::{FromJson, ModelFile};
     use crate::{Face, RegistryError, ResourceLocation};
 
     /// Builds a model table from `(id, json)` pairs.
