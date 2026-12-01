@@ -22,3 +22,11 @@ bevy = { workspace = true }
 
 # Infrastructure
 tracing = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-worldgen = { workspace = true }
+
+[[example]]
+name = "bay"
+test = true

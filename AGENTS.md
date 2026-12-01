@@ -22,4 +22,6 @@
     - **Allowed free functions**: `main`, serde `default = "..."` functions, and context-free leaf algorithms over standard types that no project type naturally owns. When a project type is the only user of such a leaf algorithm, make it a private associated function of that type instead.
     - **Layout**: each type definition is immediately followed by its core `impl` blocks, in the same module. An additional `impl` block that groups one feature's Bevy systems for a type (e.g. `impl GenTask { fn dispatch, fn collect }` in `generate.rs`) lives in that feature's module.
 
+14. Author all project shader sources, including examples, benchmarks, and tests, as `.wesl` assets. Use WESL imports for shared modules and Bevy's shader asset pipeline to compile entry points.
+
 @RTK.md

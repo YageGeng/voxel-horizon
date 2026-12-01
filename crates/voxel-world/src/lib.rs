@@ -34,7 +34,7 @@ pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, TranslucentQuads};
 pub use planner::ChunkPlanner;
-pub use stats::StreamingStats;
+pub use stats::{StreamingQueues, StreamingStats};
 pub use task::TaskOutcome;
 pub use translucent::SortTask;
 

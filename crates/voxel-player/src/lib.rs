@@ -2,6 +2,7 @@
 
 mod camera;
 mod components;
+mod debug_hud;
 mod hotbar;
 mod hud;
 mod input;
@@ -9,6 +10,7 @@ mod interaction;
 mod physics;
 mod spawn;
 
+use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_world::Generator;
@@ -17,6 +19,7 @@ pub use components::{
     CameraMode, Look, MoveIntent, OnGround, PhysicsPos, Player, PlayerCamera,
     SpectatorCamera, Velocity,
 };
+use debug_hud::DebugHud;
 pub use hotbar::HotbarSelection;
 use hud::HotbarLabel;
 pub use interaction::Target;
@@ -74,6 +77,19 @@ impl Plugin for VoxelPlayerPlugin {
                         .chain()
                         .in_set(PlayerSet::Interact),
                 )
+                    .run_if(in_game.clone()),
+            )
+            .add_systems(
+                Update,
+                (
+                    DebugHud::toggle
+                        .in_set(PlayerSet::Input)
+                        .run_if(input_just_pressed(KeyCode::F3)),
+                    DebugHud::refresh
+                        .after(voxel_world::StreamingSet::Apply)
+                        .run_if(any_with_component::<DebugHud>),
+                )
+                    .chain()
                     .run_if(in_game.clone()),
             )
             .configure_sets(

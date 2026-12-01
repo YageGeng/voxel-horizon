@@ -1,0 +1,69 @@
+//! On-demand streaming and real frame-time overlay.
+
+use crate::{PhysicsPos, Player};
+use bevy::prelude::*;
+use std::time::Duration;
+use voxel_chunk::ChunkPos;
+use voxel_world::StreamingQueues;
+
+/// Owns the wall-time samples accumulated since the last visible refresh.
+#[derive(Component, Default)]
+pub(crate) struct DebugHud {
+    elapsed: Duration,
+    frames: u32,
+}
+
+impl DebugHud {
+    /// Creates the label on the first F3 press and releases it on the next.
+    pub(crate) fn toggle(
+        mut commands: Commands<'_, '_>,
+        hud: Query<'_, '_, Entity, With<Self>>,
+    ) {
+        if let Ok(entity) = hud.single() {
+            commands.entity(entity).despawn();
+            return;
+        }
+        commands.spawn((
+            Self::default(),
+            Text::default(),
+            TextFont::from_font_size(16.),
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.78)),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(12),
+                top: px(12),
+                padding: UiRect::axes(px(10), px(6)),
+                ..default()
+            },
+            DespawnOnExit(voxel_assets::GameState::InGame),
+        ));
+    }
+
+    /// Samples queues and rebuilds text at most four times per second after first display.
+    pub(crate) fn refresh(
+        hud: Single<'_, '_, (&mut Self, &mut Text)>,
+        time: Res<'_, Time<Real>>,
+        player: Query<'_, '_, &PhysicsPos, With<Player>>,
+        queues: StreamingQueues<'_, '_>,
+    ) {
+        let (mut hud, mut text) = hud.into_inner();
+        hud.frames += 1;
+        hud.elapsed += time.delta();
+        if !text.is_empty() && hud.elapsed < Duration::from_millis(250) {
+            return;
+        }
+        let Ok(player) = player.single() else {
+            return;
+        };
+        let (chunk, _) = ChunkPos::from_world(player.curr.floor().as_ivec3());
+        let IVec3 { x, y, z } = chunk.0;
+        let ms = hud.elapsed.as_secs_f64() * 1000. / f64::from(hud.frames);
+        let loaded = queues.loaded();
+        let (generation, generating) = queues.generation();
+        let (mesh, meshing) = queues.mesh();
+        text.set_if_neq(Text(format!(
+            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running"
+        )));
+        *hud = Self::default();
+    }
+}

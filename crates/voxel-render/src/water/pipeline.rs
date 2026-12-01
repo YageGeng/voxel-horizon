@@ -1,25 +1,23 @@
 //! Per-view water pass. Terrain pipelines are independent of the camera medium.
 
 use bevy::app::SubApp;
-use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     binding_types::{
-        storage_buffer_read_only_sized, texture_depth_2d,
+        storage_buffer_read_only_sized, texture_2d, texture_depth_2d,
         texture_depth_2d_multisampled, uniform_buffer,
     },
     *,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::view::{
-    ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset,
-    ViewUniforms,
+    ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniforms,
 };
 use bevy::render::{Render, RenderStartup, RenderSystems};
-use bevy::render::{camera::ExtractedCamera, diagnostic::RecordDiagnostics};
 use bevy::shader::ShaderDefVal;
 
 use super::{CameraEnvironment, scene::WaterScene};
@@ -28,8 +26,8 @@ use super::{CameraEnvironment, scene::WaterScene};
 #[derive(Resource)]
 pub(super) struct WaterPipeline {
     shader: Handle<Shader>,
-    single: BindGroupLayoutDescriptor,
-    multisampled: BindGroupLayoutDescriptor,
+    depth_layouts: [BindGroupLayoutDescriptor; 2],
+    overlay_layout: BindGroupLayoutDescriptor,
 }
 
 impl WaterPipeline {
@@ -37,6 +35,7 @@ impl WaterPipeline {
     pub(super) fn register(render: &mut SubApp) {
         render
             .init_resource::<SpecializedRenderPipelines<Self>>()
+            .add_observer(WaterBindings::release)
             .add_systems(RenderStartup, Self::initialize)
             .add_systems(
                 Render,
@@ -64,75 +63,34 @@ impl WaterPipeline {
         };
         commands.insert_resource(Self {
             shader: assets.load("shaders/water_volume.wesl"),
-            single: layout(texture_depth_2d()),
-            multisampled: layout(texture_depth_2d_multisampled()),
+            depth_layouts: [
+                layout(texture_depth_2d()),
+                layout(texture_depth_2d_multisampled()),
+            ],
+            overlay_layout: BindGroupLayoutDescriptor::new(
+                "water pixel estimate",
+                &BindGroupLayoutEntries::single(
+                    ShaderStages::FRAGMENT,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+            ),
         });
     }
 
     /// Chooses the binding type matching the camera's resolved or multisampled depth.
     fn layout(&self, msaa: Msaa) -> &BindGroupLayoutDescriptor {
-        if msaa == Msaa::Off {
-            &self.single
-        } else {
-            &self.multisampled
-        }
-    }
-
-    /// Blends only water in front of the first opaque surface into the existing scene color.
-    pub(super) fn draw(
-        view: ViewQuery<'_, '_, WaterView<'static>>,
-        cache: Res<'_, PipelineCache>,
-        mut ctx: RenderContext<'_, '_>,
-    ) {
-        let (Some(env), Some(bindings), target, offset, camera, resolution) =
-            view.into_inner()
-        else {
-            return;
-        };
-        if !env.underwater {
-            return;
-        }
-        let Some(pipeline) = cache.get_render_pipeline(bindings.pipeline)
-        else {
-            return;
-        };
-        let diagnostics = ctx.diagnostic_recorder();
-        let diagnostics = diagnostics.as_deref();
-        let mut pass =
-            ctx.command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
-                    label: Some("underwater attenuation"),
-                    color_attachments: &[Some(target.get_color_attachment())],
-                    ..default()
-                });
-        let span = diagnostics.pass_span(&mut pass, "underwater_attenuation");
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bindings.group, &[offset.offset]);
-        if let Some(viewport) = Viewport::from_viewport_and_override(
-            camera.viewport.as_ref(),
-            resolution,
-        ) {
-            pass.set_viewport(
-                viewport.physical_position.x as f32,
-                viewport.physical_position.y as f32,
-                viewport.physical_size.x as f32,
-                viewport.physical_size.y as f32,
-                viewport.depth.start,
-                viewport.depth.end,
-            );
-        }
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let [single, multi] = &self.depth_layouts;
+        if msaa == Msaa::Off { single } else { multi }
     }
 }
 
 impl SpecializedRenderPipeline for WaterPipeline {
-    type Key = (TextureFormat, Msaa);
+    type Key = (TextureFormat, Msaa, WaterStage);
 
     /// Integrates the visible water ray once per sample and preserves the target alpha channel.
     fn specialize(
         &self,
-        (format, msaa): Self::Key,
+        (format, msaa, stage): Self::Key,
     ) -> RenderPipelineDescriptor {
         let mut shader_defs = vec![
             ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 0),
@@ -141,9 +99,19 @@ impl SpecializedRenderPipeline for WaterPipeline {
         if msaa != Msaa::Off {
             shader_defs.push("MULTISAMPLED".into());
         }
+        let mut layout = vec![self.layout(msaa).clone()];
+        let estimate = stage == WaterStage::Estimate;
+        match stage {
+            WaterStage::Estimate => shader_defs.push("ESTIMATE".into()),
+            WaterStage::Resolve => {
+                shader_defs.push("RESOLVE".into());
+                layout.push(self.overlay_layout.clone());
+            }
+            WaterStage::Direct => {}
+        }
         RenderPipelineDescriptor {
             label: Some("water volume".into()),
-            layout: vec![self.layout(msaa).clone()],
+            layout,
             vertex: VertexState {
                 shader: self.shader.clone(),
                 shader_defs: shader_defs.clone(),
@@ -154,16 +122,26 @@ impl SpecializedRenderPipeline for WaterPipeline {
                 ..default()
             },
             multisample: MultisampleState {
-                count: msaa.samples(),
+                count: if estimate { 1 } else { msaa.samples() },
                 ..default()
             },
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs,
+                entry_point: Some(if estimate {
+                    "estimate".into()
+                } else {
+                    "fragment".into()
+                }),
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: ColorWrites::COLOR,
+                    blend: (!estimate)
+                        .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: if estimate {
+                        ColorWrites::ALL
+                    } else {
+                        ColorWrites::COLOR
+                    },
                 })],
                 ..default()
             }),
@@ -172,22 +150,65 @@ impl SpecializedRenderPipeline for WaterPipeline {
     }
 }
 
-/// All views use the same volume geometry; bindings follow the lifetime of the depth target.
-type WaterView<'a> = (
-    Option<&'a CameraEnvironment>,
-    Option<&'a WaterBindings>,
-    &'a ViewTarget,
-    &'a ViewUniformOffset,
-    &'a ExtractedCamera,
-    Option<&'a MainPassResolutionOverride>,
-);
+/// Four-sample views estimate at pixel frequency before compositing at sample frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum WaterStage {
+    Direct,
+    Estimate,
+    Resolve,
+}
+
+/// Per-view intermediate shared by the estimation and resolve passes.
+#[derive(Component)]
+pub struct WaterPixelEstimates {
+    view: TextureView,
+    pub(super) group: BindGroup,
+}
+
+impl WaterPixelEstimates {
+    const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+    /// Returns the resolved estimate texture for render-graph diagnostics after the water pass.
+    pub fn view(&self) -> &TextureView {
+        &self.view
+    }
+
+    /// Allocates one texel per main-pass pixel, including any viewport offset.
+    fn new(gpu: &WaterResources<'_>, size: Extent3d) -> Self {
+        let texture = gpu.device.create_texture(&TextureDescriptor {
+            label: Some("water pixel estimates"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: Self::FORMAT,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        let group = gpu.device.create_bind_group(
+            "water pixel estimate",
+            &gpu.cache
+                .get_bind_group_layout(&gpu.pipeline.overlay_layout),
+            &BindGroupEntries::single(&view),
+        );
+        Self { view, group }
+    }
+}
+
+/// Pipelines prepared for the view's format and sample count before its first submerged frame.
+pub(super) struct WaterPipelines {
+    pub(super) composite: CachedRenderPipelineId,
+    pub(super) estimate: Option<CachedRenderPipelineId>,
+}
 
 /// Caches a view's GPU bindings across frames and across waterline crossings.
 #[derive(Component)]
 pub(super) struct WaterBindings {
     sources: (TextureViewId, BufferId, BufferId),
-    pipeline: CachedRenderPipelineId,
-    group: BindGroup,
+    pub(super) pipelines: WaterPipelines,
+    pub(super) group: BindGroup,
 }
 
 /// Render resources used together to prepare the bindings for world cameras.
@@ -207,17 +228,30 @@ type ViewInputs<'a> = (
     &'a ViewTarget,
     &'a ViewDepthStencilTexture,
     &'a Msaa,
+    &'a CameraEnvironment,
     Option<&'a WaterBindings>,
+    Option<&'a WaterPixelEstimates>,
 );
 
 impl WaterBindings {
+    /// Deactivation removes the extracted camera even when the view entity remains alive.
+    fn release(
+        event: On<'_, '_, Remove<(ExtractedCamera, CameraEnvironment)>>,
+        mut commands: Commands<'_, '_>,
+    ) {
+        commands
+            .entity(event.entity)
+            .try_remove::<(Self, WaterPixelEstimates)>();
+    }
+
     /// Warms the pass in air and rebuilds the bind group only when a GPU resource changes.
     fn prepare(
         mut commands: Commands<'_, '_>,
         mut gpu: WaterResources<'_>,
-        views: Query<'_, '_, ViewInputs<'_>, With<CameraEnvironment>>,
+        views: Query<'_, '_, ViewInputs<'_>>,
     ) {
-        let Some(buffer) = gpu.uniforms.uniforms.buffer() else {
+        let Some(buffer) = gpu.uniforms.uniforms.buffer().map(Buffer::id)
+        else {
             return;
         };
         let Some(scene) =
@@ -226,21 +260,41 @@ impl WaterBindings {
             return;
         };
         let scene = scene.buffer.clone();
-        for (entity, target, depth, msaa, previous) in &views {
+        for (entity, target, depth, msaa, environment, previous, estimates) in
+            &views
+        {
+            let size = target.main_texture().size();
+            if *msaa == Msaa::Sample4 && environment.underwater {
+                // Streamed scene buffers and camera uniforms can change without resizing the image.
+                if estimates
+                    .is_none_or(|pixel| pixel.view.texture().size() != size)
+                {
+                    commands
+                        .entity(entity)
+                        .insert(WaterPixelEstimates::new(&gpu, size));
+                }
+            } else if estimates.is_some() {
+                commands.entity(entity).remove::<WaterPixelEstimates>();
+            }
             let Some(depth) =
                 depth.attachment.depth_stencil_views().depth_only_view()
             else {
                 continue;
             };
-            let sources = (depth.id(), buffer.id(), scene.id());
+            let sources = (depth.id(), buffer, scene.id());
+            let stage = if *msaa == Msaa::Sample4 {
+                WaterStage::Resolve
+            } else {
+                WaterStage::Direct
+            };
             let pipeline = gpu.variants.specialize(
                 &gpu.cache,
                 &gpu.pipeline,
-                (target.main_texture_format(), *msaa),
+                (target.main_texture_format(), *msaa, stage),
             );
-            if previous
-                .is_some_and(|b| b.sources == sources && b.pipeline == pipeline)
-            {
+            if previous.is_some_and(|b| {
+                b.sources == sources && b.pipelines.composite == pipeline
+            }) {
                 continue;
             }
             let group = gpu.device.create_bind_group(
@@ -252,9 +306,23 @@ impl WaterBindings {
                     scene.as_entire_binding(),
                 )),
             );
+            let estimate = (*msaa == Msaa::Sample4).then(|| {
+                gpu.variants.specialize(
+                    &gpu.cache,
+                    &gpu.pipeline,
+                    (
+                        WaterPixelEstimates::FORMAT,
+                        Msaa::Sample4,
+                        WaterStage::Estimate,
+                    ),
+                )
+            });
             commands.entity(entity).insert(Self {
                 sources,
-                pipeline,
+                pipelines: WaterPipelines {
+                    composite: pipeline,
+                    estimate,
+                },
                 group,
             });
         }

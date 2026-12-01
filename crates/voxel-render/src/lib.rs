@@ -12,7 +12,7 @@ use voxel_assets::GameState;
 pub use environment::CameraEnvironment;
 pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::MeshBuffersExt;
-pub use water::WaterRegion;
+pub use water::{WaterPixelEstimates, WaterRegion};
 
 /// Systems that prepare render resources when the world starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]

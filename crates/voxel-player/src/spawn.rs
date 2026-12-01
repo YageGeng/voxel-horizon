@@ -37,6 +37,7 @@ impl Player {
             .with_child((
                 Camera3d::default(),
                 PlayerCamera,
+                IsDefaultUiCamera,
                 StreamingAnchor,
                 CameraEnvironment::bundle(),
                 Transform::from_xyz(0.0, Player::EYE_HEIGHT, 0.0),

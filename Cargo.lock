@@ -5863,6 +5863,7 @@ dependencies = [
  "voxel-player",
  "voxel-render",
  "voxel-world",
+ "voxel-worldgen",
 ]
 
 [[package]]

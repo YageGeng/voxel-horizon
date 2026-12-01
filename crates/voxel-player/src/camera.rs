@@ -96,9 +96,13 @@ impl CameraMode {
                 state.pitch = pitch;
             }
             if active {
-                commands.entity(entity).insert(StreamingAnchor);
+                commands
+                    .entity(entity)
+                    .insert((StreamingAnchor, IsDefaultUiCamera));
             } else {
-                commands.entity(entity).remove::<StreamingAnchor>();
+                commands
+                    .entity(entity)
+                    .remove::<(StreamingAnchor, IsDefaultUiCamera)>();
             }
         }
         tracing::info!("camera mode: {:?}", *mode);

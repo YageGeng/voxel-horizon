@@ -3,6 +3,9 @@
 #[path = "water_volume/throughput.rs"]
 mod throughput;
 
+#[path = "water_volume/sampling.rs"]
+mod sampling;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -420,6 +423,20 @@ impl Scene {
         panes_rgb: [Vec3; 2],
         lighting: PoolLight,
     ) {
+        self.readback(stage, |view, image| {
+            let samples = View::SAMPLE_X.map(|x| {
+                image
+                    .get_color_at(x, View::CENTER)
+                    .expect("reference pixel")
+                    .to_linear()
+                    .to_vec3()
+            });
+            view.check(samples, paths, panes_rgb, stage, lighting);
+        });
+    }
+
+    /// Reads settled, resolved color from every camera through the production render graph.
+    fn readback(&mut self, stage: &str, mut check: impl FnMut(View, &Image)) {
         let deadline = Instant::now() + Duration::from_secs(60);
         let shader = self
             .app
@@ -456,14 +473,7 @@ impl Scene {
                 .world_mut()
                 .spawn(Screenshot::image(target.clone()))
                 .observe(move |shot: On<'_, '_, ScreenshotCaptured>| {
-                    let pixel = |x| {
-                        shot.image
-                            .get_color_at(x, View::CENTER)
-                            .expect("reference pixel is inside the screenshot")
-                            .to_linear()
-                            .to_vec3()
-                    };
-                    send.send((view, View::SAMPLE_X.map(pixel)))
+                    send.send((view, shot.image.clone()))
                         .expect("readback receiver outlives all captures");
                 });
         }
@@ -474,8 +484,8 @@ impl Scene {
                 "{stage}: water readback timed out"
             );
             self.app.update();
-            for (view, samples) in received.try_iter() {
-                view.check(samples, paths, panes_rgb, stage, lighting);
+            for (view, image) in received.try_iter() {
+                check(view, &image);
                 remaining -= 1;
             }
         }
@@ -657,4 +667,69 @@ fn blends_only_water_in_front_of_visible_geometry() {
         [Vec3::ZERO; 2],
         PoolLight::RearLamp,
     );
+}
+
+/// Subpixel fence-post coverage clips the water path independently of the glass in front.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn resolves_fence_glass_and_waterline_edges() {
+    let mut scene = Scene::new(
+        &[View::Orthographic(Msaa::Sample4, 0.1)],
+        UVec2::splat(View::SIZE),
+    );
+    let [pool, other] = scene.regions;
+    let world = scene.app.world_mut();
+    world.entity_mut(other).remove::<WaterRegion>();
+    // The water surface crosses the center row, while the post's left edge bisects the center column.
+    world.entity_mut(pool).insert(WaterRegion::from(vec![Aabb {
+        min: Vec3::new(-10., -10., -8.),
+        max: Vec3::new(10., 0., 1.),
+    }]));
+    let mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(0.25, 1., 0.25));
+    let white = world.resource_mut::<Assets<StandardMaterial>>().add(
+        StandardMaterial {
+            unlit: true,
+            ..default()
+        },
+    );
+    world.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(white),
+        Transform::from_xyz(0.125, 0., -2.125),
+    ));
+    scene.readback("silhouettes", |_, image| {
+        let c = View::CENTER;
+        let pixel = |x, y| {
+            image
+                .get_color_at(x, y)
+                .expect("edge pixel")
+                .to_linear()
+                .to_vec3()
+        };
+        // A dry white post and a dry white wall have different wet distances but equal dry color.
+        // At y=c+6 the red pane also covers all three pixels, at y=c+16 neither pane covers them.
+        for y in [c + 6, c + 16] {
+            let left = pixel(c - 1, y);
+            let right = pixel(c + 1, y);
+            let edge = pixel(c, y);
+            assert!(
+                left.distance(right) > 0.12,
+                "missing wet post or glass at {y}: {left} {right}"
+            );
+            assert!(
+                edge.abs_diff_eq((left + right) * 0.5, 0.016),
+                "post edge at {y}: {left} {edge} {right}"
+            );
+        }
+        // Evaluate the waterline away from both panes and the post.
+        let x = c - 23;
+        let [dry, edge, wet] = [c - 1, c, c + 1].map(|y| pixel(x, y));
+        assert!(dry.distance(wet) > 0.25, "missing waterline: {dry} {wet}");
+        assert!(
+            edge.abs_diff_eq((dry + wet) * 0.5, 0.016),
+            "waterline: {dry} {edge} {wet}"
+        );
+    });
 }

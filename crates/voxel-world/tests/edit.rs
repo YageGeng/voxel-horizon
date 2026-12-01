@@ -716,3 +716,36 @@ fn skylight_tracks_a_distant_roof_and_decays_into_a_tunnel() {
     settle(&mut app, &chunks);
     assert_eq!(levels(&app), [15, 14, 13, 7, 1, 0]);
 }
+
+/// Editing an in-flight mesh queues its successor before the stale result is collected.
+#[test]
+fn mesh_backlog_counts_the_replacement_for_a_running_job() {
+    use voxel_world::StreamingQueues;
+    let mut app = common::test_app(0);
+    let column: Vec<_> = (ChunkPos::MIN_Y..ChunkPos::MAX_Y)
+        .map(|y| IVec3::new(0, y, 0))
+        .collect();
+    settle(&mut app, &column);
+    let glass = {
+        let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+        registry.default_state(
+            registry.block_by_name("glass").expect("glass block"),
+        )
+    };
+    set(&mut app, IVec3::new(5, 6, 8), glass).expect("first edit");
+    let chunk = entity(&app, IVec3::ZERO).expect("loaded chunk");
+    assert!(common::run_until(&mut app, 600, |app| app
+        .world()
+        .get::<MeshTask>(chunk)
+        .is_some()));
+    let queues = |app: &mut App| {
+        app.world_mut()
+            .run_system_once(|queues: StreamingQueues<'_, '_>| queues.mesh())
+            .expect("queue snapshot")
+    };
+    assert_eq!(queues(&mut app), (0, 1));
+    set(&mut app, IVec3::new(6, 6, 8), glass).expect("second edit");
+    assert_eq!(queues(&mut app), (1, 1));
+    settle(&mut app, &column);
+    assert_eq!(queues(&mut app), (0, 0));
+}

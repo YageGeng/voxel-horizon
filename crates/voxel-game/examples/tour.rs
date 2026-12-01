@@ -1,5 +1,5 @@
 //! Runs the game, waits for the initial load and saves screenshots:
-//! the player's view, then the spectator camera looking at the sky.
+//! the player's view, the F3 panel, then the spectator camera looking at the sky.
 //!
 //! `cargo run -p voxel-game --release --example tour -- <out-dir>`
 
@@ -57,6 +57,9 @@ fn tour(
     };
     match *frames {
         60 => shot(&mut commands, "player.png"),
+        70 | 82 => keys.press(KeyCode::F3),
+        71 | 83 => keys.release(KeyCode::F3),
+        80 => shot(&mut commands, "debug-hud.png"),
         90 => keys.press(KeyCode::F4),
         91 => keys.release(KeyCode::F4),
         95 => {

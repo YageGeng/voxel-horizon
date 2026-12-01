@@ -1,7 +1,7 @@
 // Only alpha-tested draws need a texture sample to determine shadow coverage.
 // Cutout shadows use the first animation frame.
 
-import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
+import bevy_pbr::prepass::io::{FragmentOutput, VertexOutput};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var block_array: texture_2d_array<f32>;
@@ -10,25 +10,22 @@ var block_sampler: sampler;
 
 // Opaque draws may still need a fragment stage for normals or emulated depth.
 fn discard_transparent(in: VertexOutput) {
-@if(MAY_DISCARD && VERTEX_UVS_A && VERTEX_UVS_B) {
-    let texel = textureSample(block_array, block_sampler, in.uv, i32(in.uv_b.x + 0.5));
-    if texel.a < 0.5 {
-        discard;
+    @if(MAY_DISCARD && VERTEX_UVS_A && VERTEX_UVS_B) {
+        let texel = textureSample(block_array, block_sampler, in.uv, i32(in.uv_b.x + 0.5));
+        if texel.a < 0.5 {
+            discard;
+        }
     }
-}
 }
 
 @if(PREPASS_FRAGMENT)
 @fragment
-fn fragment(
-    in: VertexOutput,
-    @builtin(front_facing) is_front: bool,
-) -> FragmentOutput {
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     discard_transparent(in);
     var out: FragmentOutput;
-@if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.frag_depth = in.unclipped_depth;
-@if(NORMAL_PREPASS)
+    @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
     return out;
 }

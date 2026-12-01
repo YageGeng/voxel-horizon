@@ -3,11 +3,15 @@ import bevy_render::view::View;
 import super::water_optics::{WATER_COLOR, ray_origin, transmission};
 
 struct Node {
-    low: vec3<f32>, link: u32,
-    high: vec3<f32>, tag: u32,
+    low: vec3<f32>,
+    link: u32,
+    high: vec3<f32>,
+    tag: u32,
 }
 struct WaterScene {
-    enabled: u32, count: u32, uniform_light: u32,
+    enabled: u32,
+    count: u32,
+    uniform_light: u32,
     nodes: array<Node>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(constants::WATER_SCENE_BINDING)
@@ -25,13 +29,25 @@ fn scatter_color(code: u32) -> vec3<f32> {
 const BRANCH = 512u;
 
 struct WaterRay {
-    eye: vec3<f32>, inverse: vec3<f32>, parallel: vec3<bool>,
+    eye: vec3<f32>,
+    inverse: vec3<f32>,
+    parallel: vec3<bool>,
 }
 
 // Length inside the finite segment, in ray parameters. Shared faces belong to one side only.
 fn interval_length(ray: WaterRay, node: Node) -> f32 {
     let a = (node.low - ray.eye) * ray.inverse;
     let b = (node.high - ray.eye) * ray.inverse;
+    // Perspective rays almost always cross all three slab planes. The orthographic
+    // and axis-aligned cases still enforce half-open bounds on parallel axes.
+    if !any(ray.parallel) {
+        let lo = min(a, b);
+        let hi = max(a, b);
+        return max(
+                0.0,
+                min(1.0, min(hi.x, min(hi.y, hi.z))) - max(0.0, max(lo.x, max(lo.y, lo.z))),
+            );
+    }
     let lo = select(min(a, b), vec3(0.0), ray.parallel);
     let hi = select(max(a, b), vec3(1.0), ray.parallel);
     let enter = max(0.0, max(lo.x, max(lo.y, lo.z)));
@@ -47,8 +63,13 @@ fn uniform_overlay(ray: WaterRay, distance: f32) -> vec4<f32> {
     while i < scene.count {
         let node = scene.nodes[i];
         let span = interval_length(ray, node);
-        if span == 0.0 { i = node.link; continue; }
-        if node.tag != 0u { wet += span; }
+        if span == 0.0 {
+            i = node.link;
+            continue;
+        }
+        if node.tag != 0u {
+            wet += span;
+        }
         i++;
     }
     let alpha = 1.0 - transmission(distance * wet);
@@ -58,11 +79,15 @@ fn uniform_overlay(ray: WaterRay, distance: f32) -> vec4<f32> {
 // Spatial splits guarantee the near subtree finishes before the far one starts.
 // Follow parent links on return, so a ray of any depth never restarts at the root.
 fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
-    if scene.count == 0u { return vec4(0.0); }
+    if scene.count == 0u {
+        return vec4(0.0);
+    }
     let parallel = segment == vec3(0.0);
     let ray = WaterRay(eye, 1.0 / select(segment, vec3(1.0), parallel), parallel);
     let distance = length(segment);
-    if scene.uniform_light != 0u { return uniform_overlay(ray, distance); }
+    if scene.uniform_light != 0u {
+        return uniform_overlay(ray, distance);
+    }
     let negative = segment < vec3(0.0);
     var scatter = vec3(0.0);
     var through = 1.0;
@@ -79,11 +104,15 @@ fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
             let t = transmission(distance * span);
             scatter += through * (1.0 - t) * scatter_color(node.tag);
             through *= t;
-            if through < 0.0001 { break; }
+            if through < 0.0001 {
+                break;
+            }
         }
         var parent = node.link;
         loop {
-            if i == 0u { return vec4(scatter, 1.0 - through); }
+            if i == 0u {
+                return vec4(scatter, 1.0 - through);
+            }
             let branch = scene.nodes[parent];
             let right = (branch.tag - BRANCH) >> 2u;
             let reverse = negative[branch.tag & 3u];
@@ -110,14 +139,18 @@ fn surface_overlay(camera: View, end: vec3<f32>) -> vec4<f32> {
 
 // Blended surfaces retain their own alpha and attenuate only their incoming color.
 fn surface_color(camera: View, end: vec3<f32>, color: vec4<f32>) -> vec4<f32> {
-    if scene.enabled == 0u || scene.count == 0u { return color; }
+    if scene.enabled == 0u || scene.count == 0u {
+        return color;
+    }
     let overlay = surface_overlay(camera, end);
     return vec4(color.rgb * (1.0 - overlay.a) + overlay.rgb, color.a);
 }
 
 // A sky pixel has no depth. Extend its ray past the root bounds of the finite water scene.
 fn sky_distance(eye: vec3<f32>) -> f32 {
-    if scene.count == 0u { return 0.0; }
+    if scene.count == 0u {
+        return 0.0;
+    }
     let root = scene.nodes[0];
     return length(max(abs(root.low - eye), abs(root.high - eye))) + 1.0;
 }

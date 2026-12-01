@@ -1,14 +1,17 @@
 // Voxel forward fragment shader: samples the block texture array (with
 // per-layer frame animation) and hands the result to Bevy's PBR lighting.
 
-@if(VOXEL_BLEND) import super::water_surface::surface_color;
-@if(VOXEL_BLEND) import bevy_pbr::render::mesh_view_bindings::view;
-@if(VERTEX_COLORS) import bevy_render::color_operations::srgb_to_linear;
+@if(VOXEL_BLEND)
+import super::water_surface::surface_color;
+@if(VOXEL_BLEND)
+import bevy_pbr::render::mesh_view_bindings::view;
+@if(VERTEX_COLORS)
+import bevy_render::color_operations::srgb_to_linear;
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::globals,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing}
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -20,10 +23,7 @@ var block_sampler: sampler;
 var<storage, read> animations: array<vec2<u32>>;
 
 @fragment
-fn fragment(
-    in: VertexOutput,
-    @builtin(front_facing) is_front: bool,
-) -> FragmentOutput {
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // The sign of AO marks water without another vertex attribute or translucent draw.
     if !is_front && in.uv_b.y >= 0.0 {
         discard;
@@ -46,17 +46,17 @@ fn fragment(
     let level = levels - 16.0 * sky_deficit;
     var modulation = vec3<f32>(packed_light - 2.0 * levels);
     var shaded = true;
-@if(VERTEX_COLORS) {
-    // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
-    modulation *= srgb_to_linear(in.color.rgb);
-    shaded = in.color.a > 0.5;
-}
+    @if(VERTEX_COLORS) {
+        // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
+        modulation *= srgb_to_linear(in.color.rgb);
+        shaded = in.color.a > 0.5;
+    }
 
     pbr_input.material.base_color = alpha_discard(
-        pbr_input.material.flags,
-        pbr_input.material.alpha_cutoff,
-        texel * vec4(modulation, 1.0),
-    );
+            pbr_input.material.flags,
+            pbr_input.material.alpha_cutoff,
+            texel * vec4(modulation, 1.0),
+        );
 
     var out: FragmentOutput;
     out.color = pbr_input.material.base_color;
@@ -65,7 +65,11 @@ fn fragment(
     }
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
     let block_light = level / 15.0;
-    out.color = vec4(out.color.rgb * (sky_light * sky_light) + pbr_input.material.base_color.rgb * vec3(1.0, 0.73, 0.40) * block_light * block_light, out.color.a);
+    out.color = vec4(
+            out.color.rgb * (sky_light * sky_light)
+            + pbr_input.material.base_color.rgb * vec3(1.0, 0.73, 0.40) * block_light * block_light,
+            out.color.a,
+        );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(VOXEL_BLEND)
     out.color = surface_color(view, in.world_position.xyz, out.color);

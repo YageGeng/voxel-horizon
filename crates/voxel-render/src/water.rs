@@ -1,5 +1,6 @@
 //! Integrates light through streamed water volumes after the scene depth and color are available.
 
+mod pass;
 mod pipeline;
 pub(crate) mod scene;
 mod transparency;
@@ -13,6 +14,7 @@ use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::TextureUsages;
 use pipeline::WaterPipeline;
+pub use pipeline::WaterPixelEstimates;
 use scene::WaterScene;
 use voxel_mesh::WaterVolume;
 
