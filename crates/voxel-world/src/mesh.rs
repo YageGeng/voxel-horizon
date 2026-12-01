@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use voxel_assets::Blocks;
-use voxel_chunk::{ChunkNeighborhood, ChunkPos};
+use voxel_chunk::{ChunkNeighborhood, ChunkPos, SkyNeighborhood};
 use voxel_mesh::{ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch};
 use voxel_render::{MeshBuffersExt, VoxelMaterials, WaterRegion};
 
@@ -126,6 +126,7 @@ type FinishedMesh<'a> = (
 /// World state needed to start meshing.
 #[derive(SystemParam)]
 pub(crate) struct MeshContext<'w, 's> {
+    sky: Res<'w, crate::sky::SkyColumns>,
     map: Res<'w, ChunkMap>,
     blocks: Res<'w, Blocks>,
     config: Res<'w, StreamingConfig>,
@@ -165,6 +166,7 @@ impl MeshContext<'_, '_> {
         &self,
         pos: ChunkPos,
         hood: ChunkNeighborhood,
+        sky: SkyNeighborhood,
         eye: Vec3,
     ) -> Task<TaskOutcome<BuiltMeshes>> {
         let registry = Arc::clone(&self.blocks.0);
@@ -178,7 +180,7 @@ impl MeshContext<'_, '_> {
                     neighborhood: &hood,
                     scratch,
                 }
-                .build_at(pos)
+                .build_with_sky(pos, &sky)
             });
             data.translucent.sort_back_to_front(local_eye);
             // Assemble and compress on the worker; the main thread only
@@ -238,8 +240,13 @@ impl MeshAssets<'_, '_> {
                 outcome.elapsed.as_millis()
             );
         }
+        // Empty and optical-only results still publish chunk state, but swap no render mesh.
+        let swaps_mesh = old.solid.is_some()
+            || old.translucent.is_some()
+            || data.solid.is_some()
+            || data.translucent.is_some();
         self.install(entity, old, data);
-        true
+        swaps_mesh
     }
 
     /// Swaps both layers' meshes into the chunk's children and refreshes
@@ -327,7 +334,8 @@ impl MeshTask {
             .config
             .max_in_flight
             .saturating_sub(running.iter().count());
-        if free == 0 {
+        let meshable = context.sky.meshable();
+        if free == 0 || meshable.is_empty() {
             return;
         }
         let anchor = context.planner.anchor.unwrap_or_default();
@@ -337,7 +345,10 @@ impl MeshTask {
         // actually start, nearest first.
         let mut nearest: Vec<_> = candidates
             .iter()
-            .filter(|(_, coord, ..)| context.planner.within(coord.0, radius))
+            .filter(|(_, coord, ..)| {
+                context.planner.within(coord.0, radius)
+                    && meshable.contains(&coord.0.0.xz())
+            })
             .map(|(entity, coord, data, seq)| {
                 (coord.0.distance_sq(anchor), entity, coord.0, data, seq)
             })
@@ -351,8 +362,9 @@ impl MeshTask {
                 });
         let eye = context.anchor.eye().unwrap_or_default();
         for (entity, pos, seq, hood) in ready.take(free) {
+            let sky = context.sky.snapshot(pos.0.xz());
             let seq = seq.map_or(0, |s| s.0).wrapping_add(1);
-            let task = context.task(pos, hood, eye);
+            let task = context.task(pos, hood, sky, eye);
             commands
                 .entity(entity)
                 .remove::<NeedsMesh>()

@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{Aabb, BlockId, BlockRegistry, Face, Layer, ViewMedium};
-use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks};
+use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks, SkyNeighborhood};
 
 use crate::ao::AoSampler;
 use crate::greedy::FaceMask;
-use crate::light::BlockLight;
-use crate::water::WaterRuns;
-use crate::{ChunkMeshData, MeshBuffers};
+use crate::light::{LightVolume, SkyLight, SkyScratch};
+use crate::water::{WaterRuns, WaterVolume};
+use crate::{ChunkMeshData, LightLevels, MeshBuffers};
 
 /// Reusable per-thread working memory for meshing.
 #[derive(Debug, TypedBuilder)]
@@ -21,7 +21,8 @@ use crate::{ChunkMeshData, MeshBuffers};
     builder_type(vis = "")
 )]
 pub struct MeshScratch {
-    light: BlockLight,
+    light: LightVolume,
+    sky: SkyScratch,
     padded: PaddedBlocks,
     /// Full faces awaiting the greedy merge.
     mask: FaceMask,
@@ -76,25 +77,82 @@ impl ChunkMesher<'_> {
     /// Builds a chunk at its absolute position, retaining chunk-local output vertices.
     #[must_use]
     pub fn build_at(self, position: ChunkPos) -> ChunkMeshData {
-        if self.has_nothing_visible() {
+        self.mesh(position, None)
+    }
+
+    /// Builds a world mesh with direct daylight from the complete vertical stacks around it.
+    #[must_use]
+    pub fn build_with_sky(
+        self,
+        position: ChunkPos,
+        sky: &SkyNeighborhood,
+    ) -> ChunkMeshData {
+        self.mesh(position, Some(sky))
+    }
+
+    /// Standalone previews without a world column snapshot retain full environmental lighting.
+    fn mesh(
+        self,
+        position: ChunkPos,
+        sky: Option<&SkyNeighborhood>,
+    ) -> ChunkMeshData {
+        let buried = self.has_nothing_visible();
+        let center = self.neighborhood.center().uniform();
+        let registry = self.registry;
+        let buried_water = buried
+            && center.is_some_and(|id| {
+                registry.block_of(id).view_medium == ViewMedium::Water
+            });
+        if buried && !buried_water {
+            return ChunkMeshData::default();
+        }
+        let scratch = self.scratch;
+        let light = scratch.light.rebuild(self.neighborhood, registry);
+        let sky = sky.map_or(SkyLight::Uniform(15), |sky| {
+            scratch.sky.rebuild_sky(
+                self.neighborhood,
+                registry,
+                sky,
+                position.origin().y,
+            )
+        });
+        let water_light = |cell| {
+            LightLevels::new(
+                sky.level(cell),
+                light.map_or(0, |l| l.face_level(cell, None, 0)),
+            )
+        };
+        if buried_water {
+            let origin = position.origin().as_vec3();
             let mut data = ChunkMeshData::default();
-            // A buried uniform ocean chunk still attenuates light through its interior.
-            if self.neighborhood.center().uniform().is_some_and(|id| {
-                self.registry.block_of(id).view_medium == ViewMedium::Water
-            }) {
-                let min = position.origin().as_vec3();
-                data.water.push(Aabb {
-                    min,
-                    max: min + Vec3::splat(voxel_chunk::Chunk::SIZE as f32),
+            if let SkyLight::Uniform(s) = sky
+                && light.is_none()
+            {
+                data.water.push(WaterVolume {
+                    bounds: Aabb {
+                        min: origin,
+                        max: origin
+                            + Vec3::splat(voxel_chunk::Chunk::SIZE as f32),
+                    },
+                    light: LightLevels::new(s, 0),
                 });
+            } else {
+                // Even invisible ocean interiors can receive light across chunk boundaries.
+                let mut runs = WaterRuns::default();
+                for y in 0..32 {
+                    for z in 0..32 {
+                        for x in 0..32 {
+                            let cell = IVec3::new(x, y, z);
+                            runs.push(cell, 1., water_light(cell));
+                        }
+                    }
+                }
+                data.water = runs.finish(origin);
             }
             return data;
         }
-        let registry = self.registry;
-        let scratch = self.scratch;
         self.neighborhood.materialize(&mut scratch.padded);
         scratch.mask.begin();
-        let light = scratch.light.rebuild(self.neighborhood, registry);
         let blocks = &scratch.padded;
         let ao = AoSampler { registry, blocks };
         let emitter = FaceEmitter::builder()
@@ -102,6 +160,7 @@ impl ChunkMesher<'_> {
             .blocks(blocks)
             .ao(&ao)
             .light(light)
+            .sky(sky)
             .chunk_origin(position.origin())
             .build();
         let mut water = WaterRuns::default();
@@ -129,7 +188,7 @@ impl ChunkMesher<'_> {
                             &mut data,
                             &mut scratch.mask,
                         ) {
-                            water.push(cell, height);
+                            water.push(cell, height, water_light(cell));
                         }
                     }
                 }
@@ -184,7 +243,8 @@ struct FaceEmitter<'a> {
     blocks: &'a PaddedBlocks,
     ao: &'a AoSampler<'a>,
     #[builder(default)]
-    light: Option<&'a BlockLight>,
+    light: Option<&'a LightVolume>,
+    sky: SkyLight<'a>,
     chunk_origin: IVec3,
 }
 
@@ -238,17 +298,26 @@ impl FaceEmitter<'_> {
                         }
                     }
                 }
-                let mut levels = face.ao_face.map_or([3; 4], |side| {
+                let ao = face.ao_face.map_or([3; 4], |side| {
                     self.ao.levels(index, side, &face.corners)
                 });
-                if let Some(light) = self.light {
-                    let level = light.face_level(
-                        cell,
-                        face.boundary,
-                        block.light_emission,
-                    );
-                    levels = levels.map(|ao| (level << 2) | ao);
-                }
+                let block_level =
+                    self.light.map_or(block.light_emission, |light| {
+                        light.face_level(
+                            cell,
+                            face.boundary,
+                            block.light_emission,
+                        )
+                    });
+                let sky_level = self.sky.level(
+                    cell + face.boundary.map_or(IVec3::ZERO, Face::normal),
+                );
+                // Keep full daylight encoded as zero so standalone and outdoor vertices retain their old values.
+                let light_bits = u16::from(u8::from(LightLevels::new(
+                    sky_level,
+                    block_level,
+                ))) << 2;
+                let levels = ao.map(|corner| light_bits | u16::from(corner));
                 // Merging keeps shading exact only when all corners match;
                 // translucent faces stay single so each sorts by its own
                 // centre.
@@ -516,6 +585,41 @@ mod tests {
         mesh_hood(r, &ChunkNeighborhood::new(Arc::new(chunk_with(cells))))
     }
 
+    /// A stepped solid hill has no scatter entry and must not materialize a worker light volume.
+    #[test]
+    fn solid_hill_uses_only_direct_sky() {
+        use voxel_chunk::{SkyHeights, SkyScan};
+        let r = registry();
+        let stone = id(&r, "stone");
+        let air = Chunk::Uniform(BlockId::AIR);
+        let ground = Arc::new(Chunk::from_fn(|p| {
+            let p = p.as_ivec3();
+            if p.y < 8 + p.x.min(31 - p.x) / 4 {
+                stone
+            } else {
+                BlockId::AIR
+            }
+        }));
+        let mut layers = [&air; SkyScan::LAYERS];
+        layers[(-ChunkPos::MIN_Y) as usize] = &ground;
+        let profile = Arc::new(SkyHeights::from(&SkyScan {
+            layers,
+            registry: &r,
+        }));
+        let sky = SkyNeighborhood::from_columns(|_| Some(Arc::clone(&profile)));
+        let mut hood = ChunkNeighborhood::new(Arc::clone(&ground));
+        for (offset, _) in
+            ChunkPos::default().neighbors().filter(|(o, _)| o.y == 0)
+        {
+            hood.insert(offset, Arc::clone(&ground));
+        }
+        let mut storage = SkyScratch::default();
+        let light = storage.rebuild_sky(&hood, &r, &sky, 0);
+        assert_eq!(light.level(IVec3::new(0, 8, 0)), 15);
+        assert_eq!(light.level(IVec3::new(16, 8, 0)), 0);
+        assert!(!matches!(light, SkyLight::Field(_)));
+    }
+
     /// Only an opaque neighbor can omit its buried emitters; the receiving halo still sees its whole shell.
     #[test]
     fn uniform_emitter_shell_preserves_face_edge_and_corner_light() {
@@ -523,7 +627,7 @@ mod tests {
         let stone = id(&registry, "stone");
         for (name, buried) in [("lamp", 0), ("glow_glass", 15)] {
             let emitter = id(&registry, name);
-            let mut light = BlockLight::default();
+            let mut light = LightVolume::default();
             for offset in [IVec3::X, IVec3::new(-1, 0, -1), IVec3::ONE] {
                 let boundary = IVec3::from_array(offset.to_array().map(
                     |axis| match axis {
@@ -902,7 +1006,7 @@ mod tests {
         cells.push(([4, 3, 1], glass));
         let boxes = mesh(&r, &cells).water;
         assert_eq!(
-            boxes,
+            boxes.into_iter().map(|v| v.bounds).collect::<Vec<_>>(),
             [2.0, 5.0].map(|x| Aabb {
                 min: Vec3::new(x, 3.0, 1.0),
                 max: Vec3::new(x + 2.0, 4.875, 3.0),
@@ -1142,7 +1246,7 @@ mod tests {
             .build_at(ChunkPos(IVec3::new(-1, 1, 2)));
             assert!(mesh.is_empty(), "{name}");
             assert_eq!(
-                mesh.water,
+                mesh.water.into_iter().map(|v| v.bounds).collect::<Vec<_>>(),
                 [Aabb {
                     min: Vec3::new(-32.0, 32.0, 64.0),
                     max: Vec3::new(0.0, 64.0, 96.0),
@@ -1150,6 +1254,59 @@ mod tests {
                 "{name}"
             );
             assert_eq!(scratch.padded.get(0, 0, 0), BlockId::AIR, "{name}");
+        }
+    }
+
+    /// Invisible water still carries the lamp gradient from a diagonally neighboring chunk.
+    #[test]
+    fn buried_water_uses_cell_lighting_across_a_chunk_corner() {
+        use voxel_chunk::{SkyHeights, SkyScan};
+        let registry = registry();
+        let mut hood = buried_uniform(id(&registry, "liquid"));
+        let air = Chunk::Uniform(BlockId::AIR);
+        let roof = Chunk::Uniform(id(&registry, "stone"));
+        let mut layers = [&air; SkyScan::LAYERS];
+        layers[(2 - ChunkPos::MIN_Y) as usize] = &roof;
+        let heights = Arc::new(SkyHeights::from(&SkyScan {
+            layers,
+            registry: &registry,
+        }));
+        let sky = SkyNeighborhood::from_columns(|_| Some(Arc::clone(&heights)));
+        let mut scratch = MeshScratch::new();
+        for lamp in [0, 15, 0] {
+            let corner = if lamp == 0 {
+                BlockId::AIR
+            } else {
+                id(&registry, "lamp")
+            };
+            hood.insert(
+                IVec3::new(1, 0, 1),
+                Arc::new(chunk_with(&[([0, 16, 0], corner)])),
+            );
+            let mesh = ChunkMesher {
+                registry: &registry,
+                neighborhood: &hood,
+                scratch: &mut scratch,
+            }
+            .build_with_sky(ChunkPos::default(), &sky);
+            assert!(mesh.is_empty());
+            for (point, level) in [
+                (Vec3::new(31.5, 16.5, 31.5), if lamp == 0 { 0 } else { 13 }),
+                (Vec3::splat(0.5), 0),
+            ] {
+                let volume = mesh
+                    .water
+                    .iter()
+                    .find(|v| {
+                        point.cmpge(v.bounds.min).all()
+                            && point.cmplt(v.bounds.max).all()
+                    })
+                    .unwrap();
+                assert_eq!(volume.light, LightLevels::new(0, level));
+            }
+            if lamp == 0 {
+                assert_eq!(mesh.water.len(), 1);
+            }
         }
     }
 

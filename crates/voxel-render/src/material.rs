@@ -57,6 +57,10 @@ impl MaterialExtension for VoxelExt {
             && let Some(fragment) = &mut descriptor.fragment
         {
             fragment.shader_defs.push("VOXEL_BLEND".into());
+            fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                "WATER_SCENE_BINDING".into(),
+                103,
+            ));
         }
         Ok(())
     }

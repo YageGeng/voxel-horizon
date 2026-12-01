@@ -18,7 +18,7 @@ pub struct MeshBuffers {
     /// Texture coordinates inside one array layer.
     #[builder(default)]
     pub uv0: Vec<[f32; 2]>,
-    /// Texture layer and signed (2 × block light + AO brightness). The sign marks water.
+    /// Texture layer and signed (32 × sky deficit + 2 × block light + AO brightness). The sign marks water.
     /// Light is constant across a quad, so interpolating this attribute interpolates only AO.
     #[builder(default)]
     pub uv1: Vec<[f32; 2]>,
@@ -90,7 +90,7 @@ impl MeshBuffers {
         &mut self,
         origin: Vec3,
         face: &BakedFace,
-        shades: [u8; 4],
+        shades: [u16; 4],
     ) {
         self.push_quad(
             face.corners.map(|c| origin + c),
@@ -106,7 +106,7 @@ impl MeshBuffers {
         &mut self,
         origin: Vec3,
         face: &BakedFace,
-        shades: [u8; 4],
+        shades: [u16; 4],
         height: Range<f32>,
         medium: ViewMedium,
     ) {
@@ -145,7 +145,7 @@ impl MeshBuffers {
         origin: Vec3,
         tile: TileKey,
         extent: Vec3,
-        shade: u8,
+        shade: u16,
     ) {
         let corners = tile.corners();
         let [c0, c1, _, c3] = corners;
@@ -169,7 +169,7 @@ impl MeshBuffers {
         uvs: [Vec2; 4],
         normal: Vec3,
         (layer, paint, medium): (u16, FacePaint, ViewMedium),
-        shades: [u8; 4],
+        shades: [u16; 4],
     ) {
         let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
         // Plain chunks keep the original vertex stride. Backfill preceding quads
@@ -195,7 +195,7 @@ impl MeshBuffers {
             self.uv0.push(uv.to_array());
             self.uv1.push([layer, ao_sign * b]);
         }
-        let [a0, a1, a2, a3] = shades.map(u16::from);
+        let [a0, a1, a2, a3] = shades;
         // Split along the brighter diagonal to avoid AO streaks.
         let quad = if a0 + a2 < a1 + a3 {
             [0, 1, 3, 1, 2, 3]
@@ -214,7 +214,7 @@ pub struct ChunkMeshData {
     /// Translucent faces (blended pass).
     pub translucent: MeshBuffers,
     /// Disjoint world-space boxes occupied by water, including buried water.
-    pub water: Vec<voxel_block::Aabb>,
+    pub water: Vec<crate::WaterVolume>,
 }
 
 impl ChunkMeshData {
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(b.uv0[0], [0.0, 3.0]);
     }
 
-    fn quad_at(buffers: &mut MeshBuffers, center: Vec3, ao: [u8; 4]) {
+    fn quad_at(buffers: &mut MeshBuffers, center: Vec3, ao: [u16; 4]) {
         let face = BakedFace::builder()
             .corners([
                 Vec3::new(0.0, 0.0, 0.5),

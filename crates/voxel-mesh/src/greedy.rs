@@ -10,19 +10,18 @@ use crate::MeshBuffers;
 /// Complete merge key for a solid face with uniform AO.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 struct MaskCell {
-    /// Bits 0–15 are the texture layer, 16–21 orientation, 22–23 AO, 24–27 block light and 28 presence.
+    /// Bits 0–15 hold the texture layer, 16–25 the two light channels and AO, and 26–31 orientation.
     geometry: u32,
     paint: FacePaint,
 }
 
 impl MaskCell {
     /// Packs a face once; the greedy scan compares the complete key.
-    fn new(tile: TileKey, shade: u8) -> Self {
+    fn new(tile: TileKey, shade: u16) -> Self {
         Self {
             geometry: u32::from(tile.layer)
-                | (u32::from(tile.orientation) << 16)
-                | (u32::from(shade) << 22)
-                | (1 << 28),
+                | (u32::from(shade) << 16)
+                | (u32::from(tile.orientation) << 26),
             paint: tile.paint,
         }
     }
@@ -31,15 +30,15 @@ impl MaskCell {
     fn tile(self, side: Face) -> TileKey {
         TileKey::builder()
             .side(side)
-            .orientation(((self.geometry >> 16) & 0x3f) as u8)
+            .orientation((self.geometry >> 26) as u8)
             .layer(self.geometry as u16)
             .paint(self.paint)
             .build()
     }
 
-    /// Packed block light and uniform corner AO of the face.
-    fn shade(self) -> u8 {
-        ((self.geometry >> 22) & 0x3f) as u8
+    /// Packed sky light, block light and uniform corner AO of the face.
+    fn shade(self) -> u16 {
+        ((self.geometry >> 16) & 0x3ff) as u16
     }
 }
 
@@ -51,8 +50,9 @@ struct PaintedTiles {
 }
 
 impl PaintedTiles {
-    /// Palette codes set the top bit, disjoint from packed geometry words and the empty slot.
-    const PAINTED: u32 = 1 << 31;
+    // A valid tile starts at two distinct corners, so its six-bit orientation is never zero.
+    // Reserve zero for empty and the remaining zero-orientation words for one-based palette indices.
+    const FIRST_TILE: u32 = 1 << 26;
 
     /// Leaves plain tiles inline; only painted keys allocate a reusable palette entry.
     fn encode(&mut self, key: MaskCell) -> u32 {
@@ -61,7 +61,7 @@ impl PaintedTiles {
         }
         *self.codes.entry(key).or_insert_with(|| {
             // There are at most six eligible tiles per cell in one chunk.
-            let code = Self::PAINTED | self.keys.len() as u32;
+            let code = 1 + self.keys.len() as u32;
             self.keys.push(key);
             code
         })
@@ -69,14 +69,14 @@ impl PaintedTiles {
 
     /// Recovers the complete key immediately before emitting a rectangle.
     fn decode(&self, code: u32) -> MaskCell {
-        if code & Self::PAINTED == 0 {
+        if code >= Self::FIRST_TILE {
             MaskCell {
                 geometry: code,
                 paint: FacePaint::default(),
             }
         } else {
             self.keys
-                .get((code ^ Self::PAINTED) as usize)
+                .get(code.saturating_sub(1) as usize)
                 .copied()
                 .unwrap_or_default()
         }
@@ -144,9 +144,8 @@ impl FaceMask {
         }
     }
 
-    /// Records the full solid face `tile` of chunk cell `cell` with
-    /// uniform packed block light and AO.
-    pub(crate) fn insert(&mut self, cell: IVec3, tile: TileKey, shade: u8) {
+    /// Records a full solid face whose four corners share both light levels and AO.
+    pub(crate) fn insert(&mut self, cell: IVec3, tile: TileKey, shade: u16) {
         let [d, a, b] = tile.side.plane(cell.as_uvec3());
         let index = FaceMask::index(tile.side, d, a, b);
         if let (Some(slot), Some(bits)) = (

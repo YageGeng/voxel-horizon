@@ -222,3 +222,119 @@ fn teleporting_keeps_tasks_bounded() {
 fn default_radius_is_twelve() {
     assert_eq!(voxel_world::StreamingConfig::default().radius, 12);
 }
+
+/// An expensive transparent stack spans multiple budgets and retains edits to already scanned rays.
+#[test]
+fn incremental_sky_scan_keeps_edits_between_frames() {
+    use voxel_chunk::{Chunk, SkyBake, SkyScan};
+    let registry = common::registry();
+    let stone =
+        registry.default_state(registry.block_by_name("stone").unwrap());
+    let glass =
+        registry.default_state(registry.block_by_name("glass").unwrap());
+    let ray = LocalPos::new(0, 31, 0).unwrap();
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    chunk.set(LocalPos::new(31, 0, 31).unwrap(), glass);
+    let mut bake = SkyBake::default();
+    assert!(
+        bake.advance(
+            &SkyScan {
+                layers: [&chunk; SkyScan::LAYERS],
+                registry: &registry
+            },
+            &mut 384
+        )
+        .is_none()
+    );
+    chunk.set(ray, stone);
+    let scan = SkyScan {
+        layers: [&chunk; SkyScan::LAYERS],
+        registry: &registry,
+    };
+    bake.refresh(ray, &scan);
+    let mut budget = usize::MAX;
+    let heights = bake.advance(&scan, &mut budget).unwrap();
+    assert_eq!(heights.height(ray), 256);
+    assert_eq!(heights.height(LocalPos::new(1, 0, 0).unwrap()), -128);
+}
+
+/// Restoring nine complete glass stacks should unblock the anchor without hundreds of updates.
+#[test]
+fn restored_transparent_stacks_unblock_the_anchor_promptly() {
+    use voxel_chunk::Chunk;
+    use voxel_world::ChunkMeshes;
+    let mut app = common::test_app(0);
+    let blocks = &app.world().resource::<Blocks>().0;
+    let glass = blocks.default_state(blocks.block_by_name("glass").unwrap());
+    let mut mixed = Chunk::Uniform(BlockId::AIR);
+    mixed.set(LocalPos::new(31, 0, 31).unwrap(), glass);
+    restore_anchor_neighborhood(&mut app, mixed);
+    // Each column needs 393,216 interface checks, or twelve old frame quotas.
+    assert!(common::run_until(&mut app, 80, |app| {
+        let w = app.world_mut();
+        w.query::<&ChunkMeshes>().iter(w).next().is_some()
+    }));
+}
+
+/// Finishing empty cached chunks leaves the frame's swap slots available for drawable meshes.
+#[test]
+fn empty_results_do_not_consume_mesh_swaps() {
+    use voxel_chunk::Chunk;
+    use voxel_world::{ChunkMeshes, StreamingConfig};
+    let mut app = common::test_app(0);
+    app.world_mut()
+        .resource_mut::<StreamingConfig>()
+        .mesh_swaps_per_frame = 1;
+    restore_anchor_neighborhood(&mut app, Chunk::Uniform(BlockId::AIR));
+    let mut previous = 0;
+    assert!(common::run_until(&mut app, 40, |app| {
+        let world = app.world_mut();
+        let finished = world.query::<&ChunkMeshes>().iter(world).count();
+        let multiple = finished > previous + 1;
+        previous = finished;
+        multiple
+    }));
+}
+
+/// Fills the restored anchor and its eight neighbors with the same immutable chunk data.
+fn restore_anchor_neighborhood(app: &mut App, chunk: voxel_chunk::Chunk) {
+    let chunk = Arc::new(chunk);
+    let mut cache = app.world_mut().resource_mut::<voxel_world::EditedChunks>();
+    for x in -1..=1 {
+        for z in -1..=1 {
+            for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
+                cache
+                    .0
+                    .insert(ChunkPos(IVec3::new(x, y, z)), Arc::clone(&chunk));
+            }
+        }
+    }
+}
+
+/// Completed work releases its only worker slot before the next dispatch in the same update.
+#[test]
+fn finished_generation_refills_its_slot_in_the_same_frame() {
+    use voxel_world::{ChunkCoord, StreamingConfig, TaskOutcome};
+    let mut app = common::test_app(1);
+    app.world_mut()
+        .resource_mut::<StreamingConfig>()
+        .max_in_flight = 1;
+    let task = TaskOutcome::spawn(tracing::Span::none(), || {
+        (voxel_chunk::Chunk::Uniform(BlockId::AIR), Vec::new())
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !task.is_finished() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let pos = ChunkPos::default();
+    let entity = app.world_mut().spawn((ChunkCoord(pos), GenTask(task))).id();
+    app.world_mut()
+        .resource_mut::<ChunkMap>()
+        .0
+        .insert(pos, entity);
+    app.update();
+    assert!(app.world().get::<ChunkData>(entity).is_some());
+    assert!(app.world().resource::<ChunkMap>().0.len() > 1);
+}

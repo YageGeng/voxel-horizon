@@ -9,6 +9,7 @@ mod generate;
 mod map;
 mod mesh;
 mod planner;
+mod sky;
 mod stats;
 mod streaming;
 mod task;
@@ -42,11 +43,11 @@ pub use translucent::SortTask;
 pub enum StreamingSet {
     /// Re-plan around the anchor and unload far chunks.
     Plan,
-    /// Start generation and meshing tasks.
+    /// Collect finished generation and fill the free worker slots.
     Dispatch,
-    /// Collect finished generation.
+    /// Reconcile newly generated and restored chunk data.
     Collect,
-    /// Apply finished meshes.
+    /// Apply finished meshes and dispatch ready replacements.
     Apply,
 }
 
@@ -57,6 +58,7 @@ impl Plugin for VoxelWorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
+            .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()
             .init_resource::<ChunkPlanner>()
             .init_resource::<StreamingStats>()
@@ -85,17 +87,21 @@ impl Plugin for VoxelWorldPlugin {
                     (ChunkPlanner::plan, ChunkMap::unload)
                         .chain()
                         .in_set(StreamingSet::Plan),
-                    (GenTask::dispatch, MeshTask::dispatch)
+                    // Release completed slots before dispatch. Cached restorations from this
+                    // dispatch still reconcile together with generated data in Collect.
+                    (GenTask::collect, GenTask::dispatch)
+                        .chain()
                         .in_set(StreamingSet::Dispatch),
                     (
-                        GenTask::collect,
                         connections::LoadedConnections::reconcile,
+                        sky::SkyColumns::initialize,
                         NeedsMesh::mark_new_chunks,
                     )
                         .chain()
                         .in_set(StreamingSet::Collect),
                     (
                         MeshTask::apply,
+                        MeshTask::dispatch,
                         StreamingStats::report_initial_load,
                         SortTask::start,
                         SortTask::apply,

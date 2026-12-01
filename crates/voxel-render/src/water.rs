@@ -7,71 +7,32 @@ mod tree;
 
 use std::sync::Arc;
 
-use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
-use bevy::render::extract_component::{
-    ExtractComponent, ExtractComponentPlugin,
-};
+use bevy::render::RenderApp;
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
-use bevy::render::render_resource::{
-    Buffer, BufferUsages, RawBufferVec, TextureUsages,
-};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::render_resource::TextureUsages;
 use pipeline::WaterPipeline;
 use scene::WaterScene;
+use voxel_mesh::WaterVolume;
 
 use crate::CameraEnvironment;
 
 /// A chunk's disjoint world-space water boxes. Replaced together with its visual mesh.
-#[derive(Clone, Component, Debug, ExtractComponent)]
-#[extract_app(RenderApp)]
-#[extract_component_filter(Changed<Self>)]
-#[extract_component_sync_target((Self, WaterInstances))]
-pub struct WaterRegion(Arc<[voxel_block::Aabb]>);
+#[derive(Clone, Component, Debug)]
+pub struct WaterRegion(Arc<[WaterVolume]>);
 
-impl From<Vec<voxel_block::Aabb>> for WaterRegion {
-    /// Shares one immutable worker result between the main and render worlds.
-    fn from(boxes: Vec<voxel_block::Aabb>) -> Self {
+impl From<Vec<WaterVolume>> for WaterRegion {
+    /// Shares the mesher's lit optical volumes with the scene hierarchy.
+    fn from(boxes: Vec<WaterVolume>) -> Self {
         Self(boxes.into())
     }
 }
 
-/// Immutable GPU instances for one chunk; the bounds allow per-view frustum culling.
-#[derive(Component)]
-pub struct WaterInstances {
-    buffer: Buffer,
-    count: u32,
-    bounds: Aabb,
-}
-
-impl WaterInstances {
-    /// Uploads bounds once per mesh revision. Dry and unloaded chunks release their buffers.
-    fn upload(
-        mut commands: Commands<'_, '_>,
-        regions: Query<'_, '_, (Entity, &WaterRegion), Changed<WaterRegion>>,
-        device: Res<'_, RenderDevice>,
-        queue: Res<'_, RenderQueue>,
-    ) {
-        for (entity, region) in &regions {
-            let Some(mut bounds) = region.0.first().copied() else {
-                commands.entity(entity).remove::<Self>();
-                continue;
-            };
-            let mut instances = RawBufferVec::new(BufferUsages::VERTEX);
-            for b in &*region.0 {
-                bounds = bounds.union(b);
-                instances.push([b.min.to_array(), b.max.to_array()]);
-            }
-            instances.write_buffer(&device, &queue);
-            if let Some(buffer) = instances.buffer() {
-                commands.entity(entity).insert(Self {
-                    buffer: buffer.clone(),
-                    count: instances.len() as u32,
-                    bounds: Aabb::from_min_max(bounds.min, bounds.max),
-                });
-            }
-        }
+impl From<Vec<voxel_block::Aabb>> for WaterRegion {
+    /// Preserves daylight for external callers supplying geometry alone.
+    fn from(boxes: Vec<voxel_block::Aabb>) -> Self {
+        Self(boxes.into_iter().map(WaterVolume::from).collect())
     }
 }
 
@@ -108,7 +69,6 @@ impl Plugin for WaterPlugin {
         app.add_plugins((
             ExtractResourcePlugin::<WaterScene>::default(),
             ExtractComponentPlugin::<CameraEnvironment>::default(),
-            ExtractComponentPlugin::<WaterRegion>::default(),
         ))
         .add_systems(PostUpdate, Self::enable_depth)
         .add_systems(
@@ -116,10 +76,6 @@ impl Plugin for WaterPlugin {
             WaterScene::update.run_if(resource_exists::<WaterScene>),
         );
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.add_systems(
-                Render,
-                WaterInstances::upload.in_set(RenderSystems::PrepareResources),
-            );
             WaterPipeline::register(render);
             transparency::WaterPassOrder::register(render);
         }

@@ -131,6 +131,7 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 /// Block editing; marks touched chunks and neighbours for remeshing.
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
+    sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
     chunks: Query<'w, 's, &'static mut ChunkData>,
     commands: Commands<'w, 's>,
@@ -315,6 +316,21 @@ impl VoxelWorld<'_, '_> {
                 );
             }
             dirty.insert(entity);
+            if let Some(sky) = self.sky.as_deref_mut()
+                && !self
+                    .blocks
+                    .0
+                    .state(change.before)
+                    .same_light_shape(self.blocks.0.state(change.after))
+            {
+                sky.edit(
+                    cell,
+                    &self.map,
+                    &self.chunks.as_readonly(),
+                    &self.blocks.0,
+                    &mut dirty,
+                );
+            }
             if light_range > 0 {
                 dirty.extend(pos.neighbors().filter_map(
                     |(offset, neighbor)| {

@@ -1,26 +1,28 @@
 //! Per-view water pass. Terrain pipelines are independent of the camera medium.
 
 use bevy::app::SubApp;
-use bevy::camera::{MainPassResolutionOverride, Viewport, primitives::Frustum};
+use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::ecs::system::SystemParam;
-use bevy::math::Affine3A;
-use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     binding_types::{
-        texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
+        storage_buffer_read_only_sized, texture_depth_2d,
+        texture_depth_2d_multisampled, uniform_buffer,
     },
     *,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::view::{
     ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset,
     ViewUniforms,
 };
 use bevy::render::{Render, RenderStartup, RenderSystems};
 use bevy::render::{camera::ExtractedCamera, diagnostic::RecordDiagnostics};
+use bevy::shader::ShaderDefVal;
 
-use super::{CameraEnvironment, WaterInstances};
+use super::{CameraEnvironment, scene::WaterScene};
 
 /// Color format and depth sample count select the pipeline independently of submersion.
 #[derive(Resource)]
@@ -52,7 +54,11 @@ impl WaterPipeline {
                 "water volume view",
                 &BindGroupLayoutEntries::sequential(
                     ShaderStages::VERTEX_FRAGMENT,
-                    (uniform_buffer::<ViewUniform>(true), depth),
+                    (
+                        uniform_buffer::<ViewUniform>(true),
+                        depth,
+                        storage_buffer_read_only_sized(false, None),
+                    ),
                 ),
             )
         };
@@ -75,19 +81,11 @@ impl WaterPipeline {
     /// Blends only water in front of the first opaque surface into the existing scene color.
     pub(super) fn draw(
         view: ViewQuery<'_, '_, WaterView<'static>>,
-        regions: Query<'_, '_, &WaterInstances>,
         cache: Res<'_, PipelineCache>,
         mut ctx: RenderContext<'_, '_>,
     ) {
-        let (
-            Some(env),
-            Some(bindings),
-            target,
-            offset,
-            camera,
-            resolution,
-            frustum,
-        ) = view.into_inner()
+        let (Some(env), Some(bindings), target, offset, camera, resolution) =
+            view.into_inner()
         else {
             return;
         };
@@ -123,19 +121,7 @@ impl WaterPipeline {
                 viewport.depth.end,
             );
         }
-        for region in &regions {
-            if frustum.is_none_or(|f| {
-                f.intersects_obb(
-                    &region.bounds,
-                    &Affine3A::IDENTITY,
-                    false,
-                    true,
-                )
-            }) {
-                pass.set_vertex_buffer(0, *region.buffer.slice(..));
-                pass.draw(0..36, 0..region.count);
-            }
-        }
+        pass.draw(0..3, 0..1);
         span.end(&mut pass);
     }
 }
@@ -143,29 +129,28 @@ impl WaterPipeline {
 impl SpecializedRenderPipeline for WaterPipeline {
     type Key = (TextureFormat, Msaa);
 
-    /// Rasterizes one exit face per sample and preserves the target alpha channel.
+    /// Integrates the visible water ray once per sample and preserves the target alpha channel.
     fn specialize(
         &self,
         (format, msaa): Self::Key,
     ) -> RenderPipelineDescriptor {
-        let shader_defs = if msaa == Msaa::Off {
-            vec![]
-        } else {
-            vec!["MULTISAMPLED".into()]
-        };
+        let mut shader_defs = vec![
+            ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 0),
+            ShaderDefVal::UInt("WATER_SCENE_BINDING".into(), 2),
+        ];
+        if msaa != Msaa::Off {
+            shader_defs.push("MULTISAMPLED".into());
+        }
         RenderPipelineDescriptor {
             label: Some("water volume".into()),
             layout: vec![self.layout(msaa).clone()],
             vertex: VertexState {
                 shader: self.shader.clone(),
-                buffers: vec![VertexBufferLayout::from_vertex_formats(
-                    VertexStepMode::Instance,
-                    [VertexFormat::Float32x3; 2],
-                )],
+                shader_defs: shader_defs.clone(),
                 ..default()
             },
             primitive: PrimitiveState {
-                cull_mode: Some(Face::Front),
+                cull_mode: None,
                 ..default()
             },
             multisample: MultisampleState {
@@ -177,7 +162,7 @@ impl SpecializedRenderPipeline for WaterPipeline {
                 shader_defs,
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: Some(BlendState::ALPHA_BLENDING),
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::COLOR,
                 })],
                 ..default()
@@ -195,13 +180,12 @@ type WaterView<'a> = (
     &'a ViewUniformOffset,
     &'a ExtractedCamera,
     Option<&'a MainPassResolutionOverride>,
-    Option<&'a Frustum>,
 );
 
 /// Caches a view's GPU bindings across frames and across waterline crossings.
 #[derive(Component)]
 pub(super) struct WaterBindings {
-    sources: (TextureViewId, BufferId),
+    sources: (TextureViewId, BufferId, BufferId),
     pipeline: CachedRenderPipelineId,
     group: BindGroup,
 }
@@ -214,6 +198,8 @@ struct WaterResources<'w> {
     variants: ResMut<'w, SpecializedRenderPipelines<WaterPipeline>>,
     uniforms: Res<'w, ViewUniforms>,
     pipeline: Res<'w, WaterPipeline>,
+    scene: Option<Res<'w, WaterScene>>,
+    buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
 }
 
 type ViewInputs<'a> = (
@@ -234,13 +220,19 @@ impl WaterBindings {
         let Some(buffer) = gpu.uniforms.uniforms.buffer() else {
             return;
         };
+        let Some(scene) =
+            gpu.scene.as_deref().and_then(|s| gpu.buffers.get(&s.0))
+        else {
+            return;
+        };
+        let scene = scene.buffer.clone();
         for (entity, target, depth, msaa, previous) in &views {
             let Some(depth) =
                 depth.attachment.depth_stencil_views().depth_only_view()
             else {
                 continue;
             };
-            let sources = (depth.id(), buffer.id());
+            let sources = (depth.id(), buffer.id(), scene.id());
             let pipeline = gpu.variants.specialize(
                 &gpu.cache,
                 &gpu.pipeline,
@@ -254,7 +246,11 @@ impl WaterBindings {
             let group = gpu.device.create_bind_group(
                 "water volume view",
                 &gpu.cache.get_bind_group_layout(gpu.pipeline.layout(*msaa)),
-                &BindGroupEntries::sequential((&gpu.uniforms.uniforms, depth)),
+                &BindGroupEntries::sequential((
+                    &gpu.uniforms.uniforms,
+                    depth,
+                    scene.as_entire_binding(),
+                )),
             );
             commands.entity(entity).insert(Self {
                 sources,

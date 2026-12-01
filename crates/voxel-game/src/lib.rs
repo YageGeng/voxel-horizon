@@ -51,9 +51,6 @@ impl Plugin for GamePlugin {
                 PlayerSet::Camera,
                 PlayerSet::Interact,
                 StreamingSet::Plan,
-                StreamingSet::Dispatch,
-                StreamingSet::Collect,
-                StreamingSet::Apply,
             )
                 .chain(),
         )

@@ -1,5 +1,8 @@
 //! Offscreen readback of opaque walls and production voxel glass through streamed water.
 
+#[path = "water_volume/throughput.rs"]
+mod throughput;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -19,9 +22,19 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::{BlockTextures, GameState};
 use voxel_block::Aabb;
+use voxel_mesh::{LightLevels, WaterVolume};
 use voxel_render::{
     CameraEnvironment, VoxelMaterials, VoxelRenderPlugin, WaterRegion,
 };
+
+/// Incident illumination used for the analytical pixel reference.
+#[derive(Clone, Copy)]
+enum PoolLight {
+    Daylight,
+    Dark,
+    RearLamp,
+    Striped,
+}
 
 /// Every camera sees the same two colored panes and white wall at the same time.
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +42,7 @@ enum View {
     Dry,
     Perspective(Msaa, f32),
     Orthographic(Msaa, f32),
+    BehindEye(Msaa),
 }
 
 impl View {
@@ -40,10 +54,14 @@ impl View {
     const FOV: f32 = std::f32::consts::FRAC_PI_4;
 
     /// Creates a separate readback target per view to exercise the shared material's camera state.
-    fn spawn(self, world: &mut World) -> (Self, Entity, Handle<Image>) {
+    fn spawn(
+        self,
+        world: &mut World,
+        extent: UVec2,
+    ) -> (Self, Entity, Handle<Image>) {
         let mut image = Image::new_target_texture(
-            Self::SIZE,
-            Self::SIZE,
+            extent.x,
+            extent.y,
             TextureFormat::Rgba8UnormSrgb,
             None,
         );
@@ -59,10 +77,14 @@ impl View {
         let (msaa, projection) = match self {
             Self::Dry => (Msaa::Off, perspective(0.1)),
             Self::Perspective(msaa, near) => (msaa, perspective(near)),
-            Self::Orthographic(msaa, near) => (
+            Self::Orthographic(msaa, _) | Self::BehindEye(msaa) => (
                 msaa,
                 Projection::Orthographic(OrthographicProjection {
-                    near,
+                    near: if let Self::Orthographic(_, near) = self {
+                        near
+                    } else {
+                        -80.0
+                    },
                     scaling_mode: ScalingMode::FixedVertical {
                         viewport_height: 1.0,
                     },
@@ -83,7 +105,11 @@ impl View {
                 Transform::from_xyz(
                     0.0,
                     0.0,
-                    if underwater { 0.0 } else { 1.01 },
+                    match self {
+                        Self::Dry => 1.01,
+                        Self::BehindEye(_) => -72.,
+                        _ => 0.,
+                    },
                 ),
             ))
             .id();
@@ -91,12 +117,20 @@ impl View {
     }
 
     /// Compares linear RGB with back-to-front alpha composition along each of the three sightlines.
-    fn check(self, samples: [Vec3; 3], paths: [f32; 3], stage: &str) {
-        let [near, far, wall] = if matches!(self, Self::Dry) {
-            [0.0; 3]
-        } else {
-            paths
-        };
+    fn check(
+        self,
+        samples: [Vec3; 3],
+        paths: [f32; 3],
+        panes_rgb: [Vec3; 2],
+        stage: &str,
+        lighting: PoolLight,
+    ) {
+        let [near, far, wall] =
+            if matches!(self, Self::Dry | Self::BehindEye(_)) {
+                [0.0; 3]
+            } else {
+                paths
+            };
         for (panes, (x, sample)) in
             Self::SAMPLE_X.into_iter().zip(samples).enumerate()
         {
@@ -109,17 +143,48 @@ impl View {
                 1.0
             };
             let attenuate = |color: Vec3, path: f32| {
-                Vec3::new(0.01002, 0.14732, 0.22341)
-                    .lerp(color, (-0.075 * path * scale).exp())
+                let water = Vec3::new(0.01002, 0.14732, 0.22341);
+                let trans = |distance: f32| (-0.075 * distance * scale).exp();
+                match lighting {
+                    PoolLight::Dark => color * trans(path),
+                    PoolLight::RearLamp => {
+                        // Two dark blocks precede the illuminated water along the camera ray.
+                        let far = (path - 2.0).max(0.0);
+                        (water * Vec3::new(1.0, 0.73, 0.40))
+                            .lerp(color, trans(far))
+                            * trans(path.min(2.0))
+                    }
+                    PoolLight::Striped => {
+                        // Integrate the known, separated slabs back to front as a pixel reference.
+                        let mut result = color;
+                        for i in (0..64).rev() {
+                            let entry = i as f32;
+                            let wet = (path - entry).clamp(0.0, 0.75);
+                            let source = if (i / 8) % 2 == 0 {
+                                water
+                            } else {
+                                Vec3::ZERO
+                            };
+                            result = source.lerp(result, trans(wet));
+                        }
+                        result
+                    }
+                    PoolLight::Daylight => water.lerp(color, trans(path)),
+                }
             };
-            let mut expected = attenuate(Vec3::ONE, wall);
+            let wall_color = if !matches!(lighting, PoolLight::Daylight) {
+                Vec3::ZERO
+            } else {
+                Vec3::ONE
+            };
+            let mut expected = attenuate(wall_color, wall);
             if panes == 2 {
                 expected =
-                    expected.lerp(attenuate(Vec3::Z, far), 192.0 / 255.0);
+                    expected.lerp(attenuate(panes_rgb[1], far), 192.0 / 255.0);
             }
             if panes >= 1 {
                 expected =
-                    expected.lerp(attenuate(Vec3::X, near), 160.0 / 255.0);
+                    expected.lerp(attenuate(panes_rgb[0], near), 160.0 / 255.0);
             }
             assert!(
                 sample.abs_diff_eq(expected, 0.012),
@@ -138,8 +203,13 @@ struct Scene {
 
 impl Scene {
     /// Builds one headless renderer containing a red pane at depth 1, a blue pane at 4 and a white wall at 7.
-    fn new() -> Self {
+    fn new(cameras: &[View], extent: UVec2) -> Self {
         let mut app = App::new();
+        // Bevy's tracing subscriber is process-wide, including when both ignored tests run together.
+        static LOGGING: std::sync::Once = std::sync::Once::new();
+        LOGGING.call_once(|| {
+            app.add_plugins(bevy::log::LogPlugin::default());
+        });
         app.add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -159,10 +229,14 @@ impl Scene {
                     synchronous_pipeline_compilation: true,
                     ..default()
                 })
+                .disable::<bevy::log::LogPlugin>()
                 .disable::<WinitPlugin>()
                 .disable::<PipelinedRenderingPlugin>(),
         )
-        .add_plugins(VoxelRenderPlugin);
+        .add_plugins((
+            VoxelRenderPlugin,
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+        ));
         let deadline = Instant::now() + Duration::from_secs(60);
         while app.plugins_state() == PluginsState::Adding {
             assert!(Instant::now() < deadline, "renderer startup timed out");
@@ -227,16 +301,10 @@ impl Scene {
             ));
         }
 
-        let views = [
-            View::Dry,
-            View::Perspective(Msaa::Off, 0.1),
-            View::Perspective(Msaa::Sample4, 0.8),
-            View::Orthographic(Msaa::Off, 0.0),
-            View::Orthographic(Msaa::Sample4, 0.8),
-        ]
-        .into_iter()
-        .map(|case| case.spawn(world))
-        .collect();
+        let views = cameras
+            .iter()
+            .map(|view| view.spawn(world, extent))
+            .collect();
         Self {
             app,
             regions,
@@ -250,6 +318,79 @@ impl Scene {
             min: Vec3::new(-10.0, -10.0, back),
             max: Vec3::new(10.0, 10.0, front),
         }])
+    }
+
+    /// Compares all 64 disjoint slabs against the analytical integral for both signs of the view ray.
+    fn check_striped_pool(&mut self) {
+        let [near, far] = self.regions;
+        let world = self.app.world_mut();
+        world.entity_mut(near).remove::<WaterRegion>();
+        for mut wall in world.query_filtered::<&mut Transform, With<MeshMaterial3d<StandardMaterial>>>().iter_mut(world) {
+            wall.translation.z = -64.5;
+            wall.scale.x = 8.;
+        }
+        // Rotate the entire fixture after each readback to reverse and then restore its view direction.
+        for reversed in [false, true] {
+            let stripes: Vec<_> = (0..64)
+                .rev()
+                .map(|i| {
+                    let entry = i as f32;
+                    let (min, max) = if reversed {
+                        (entry, entry + 0.75)
+                    } else {
+                        (-entry - 0.75, -entry)
+                    };
+                    WaterVolume {
+                        bounds: Aabb {
+                            min: Vec3::new(-100., -100., min),
+                            max: Vec3::new(100., 100., max),
+                        },
+                        light: LightLevels::new(
+                            if (i / 8) % 2 == 0 { 15 } else { 0 },
+                            0,
+                        ),
+                    }
+                })
+                .collect();
+            self.app
+                .world_mut()
+                .entity_mut(far)
+                .insert(WaterRegion::from(stripes));
+            self.capture(
+                if reversed {
+                    "interleaved +Z"
+                } else {
+                    "interleaved -Z"
+                },
+                [1., 4., 64.],
+                [Vec3::ZERO; 2],
+                PoolLight::Striped,
+            );
+            let world = self.app.world_mut();
+            let mut objects = world.query_filtered::<&mut Transform, Or<(With<Camera3d>, With<Mesh3d>)>>();
+            for mut transform in objects.iter_mut(world) {
+                transform
+                    .rotate_around(Vec3::ZERO, Quat::from_xyzw(0., 1., 0., 0.));
+            }
+            // Retained transparent draw items keep their initial sorting centers. Each
+            // mirrored fixture gets stationary panes at its new world-space positions.
+            let mut panes = world.query::<(
+                Entity,
+                &Mesh3d,
+                &MeshMaterial3d<voxel_render::VoxelMaterial>,
+                &Transform,
+            )>();
+            let panes: Vec<_> = panes
+                .iter(world)
+                .map(|(id, mesh, material, transform)| {
+                    (id, (mesh.clone(), material.clone(), *transform))
+                })
+                .collect();
+            for (id, pane) in panes {
+                world.despawn(id);
+                world.spawn(pane);
+            }
+        }
     }
 
     /// Streams a new set of world-space bounds into an existing region entity.
@@ -272,7 +413,13 @@ impl Scene {
     }
 
     /// Waits for GPU readiness and checks the opaque and layered glass pixels from every view.
-    fn capture(&mut self, stage: &str, paths: [f32; 3]) {
+    fn capture(
+        &mut self,
+        stage: &str,
+        paths: [f32; 3],
+        panes_rgb: [Vec3; 2],
+        lighting: PoolLight,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(60);
         let shader = self
             .app
@@ -328,7 +475,7 @@ impl Scene {
             );
             self.app.update();
             for (view, samples) in received.try_iter() {
-                view.check(samples, paths, stage);
+                view.check(samples, paths, panes_rgb, stage, lighting);
                 remaining -= 1;
             }
         }
@@ -339,20 +486,48 @@ impl Scene {
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
 fn blends_only_water_in_front_of_visible_geometry() {
-    let mut scene = Scene::new();
+    let mut scene = Scene::new(
+        &[
+            View::Dry,
+            View::Perspective(Msaa::Off, 0.1),
+            View::Perspective(Msaa::Sample4, 0.8),
+            View::Orthographic(Msaa::Off, 0.0),
+            View::Orthographic(Msaa::Sample4, 0.8),
+            // These cameras see both panes and the wall behind their eye plane.
+            View::BehindEye(Msaa::Off),
+            View::BehindEye(Msaa::Sample4),
+        ],
+        UVec2::splat(View::SIZE),
+    );
     let [near, far] = scene.regions;
+    let daylight = [Vec3::X, Vec3::Z];
     // The expected path lengths end at the front pane (1), rear pane (4), and wall (7).
     // At first the two disjoint intervals cover [0,2] and [5,12], with the latter clipped by the wall.
-    scene.capture("two intervals", [1.0, 2.0, 4.0]);
+    scene.capture(
+        "two intervals",
+        [1.0, 2.0, 4.0],
+        daylight,
+        PoolLight::Daylight,
+    );
 
     scene
         .app
         .world_mut()
         .entity_mut(far)
         .remove::<WaterRegion>();
-    scene.capture("removed rear water", [1.0, 2.0, 2.0]);
+    scene.capture(
+        "removed rear water",
+        [1.0, 2.0, 2.0],
+        daylight,
+        PoolLight::Daylight,
+    );
     scene.replace(far, -3.0, -6.5);
-    scene.capture("replaced rear water", [1.0, 3.0, 5.5]);
+    scene.capture(
+        "replaced rear water",
+        [1.0, 3.0, 5.5],
+        daylight,
+        PoolLight::Daylight,
+    );
 
     // Adjust both regions over distinct dry frames, including two revisions of the near region.
     scene.submerge(false);
@@ -361,7 +536,125 @@ fn blends_only_water_in_front_of_visible_geometry() {
     scene.replace(far, -3.0, -6.0);
     scene.app.update();
     scene.replace(near, 1.0, -0.5);
-    scene.capture("dry during streaming", [0.0; 3]);
+    scene.capture(
+        "dry during streaming",
+        [0.0; 3],
+        daylight,
+        PoolLight::Daylight,
+    );
     scene.submerge(true);
-    scene.capture("re-entered edited water", [0.5, 1.5, 3.5]);
+    scene.capture(
+        "re-entered edited water",
+        [0.5, 1.5, 3.5],
+        daylight,
+        PoolLight::Daylight,
+    );
+    // Red receives sky 9 and lamp 6, while blue sees only a level-15 lamp.
+    // The same material must apply these channels before the camera's water attenuation.
+    for (_, mesh) in scene
+        .app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .iter_mut()
+    {
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1)
+        {
+            for value in uv {
+                value[1] = if value[0] < 0.5 { 205.0 } else { 511.0 };
+            }
+        }
+    }
+    scene.capture(
+        "independent sky and lamp light",
+        [0.5, 1.5, 3.5],
+        [Vec3::X * 0.52, Vec3::Z * 0.40],
+        PoolLight::Daylight,
+    );
+    // Remove all incident light, then illuminate just the far half with a lamp.
+    for (_, mat) in scene
+        .app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .iter_mut()
+    {
+        mat.base_color = Color::BLACK;
+    }
+    for (_, mesh) in scene
+        .app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .iter_mut()
+    {
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1)
+        {
+            for value in uv {
+                value[1] = 481.0;
+            }
+        }
+    }
+    let segment = |front, back, lamp| WaterVolume {
+        bounds: Aabb {
+            min: Vec3::new(-10., -10., back),
+            max: Vec3::new(10., 10., front),
+        },
+        light: LightLevels::new(0, lamp),
+    };
+    scene
+        .app
+        .world_mut()
+        .entity_mut(near)
+        .insert(WaterRegion::from(vec![segment(1., -2., 0)]));
+    scene
+        .app
+        .world_mut()
+        .entity_mut(far)
+        .insert(WaterRegion::from(vec![segment(-2., -10., 0)]));
+    scene.capture("unlit pool", [1., 4., 7.], [Vec3::ZERO; 2], PoolLight::Dark);
+    // Multiple adjacent lamp-lit leaves must agree with a single contiguous lit interval.
+    let volumes: Vec<_> = (0..24)
+        .map(|i| {
+            let front = -2. - i as f32 * 0.25;
+            segment(front, front - 0.25, 15)
+        })
+        .collect();
+    scene
+        .app
+        .world_mut()
+        .entity_mut(far)
+        .insert(WaterRegion::from(volumes));
+    scene.capture(
+        "lamp behind dark water",
+        [1., 4., 7.],
+        [Vec3::ZERO; 2],
+        PoolLight::RearLamp,
+    );
+    scene.check_striped_pool();
+    scene
+        .app
+        .world_mut()
+        .entity_mut(near)
+        .insert(WaterRegion::from(vec![segment(1., -2., 0)]));
+    scene
+        .app
+        .world_mut()
+        .entity_mut(far)
+        .insert(WaterRegion::from(vec![segment(-2., -8., 15)]));
+    // A clear-depth pixel terminates at the last water exit, including with an orthographic near plane of zero.
+    let world = scene.app.world_mut();
+    world.insert_resource(ClearColor(Color::BLACK));
+    let walls = world
+        .query_filtered::<Entity, With<MeshMaterial3d<StandardMaterial>>>()
+        .iter(world)
+        .collect::<Vec<_>>();
+    for entity in walls {
+        world.despawn(entity);
+    }
+    scene.capture(
+        "lamp against clear depth",
+        [1., 4., 8.],
+        [Vec3::ZERO; 2],
+        PoolLight::RearLamp,
+    );
 }

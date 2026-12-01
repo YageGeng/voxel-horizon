@@ -221,20 +221,22 @@ mod tests {
         }
     }
 
-    /// Decompression preserves all 16 shader light levels, the water sign and corner AO.
+    /// The compressed UV channel preserves every sky/lamp combination, water sign and interpolable AO.
     #[test]
-    fn compressed_block_light_decodes_across_the_signed_range() {
-        let uv: Vec<_> = (0u8..16)
-            .flat_map(|level| {
-                MeshBuffers::AO_BRIGHTNESS.into_iter().map(move |ao| {
-                    [
-                        0.0,
-                        (2.0 * f32::from(level) + ao)
-                            * if level % 2 == 0 { -1. } else { 1. },
-                    ]
-                })
-            })
-            .collect();
+    fn compressed_lighting_decodes_across_the_signed_range() {
+        let mut uv = Vec::new();
+        for deficit in 0u8..16 {
+            for lamp in 0..16 {
+                for sign in [-1.0, 1.0] {
+                    for ao in MeshBuffers::AO_BRIGHTNESS {
+                        uv.push([
+                            0.0,
+                            sign * (f32::from(deficit * 16 + lamp) * 2.0 + ao),
+                        ]);
+                    }
+                }
+            }
+        }
         let mesh = quads(&uv).into_mesh(RenderAssetUsages::RENDER_WORLD);
         for (got, want) in decoded_uv1(&mesh).iter().zip(uv) {
             assert_eq!(got[1].is_sign_negative(), want[1].is_sign_negative());
@@ -242,7 +244,8 @@ mod tests {
                 (got[1].abs() * 0.5) as i32,
                 (want[1].abs() * 0.5) as i32
             );
-            assert!((got[1] - want[1]).abs() < 0.001);
+            // Both signs share a ~1022-unit unorm16 range and retain better than 0.01 AO precision.
+            assert!((got[1] - want[1]).abs() < 0.01);
         }
     }
 

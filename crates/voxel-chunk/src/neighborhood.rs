@@ -5,7 +5,7 @@ use std::sync::Arc;
 use glam::IVec3;
 use voxel_block::BlockId;
 
-use crate::Chunk;
+use crate::{Chunk, ChunkPos};
 
 /// An immutable snapshot of a chunk and its neighbours.
 #[derive(Clone, Debug)]
@@ -65,6 +65,14 @@ impl ChunkNeighborhood {
             return Some(&self.center);
         }
         Self::slot(offset).and_then(|i| self.neighbors.get(i)?.as_deref())
+    }
+
+    /// Reads a chunk-relative voxel in the snapshot; absent neighbors are open air.
+    #[inline]
+    pub fn block_at(&self, cell: IVec3) -> BlockId {
+        let (pos, local) = ChunkPos::from_world(cell);
+        self.chunk(pos.0)
+            .map_or(BlockId::AIR, |chunk| chunk.get(local))
     }
 
     /// Writes the centre and a one-cell border from the neighbours into

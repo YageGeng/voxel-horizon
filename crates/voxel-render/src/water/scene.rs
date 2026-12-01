@@ -54,11 +54,16 @@ impl WaterScene {
         for region in &regions {
             boxes.extend_from_slice(&region.0);
         }
-        let nodes = WaterTree::build(boxes);
+        let tree = WaterTree::from(boxes);
         buffer.clear();
         // The shader reads the live node count; stale capacity from a denser scene is harmless.
-        buffer.extend_from_slice(&[0, nodes.len() as u32, 0, 0]);
-        buffer.extend_from_slice(&nodes);
+        buffer.extend_from_slice(&[
+            0,
+            tree.nodes.len() as u32,
+            tree.uniform_light,
+            0,
+        ]);
+        buffer.extend_from_slice(&tree.nodes);
         if let ShaderBufferData::Initialized { buffer_size, .. } =
             &mut buffer.data
         {

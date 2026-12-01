@@ -1,4 +1,7 @@
-//! Bounded block-light propagation over an immutable meshing snapshot.
+//! Bounded light propagation over an immutable meshing snapshot.
+
+mod sky;
+pub(crate) use sky::{SkyLight, SkyScratch};
 
 use std::collections::VecDeque;
 
@@ -6,14 +9,33 @@ use glam::IVec3;
 use voxel_block::{BlockDef, BlockId, BlockRegistry, Face};
 use voxel_chunk::{Chunk, ChunkNeighborhood, ChunkPos, LocalPos};
 
+/// Incident voxel light encoded as two 4-bit levels. Zero represents ordinary daylight.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LightLevels(u8);
+
+impl LightLevels {
+    /// Encodes sky deficit and lamp intensity in the same order used by voxel faces.
+    #[must_use]
+    pub fn new(sky: u8, lamp: u8) -> Self {
+        Self(((15 - sky.min(15)) << 4) | lamp.min(15))
+    }
+}
+
+impl From<LightLevels> for u8 {
+    /// Returns the packed sky deficit and lamp intensity used by the vertex and water formats.
+    fn from(light: LightLevels) -> Self {
+        light.0
+    }
+}
+
 /// Reusable worker storage. Dark terrain never allocates a light volume.
 #[derive(Debug, Default)]
-pub(crate) struct BlockLight {
+pub(crate) struct LightVolume {
     levels: Vec<u8>,
     frontier: VecDeque<(IVec3, u8)>,
 }
 
-impl BlockLight {
+impl LightVolume {
     // A source reaching a sampled face is at most 14 steps outside the one-cell mesh halo.
     const MARGIN: i32 = BlockDef::MAX_LIGHT as i32 + 1;
     const SIDE: i32 = Chunk::SIZE + 2 * Self::MARGIN;
@@ -75,19 +97,28 @@ impl BlockLight {
         for &(cell, level) in &self.frontier {
             self.levels[Self::index(cell)] = level;
         }
-        // Missing neighbors outside the world are air, as in the geometry snapshot.
-        let block_at = |cell| {
-            let (pos, local) = ChunkPos::from_world(cell);
-            hood.chunk(pos.0)
-                .map_or(BlockId::AIR, |chunk| chunk.get(local))
-        };
+        self.propagate(hood, registry, |id| registry.emissions().level(id));
+        Some(self)
+    }
+
+    /// Spreads either channel through the same baked boundaries, pruning paths too far from a mesh sample.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the distance check bounds each cell inside the light halo"
+    )]
+    fn propagate(
+        &mut self,
+        hood: &ChunkNeighborhood,
+        registry: &BlockRegistry,
+        emission_at: impl Fn(BlockId) -> u8,
+    ) {
         while let Some((cell, level)) = self.frontier.pop_front() {
             if level <= 1 || self.levels[Self::index(cell)] != level {
                 continue;
             }
-            let id = block_at(cell);
+            let id = hood.block_at(cell);
             let state = registry.state(id);
-            let emission = registry.emissions().level(id);
+            let emission = emission_at(id);
             for face in Face::ALL {
                 let next = cell + face.normal();
                 // A path that can no longer reach the mesh cannot improve a sample.
@@ -101,7 +132,7 @@ impl BlockLight {
                 }
                 let transmitted = state.transmitted_light(
                     face,
-                    registry.state(block_at(next)),
+                    registry.state(hood.block_at(next)),
                     level,
                     emission,
                 );
@@ -112,7 +143,6 @@ impl BlockLight {
                 }
             }
         }
-        Some(self)
     }
 
     /// Boundary faces sample the cell outside; inset model faces sample their own cell.

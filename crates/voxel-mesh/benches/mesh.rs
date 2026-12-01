@@ -10,7 +10,9 @@ use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson, ModelFile,
     RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
 };
-use voxel_chunk::{Chunk, ChunkNeighborhood};
+use voxel_chunk::{
+    Chunk, ChunkNeighborhood, ChunkPos, SkyHeights, SkyNeighborhood, SkyScan,
+};
 use voxel_mesh::{ChunkMesher, MeshScratch};
 
 /// Full cube model shared by every benchmark block.
@@ -98,6 +100,50 @@ fn bench_mesh(c: &mut Criterion) {
         0 => stone,
         1 => leaves,
         _ => BlockId::AIR,
+    });
+
+    // Exercise the production daylight path on a relief with no lateral entry into shadow.
+    let hill = Arc::new(Chunk::from_fn(|local| {
+        let p = local.as_ivec3();
+        if p.y < 10 + p.x.min(31 - p.x) / 4 + p.z.min(31 - p.z) / 4 {
+            stone
+        } else {
+            BlockId::AIR
+        }
+    }));
+    let air = Arc::new(Chunk::Uniform(BlockId::AIR));
+    let bed = Arc::new(Chunk::Uniform(stone));
+    let layers = std::array::from_fn(|i| match i as i32 + ChunkPos::MIN_Y {
+        ..=-1 => bed.as_ref(),
+        0 => hill.as_ref(),
+        _ => air.as_ref(),
+    });
+    let profile = Arc::new(SkyHeights::from(&SkyScan {
+        layers,
+        registry: &r,
+    }));
+    let sky = SkyNeighborhood::from_columns(|_| Some(Arc::clone(&profile)));
+    let mut hood = ChunkNeighborhood::new(Arc::clone(&hill));
+    for (offset, _) in ChunkPos::default().neighbors() {
+        hood.insert(
+            offset,
+            Arc::clone(match offset.y {
+                -1 => &bed,
+                0 => &hill,
+                _ => &air,
+            }),
+        );
+    }
+    let mut scratch = MeshScratch::default();
+    c.bench_function("mesh_daylit_hill", |b| {
+        b.iter(|| {
+            ChunkMesher {
+                registry: &r,
+                neighborhood: black_box(&hood),
+                scratch: &mut scratch,
+            }
+            .build_with_sky(ChunkPos::default(), black_box(&sky))
+        })
     });
 
     for (name, chunk) in [("mesh_surface", surface), ("mesh_noise", noise)] {

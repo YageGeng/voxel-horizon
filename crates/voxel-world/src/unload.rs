@@ -19,6 +19,7 @@ impl ChunkMap {
             (Entity, &ChunkCoord, Option<&ChunkData>, Has<Edited>),
         >,
         mut streaming: Streaming<'_>,
+        mut sky: ResMut<'_, crate::sky::SkyColumns>,
         mut swept_for: Local<'_, Option<ChunkPos>>,
         mut pending: Local<'_, VecDeque<ChunkPos>>,
     ) {
@@ -53,6 +54,7 @@ impl ChunkMap {
             // Despawning drops any running task, which cancels it.
             commands.entity(entity).despawn();
             streaming.map.0.remove(&coord.0);
+            sky.unload(coord.0);
             unloaded += 1;
         }
         if unloaded > 0 {
@@ -75,6 +77,7 @@ mod tests {
     fn bulk_unload_defers_compaction_and_skips_reloaded_chunks() {
         let mut app = App::new();
         app.init_resource::<ChunkMap>()
+            .init_resource::<crate::sky::SkyColumns>()
             .init_resource::<EditedChunks>()
             .init_resource::<StreamingConfig>()
             .init_resource::<StreamingStats>()

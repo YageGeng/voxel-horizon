@@ -135,7 +135,19 @@ fn streamed_receiver_recovers_light_after_reload_and_removal() {
             .expect("built mesh");
         let range =
             mesh.final_uv_ranges[1].expect("compressed light attribute");
-        (range.max.y * 0.5) as i32
+        let Some(bevy::mesh::VertexAttributeValues::Unorm16x2(uv)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("compressed lights")
+        };
+        uv.iter()
+            .map(|v| {
+                let brightness = range.min.y
+                    + (range.max.y - range.min.y) * f32::from(v[1]) / 65535.0;
+                (brightness.abs() * 0.5) as i32 & 15
+            })
+            .max()
+            .unwrap()
     };
     settle(&mut app, &neighbors);
     assert_eq!(brightest_face(&app), 10);
@@ -355,9 +367,15 @@ fn stale_sort_never_overwrites_new_translucent_mesh() {
     settle(&mut app, &[IVec3::ZERO]);
     // A remesh is dispatched; a sort of the old quads starts meanwhile.
     set(&mut app, IVec3::new(9, 31, 8), glass).expect("edit");
-    app.update();
     let e = entity(&app, IVec3::ZERO).expect("chunk");
-    assert!(app.world().get::<MeshTask>(e).is_some(), "remesh in flight");
+    // Neighboring chunks may still occupy the pool; inject the stale sort once this remesh starts.
+    assert!(
+        common::run_until(&mut app, 600, |app| app
+            .world()
+            .get::<MeshTask>(e)
+            .is_some()),
+        "remesh in flight"
+    );
     let seq = app.world().get::<MeshSeq>(e).expect("seq").0;
     let task = TaskOutcome::spawn(tracing::Span::none(), || {
         std::thread::sleep(Duration::from_millis(300));
@@ -567,4 +585,134 @@ fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
         .insert(GlobalTransform::from_xyz(1.5, 69.5, 0.5));
     app.update();
     check(&app, [false, false]);
+}
+
+/// Reads the two independent light channels from the compressed top face under a tunnel cell.
+fn floor_light(app: &App, air: IVec3) -> Option<(i32, i32)> {
+    use bevy::mesh::VertexAttributeValues;
+    let (pos, local) = ChunkPos::from_world(air - IVec3::Y);
+    let world = app.world();
+    let chunk = entity(app, pos.0)?;
+    let child = world.get::<ChunkMeshes>(chunk)?.solid?;
+    let handle = &world.get::<Mesh3d>(child)?.0;
+    let mesh = world.resource::<Assets<Mesh>>().get(handle)?;
+    let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    let VertexAttributeValues::Unorm16x2(uv) =
+        mesh.attribute(Mesh::ATTRIBUTE_UV_1)?
+    else {
+        return None;
+    };
+    let range = mesh.final_uv_ranges[1]?;
+    let point = local.as_ivec3().as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+    for (quad, [first, ..]) in positions
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(uv.as_chunks::<4>().0)
+    {
+        let corners = quad.iter().copied().map(Vec3::from);
+        let min = corners.clone().fold(Vec3::splat(f32::INFINITY), Vec3::min);
+        let max = corners.fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+        if (min.y - max.y).abs() < f32::EPSILON
+            && point.cmpge(min).all()
+            && point.cmple(max).all()
+        {
+            let packed = range.min.y
+                + f32::from(first[1]) / 65535.0 * (range.max.y - range.min.y);
+            let light = (packed.abs() * 0.5) as i32;
+            return Some((15 - (light >> 4), light & 15));
+        }
+    }
+    None
+}
+
+/// A distant cap controls daylight down a three-chunk shaft and across a horizontal chunk seam.
+#[test]
+fn skylight_tracks_a_distant_roof_and_decays_into_a_tunnel() {
+    use std::sync::Arc;
+    use voxel_chunk::Chunk;
+    use voxel_world::EditedChunks;
+    let mut app = common::test_app(1);
+    let rock = stone(&app);
+    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+    let lamp = registry.default_state(registry.block_by_name("lamp").unwrap());
+    let glass =
+        registry.default_state(registry.block_by_name("glass").unwrap());
+    let slab = registry.default_state(registry.block_by_name("slab").unwrap());
+    let mut cached = EditedChunks::default();
+    let entrance = IVec3::new(30, 168, 16);
+    for x in 0..=1 {
+        for y in 5..=7 {
+            let pos = ChunkPos(IVec3::new(x, y, 0));
+            cached.0.insert(
+                pos,
+                Arc::new(Chunk::from_fn(|local| {
+                    let p = pos.origin() + local.as_ivec3();
+                    if p.z == entrance.z
+                        && ((p.x == entrance.x && p.y >= entrance.y)
+                            || (p.y == entrance.y && (30..=48).contains(&p.x)))
+                    {
+                        BlockId::AIR
+                    } else {
+                        rock
+                    }
+                })),
+            );
+        }
+    }
+    app.insert_resource(cached);
+    common::move_anchor(&mut app, entrance.as_vec3());
+    let chunks = [
+        IVec3::new(0, 5, 0),
+        IVec3::new(1, 5, 0),
+        IVec3::new(0, 7, 0),
+    ];
+    settle(&mut app, &chunks);
+    let cap = entrance.with_y(248);
+    let levels = |app: &App| {
+        [0, 1, 2, 8, 14, 15].map(|d| {
+            floor_light(app, entrance + IVec3::X * d)
+                .expect("visible tunnel floor")
+                .0
+        })
+    };
+    assert_eq!(levels(&app), [15, 14, 13, 7, 1, 0]);
+    // Both sides of the shutter are already under the roof; only scattered light changes here.
+    set(&mut app, entrance + IVec3::X, rock).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(
+        floor_light(&app, entrance + IVec3::X * 2)
+            .expect("floor behind shutter")
+            .0,
+        0
+    );
+    set(&mut app, entrance + IVec3::X, BlockId::AIR).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(levels(&app), [15, 14, 13, 7, 1, 0]);
+    set(&mut app, cap, rock).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(levels(&app), [0; 6]);
+    set(&mut app, entrance + IVec3::X * 4, lamp).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(floor_light(&app, entrance + IVec3::X * 6), Some((0, 13)));
+    common::move_anchor(&mut app, Vec3::X * 5000.);
+    assert!(common::run_until(&mut app, 3000, |app| chunks
+        .iter()
+        .all(|p| entity(app, *p).is_none())));
+    // Return from the eastern upper chunk so generation priorities reverse.
+    common::move_anchor(&mut app, (cap + IVec3::X * 4).as_vec3());
+    settle(&mut app, &chunks);
+    assert_eq!(floor_light(&app, entrance + IVec3::X * 6), Some((0, 13)));
+    set(&mut app, entrance + IVec3::X * 4, BlockId::AIR).unwrap();
+    set(&mut app, cap, glass).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(levels(&app), [15, 14, 13, 7, 1, 0]);
+    // The bottom of this slab closes the interface between two vertical chunks.
+    let seam = cap.with_y(224);
+    set(&mut app, seam, slab).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(levels(&app), [0; 6]);
+    set(&mut app, seam, BlockId::AIR).unwrap();
+    settle(&mut app, &chunks);
+    assert_eq!(levels(&app), [15, 14, 13, 7, 1, 0]);
 }

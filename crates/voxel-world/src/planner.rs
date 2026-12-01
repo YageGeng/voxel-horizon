@@ -9,13 +9,16 @@ use voxel_chunk::ChunkPos;
 use crate::components::AnchorEye;
 use crate::{ChunkMap, StreamingConfig, StreamingStats};
 
+/// Priority of the closest mesh needing this column, then proximity to the eye.
+type LoadPriority = (u64, u64);
+
 /// Load queue around the current anchor chunk.
 #[derive(Debug, Default, Resource)]
 pub struct ChunkPlanner {
     /// Chunk the queue was built for.
     pub(crate) anchor: Option<ChunkPos>,
-    /// Missing chunks keyed by squared distance, nearest first.
-    pub(crate) queue: BinaryHeap<Reverse<(u64, [i32; 3])>>,
+    /// Missing chunks ordered by the nearest mesh they can unblock.
+    pub(crate) queue: BinaryHeap<Reverse<(LoadPriority, [i32; 3])>>,
 }
 
 impl ChunkPlanner {
@@ -64,7 +67,18 @@ impl ChunkPlanner {
     fn replan(&mut self, anchor: ChunkPos, radius: i32, map: &ChunkMap) {
         self.queue = Self::area(anchor, Self::data_radius(radius))
             .filter(|pos| !map.0.contains_key(pos))
-            .map(|pos| Reverse((pos.distance_sq(anchor), pos.0.to_array())))
+            .map(|pos| {
+                // Each mesh needs all layers of its 3×3 column neighborhood. Prefer
+                // the closest dependent mesh, keeping nearby collision data first on ties.
+                let dx =
+                    u64::from(pos.0.x.abs_diff(anchor.0.x).saturating_sub(1));
+                let dz =
+                    u64::from(pos.0.z.abs_diff(anchor.0.z).saturating_sub(1));
+                Reverse((
+                    (dx * dx + dz * dz, pos.distance_sq(anchor)),
+                    pos.0.to_array(),
+                ))
+            })
             .collect();
         self.anchor = Some(anchor);
     }
@@ -96,6 +110,20 @@ impl ChunkPlanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spawn and teleport dependencies must precede terrain outside the player's first mesh.
+    #[test]
+    fn first_loads_complete_the_anchor_neighborhood() {
+        let mut planner = ChunkPlanner::default();
+        for anchor in [IVec3::new(0, 2, 0), IVec3::new(-90, 7, 160)] {
+            planner.replan(ChunkPos(anchor), 12, &ChunkMap::default());
+            for _ in 0..9 * voxel_chunk::SkyScan::LAYERS {
+                let Reverse((_, xyz)) = planner.queue.pop().unwrap();
+                let delta = (IVec3::from_array(xyz) - anchor).xz().abs();
+                assert!(delta.max_element() <= 1, "prematurely loaded {xyz:?}");
+            }
+        }
+    }
 
     /// A radius-one circle has only three representable columns at each world corner.
     #[test]
