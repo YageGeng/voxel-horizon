@@ -167,3 +167,19 @@ fn every_pickup_path_uses_the_same_slot_priority() {
     assert_eq!(bag.stack(2).unwrap().count, 15);
     assert_eq!(bag.stack(3).unwrap().count, 63);
 }
+
+/// Neither transfer amount can return an item from a depleted source.
+#[test]
+fn portions_never_exceed_the_source() {
+    for count in 0..=ItemStack::LIMIT {
+        let source = ItemStack { block: 2, count };
+        assert_eq!(TransferAmount::Stack.portion(source), source);
+        assert_eq!(
+            TransferAmount::One.portion(source),
+            ItemStack {
+                count: count.min(1),
+                ..source
+            }
+        );
+    }
+}

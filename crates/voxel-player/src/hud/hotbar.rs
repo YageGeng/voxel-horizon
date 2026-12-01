@@ -1,4 +1,5 @@
 //! The currently held survival slot and keyboard/wheel selection.
+use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{
     MouseScrollPixelsPerLine, MouseScrollUnit, MouseWheel,
 };
@@ -11,6 +12,18 @@ use crate::Inventory;
 pub struct HotbarSelection(usize);
 
 impl HotbarSelection {
+    const DIGITS: [KeyCode; Inventory::HOTBAR] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+
     /// Selects a zero-based hotbar slot, rejecting indices in main storage or beyond.
     #[must_use]
     pub const fn new(index: usize) -> Option<Self> {
@@ -26,59 +39,55 @@ impl HotbarSelection {
     pub const fn index(self) -> usize {
         self.0
     }
+}
 
-    /// Number keys override wheel input. Fractional trackpad lines carry into subsequent frames.
-    pub(crate) fn select(
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        mut scroll: MessageReader<'_, '_, MouseWheel>,
-        pixels: Res<'_, MouseScrollPixelsPerLine>,
-        mut remainder: Local<'_, f32>,
-        mut selection: ResMut<'_, Self>,
-        menu: Res<'_, crate::menu::InventoryMenu>,
-    ) {
-        if !menu.accepts_game_input() {
-            *remainder = 0.;
-            scroll.clear();
-            return;
-        }
-        const DIGITS: [KeyCode; Inventory::HOTBAR] = [
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-            KeyCode::Digit8,
-            KeyCode::Digit9,
-        ];
-        let next = if let Some(slot) =
-            DIGITS.iter().position(|k| keys.just_pressed(*k))
-        {
-            *remainder = 0.;
-            scroll.clear();
-            slot
+impl TryFrom<KeyCode> for HotbarSelection {
+    type Error = KeyCode;
+
+    /// Maps the physical number row onto the nine survival cells.
+    fn try_from(key: KeyCode) -> Result<Self, Self::Error> {
+        Self::DIGITS
+            .iter()
+            .position(|&digit| digit == key)
+            .map(Self)
+            .ok_or(key)
+    }
+}
+
+/// Advances the selected cell and the fractional wheel position together.
+#[derive(SystemParam)]
+pub(crate) struct HotbarControls<'w, 's> {
+    pub(crate) selection: ResMut<'w, HotbarSelection>,
+    pub(crate) remainder: Local<'s, f32>,
+    pixels: Res<'w, MouseScrollPixelsPerLine>,
+}
+
+impl HotbarControls<'_, '_> {
+    /// Direct number selection discards any fractional movement from before the key.
+    pub(crate) fn select(&mut self, selection: HotbarSelection) {
+        self.selection.set_if_neq(selection);
+        *self.remainder = 0.;
+    }
+
+    /// Consumes whole steps now, retaining the fractional movement for the next event.
+    pub(crate) fn scroll(&mut self, wheel: &MouseWheel) {
+        let delta = if wheel.x.abs() > wheel.y.abs() {
+            wheel.x
         } else {
-            // Normalize each device event before combining wheel notches and touchpad pixels.
-            for event in scroll.read() {
-                let delta = if event.x.abs() > event.y.abs() {
-                    event.x
-                } else {
-                    -event.y
-                };
-                *remainder += match event.unit {
-                    MouseScrollUnit::Line => delta,
-                    MouseScrollUnit::Pixel => delta / *pixels,
-                };
-            }
-            let steps = remainder.trunc();
-            if steps == 0. {
-                return;
-            }
-            *remainder -= steps;
-            (selection.0 as i64 + (steps % Inventory::HOTBAR as f32) as i64)
-                .rem_euclid(Inventory::HOTBAR as i64) as usize
+            -wheel.y
         };
-        selection.set_if_neq(Self(next));
+        *self.remainder += match wheel.unit {
+            MouseScrollUnit::Line => delta,
+            MouseScrollUnit::Pixel => delta / *self.pixels,
+        };
+        let steps = self.remainder.trunc();
+        if steps != 0. {
+            *self.remainder -= steps;
+            let index = (self.selection.0 as i64
+                + (steps % Inventory::HOTBAR as f32) as i64)
+                .rem_euclid(Inventory::HOTBAR as i64)
+                as usize;
+            self.selection.set_if_neq(HotbarSelection(index));
+        }
     }
 }

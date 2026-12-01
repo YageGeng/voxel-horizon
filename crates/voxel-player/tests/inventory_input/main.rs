@@ -2,6 +2,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod drag;
+mod throwing;
 
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input::{
@@ -20,14 +21,21 @@ use voxel_world::{ReadVoxels, VoxelReader};
 
 /// Sends a physical key through the same input stage as the window.
 fn key(app: &mut App, code: KeyCode, state: ButtonState) {
-    app.world_mut().write_message(KeyboardInput {
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .unwrap_or(Entity::PLACEHOLDER);
+    let event = KeyboardInput {
         key_code: code,
         logical_key: Key::Unidentified(NativeKey::Unidentified),
         state,
         text: None,
         repeat: false,
-        window: Entity::PLACEHOLDER,
-    });
+        window,
+    };
+    world.write_message(event.clone());
+    world.write_message(WindowEvent::from(event));
 }
 
 /// Sends a mouse press or release through Bevy.

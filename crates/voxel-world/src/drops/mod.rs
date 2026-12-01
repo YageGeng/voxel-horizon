@@ -13,7 +13,9 @@ pub(crate) use merge::MergeSlot;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_block::Face;
+use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{Container, ItemStack};
+use voxel_physics::SolidQuery;
 use voxel_render::VoxelMaterials;
 
 use crate::StreamingSet;
@@ -57,6 +59,36 @@ impl DroppedItem {
             cell.as_vec3() + Vec3::splat(0.5) + normal * 0.22,
             Vec3::new(x * 0.8 + normal.x, 3.6, z * 0.8 + normal.z),
         )
+    }
+
+    /// Launches from inside the player's body so the first physics sweep also covers close walls.
+    pub fn thrown(
+        stack: ItemStack,
+        origin: Vec3,
+        direction: Dir3,
+        terrain: &impl SolidQuery,
+    ) -> Option<Self> {
+        let mut item =
+            Self::new(stack, origin, direction * 5.5 + Vec3::Y * 1.4)?;
+        let bounds = item.bounds();
+        // Missing cells are solid in the terrain view. Its vertical exterior is air,
+        // so check the streamable height explicitly before transferring ownership.
+        if bounds.min.y < (ChunkPos::MIN_Y * Chunk::SIZE) as f32
+            || bounds.max.y > (ChunkPos::MAX_Y * Chunk::SIZE) as f32
+            || bounds.collision_cells().any(|cell| {
+                terrain.collision_boxes(cell).iter().any(|shape| {
+                    bounds.intersects(&shape.translated(cell.as_vec3()))
+                })
+            })
+        {
+            tracing::debug!(
+                "cannot throw item from obstructed or unavailable position {}",
+                origin
+            );
+            return None;
+        }
+        item.pickup_delay = 2.;
+        Some(item)
     }
 
     /// Adds the stack to the current game at its simulated position.

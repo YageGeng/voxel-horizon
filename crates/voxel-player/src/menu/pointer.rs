@@ -1,6 +1,7 @@
-//! Interprets the primary window's ordered cursor and button events against the visible grid.
+//! Resolves pointer gestures against the last presented inventory layout.
 use super::{InventoryMenu, gesture::Gesture};
 use crate::{Inventory, hud::InventorySlot};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{
     PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged,
@@ -23,111 +24,159 @@ impl InventoryPointer {
             .map_unchanged(|p| &mut p.layout_scale)
             .set_if_neq(window.scale_factor());
     }
+}
 
-    /// Processes clicks at their event positions, including complete drags between rendered frames.
-    pub(crate) fn organize(
-        pointer: ResMut<'_, Self>,
-        mut menu: ResMut<'_, InventoryMenu>,
-        mut events: MessageReader<'_, '_, WindowEvent>,
-        windows: Query<'_, '_, (Entity, &Window), With<PrimaryWindow>>,
-        slots: Query<
-            '_,
-            '_,
-            (&InventorySlot, &ComputedNode, &UiGlobalTransform),
-        >,
-        mut bag: ResMut<'_, Inventory>,
-    ) {
-        let Some(open) = menu.open.as_ref() else {
-            events.clear();
+/// The visible inventory grid and its current pointer gesture.
+#[derive(SystemParam)]
+pub(crate) struct InventoryPanel<'w, 's> {
+    pointer: ResMut<'w, InventoryPointer>,
+    menu: ResMut<'w, InventoryMenu>,
+    slots: Query<
+        'w,
+        's,
+        (
+            &'static InventorySlot,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+}
+
+impl InventoryPanel<'_, '_> {
+    /// Resolves a logical pointer position against the last presented panel geometry.
+    fn hit(&self, point: Vec2) -> Option<usize> {
+        let physical = point * self.pointer.layout_scale;
+        self.slots.iter().find_map(|(slot, node, transform)| {
+            slot.panel_index()
+                .filter(|_| node.contains_point(*transform, physical))
+        })
+    }
+
+    /// Snapshots input ownership and seeds the position when the window or menu changes focus.
+    pub(super) fn begin(&self, window: &Window) -> PanelEvents {
+        let open = self.menu.open.as_ref();
+        if !window.focused || self.menu.switched {
+            return PanelEvents {
+                position: window.cursor_position().filter(|_| window.focused),
+                ..default()
+            };
+        }
+        PanelEvents {
+            active: open.is_some(),
+            position: self.pointer.position,
+            gesture: open.map_or(Gesture::Idle, |open| open.gesture),
+        }
+    }
+
+    /// Returns whether the hotbar can receive keyboard input this frame.
+    pub(super) fn gameplay(&self) -> bool {
+        self.menu.accepts_game_input()
+    }
+
+    /// Publishes the final cursor and revalidates any drag snapshot against the live bag.
+    pub(super) fn finish(&mut self, mut batch: PanelEvents, bag: &Inventory) {
+        let Some(open) = self.menu.open.as_ref() else {
             return;
         };
-        let primary_window = windows.single().ok();
-        let mut gesture = open.gesture;
-        let mut point = pointer.position;
-        if let Some((primary, window)) = primary_window
-            && window.focused
-            && !menu.switched
+        if batch
+            .gesture
+            .source()
+            .is_some_and(|s| bag.stack(s.index) != Some(s.stack))
         {
-            let mut focused = true;
-            for event in events.read() {
-                match event {
-                    WindowEvent::WindowResized(WindowResized {
-                        window: id,
-                        ..
-                    })
-                    | WindowEvent::WindowScaleFactorChanged(
-                        WindowScaleFactorChanged { window: id, .. },
-                    ) if *id == primary => {
-                        // PostUpdate will rebuild the physical slot rectangles after this batch.
-                        point = window.cursor_position();
-                        gesture = Gesture::Idle;
-                        break;
-                    }
-                    WindowEvent::CursorMoved(e)
-                        if e.window == primary && focused =>
-                    {
-                        point = Some(e.position);
-                        gesture.moved(e.position);
-                    }
-                    WindowEvent::CursorLeft(e) if e.window == primary => {
-                        point = None;
-                        gesture = Gesture::Idle;
-                    }
-                    WindowEvent::WindowFocused(e) if e.window == primary => {
-                        focused = e.focused;
-                        point = None;
-                        gesture = Gesture::Idle;
-                    }
-                    WindowEvent::MouseButtonInput(e)
-                        if e.window == primary && focused =>
-                    {
-                        let Some(position) = point else { continue };
-                        let physical = position * pointer.layout_scale;
-                        let hit =
-                            slots.iter().find_map(|(slot, node, transform)| {
-                                slot.panel_index().filter(|_| {
-                                    node.contains_point(*transform, physical)
-                                })
-                            });
-                        tracing::trace!(
-                            "inventory button {:?} {:?} at {} hit slot {:?}",
-                            e.button,
-                            e.state,
-                            physical,
-                            hit
-                        );
-                        // A press or rejected transfer may change the gesture alone.
-                        if gesture.button(
-                            e,
-                            hit,
-                            position,
-                            bag.bypass_change_detection(),
-                        ) {
-                            bag.set_changed();
-                        }
-                    }
-                    _ => {}
+            batch.gesture = Gesture::Idle;
+        }
+        let changed = batch.gesture != open.gesture;
+        self.pointer
+            .reborrow()
+            .map_unchanged(|p| &mut p.position)
+            .set_if_neq(batch.position);
+        if changed {
+            self.menu.open.as_mut().expect("panel is open").gesture =
+                batch.gesture;
+        }
+    }
+}
+
+/// Cursor position and gesture at the current event, ahead of the next layout pass.
+#[derive(Default)]
+pub(super) struct PanelEvents {
+    active: bool,
+    position: Option<Vec2>,
+    gesture: Gesture,
+}
+
+impl PanelEvents {
+    /// Losing the window or the displayed layout cancels a pressed or dragged source.
+    pub(super) fn cancel(&mut self, point: Option<Vec2>) {
+        self.position = point;
+        self.gesture = Gesture::Idle;
+    }
+
+    /// Keyboard shortcuts target the hovered cell unless a mouse press or drag owns it.
+    pub(super) fn hovered(
+        &self,
+        panel: &InventoryPanel<'_, '_>,
+    ) -> Option<usize> {
+        if self.active
+            && matches!(self.gesture, Gesture::Idle | Gesture::Selected(_))
+        {
+            return panel.hit(self.position?);
+        }
+        None
+    }
+
+    /// Applies a pointer event immediately so later inputs in the same frame see its effects.
+    pub(super) fn read(
+        &mut self,
+        event: &WindowEvent,
+        primary: Entity,
+        window: &Window,
+        panel: &InventoryPanel<'_, '_>,
+        bag: &mut ResMut<'_, Inventory>,
+    ) {
+        if !self.active {
+            return;
+        }
+        match event {
+            WindowEvent::WindowResized(WindowResized {
+                window: id, ..
+            })
+            | WindowEvent::WindowScaleFactorChanged(
+                WindowScaleFactorChanged { window: id, .. },
+            ) if *id == primary => {
+                // PostUpdate will rebuild the physical rectangles after this batch.
+                self.active = false;
+                self.cancel(window.cursor_position());
+            }
+            WindowEvent::CursorMoved(e) if e.window == primary => {
+                self.position = Some(e.position);
+                self.gesture.moved(e.position);
+            }
+            WindowEvent::CursorLeft(e) if e.window == primary => {
+                self.cancel(None)
+            }
+            WindowEvent::MouseButtonInput(e) if e.window == primary => {
+                let Some(position) = self.position else {
+                    return;
+                };
+                let hit = panel.hit(position);
+                tracing::trace!(
+                    "inventory button {:?} {:?} at {} hit slot {:?}",
+                    e.button,
+                    e.state,
+                    position,
+                    hit
+                );
+                if self.gesture.button(
+                    e,
+                    hit,
+                    position,
+                    bag.bypass_change_detection(),
+                ) {
+                    bag.set_changed();
                 }
             }
-            events.clear();
-        } else {
-            events.clear();
-            gesture = Gesture::Idle;
-            point = primary_window.and_then(|(_, window)| {
-                window.cursor_position().filter(|_| window.focused)
-            });
-        }
-        if bag.is_changed()
-            && gesture.source().is_some_and(|source| {
-                bag.stack(source.index) != Some(source.stack)
-            })
-        {
-            gesture = Gesture::Idle;
-        }
-        // Pointer movement alone must not invalidate every slot's icon and label.
-        pointer.map_unchanged(|p| &mut p.position).set_if_neq(point);
-        if gesture != open.gesture {
-            menu.open.as_mut().expect("panel is open").gesture = gesture;
+            _ => {}
         }
     }
 }

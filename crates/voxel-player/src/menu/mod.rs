@@ -1,5 +1,7 @@
 //! Inventory focus owns the cursor until the player returns to the world.
+mod device;
 mod gesture;
+mod input;
 mod pointer;
 
 use crate::hud::InventoryHud;
@@ -7,6 +9,7 @@ use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use gesture::Gesture;
+pub(crate) use input::InventoryInput;
 pub(crate) use pointer::InventoryPointer;
 
 /// State used only while the inventory is visible.

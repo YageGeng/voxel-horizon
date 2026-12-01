@@ -25,15 +25,25 @@ impl<const N: usize> Container<N> {
         self.slots.get(slot).copied().flatten()
     }
 
+    /// Removes the requested portion and frees the cell when its last item leaves.
+    pub fn take(
+        &mut self,
+        slot: usize,
+        amount: TransferAmount,
+    ) -> Option<ItemStack> {
+        let cell = self.slots.get_mut(slot)?;
+        let stack = (*cell)?;
+        let removed = amount.portion(stack);
+        let remaining = stack.count - removed.count;
+        *cell = (remaining > 0).then_some(ItemStack {
+            count: remaining,
+            ..stack
+        });
+        Some(removed)
+    }
+
     /// Removes one item and returns its kind, clearing the slot when the last item is taken.
     pub fn take_one(&mut self, slot: usize) -> Option<u16> {
-        let cell = self.slots.get_mut(slot)?;
-        let stack = cell.as_mut()?;
-        let block = stack.block;
-        stack.count -= 1;
-        if stack.count == 0 {
-            *cell = None;
-        }
-        Some(block)
+        self.take(slot, TransferAmount::One).map(|item| item.block)
     }
 }

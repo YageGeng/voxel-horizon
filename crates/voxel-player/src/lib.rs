@@ -10,6 +10,7 @@ mod inventory;
 mod menu;
 mod physics;
 mod spawn;
+mod throwing;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
@@ -23,9 +24,10 @@ pub use components::{
 use debug_hud::DebugHud;
 use hud::{DragPreview, FullNotice, InventoryHud};
 pub use hud::{HotbarSelection, InventorySlot};
+use input::CursorCapture;
 pub use interaction::Target;
 pub use inventory::Inventory;
-use menu::{InventoryMenu, InventoryPointer};
+use menu::{InventoryInput, InventoryMenu, InventoryPointer};
 pub use voxel_inventory::{ItemStack, TransferAmount};
 
 /// Ordered player phases.
@@ -54,6 +56,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
             .init_resource::<InventoryPointer>()
+            .add_message::<CursorCapture>()
             .add_observer(InventorySlot::enter)
             .add_observer(InventorySlot::leave)
             .add_systems(
@@ -84,7 +87,6 @@ impl Plugin for VoxelPlayerPlugin {
                     (
                         MoveIntent::read.run_if(InventoryMenu::gameplay),
                         CameraMode::toggle.run_if(InventoryMenu::gameplay),
-                        HotbarSelection::select,
                     )
                         .in_set(PlayerSet::Input),
                     PhysicsPos::interpolate.in_set(PlayerSet::Camera),
@@ -93,7 +95,7 @@ impl Plugin for VoxelPlayerPlugin {
                         (Target::break_block, Target::place_block).chain(),
                         // After the clicks, so the capturing click does not
                         // also break a block.
-                        MoveIntent::capture_cursor,
+                        CursorCapture::apply,
                         Target::draw
                             .run_if(resource_exists::<GizmoConfigStore>),
                     )
@@ -118,17 +120,17 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_systems(
                 Update,
+                InventoryInput::organize
+                    .after(PlayerSet::Camera)
+                    .before(PlayerSet::Interact),
+            )
+            .add_systems(
+                Update,
                 (
-                    (
-                        InventoryPointer::organize,
-                        (
-                            InventoryHud::focus
-                                .run_if(resource_changed::<InventoryMenu>),
-                            InventorySlot::refresh,
-                            DragPreview::refresh,
-                        ),
-                    )
-                        .chain(),
+                    InventoryHud::focus
+                        .run_if(resource_changed::<InventoryMenu>),
+                    InventorySlot::refresh,
+                    DragPreview::refresh,
                     FullNotice::update,
                 )
                     .after(PlayerSet::Interact)

@@ -9,6 +9,7 @@ use crate::menu::InventoryMenu;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
+pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
 pub(crate) use preview::DragPreview;
 pub use slot::InventorySlot;

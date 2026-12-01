@@ -8,6 +8,28 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::{CameraMode, Look, MoveIntent, Player};
 
+/// The actual window change runs after world clicks, so clicking to capture cannot mine a block.
+#[derive(Message)]
+pub(crate) struct CursorCapture {
+    pub(crate) window: Entity,
+    pub(crate) mode: CursorGrabMode,
+}
+
+impl CursorCapture {
+    /// Applies the final native cursor mode once all interactions have seen the old one.
+    pub(crate) fn apply(
+        mut changes: MessageReader<'_, '_, Self>,
+        mut windows: Query<'_, '_, &mut CursorOptions>,
+    ) {
+        for change in changes.read() {
+            if let Ok(mut cursor) = windows.get_mut(change.window) {
+                cursor.grab_mode = change.mode;
+                cursor.visible = change.mode == CursorGrabMode::None;
+            }
+        }
+    }
+}
+
 impl MoveIntent {
     /// Turns held keys and mouse motion into [`MoveIntent`] and [`Look`];
     /// in spectator mode the player receives no input.
@@ -32,25 +54,6 @@ impl MoveIntent {
             *intent = MoveIntent::from(&*keys);
             if captured {
                 look.turn(motion.delta);
-            }
-        }
-    }
-
-    /// Captures the cursor on left click and releases it on Escape.
-    pub(crate) fn capture_cursor(
-        mouse: Res<'_, ButtonInput<MouseButton>>,
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        mut cursor: Query<'_, '_, &mut CursorOptions, With<PrimaryWindow>>,
-    ) {
-        for mut options in &mut cursor {
-            if mouse.just_pressed(MouseButton::Left)
-                && options.grab_mode == CursorGrabMode::None
-            {
-                options.grab_mode = CursorGrabMode::Locked;
-                options.visible = false;
-            } else if keys.just_pressed(KeyCode::Escape) {
-                options.grab_mode = CursorGrabMode::None;
-                options.visible = true;
             }
         }
     }

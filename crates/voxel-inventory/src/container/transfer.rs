@@ -9,6 +9,15 @@ pub enum TransferAmount {
 }
 
 impl TransferAmount {
+    /// Returns the exact stack that would leave an unobstructed source.
+    #[must_use]
+    pub const fn portion(self, stack: ItemStack) -> ItemStack {
+        match self {
+            Self::One if stack.count > 0 => ItemStack { count: 1, ..stack },
+            _ => stack,
+        }
+    }
+
     /// Applies one transfer after both distinct slots have been resolved.
     fn apply(
         self,
@@ -27,10 +36,7 @@ impl TransferAmount {
         }
 
         let used = target.map_or(0, |other| other.count);
-        let requested = match self {
-            Self::One => 1,
-            Self::Stack => stack.count,
-        };
+        let requested = self.portion(stack).count;
         let moved = requested.min(ItemStack::LIMIT - used);
         if moved == 0 {
             return false;
