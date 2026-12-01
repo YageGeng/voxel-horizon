@@ -1,30 +1,32 @@
 //! Inventory pointer gestures keep both slots intact until a destination is confirmed.
-use crate::{Inventory, ItemStack, TransferAmount};
+use super::{MenuStorage, Slot};
+use crate::{ItemStack, TransferAmount};
 use bevy::input::{ButtonState, mouse::MouseButtonInput};
 use bevy::prelude::{MouseButton, Vec2};
 
 /// The exact contents the player saw when picking a source cell.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Source {
-    pub(super) index: usize,
+    pub(super) slot: Slot,
     pub(super) stack: ItemStack,
 }
 
 impl Source {
     /// Snapshots a nonempty cell for a click selection or drag.
-    fn at(index: usize, bag: &Inventory) -> Option<Self> {
-        bag.stack(index).map(|stack| Self { index, stack })
+    fn at(slot: Slot, storage: &MenuStorage<'_>) -> Option<Self> {
+        storage.stack(slot).map(|stack| Self { slot, stack })
     }
 
     /// Revalidates the source immediately before transferring against the live destination.
     fn transfer(
         self,
-        bag: &mut Inventory,
-        to: usize,
+        storage: &mut MenuStorage<'_>,
+        to: Slot,
         amount: TransferAmount,
-    ) -> bool {
-        bag.stack(self.index) == Some(self.stack)
-            && bag.transfer(self.index, to, amount)
+    ) {
+        if storage.stack(self.slot) == Some(self.stack) {
+            storage.transfer(self.slot, to, amount);
+        }
     }
 }
 
@@ -35,7 +37,7 @@ pub(super) enum Gesture {
     Idle,
     Selected(Source),
     Pressed {
-        slot: usize,
+        slot: Slot,
         origin: Vec2,
         item: Option<Source>,
         selected: Option<Source>,
@@ -53,38 +55,42 @@ impl Gesture {
         }
     }
 
-    /// Applies a button transition and reports only committed inventory mutations.
+    /// Applies a button transition to the gesture and its live containers.
     pub(super) fn button(
         &mut self,
         event: &MouseButtonInput,
-        cell: Option<usize>,
+        cell: Option<Slot>,
         position: Vec2,
-        bag: &mut Inventory,
-    ) -> bool {
+        storage: &mut MenuStorage<'_>,
+    ) {
         match (event.button, event.state) {
             (MouseButton::Left, ButtonState::Pressed) => {
-                self.press(cell, position, bag);
-                false
+                self.press(cell, position, storage)
             }
             (MouseButton::Left, ButtonState::Released) => {
-                self.release(cell, bag)
+                self.release(cell, storage)
             }
             (MouseButton::Right, ButtonState::Pressed) => {
-                self.distribute(cell, bag)
+                self.distribute(cell, storage)
             }
-            _ => false,
+            _ => {}
         }
     }
 
     /// Records a candidate without changing either inventory cell.
-    fn press(&mut self, cell: Option<usize>, point: Vec2, bag: &Inventory) {
+    fn press(
+        &mut self,
+        cell: Option<Slot>,
+        point: Vec2,
+        storage: &MenuStorage<'_>,
+    ) {
         if matches!(self, Self::Pressed { .. } | Self::Dragging(_)) {
             return;
         }
         *self = cell.map_or(Self::Idle, |slot| Self::Pressed {
             slot,
             origin: point,
-            item: Source::at(slot, bag),
+            item: Source::at(slot, storage),
             selected: self.source(),
         });
     }
@@ -100,12 +106,12 @@ impl Gesture {
     }
 
     /// Finishes one gesture, consuming its state before applying any transfer.
-    fn release(&mut self, target: Option<usize>, bag: &mut Inventory) -> bool {
+    fn release(&mut self, target: Option<Slot>, storage: &mut MenuStorage<'_>) {
         let gesture = std::mem::take(self);
-        let Some(to) = target else { return false };
+        let Some(to) = target else { return };
         match gesture {
             Self::Dragging(source) => {
-                return source.transfer(bag, to, TransferAmount::Stack);
+                source.transfer(storage, to, TransferAmount::Stack);
             }
             Self::Pressed {
                 slot,
@@ -114,10 +120,11 @@ impl Gesture {
                 ..
             } if slot == to => {
                 if let Some(source) = selected {
-                    return source.transfer(bag, to, TransferAmount::Stack);
+                    source.transfer(storage, to, TransferAmount::Stack);
+                    return;
                 }
                 if let Some(source) = item
-                    && bag.stack(slot) == Some(source.stack)
+                    && storage.stack(slot) == Some(source.stack)
                 {
                     *self = Self::Selected(source);
                 }
@@ -126,27 +133,25 @@ impl Gesture {
             Self::Selected(_) | Self::Idle => *self = gesture,
             _ => {}
         }
-        false
     }
 
     /// Right click distributes one item only from an already completed click selection.
     fn distribute(
         &mut self,
-        target: Option<usize>,
-        bag: &mut Inventory,
-    ) -> bool {
+        target: Option<Slot>,
+        storage: &mut MenuStorage<'_>,
+    ) {
         let (Self::Selected(source), Some(to)) = (*self, target) else {
-            return false;
+            return;
         };
-        if bag.stack(source.index) != Some(source.stack) {
+        if storage.stack(source.slot) != Some(source.stack) {
             *self = Self::Idle;
-            return false;
+            return;
         }
-        if !bag.transfer(source.index, to, TransferAmount::One) {
-            return false;
+        if !storage.transfer(source.slot, to, TransferAmount::One) {
+            return;
         }
         *self =
-            Source::at(source.index, bag).map_or(Self::Idle, Self::Selected);
-        true
+            Source::at(source.slot, storage).map_or(Self::Idle, Self::Selected);
     }
 }

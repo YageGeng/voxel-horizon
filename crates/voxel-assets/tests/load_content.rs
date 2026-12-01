@@ -58,9 +58,8 @@ fn real_content_reaches_in_game() {
         GameState::InGame
     );
     let blocks = app.world().resource::<Blocks>();
-    // Twenty content blocks and the implicit air block.
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 21);
+    assert_eq!(blocks.0.block_count(), 22);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
@@ -89,8 +88,9 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 17 still textures plus 8 water frames.
-    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 25);
+    // 19 still textures plus 8 water frames.
+    let layers = image.texture_descriptor.size.depth_or_array_layers;
+    assert_eq!(layers, 27);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -99,8 +99,62 @@ fn real_content_reaches_in_game() {
         .unwrap();
     assert!(matches!(
         animations.data,
-        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 25 * 8
+        ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == u64::from(layers) * 8
     ));
+}
+
+/// All four placements show the latch on a single front quad and collide only with the inset box.
+#[test]
+fn chest_has_six_faces_and_its_textured_front_faces_the_player() {
+    use std::collections::HashMap;
+    use voxel_block::{Aabb, Face};
+
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    let chest = registry.block_by_name("horizon:chest").unwrap();
+    let body = Aabb {
+        min: Vec3::new(1., 0., 1.) / 16.,
+        max: Vec3::new(15., 14., 15.) / 16.,
+    };
+    // The inventory icon uses the default south-facing variant.
+    assert_eq!(
+        registry.property(registry.default_state(chest), "facing"),
+        Some("south")
+    );
+    for (look, facing) in [
+        (IVec3::NEG_Z, "south"),
+        (IVec3::X, "west"),
+        (IVec3::Z, "north"),
+        (IVec3::NEG_X, "east"),
+    ] {
+        let id = registry.placement_state(chest, Face::Up, look.as_vec3());
+        assert_eq!(registry.property(id, "facing"), Some(facing));
+        assert!(registry.is_chest(id));
+        let state = registry.state(id);
+        let mut faces = HashMap::new();
+        state.for_each_face_group(IVec3::ZERO, |group| {
+            for face in group {
+                assert!(
+                    faces
+                        .insert(face.normal.as_ivec3(), face.texture)
+                        .is_none(),
+                    "duplicate quad in the {facing} chest"
+                );
+            }
+        });
+        assert_eq!(faces.len(), 6);
+        let side = faces[&look];
+        for dir in Face::HORIZONTAL {
+            assert_eq!(
+                faces[&dir.normal()] != side,
+                dir.normal() == -look,
+                "only the face toward the player should carry the latch"
+            );
+        }
+        assert_eq!(state.selection, [body]);
+        assert_eq!(state.collision, [body]);
+    }
 }
 
 /// Inventory images retain each wood model's silhouette and the pack's actual texels.

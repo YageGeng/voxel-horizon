@@ -10,7 +10,6 @@ mod inventory;
 mod menu;
 mod physics;
 mod spawn;
-mod throwing;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
@@ -55,6 +54,9 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<inventory::InventoryFull>()
             .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
+            .init_resource::<voxel_world::Chests>()
+            .add_observer(InventoryMenu::open_chest)
+            .add_observer(InventoryMenu::invalidated)
             .init_resource::<InventoryPointer>()
             .add_message::<CursorCapture>()
             .add_observer(InventorySlot::enter)
@@ -67,6 +69,22 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_message::<bevy::window::WindowEvent>()
             .add_systems(OnEnter(GameState::InGame), InventoryHud::spawn)
+            .add_systems(
+                OnEnter(GameState::InGame),
+                spawn::StarterChest::prepare
+                    .run_if(resource_exists::<Generator>)
+                    .run_if(resource_exists::<voxel_assets::Blocks>),
+            )
+            .add_systems(OnExit(GameState::InGame), spawn::StarterChest::clear)
+            .add_systems(
+                Update,
+                // Like a player placement, edit previously loaded terrain before planning the next stream.
+                spawn::StarterChest::place
+                    .after(Player::spawn)
+                    .before(PlayerSet::Interact)
+                    .run_if(in_game.clone())
+                    .run_if(resource_exists::<spawn::StarterChest>),
+            )
             .add_systems(
                 PreUpdate,
                 InventoryMenu::toggle
@@ -86,7 +104,8 @@ impl Plugin for VoxelPlayerPlugin {
                 (
                     (
                         MoveIntent::read.run_if(InventoryMenu::gameplay),
-                        CameraMode::toggle.run_if(InventoryMenu::gameplay),
+                        CameraMode::toggle
+                            .run_if(InventoryMenu::allows_camera_switch),
                     )
                         .in_set(PlayerSet::Input),
                     PhysicsPos::interpolate.in_set(PlayerSet::Camera),

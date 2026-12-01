@@ -1,18 +1,16 @@
 //! Routes ordered input to the captured hotbar or to the visible inventory grid.
 use super::{
-    device::{DeviceInput, InventoryEvent},
+    CloseInventory, MenuStorage, Slot,
+    device::{DeviceInput, InventoryEvent, ThrowShortcut},
+    player::InventoryPlayer,
     pointer::InventoryPanel,
 };
-use crate::{
-    CameraMode, Inventory,
-    hud::HotbarControls,
-    input::CursorCapture,
-    throwing::{PlayerThrow, ThrowShortcut},
-};
+use crate::{CameraMode, Inventory, hud::HotbarControls, input::CursorCapture};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
 use voxel_assets::GameState;
+use voxel_world::Chests;
 
 /// Ordered input and the primary window to which its events belong.
 #[derive(SystemParam)]
@@ -34,7 +32,7 @@ impl InputWindow<'_, '_> {
         input: &mut InventoryInput<'_, '_>,
         panel: &mut InventoryPanel<'_, '_>,
         device: &mut DeviceInput<'_, '_>,
-        scene: &mut ThrowContext<'_, '_>,
+        scene: &mut InventoryScene<'_, '_>,
     ) {
         let gameplay = panel.gameplay();
         let primary = self.primary.single().ok();
@@ -46,6 +44,30 @@ impl InputWindow<'_, '_> {
             primary.map(|(_, w, _)| panel.begin(w)).unwrap_or_default();
         let mut selected_by_digit = false;
         let player_view = *scene.mode == CameraMode::Player;
+        let chest_id = panel.chest();
+        let chest = chest_id.and_then(|id| {
+            input
+                .chests
+                .reborrow()
+                .filter_map_unchanged(|chests| chests.get_mut(id))
+        });
+        // A same-cell replacement must invalidate every event queued for the old instance.
+        if let Some(id) = chest_id
+            && (chest.is_none()
+                || !player_view
+                || !scene.player.as_ref().is_some_and(|p| p.can_reach(id)))
+        {
+            // Discarding the queue must still observe any physical Ctrl release in this frame.
+            *input.shortcut = ThrowShortcut::from(&*device.keys);
+            self.events.clear();
+            device.wheel.clear();
+            input.commands.trigger(CloseInventory);
+            return;
+        }
+        let mut storage = MenuStorage {
+            player: input.bag.reborrow(),
+            chest,
+        };
         device.visit(&mut self.events, id, gameplay, |event| match event {
             InventoryEvent::Focus(active) => {
                 focused = active;
@@ -63,12 +85,12 @@ impl InputWindow<'_, '_> {
                     && let Some(player) = &mut scene.player
                 {
                     let slot = if gameplay && grab != CursorGrabMode::None {
-                        Some(input.hotbar.selection.index())
+                        Some(Slot::Player(input.hotbar.selection.index()))
                     } else {
                         batch.hovered(panel)
                     };
                     if let Some(slot) = slot {
-                        player.launch(&mut input.bag, slot, amount);
+                        player.launch(&mut storage, slot, amount);
                     }
                 }
             }
@@ -87,7 +109,7 @@ impl InputWindow<'_, '_> {
             }
             InventoryEvent::Pointer(event) => {
                 if let Some((_, w, _)) = primary {
-                    batch.read(event, id, w, panel, &mut input.bag);
+                    batch.read(event, id, w, panel, &mut storage);
                 }
             }
             _ => {}
@@ -100,7 +122,7 @@ impl InputWindow<'_, '_> {
                 mode: grab,
             });
         }
-        panel.finish(batch, &input.bag);
+        panel.finish(batch, &storage);
         if !gameplay {
             *input.hotbar.remainder = 0.;
         }
@@ -109,16 +131,18 @@ impl InputWindow<'_, '_> {
 
 /// Terrain and the physical player become available once world loading has completed.
 #[derive(SystemParam)]
-pub(crate) struct ThrowContext<'w, 's> {
+pub(crate) struct InventoryScene<'w, 's> {
     state: Res<'w, State<GameState>>,
     mode: Res<'w, CameraMode>,
-    player: Option<PlayerThrow<'w, 's>>,
+    player: Option<InventoryPlayer<'w, 's>>,
 }
 
 /// The hotbar and panel share possessions and track the same physical Ctrl keys.
 #[derive(SystemParam)]
 pub(crate) struct InventoryInput<'w, 's> {
     bag: ResMut<'w, Inventory>,
+    chests: ResMut<'w, Chests>,
+    commands: Commands<'w, 's>,
     hotbar: HotbarControls<'w, 's>,
     shortcut: Local<'s, ThrowShortcut>,
 }
@@ -130,7 +154,7 @@ impl InventoryInput<'_, '_> {
         mut panel: InventoryPanel<'_, '_>,
         mut window: InputWindow<'_, '_>,
         mut device: DeviceInput<'_, '_>,
-        mut scene: ThrowContext<'_, '_>,
+        mut scene: InventoryScene<'_, '_>,
     ) {
         if *scene.state.get() != GameState::InGame {
             // Loading may outlast the window message buffers. Keep the held keys,

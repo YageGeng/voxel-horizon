@@ -1,5 +1,8 @@
 //! Shared inventory slot rendering for the hotbar and open panel.
-use crate::{HotbarSelection, Inventory, ItemStack, menu::InventoryMenu};
+use crate::{
+    HotbarSelection, Inventory, ItemStack,
+    menu::{InventoryMenu, Slot},
+};
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use voxel_assets::BlockIcons;
@@ -13,7 +16,7 @@ struct Widgets {
 /// The same inventory index may have a HUD cell and a panel cell at the same time.
 #[derive(Component)]
 pub struct InventorySlot {
-    index: usize,
+    slot: Slot,
     panel: bool,
     widgets: Widgets,
 }
@@ -23,16 +26,33 @@ pub struct InventorySlot {
 pub(crate) struct Displayed(Option<ItemStack>);
 
 impl InventorySlot {
-    /// Returns the storage index of an interactive panel cell, including its hotbar row.
+    /// Returns the player inventory index of a panel cell, including its hotbar row.
     #[must_use]
     pub const fn panel_index(&self) -> Option<usize> {
-        if self.panel { Some(self.index) } else { None }
+        match self.panel_slot() {
+            Some(Slot::Player(index)) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Returns the chest-local index for an interactive chest cell.
+    #[must_use]
+    pub const fn chest_index(&self) -> Option<usize> {
+        match self.panel_slot() {
+            Some(Slot::Chest(index)) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Hit testing includes both containers and excludes the separate HUD.
+    pub(crate) const fn panel_slot(&self) -> Option<Slot> {
+        if self.panel { Some(self.slot) } else { None }
     }
 
     /// Spawns a square recessed cell with independent overlays for the key and amount.
     pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
-        index: usize,
+        slot: Slot,
         panel: bool,
     ) -> Entity {
         let icon = commands
@@ -47,15 +67,17 @@ impl InventorySlot {
             ))
             .id();
         let count = super::InventoryHud::quantity_label(commands);
+        let (label, index) = match slot {
+            Slot::Player(index) => {
+                (if panel { "Inventory" } else { "Hotbar" }, index)
+            }
+            Slot::Chest(index) => ("Chest", index),
+        };
         let cell = commands
             .spawn((
-                Name::new(format!(
-                    "{} slot {}",
-                    if panel { "Inventory" } else { "Hotbar" },
-                    index + 1
-                )),
+                Name::new(format!("{} slot {}", label, index + 1)),
                 Self {
-                    index,
+                    slot,
                     panel,
                     widgets: Widgets { icon, count },
                 },
@@ -75,7 +97,7 @@ impl InventorySlot {
             ))
             .id();
         commands.entity(cell).add_child(icon);
-        if index < Inventory::HOTBAR {
+        if matches!(slot, Slot::Player(i) if i < Inventory::HOTBAR) {
             let digit = commands
                 .spawn((
                     Text::new((index + 1).to_string()),
@@ -130,24 +152,26 @@ impl InventorySlot {
     /// Synchronizes slots when inventory or selection changes. Unchanged stacks do no text or image work.
     pub(crate) fn refresh(
         inventory: Res<'_, Inventory>,
+        chests: Res<'_, voxel_world::Chests>,
         selected: Res<'_, HotbarSelection>,
         menu: Res<'_, InventoryMenu>,
-        icons: Option<Res<'_, BlockIcons>>,
         mut slots: Query<'_, '_, (&Self, &mut Displayed, &mut BorderColor)>,
         mut content: SlotContents<'_, '_>,
     ) {
-        if !inventory.is_changed()
-            && !selected.is_changed()
-            && !menu.is_changed()
+        if !(inventory.is_changed()
+            || selected.is_changed()
+            || menu.is_changed()
+            || menu.chest().is_some() && chests.is_changed())
         {
             return;
         }
         let dragging = menu.dragged().map(|(index, _)| index);
+        let chest = menu.chest().and_then(|id| chests.get(id));
         for (slot, mut displayed, mut edge) in &mut slots {
             let marked = if slot.panel {
-                menu.source() == Some(slot.index)
+                menu.source() == Some(slot.slot)
             } else {
-                selected.index() == slot.index
+                slot.slot == Slot::Player(selected.index())
             };
             edge.set_if_neq(if marked {
                 BorderColor::all(Color::WHITE)
@@ -155,16 +179,18 @@ impl InventorySlot {
                 Self::edge(slot.panel)
             });
             // The preview draws the source once while its actual stack stays in the bag.
-            let stack = inventory
-                .stack(slot.index)
-                .filter(|_| dragging != Some(slot.index));
+            let stack = slot
+                .slot
+                .stack(&inventory, chest)
+                .filter(|_| dragging != Some(slot.slot));
             if !displayed.is_added() && displayed.0 == stack {
                 continue;
             }
             if displayed.is_added()
                 || displayed.0.map(|s| s.block) != stack.map(|s| s.block)
             {
-                let handle = stack.and_then(|s| icons.as_ref()?.get(s.block));
+                let handle =
+                    stack.and_then(|s| content.icons.as_ref()?.get(s.block));
                 if let Ok((mut image, mut visible)) =
                     content.images.get_mut(slot.widgets.icon)
                 {
@@ -216,6 +242,7 @@ impl InventorySlot {
 /// Child components updated together from the shared inventory.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SlotContents<'w, 's> {
+    icons: Option<Res<'w, BlockIcons>>,
     images: Query<'w, 's, (&'static mut ImageNode, &'static mut Visibility)>,
     labels: Query<'w, 's, &'static mut Text>,
 }

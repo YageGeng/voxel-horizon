@@ -29,6 +29,10 @@ pub struct BehaviorFile {
     /// Property initialized from the player's horizontal look direction.
     #[builder(default)]
     pub look_facing: Option<String>,
+    /// Opens independent single-chest storage at the placed block's position.
+    #[serde(default)]
+    #[builder(default)]
+    pub chest: bool,
     /// Boolean property switched by using the block.
     #[builder(default)]
     pub toggle: Option<String>,
@@ -116,6 +120,7 @@ pub(crate) struct BlockBehavior {
     #[builder(default)]
     links: Option<FenceLinks>,
     shape: CollisionShape,
+    chest: bool,
 }
 
 impl BlockBehavior {
@@ -188,6 +193,7 @@ impl BlockBehavior {
             .toggle(toggle)
             .links(links)
             .shape(file.collision)
+            .chest(file.chest)
             .build())
     }
 
@@ -294,6 +300,15 @@ impl BlockRegistry {
             north
         };
         p.set(id, value)
+    }
+
+    /// Whether interacting with this state opens its block-local single chest.
+    #[must_use]
+    pub fn is_chest(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| behavior.chest)
     }
 
     /// State reached on use, or None if a right click should place the held block.

@@ -1,5 +1,9 @@
 //! Spawning the player and cameras.
 
+mod chest;
+
+pub(crate) use chest::StarterChest;
+
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
 use voxel_render::{CameraEnvironment, TerrainQuality};

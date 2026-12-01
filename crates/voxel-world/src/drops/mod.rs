@@ -1,10 +1,12 @@
 //! Active ground stacks and their in-memory streaming lifecycle.
+mod index;
 mod lighting;
 mod merge;
 mod motion;
 mod render;
 mod streaming;
 
+pub(crate) use index::{DropBin, DropIndex};
 pub(crate) use lighting::ChunkIllumination;
 use lighting::ItemLight;
 use merge::GroundStacks;
@@ -26,6 +28,7 @@ use streaming::DormantDrops;
 /// One collectible stack. Its simulation position is independent of visual rotation and bobbing.
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Transform, Visibility)]
+#[component(on_insert = DropIndex::inserted, on_discard = DropIndex::discarded)]
 pub struct DroppedItem {
     stack: ItemStack,
     motion: DropMotion,
@@ -92,15 +95,23 @@ impl DroppedItem {
     }
 
     /// Adds the stack to the current game at its simulated position.
-    pub fn spawn(mut self, commands: &mut Commands<'_, '_>) -> Entity {
+    pub fn spawn(self, commands: &mut Commands<'_, '_>) -> Entity {
+        commands.spawn(self.bundle()).id()
+    }
+
+    /// Publishes the simulated and rendered positions together when a stack becomes active.
+    fn bundle(mut self) -> impl Bundle {
         self.wake(Vec3::ZERO);
-        commands
-            .spawn((
-                self,
-                self.motion.transform(1., 0.),
-                DespawnOnExit(GameState::InGame),
-            ))
-            .id()
+        (
+            self,
+            self.motion.transform(1., 0.),
+            DespawnOnExit(GameState::InGame),
+        )
+    }
+
+    /// Returns the owning chunk of the current physical center.
+    pub(crate) fn chunk(&self) -> ChunkPos {
+        ChunkPos::from_world(self.position().floor().as_ivec3()).0
     }
 
     /// Current physical center in world coordinates.
@@ -147,9 +158,11 @@ pub struct DroppedItemPlugin;
 impl Plugin for DroppedItemPlugin {
     /// Wires fixed physics, chunk streaming and shared item models into the game.
     fn build(&self, app: &mut App) {
-        app.init_resource::<GroundStacks>()
+        app.init_resource::<DropIndex>()
+            .init_resource::<GroundStacks>()
             .add_observer(GroundStacks::unregister)
             .init_resource::<DormantDrops>()
+            .add_observer(DormantDrops::departed)
             .init_resource::<DropModels>()
             .add_systems(
                 OnExit(GameState::InGame),
@@ -173,14 +186,12 @@ impl Plugin for DroppedItemPlugin {
             .add_systems(
                 Update,
                 (
-                    DormantDrops::park,
-                    DormantDrops::resume,
-                    (
-                        DropModels::attach
-                            .run_if(resource_exists::<VoxelMaterials>)
-                            .run_if(resource_exists::<Assets<Mesh>>),
-                        DroppedItem::animate,
-                    ),
+                    // Publish externally replaced positions during the ordinary animation pass.
+                    // The pipe keeps streaming and this snapshot in the same system invocation.
+                    DroppedItem::animate.pipe(DormantDrops::stream),
+                    DropModels::attach
+                        .run_if(resource_exists::<VoxelMaterials>)
+                        .run_if(resource_exists::<Assets<Mesh>>),
                 )
                     .chain()
                     .after(StreamingSet::Collect)

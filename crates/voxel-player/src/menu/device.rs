@@ -1,5 +1,5 @@
 //! Normalizes native window input and direct Bevy input used by headless clients.
-use crate::HotbarSelection;
+use crate::{HotbarSelection, TransferAmount};
 use bevy::ecs::system::SystemParam;
 use bevy::input::{ButtonState, mouse::MouseWheel};
 use bevy::prelude::*;
@@ -112,5 +112,46 @@ impl DeviceInput<'_, '_> {
         } else {
             self.wheel.clear();
         }
+    }
+}
+
+/// Tracks each Ctrl key in native event order so later releases cannot change a throw's size.
+#[derive(Default)]
+pub(super) struct ThrowShortcut {
+    left_ctrl: bool,
+    right_ctrl: bool,
+}
+
+impl From<&ButtonInput<KeyCode>> for ThrowShortcut {
+    /// Seeds the next input batch from physical keys when gameplay input is inactive.
+    fn from(keys: &ButtonInput<KeyCode>) -> Self {
+        Self {
+            left_ctrl: keys.pressed(KeyCode::ControlLeft),
+            right_ctrl: keys.pressed(KeyCode::ControlRight),
+        }
+    }
+}
+
+impl ThrowShortcut {
+    /// Updates modifiers and emits one quantity for each physical Q press.
+    pub(super) fn read(
+        &mut self,
+        key: KeyCode,
+        state: ButtonState,
+    ) -> Option<TransferAmount> {
+        let pressed = state.is_pressed();
+        match key {
+            KeyCode::ControlLeft => self.left_ctrl = pressed,
+            KeyCode::ControlRight => self.right_ctrl = pressed,
+            KeyCode::KeyQ if pressed => {
+                return Some(if self.left_ctrl || self.right_ctrl {
+                    TransferAmount::Stack
+                } else {
+                    TransferAmount::One
+                });
+            }
+            _ => {}
+        }
+        None
     }
 }

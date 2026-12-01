@@ -1,72 +1,126 @@
 //! Session-local storage for stacks in unloaded chunks.
-use std::collections::{HashMap, HashSet};
-
+use bevy::ecs::system::SystemParam;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use voxel_chunk::ChunkPos;
 use voxel_physics::VoxelCollider;
 
-use super::DroppedItem;
-use crate::{ChunkCoord, ChunkData, ChunkMap, ReadVoxels, VoxelReader};
+use super::{DropBin, DropIndex, DroppedItem, MergeSlot};
+use crate::{ChunkCoord, ChunkData, ReadVoxels, VoxelReader, WorldView};
 
 #[derive(Resource, Default)]
-pub(super) struct DormantDrops(HashMap<ChunkPos, Vec<DroppedItem>>);
+pub(super) struct DormantDrops {
+    parked: HashMap<ChunkPos, Vec<DroppedItem>>,
+    departures: HashSet<ChunkPos>,
+    unknown_departure: bool,
+}
+
+/// Reuses candidate storage across streaming batches, including overlapping chunk borders.
+#[derive(Default)]
+struct StreamCandidates {
+    arrivals: HashSet<ChunkPos>,
+    bins: HashSet<DropBin>,
+    items: Vec<Entity>,
+}
+
+#[derive(SystemParam)]
+pub(super) struct StreamDrops<'w, 's> {
+    index: ResMut<'w, DropIndex>,
+    active: Query<
+        'w,
+        's,
+        (&'static mut DroppedItem, Option<&'static mut Transform>),
+    >,
+    scratch: Local<'s, StreamCandidates>,
+}
 
 impl DormantDrops {
-    /// Freezes stacks whose owning chunks were unloaded in this streaming pass.
-    pub(super) fn park(
-        mut commands: Commands<'_, '_>,
-        mut parked: ResMut<'_, Self>,
-        chunks: Res<'_, ChunkMap>,
-        loaded: Query<'_, '_, (), With<ChunkData>>,
-        mut removed: RemovedComponents<'_, '_, ChunkData>,
-        drops: Query<'_, '_, (Entity, &DroppedItem)>,
+    /// Captures the departing coordinate before its chunk entity or data disappears.
+    pub(super) fn departed(
+        event: On<'_, '_, Remove<ChunkData>>,
+        coords: Query<'_, '_, &ChunkCoord>,
+        mut storage: ResMut<'_, Self>,
     ) {
-        if removed.read().count() != 0 {
-            for (entity, item) in &drops {
-                let chunk =
-                    ChunkPos::from_world(item.position().floor().as_ivec3()).0;
-                if !chunks
-                    .0
-                    .get(&chunk)
-                    .is_some_and(|&entity| loaded.contains(entity))
-                {
-                    parked.0.entry(chunk).or_default().push(*item);
-                    commands.entity(entity).despawn();
+        if let Ok(coord) = coords.get(event.entity) {
+            storage.departures.insert(coord.0);
+        } else {
+            // A standalone world can populate ChunkMap without attaching ChunkCoord.
+            storage.unknown_departure = true;
+        }
+    }
+
+    /// Parks only the occupants of chunks whose terrain is still absent after command playback.
+    fn park(
+        &mut self,
+        view: &WorldView<'_, '_>,
+        drops: &StreamDrops<'_, '_>,
+        commands: &mut Commands<'_, '_>,
+    ) {
+        if std::mem::take(&mut self.unknown_departure) {
+            self.departures.extend(drops.index.occupied_chunks());
+        }
+        self.departures.retain(|&pos| view.chunk(pos).is_none());
+        for &pos in &self.departures {
+            for id in drops.index.in_chunk(pos) {
+                if let Ok((item, _)) = drops.active.get(id) {
+                    self.parked.entry(pos).or_default().push(*item);
+                    commands.entity(id).despawn();
                 }
             }
         }
     }
 
-    /// Moves each frozen stack back to the active world exactly once as its terrain returns.
-    pub(super) fn resume(
+    /// Restores returning stacks and wakes existing stacks only where the arriving terrain can touch them.
+    pub(super) fn stream(
         mut commands: Commands<'_, '_>,
-        mut parked: ResMut<'_, Self>,
+        mut storage: ResMut<'_, Self>,
         added: Query<'_, '_, &ChunkCoord, Added<ChunkData>>,
-        mut active: Query<'_, '_, (Entity, &mut DroppedItem)>,
         reader: VoxelReader<'_, '_>,
-        mut arrivals: Local<'_, HashSet<ChunkPos>>,
+        mut drops: StreamDrops<'_, '_>,
     ) {
-        arrivals.clear();
         let view = reader.view();
+        storage.park(&view, &drops, &mut commands);
+        let StreamDrops {
+            scratch,
+            index,
+            active,
+        } = &mut drops;
         let collider = VoxelCollider::new(&view);
+        scratch.arrivals.clear();
+        scratch.bins.clear();
         for coord in &added {
-            arrivals.insert(coord.0);
-            if let Some(items) = parked.0.remove(&coord.0) {
+            if let Some(items) = storage.parked.remove(&coord.0) {
                 for mut item in items {
-                    // A fence in a neighboring chunk may have grown into this position while parked.
+                    // Neighboring tall shapes may have changed while the stack was parked.
                     if let Some(offset) = collider.separation(item.bounds()) {
                         item.wake(offset);
                     }
                     item.spawn(&mut commands);
                 }
             }
+            if !index.is_empty() {
+                scratch.arrivals.insert(coord.0);
+                scratch.bins.extend(index.near_chunk(coord.0));
+            }
         }
-        if arrivals.is_empty() {
-            return;
+        let StreamCandidates {
+            arrivals,
+            bins,
+            items,
+        } = &mut **scratch;
+        items.clear();
+        for bin in bins.drain() {
+            items.extend(index.in_bin(bin));
         }
-        for (id, mut item) in &mut active {
-            // Missing chunks act as solid walls. A newly loaded neighbor may remove that
-            // support or introduce a fence projecting above the owning chunk.
+        for id in items.drain(..) {
+            let Ok((mut item, transform)) = active.get_mut(id) else {
+                continue;
+            };
+            if !storage.departures.is_empty()
+                && storage.departures.contains(&item.chunk())
+            {
+                continue;
+            }
             if item
                 .contact_bounds()
                 .collision_cells()
@@ -74,13 +128,19 @@ impl DormantDrops {
                 && let Some(offset) = collider.separation(item.bounds())
             {
                 item.wake(offset);
-                commands.entity(id).remove::<super::MergeSlot>();
+                index.track(id, item.position());
+                // Animation already ran this frame. Publish the new center without interpolating through terrain.
+                if let Some(mut transform) = transform {
+                    transform.translation = item.position();
+                }
+                commands.entity(id).remove::<MergeSlot>();
             }
         }
+        storage.departures.clear();
     }
 
-    /// Discards parked stacks at the end of their world session.
-    pub(super) fn clear(mut parked: ResMut<'_, Self>) {
-        parked.0.clear();
+    /// Discards suspended stacks and queued departures at the end of their world session.
+    pub(super) fn clear(mut storage: ResMut<'_, Self>) {
+        *storage = Self::default();
     }
 }

@@ -49,8 +49,13 @@ pub const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
 
 /// Full-cube registry with one dummy texture.
 pub fn registry() -> BlockRegistry {
+    registry_with_storage(false)
+}
+
+/// Builds the streaming fixture with optional single chests for world storage tests.
+pub fn registry_with_storage(chests: bool) -> BlockRegistry {
     let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
-    let states: BTreeMap<_, _> = NAMES
+    let mut states: BTreeMap<_, _> = NAMES
         .iter()
         .map(|(n, _)| {
             let src = if *n == "slab" {
@@ -64,7 +69,7 @@ pub fn registry() -> BlockRegistry {
             )
         })
         .collect();
-    let data: BTreeMap<_, _> = NAMES
+    let mut data: BTreeMap<_, _> = NAMES
         .iter()
         .map(|(n, layer)| {
             let data = if *n == "water" {
@@ -81,6 +86,16 @@ pub fn registry() -> BlockRegistry {
             (id(n), data.expect("test data parses"))
         })
         .collect();
+    if chests {
+        states.insert(
+            id("chest"),
+            BlockStateFile::from_json(
+                r#"{"variants":{"":{"model":"block/cube"}}}"#,
+            )
+            .expect("chest state"),
+        );
+        data.insert(id("chest"), BlockDataFile::from_json(r#"{"solid":true,"render_layer":"opaque","properties":{"facing":["north","south","east","west"]},"behaviors":{"chest":true}}"#).expect("storage behavior"));
+    }
     let models = HashMap::from([
         (id("block/cube"), ModelFile::from_json(CUBE).expect("cube")),
         (

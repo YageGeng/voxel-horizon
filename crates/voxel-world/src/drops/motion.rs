@@ -4,7 +4,7 @@ use voxel_block::Aabb;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_physics::{SolidQuery, Sweep, VoxelCollider};
 
-use super::{DroppedItem, MergeSlot, merge::PendingMerge};
+use super::{DropIndex, DroppedItem, MergeSlot, merge::PendingMerge};
 use crate::{ReadVoxels, VoxelReader};
 
 #[derive(Clone, Copy, Debug)]
@@ -31,15 +31,6 @@ impl DropMotion {
         self.velocity.is_none()
     }
 
-    /// Returns the volume occupied by the physical item.
-    fn bounds(&self) -> Aabb {
-        let half = Vec3::splat(Self::SIZE * 0.5);
-        Aabb {
-            min: self.position - half,
-            max: self.position + half,
-        }
-    }
-
     /// Sweeps against the same block shapes as the player, including slabs and fences.
     fn advance(
         &mut self,
@@ -52,7 +43,8 @@ impl DropMotion {
         self.previous = self.position;
         velocity.y = (velocity.y - 16. * dt).max(-32.);
         let half = Vec3::splat(Self::SIZE * 0.5);
-        let hit = collider.sweep(self.bounds(), velocity * dt);
+        let hit = collider
+            .sweep(DroppedItem::bounds_at(self.position), velocity * dt);
         self.position += hit.delta;
         // Keep ground stacks within the streamable world even when the bottom cell is mined.
         let low = (ChunkPos::MIN_Y * Chunk::SIZE) as f32 + half.y;
@@ -86,18 +78,31 @@ impl DropMotion {
 }
 
 impl DroppedItem {
+    /// Maximum distance from the center used for broad-phase edit contacts.
+    pub(crate) const CONTACT_RADIUS: f32 =
+        DropMotion::SIZE * 0.5 + 2. * Sweep::SKIN;
+
+    /// Calculates physical stack bounds without constructing an entity for a prospective spill.
+    pub(crate) fn bounds_at(position: Vec3) -> Aabb {
+        let half = Vec3::splat(DropMotion::SIZE * 0.5);
+        Aabb {
+            min: position - half,
+            max: position + half,
+        }
+    }
+
     /// Physical bounds used when validating a prospective terrain edit.
     pub(crate) fn bounds(&self) -> Aabb {
-        self.motion.bounds()
+        Self::bounds_at(self.motion.position)
     }
 
     /// Includes the contact skin so removing a supporting face wakes a sleeping body.
     pub(crate) fn contact_bounds(&self) -> Aabb {
-        let body = self.bounds();
-        let margin = Vec3::splat(2. * Sweep::SKIN);
+        let center = self.position();
+        let margin = Vec3::splat(Self::CONTACT_RADIUS);
         Aabb {
-            min: body.min - margin,
-            max: body.max + margin,
+            min: center - margin,
+            max: center + margin,
         }
     }
 
@@ -113,6 +118,7 @@ impl DroppedItem {
         time: Res<'_, Time<Fixed>>,
         world: VoxelReader<'_, '_>,
         mut commands: Commands<'_, '_>,
+        mut index: ResMut<'_, DropIndex>,
         mut drops: Query<'_, '_, (Entity, &mut Self, Option<&MergeSlot>)>,
     ) {
         let view = world.view();
@@ -124,6 +130,7 @@ impl DroppedItem {
             }
             if !item.motion.at_rest() {
                 item.motion.advance(&collider, dt);
+                index.track(id, item.position());
             }
             if item.pickup_delay > 0. {
                 item.pickup_delay = (item.pickup_delay - dt).max(0.);
@@ -146,12 +153,23 @@ impl DroppedItem {
     pub(super) fn animate(
         time: Res<'_, Time>,
         fixed: Res<'_, Time<Fixed>>,
-        mut drops: Query<'_, '_, (&Self, &mut Transform)>,
+        mut index: ResMut<'_, DropIndex>,
+        mut drops: Query<
+            '_,
+            '_,
+            (Entity, Ref<'_, Self>, Option<&mut Transform>),
+        >,
     ) {
-        for (item, mut transform) in &mut drops {
-            *transform = item
-                .motion
-                .transform(fixed.overstep_fraction(), time.elapsed_secs());
+        for (id, item, transform) in &mut drops {
+            // Public ECS callers may replace a mutable stack without triggering an insert hook.
+            if item.is_changed() {
+                index.track(id, item.position());
+            }
+            if let Some(mut transform) = transform {
+                *transform = item
+                    .motion
+                    .transform(fixed.overstep_fraction(), time.elapsed_secs());
+            }
         }
     }
 }

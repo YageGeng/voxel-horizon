@@ -5,7 +5,7 @@ mod slot;
 
 use crate::Inventory;
 use crate::inventory::InventoryFull;
-use crate::menu::InventoryMenu;
+use crate::menu::{InventoryMenu, Slot};
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
@@ -64,7 +64,8 @@ impl InventoryHud {
             .id();
         commands.entity(root).add_child(bar);
         for index in 0..Inventory::HOTBAR {
-            let slot = InventorySlot::spawn(&mut commands, index, false);
+            let slot =
+                InventorySlot::spawn(&mut commands, Slot::Player(index), false);
             commands.entity(bar).add_child(slot);
         }
         let crosshair = commands
@@ -115,10 +116,17 @@ impl InventoryHud {
     }
 
     /// Builds the modal grid on demand, with storage above the same nine hotbar slots.
-    pub(crate) fn panel(commands: &mut Commands<'_, '_>) -> Entity {
+    pub(crate) fn panel(
+        commands: &mut Commands<'_, '_>,
+        chest: bool,
+    ) -> Entity {
         let overlay = commands
             .spawn((
-                Name::new("Inventory screen"),
+                Name::new(if chest {
+                    "Chest screen"
+                } else {
+                    "Inventory screen"
+                }),
                 DespawnOnExit(GameState::InGame),
                 GlobalZIndex(10),
                 Node {
@@ -160,9 +168,31 @@ impl InventoryHud {
             ))
             .id();
         commands.entity(frame).add_child(panel);
+        if chest {
+            Self::section(commands, panel, "Chest", &[0, 9, 18], Slot::Chest);
+        }
+        Self::section(
+            commands,
+            panel,
+            "Inventory",
+            &[9, 18, 27, 0],
+            Slot::Player,
+        );
+        DragPreview::spawn(commands, overlay);
+        overlay
+    }
+
+    /// Appends one labeled set of nine-wide rows, preserving the storage owner's local indices.
+    fn section(
+        commands: &mut Commands<'_, '_>,
+        panel: Entity,
+        label: &'static str,
+        starts: &[usize],
+        slot: fn(usize) -> Slot,
+    ) {
         let title = commands
             .spawn((
-                Text::new("Inventory"),
+                Text::new(label),
                 TextFont::from_font_size(19.),
                 TextColor(Color::srgb_u8(60, 60, 60)),
                 Node {
@@ -172,26 +202,23 @@ impl InventoryHud {
             ))
             .id();
         commands.entity(panel).add_child(title);
-        for start in [
-            Inventory::HOTBAR,
-            2 * Inventory::HOTBAR,
-            3 * Inventory::HOTBAR,
-            0,
-        ] {
+        for &start in starts {
             let row = commands
                 .spawn(Node {
-                    margin: UiRect::top(px(if start == 0 { 10. } else { 0. })),
+                    margin: match slot(start) {
+                        Slot::Chest(18) => UiRect::bottom(px(7)),
+                        Slot::Player(0) => UiRect::top(px(10)),
+                        _ => UiRect::default(),
+                    },
                     ..default()
                 })
                 .id();
             commands.entity(panel).add_child(row);
             for index in start..start + Inventory::HOTBAR {
-                let slot = InventorySlot::spawn(commands, index, true);
+                let slot = InventorySlot::spawn(commands, slot(index), true);
                 commands.entity(row).add_child(slot);
             }
         }
-        DragPreview::spawn(commands, overlay);
-        overlay
     }
 
     /// Hides the crosshair while the pointer is used for inventory management.

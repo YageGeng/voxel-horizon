@@ -1,17 +1,19 @@
 //! Resolves pointer gestures against the last presented inventory layout.
-use super::{InventoryMenu, gesture::Gesture};
-use crate::{Inventory, hud::InventorySlot};
+use super::{InventoryMenu, MenuStorage, Slot, gesture::Gesture};
+use crate::hud::InventorySlot;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{
     PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged,
 };
+use voxel_world::ChestId;
 
 /// Last pointer position in logical window pixels, independent of inventory change detection.
 #[derive(Resource, Default)]
 pub(crate) struct InventoryPointer {
     pub(crate) position: Option<Vec2>,
     layout_scale: f32,
+    panel: Option<Entity>,
 }
 
 impl InventoryPointer {
@@ -44,12 +46,17 @@ pub(crate) struct InventoryPanel<'w, 's> {
 
 impl InventoryPanel<'_, '_> {
     /// Resolves a logical pointer position against the last presented panel geometry.
-    fn hit(&self, point: Vec2) -> Option<usize> {
+    fn hit(&self, point: Vec2) -> Option<Slot> {
         let physical = point * self.pointer.layout_scale;
         self.slots.iter().find_map(|(slot, node, transform)| {
-            slot.panel_index()
+            slot.panel_slot()
                 .filter(|_| node.contains_point(*transform, physical))
         })
+    }
+
+    /// The chest whose identity was captured by the panel when opened.
+    pub(super) fn chest(&self) -> Option<ChestId> {
+        self.menu.chest()
     }
 
     /// Snapshots input ownership and seeds the position when the window or menu changes focus.
@@ -63,7 +70,13 @@ impl InventoryPanel<'_, '_> {
         }
         PanelEvents {
             active: open.is_some(),
-            position: self.pointer.position,
+            // A chest can open after input dispatch. Seed its first batch even if the
+            // transition flag has already cleared and the mouse has not moved.
+            position: if open.map(|o| o.panel) == self.pointer.panel {
+                self.pointer.position
+            } else {
+                window.cursor_position()
+            },
             gesture: open.map_or(Gesture::Idle, |open| open.gesture),
         }
     }
@@ -73,19 +86,26 @@ impl InventoryPanel<'_, '_> {
         self.menu.accepts_game_input()
     }
 
-    /// Publishes the final cursor and revalidates any drag snapshot against the live bag.
-    pub(super) fn finish(&mut self, mut batch: PanelEvents, bag: &Inventory) {
+    /// Publishes the final cursor and revalidates any drag snapshot against the live storage.
+    pub(super) fn finish(
+        &mut self,
+        mut batch: PanelEvents,
+        storage: &MenuStorage<'_>,
+    ) {
         let Some(open) = self.menu.open.as_ref() else {
             return;
         };
         if batch
             .gesture
             .source()
-            .is_some_and(|s| bag.stack(s.index) != Some(s.stack))
+            .is_some_and(|s| storage.stack(s.slot) != Some(s.stack))
         {
             batch.gesture = Gesture::Idle;
         }
         let changed = batch.gesture != open.gesture;
+        if self.pointer.panel != Some(open.panel) {
+            self.pointer.panel = Some(open.panel);
+        }
         self.pointer
             .reborrow()
             .map_unchanged(|p| &mut p.position)
@@ -116,7 +136,7 @@ impl PanelEvents {
     pub(super) fn hovered(
         &self,
         panel: &InventoryPanel<'_, '_>,
-    ) -> Option<usize> {
+    ) -> Option<Slot> {
         if self.active
             && matches!(self.gesture, Gesture::Idle | Gesture::Selected(_))
         {
@@ -132,7 +152,7 @@ impl PanelEvents {
         primary: Entity,
         window: &Window,
         panel: &InventoryPanel<'_, '_>,
-        bag: &mut ResMut<'_, Inventory>,
+        storage: &mut MenuStorage<'_>,
     ) {
         if !self.active {
             return;
@@ -167,14 +187,7 @@ impl PanelEvents {
                     position,
                     hit
                 );
-                if self.gesture.button(
-                    e,
-                    hit,
-                    position,
-                    bag.bypass_change_detection(),
-                ) {
-                    bag.set_changed();
-                }
+                self.gesture.button(e, hit, position, storage);
             }
             _ => {}
         }

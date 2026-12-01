@@ -1,6 +1,7 @@
 //! The streamed voxel world: chunk entities, background generation and
 //! meshing, and block editing.
 
+mod chest;
 mod components;
 mod config;
 mod connections;
@@ -27,6 +28,7 @@ use voxel_assets::{Blocks, GameState};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
 
+pub use chest::{CHEST_SLOTS, ChestId, Chests};
 pub use components::{
     ChunkCoord, ChunkData, ChunkEntity, Edited, GenTask, NeedsMesh, Retries,
     StreamingAnchor,
@@ -65,6 +67,7 @@ impl Plugin for VoxelWorldPlugin {
         app.add_plugins(DroppedItemPlugin)
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
+            .init_resource::<Chests>()
             .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()
             .init_resource::<ChunkPlanner>()
@@ -82,6 +85,7 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(resource_exists::<Generator>),
             )
             .add_systems(OnEnter(GameState::InGame), WorldFloor::create)
+            .add_systems(OnExit(GameState::InGame), Chests::clear)
             .add_systems(
                 PostUpdate,
                 VoxelReader::update_camera_media

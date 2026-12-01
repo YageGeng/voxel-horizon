@@ -1,4 +1,5 @@
 //! Exercises survival hotbar selection and inventory focus through Bevy input.
+mod chest;
 #[path = "../common/mod.rs"]
 mod common;
 mod drag;

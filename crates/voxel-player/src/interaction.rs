@@ -115,37 +115,32 @@ impl Target {
         }
     }
 
-    /// Right click places the selected hotbar block against the targeted
-    /// face, oriented by the placement rules, unless it would overlap the
-    /// player or the cell holds a block other than air or a member of
-    /// [`Placement::REPLACEABLE`].
+    /// Uses the targeted chest or toggle first, then tries to place the held block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_>,
-        players: Query<'_, '_, &PhysicsPos, With<Player>>,
-        cameras: Query<'_, '_, &GlobalTransform, With<PlayerCamera>>,
+        view: PlacementView<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
         mut replaceable: Local<'_, Option<Option<TagId>>>,
+        mut commands: Commands<'_, '_>,
     ) {
         let Some(hit) = clicks.clicked(MouseButton::Right) else {
             return;
         };
-        // Include both the placement and neighboring arms in the same collision check.
-        let has_room = |cell: IVec3, state: &BlockState| {
-            !players.iter().any(|player| {
-                let body = player.body();
-                state
-                    .collision
-                    .iter()
-                    .any(|b| b.translated(cell.as_vec3()).intersects(&body))
-            })
-        };
+        if let Some(chest) = world.open_chest(hit.cell) {
+            commands.trigger(crate::menu::OpenChest(chest));
+            return;
+        }
         // Using a block consumes the click, including when a body prevents closing it.
         if let Some(state) = world
             .block(hit.cell)
             .and_then(|id| world.registry().toggled(id))
         {
-            if let Err(err) = world.set_block_if(hit.cell, state, has_room) {
+            if let Err(err) =
+                world.set_block_if(hit.cell, state, |cell, state| {
+                    view.accepts(cell, state)
+                })
+            {
                 tracing::debug!("use at {} failed: {}", hit.cell, err);
             }
             return;
@@ -153,20 +148,21 @@ impl Target {
         let Some(block) = held.block() else {
             return;
         };
-        let look = cameras
-            .iter()
-            .next()
-            .map_or(Vec3::NEG_Z, |c| c.forward().into());
         // Content loads once per run, so the tag lookup is cached on the
         // first click instead of parsing the id on every click.
         let tag = *replaceable.get_or_insert_with(|| {
             Placement::replaceable_tag(world.registry())
         });
-        let placement = Placement::new(world.registry(), hit, block, look);
+        let placement =
+            Placement::new(world.registry(), hit, block, view.direction());
         if placement.blocked(&world, tag) {
             return;
         }
-        match world.set_block_if(placement.cell, placement.state, has_room) {
+        match world.set_block_if(
+            placement.cell,
+            placement.state,
+            |cell, state| view.accepts(cell, state),
+        ) {
             // Neighbor rules can resolve a requested state back to the one already present.
             Ok(old) if world.block(placement.cell) != Some(old) => {
                 let slot = held.selection.index();
@@ -178,6 +174,31 @@ impl Target {
                 tracing::debug!("place at {} failed: {}", placement.cell, err)
             }
         }
+    }
+}
+
+/// Physical bodies and the camera direction used to resolve a block placement.
+#[derive(SystemParam)]
+pub(crate) struct PlacementView<'w, 's> {
+    players: Query<'w, 's, &'static PhysicsPos, With<Player>>,
+    cameras: Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
+}
+
+impl PlacementView<'_, '_> {
+    /// Applies the same collision check to the placed block and any neighboring shapes it changes.
+    fn accepts(&self, cell: IVec3, state: &BlockState) -> bool {
+        !self
+            .players
+            .iter()
+            .any(|player| player.overlaps_block(cell, state))
+    }
+
+    /// Uses the interaction camera's forward direction for horizontal and axis placement rules.
+    fn direction(&self) -> Vec3 {
+        self.cameras
+            .iter()
+            .next()
+            .map_or(Vec3::NEG_Z, |c| c.forward().into())
     }
 }
 

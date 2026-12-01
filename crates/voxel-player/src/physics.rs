@@ -18,6 +18,18 @@ impl PhysicsPos {
             max: center + Player::HALF_EXTENTS,
         }
     }
+    /// Checks whether the proposed collision shapes would intersect this player's current body.
+    pub(crate) fn overlaps_block(
+        &self,
+        cell: IVec3,
+        state: &voxel_block::BlockState,
+    ) -> bool {
+        let body = self.body();
+        state
+            .collision
+            .iter()
+            .any(|shape| body.intersects(&shape.translated(cell.as_vec3())))
+    }
 }
 
 /// The components one physics step reads and writes.

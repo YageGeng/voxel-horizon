@@ -50,6 +50,11 @@ const SOLID: &str = r#"{"solid":true,"render_layer":"opaque"}"#;
 
 /// Full-cube registry plus an axis-rotatable log.
 pub fn registry() -> BlockRegistry {
+    registry_with_chest("test_chest")
+}
+
+/// Names the storage block explicitly so starter-chest tests can opt into its content contract.
+pub fn registry_with_chest(chest: &str) -> BlockRegistry {
     let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
     let cube_state = r#"{"variants":{"":{"model":"block/cube"}}}"#;
     let mut states: BTreeMap<_, _> = NAMES
@@ -65,6 +70,11 @@ pub fn registry() -> BlockRegistry {
         .iter()
         .map(|n| (id(n), BlockDataFile::from_json(SOLID).expect("data parses")))
         .collect();
+    states.insert(
+        id(chest),
+        BlockStateFile::from_json(cube_state).expect("chest state"),
+    );
+    data.insert(id(chest), BlockDataFile::from_json(r#"{"solid":true,"render_layer":"opaque","behaviors":{"chest":true}}"#).expect("chest fixture"));
     states.insert(
         id("log"),
         BlockStateFile::from_json(LOG).expect("log parses"),
@@ -149,6 +159,14 @@ pub fn id(app: &App, name: &str) -> BlockId {
 /// Headless app with the player plugin; `with_floor` loads chunk
 /// (0,-1,0) as stone and (0,0,0) as air.
 pub fn player_app(with_floor: bool) -> App {
+    player_app_with_registry(with_floor, registry())
+}
+
+/// Starts the same player systems using the supplied content pack.
+pub fn player_app_with_registry(
+    with_floor: bool,
+    registry: BlockRegistry,
+) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -160,7 +178,7 @@ pub fn player_app(with_floor: bool) -> App {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1.0 / 64.0),
     ));
-    let registry = Arc::new(registry());
+    let registry = Arc::new(registry);
     let config: WorldgenConfig = WorldgenConfig::from_json(include_str!(
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))

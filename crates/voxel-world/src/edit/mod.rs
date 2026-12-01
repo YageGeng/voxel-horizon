@@ -52,8 +52,12 @@ impl WorldView<'_, '_> {
         if !pos.in_world() {
             return Some(BlockId::AIR);
         }
-        let entity = self.map.0.get(&pos)?;
-        Some(self.chunks.get(*entity).ok()?.0.get(local))
+        Some(self.chunk(pos)?.0.get(local))
+    }
+
+    /// Returns only mapped chunks with currently installed terrain data.
+    pub(crate) fn chunk(&self, pos: ChunkPos) -> Option<&ChunkData> {
+        self.chunks.get(*self.map.0.get(&pos)?).ok()
     }
 
     /// Samples the optical medium at a point, including the gap above exposed water.
@@ -132,8 +136,9 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 /// Block editing; marks touched chunks and neighbours for remeshing.
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
+    chests: Option<ResMut<'w, crate::Chests>>,
     visibility: Option<ResMut<'w, crate::visibility::SectionGraph>>,
-    drops: Query<'w, 's, (Entity, &'static mut crate::DroppedItem)>,
+    drops: occupancy::EditDrops<'w, 's>,
     sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
     chunks: Query<'w, 's, &'static mut ChunkData>,
@@ -152,6 +157,14 @@ impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
 }
 
 impl VoxelWorld<'_, '_> {
+    /// Opens an instance only for a currently loaded block declaring chest storage.
+    pub fn open_chest(&mut self, cell: IVec3) -> Option<crate::ChestId> {
+        if !self.registry().is_chest(self.block(cell)?) {
+            return None;
+        }
+        self.chests.as_deref_mut()?.open(cell)
+    }
+
     /// Writes `id` at `cell` and returns the previous state.
     ///
     /// Writing the state already there is a no-op. Otherwise the chunk is
@@ -301,16 +314,18 @@ impl VoxelWorld<'_, '_> {
         changes: BlockChanges,
         explicit: Option<IVec3>,
     ) -> Result<(), EditError> {
-        let moves = occupancy::EditedTerrain {
-            view: self.view(),
+        let terrain = occupancy::EditedTerrain {
+            view: WorldView {
+                map: &self.map,
+                chunks: self.chunks.as_readonly(),
+                registry: &self.blocks.0,
+            },
             changes: &changes,
-        }
-        .displacements(&self.drops)?;
+        };
+        let moves = self.drops.displacements(&terrain)?;
+        let spills = terrain.chest_spills(self.chests.as_deref())?;
         for (id, offset) in moves {
-            if let Ok((_, mut item)) = self.drops.get_mut(id) {
-                item.wake(offset);
-                self.commands.entity(id).remove::<crate::drops::MergeSlot>();
-            }
+            self.drops.wake(id, offset, &mut self.commands);
         }
         let mut dirty = EntityHashSet::default();
         for (cell, change) in changes {
@@ -372,6 +387,19 @@ impl VoxelWorld<'_, '_> {
             dirty.extend(local.border_offsets().filter_map(|offset| {
                 self.map.0.get(&ChunkPos(pos.0 + offset)).copied()
             }));
+        }
+        // Retire handles and publish the prepared drops only after the terrain transaction commits.
+        if !spills.is_empty()
+            && let Some(chests) = self.chests.as_deref_mut()
+        {
+            for (cell, position) in spills {
+                chests.spill(
+                    cell,
+                    position,
+                    &mut self.drops.index,
+                    &mut self.commands,
+                );
+            }
         }
         for entity in dirty {
             self.commands.entity(entity).insert(NeedsMesh);

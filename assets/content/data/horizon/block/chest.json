@@ -1,0 +1,6 @@
+{
+  "properties": {"facing": ["south", "west", "north", "east"]},
+  "solid": true,
+  "render_layer": "opaque",
+  "behaviors": {"chest": true}
+}

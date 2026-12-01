@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "horizon:block/chest"
+    },
+    "facing=south": {
+      "model": "horizon:block/chest",
+      "y": 180
+    },
+    "facing=east": {
+      "model": "horizon:block/chest",
+      "y": 90
+    },
+    "facing=west": {
+      "model": "horizon:block/chest",
+      "y": 270
+    }
+  }
+}

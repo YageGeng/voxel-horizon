@@ -50,14 +50,13 @@ fn scene() -> App {
         }
     }
     app.insert_resource(Blocks(Arc::new(blocks)));
-    load(&mut app, Arc::new(chunk));
+    load(&mut app, ChunkPos::default(), Arc::new(chunk));
     app.update();
     app
 }
 
 /// Installs a chunk through the same public components consumed by streaming.
-fn load(app: &mut App, data: Arc<Chunk>) {
-    let pos = ChunkPos::default();
+fn load(app: &mut App, pos: ChunkPos, data: Arc<Chunk>) {
     let entity = app
         .world_mut()
         .spawn((ChunkCoord(pos), ChunkData(data)))
@@ -202,7 +201,7 @@ fn streaming_parks_and_resumes_airborne_stacks() {
     for _ in 0..64 {
         app.update();
     }
-    load(&mut app, data);
+    load(&mut app, pos, data);
     app.update();
     let world = app.world_mut();
     let item = world.query::<&DroppedItem>().single(world).unwrap();
@@ -262,6 +261,61 @@ fn placement_moves_the_stack_clear_and_support_removal_wakes_it() {
         app.update();
     }
     assert!(app.world().get::<DroppedItem>(id).unwrap().position().y < 1.);
+}
+
+/// A flying stack remains discoverable at a chunk edge and after moving entirely into the next chunk.
+#[test]
+fn edits_find_stacks_across_chunk_boundaries() {
+    use bevy::ecs::system::RunSystemOnce;
+    use voxel_world::VoxelWorld;
+    let mut app = scene();
+    load(
+        &mut app,
+        ChunkPos(IVec3::X),
+        Arc::new(Chunk::Uniform(BlockId::AIR)),
+    );
+    let registry = &app.world().resource::<Blocks>().0;
+    let kind = registry.block_by_name("stone").unwrap();
+    let stone = registry.default_state(kind);
+    let seam = Chunk::SIZE as f32;
+    let set_solid = |app: &mut App, cell| {
+        app.world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, stone)
+            })
+            .unwrap()
+            .unwrap();
+    };
+    // The new solid is in chunk zero and touches a stack centered in chunk one.
+    let edge = spawn(&mut app, "stone", 3, Vec3::new(seam + 0.05, 4.5, 5.5));
+    set_solid(&mut app, IVec3::new(Chunk::SIZE - 1, 4, 5));
+    assert!(
+        app.world().get::<DroppedItem>(edge).unwrap().position().x
+            >= seam + 0.15
+    );
+    let flying = DroppedItem::new(
+        ItemStack {
+            block: kind,
+            count: 1,
+        },
+        Vec3::new(seam - 1., 15., 8.5),
+        Vec3::X * 12.,
+    )
+    .unwrap()
+    .spawn(&mut app.world_mut().commands());
+    for _ in 0..20 {
+        app.update();
+    }
+    let before = app.world().get::<DroppedItem>(flying).unwrap().position();
+    let cell = before.floor().as_ivec3();
+    assert!(cell.x > Chunk::SIZE);
+    set_solid(&mut app, cell);
+    let after = app.world().get::<DroppedItem>(flying).unwrap().position();
+    assert_ne!(
+        after.floor().as_ivec3(),
+        cell,
+        "stack crossed the boundary at {before}"
+    );
 }
 
 /// Isolated resting stacks stop publishing physics changes when the pickup grace period expires.
@@ -438,4 +492,128 @@ fn partial_pickup_reopens_a_full_stack_for_neighbor_merges() {
         .collect();
     counts.sort_unstable();
     assert_eq!(counts, [4, 64]);
+}
+
+/// Replacing the public mutable component immediately before editing must not strand it in stone.
+#[test]
+fn a_mutable_stack_replacement_can_be_displaced_in_its_new_chunk() {
+    use bevy::ecs::system::RunSystemOnce;
+    use voxel_world::VoxelWorld;
+    let mut app = scene();
+    load(
+        &mut app,
+        ChunkPos(IVec3::X),
+        Arc::new(Chunk::Uniform(BlockId::AIR)),
+    );
+    let registry = &app.world().resource::<Blocks>().0;
+    let kind = registry.block_by_name("stone").unwrap();
+    let stone = registry.default_state(kind);
+    let stack = ItemStack {
+        block: kind,
+        count: 3,
+    };
+    let at = |cell: IVec3| {
+        DroppedItem::new(stack, cell.as_vec3() + Vec3::splat(0.5), Vec3::ZERO)
+            .unwrap()
+    };
+    let id = app.world_mut().spawn(at(IVec3::splat(5))).id();
+    let cell = IVec3::new(44, 10, 10);
+    *app.world_mut().get_mut::<DroppedItem>(id).unwrap() = at(cell);
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(cell, stone)
+        })
+        .unwrap()
+        .unwrap();
+    let item = app.world().get::<DroppedItem>(id).unwrap();
+    assert_ne!(item.position().floor().as_ivec3(), cell);
+    assert_eq!(item.stack(), stack);
+
+    // A ParamSet can release and reacquire the editor around a mutable write within one tick.
+    let other = IVec3::new(55, 10, 10);
+    let replacement = at(other);
+    app.world_mut()
+        .run_system_once(
+            move |mut params: ParamSet<
+                '_,
+                '_,
+                (VoxelWorld<'_, '_>, Query<'_, '_, &mut DroppedItem>),
+            >| {
+                params.p0().set_block(cell, BlockId::AIR).unwrap();
+                *params.p1().get_mut(id).unwrap() = replacement;
+                params.p0().set_block(other, stone).unwrap();
+            },
+        )
+        .unwrap();
+    assert_ne!(
+        app.world()
+            .get::<DroppedItem>(id)
+            .unwrap()
+            .position()
+            .floor()
+            .as_ivec3(),
+        other
+    );
+}
+
+/// ChunkMap-only terrain still parks its occupants when its data disappears before streaming runs.
+#[test]
+fn a_chunk_without_coordinate_metadata_still_parks_its_drops() {
+    let mut app = scene();
+    let id = spawn(&mut app, "stone", 7, Vec3::splat(4.5));
+    let world = app.world_mut();
+    let pos = ChunkPos::default();
+    let chunk = world.resource::<ChunkMap>().0[&pos];
+    world.entity_mut(chunk).remove::<ChunkCoord>();
+    world.entity_mut(chunk).remove::<ChunkData>();
+    world.run_schedule(Update);
+    assert!(world.get::<DroppedItem>(id).is_none());
+    load(&mut app, pos, Arc::new(Chunk::Uniform(BlockId::AIR)));
+    let world = app.world_mut();
+    world.run_schedule(Update);
+    assert_eq!(
+        world
+            .query::<&DroppedItem>()
+            .single(world)
+            .unwrap()
+            .stack()
+            .count,
+        7
+    );
+}
+
+/// A raw relocation into a departing chunk is parked once, even if another chunk loads simultaneously.
+#[test]
+fn simultaneous_streaming_parks_the_current_owner_and_leaves_remote_drops_alone()
+ {
+    let mut app = scene();
+    let owner = ChunkPos(IVec3::X);
+    let air = Arc::new(Chunk::Uniform(BlockId::AIR));
+    load(&mut app, owner, Arc::clone(&air));
+    let id = spawn(&mut app, "stone", 3, Vec3::splat(5.5));
+    let stays = spawn(&mut app, "stone", 2, Vec3::splat(9.5));
+    let world = app.world_mut();
+    world.run_schedule(Update);
+    let center = Vec3::new(32.05, 10.5, 10.5);
+    let mut item = world.get_mut::<DroppedItem>(id).unwrap();
+    *item = DroppedItem::new(item.stack(), center, Vec3::ZERO).unwrap();
+    let chunk = world.resource_mut::<ChunkMap>().0.remove(&owner).unwrap();
+    world.despawn(chunk);
+    load(&mut app, ChunkPos(IVec3::Y), Arc::clone(&air));
+    app.world_mut().run_schedule(Update);
+    assert!(app.world().get::<DroppedItem>(id).is_none());
+    assert_eq!(
+        app.world().get::<DroppedItem>(stays).unwrap().position(),
+        Vec3::splat(9.5)
+    );
+    load(&mut app, owner, air);
+    let world = app.world_mut();
+    world.run_schedule(Update);
+    let restored: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .filter(|item| item.stack().count == 3)
+        .collect();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].position(), center);
 }
