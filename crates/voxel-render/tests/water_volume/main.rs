@@ -1,10 +1,7 @@
 //! Offscreen readback of opaque walls and production voxel glass through streamed water.
 
-#[path = "water_volume/throughput.rs"]
-mod throughput;
-
-#[path = "water_volume/sampling.rs"]
 mod sampling;
+mod throughput;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};

@@ -1,0 +1,129 @@
+//! Shared inventory rules exercised without a world or an ECS.
+use voxel_inventory::{Container, ItemStack, TransferAmount};
+
+/// Builds a container through its pickup API, in the same order as real drops.
+fn stocked<const N: usize>(items: &[(u16, u8)]) -> Container<N> {
+    let mut container = Container::default();
+    for &(block, count) in items {
+        for _ in 0..count {
+            assert!(container.collect_one(block));
+        }
+    }
+    container
+}
+
+/// Equal indices belong to distinct inventories, even when their capacities differ.
+#[test]
+fn transfers_between_matching_slot_numbers_in_both_directions() {
+    let mut bag = stocked::<36>(&[(3, 8)]);
+    let mut chest = Container::<27>::default();
+    assert!(bag.transfer_to(0, &mut chest, 0, TransferAmount::Stack));
+    assert_eq!(bag.stack(0), None);
+    assert_eq!(chest.stack(0), Some(ItemStack { block: 3, count: 8 }));
+    assert!(chest.transfer_to(0, &mut bag, 35, TransferAmount::One));
+    assert_eq!(chest.stack(0), Some(ItemStack { block: 3, count: 7 }));
+    assert_eq!(bag.stack(35), Some(ItemStack { block: 3, count: 1 }));
+}
+
+/// A full target rejects further transfers and overflow stays in its original container.
+#[test]
+fn cross_container_merge_keeps_the_remainder() {
+    let mut bag = stocked::<1>(&[(2, 8)]);
+    let mut barrel = stocked::<1>(&[(2, 60)]);
+    assert!(bag.transfer_to(0, &mut barrel, 0, TransferAmount::Stack));
+    assert!(!bag.transfer_to(0, &mut barrel, 0, TransferAmount::One));
+    assert_eq!(bag.stack(0), Some(ItemStack { block: 2, count: 4 }));
+    assert_eq!(
+        barrel.stack(0),
+        Some(ItemStack {
+            block: 2,
+            count: 64
+        })
+    );
+}
+
+/// Moving one item never displaces an unlike stack; moving the whole stack swaps both.
+#[test]
+fn cross_container_swap_preserves_both_stacks() {
+    let mut a = stocked::<2>(&[(1, 10)]);
+    let mut b = stocked::<3>(&[(2, 5)]);
+    let before = (a.stack(0), b.stack(0));
+    assert!(!a.transfer_to(0, &mut b, 0, TransferAmount::One));
+    assert_eq!((a.stack(0), b.stack(0)), before);
+    assert!(a.transfer_to(0, &mut b, 0, TransferAmount::Stack));
+    assert_eq!((b.stack(0), a.stack(0)), before);
+}
+
+/// Empty sources, invalid endpoints and a drop onto the same cell leave both ends intact.
+#[test]
+fn invalid_endpoints_are_noops() {
+    let mut a = stocked::<2>(&[(4, 3)]);
+    let mut b = stocked::<1>(&[(2, 5)]);
+    let before = (a.stack(0), b.stack(0));
+    assert!(!a.transfer_to(1, &mut b, 0, TransferAmount::Stack));
+    assert!(!a.transfer_to(2, &mut b, 0, TransferAmount::Stack));
+    assert!(!a.transfer_to(0, &mut b, 1, TransferAmount::Stack));
+    assert!(!a.transfer_within(0, 0, TransferAmount::Stack));
+    assert!(!a.transfer_within(0, 2, TransferAmount::Stack));
+    assert_eq!((a.stack(0), b.stack(0)), before);
+    assert!(!Container::<0>::default().collect_one(4));
+}
+
+/// Reserving room before a fallible world edit must not add the item until the edit succeeds.
+#[test]
+fn an_uncommitted_pickup_leaves_the_slot_untouched() {
+    let mut bag = stocked::<1>(&[(4, 63)]);
+    assert!(bag.reserve_one(4).is_some());
+    assert_eq!(
+        bag.stack(0),
+        Some(ItemStack {
+            block: 4,
+            count: 63
+        })
+    );
+    bag.reserve_one(4).unwrap().commit();
+    assert!(bag.reserve_one(4).is_none());
+    assert_eq!(
+        bag.stack(0),
+        Some(ItemStack {
+            block: 4,
+            count: 64
+        })
+    );
+}
+
+/// Swaps, partial merges and one-at-a-time moves never discard excess items.
+#[test]
+fn transfers_conserve_partial_stacks() {
+    let mut bag = Container::<10>::default();
+    for _ in 0..67 {
+        bag.collect_one(1);
+    }
+    bag.collect_one(2);
+    bag.transfer_within(0, 9, TransferAmount::One);
+    bag.transfer_within(1, 0, TransferAmount::Stack);
+    assert_eq!(bag.stack(0).unwrap().count, 64);
+    assert_eq!(bag.stack(1).unwrap().count, 2);
+    bag.transfer_within(1, 2, TransferAmount::One);
+    assert_eq!(bag.stack(2).unwrap().block, 2);
+    bag.transfer_within(1, 2, TransferAmount::Stack);
+    assert_eq!(bag.stack(1).unwrap().block, 2);
+    assert_eq!(bag.stack(2).unwrap().count, 2);
+    bag.transfer_within(9, 2, TransferAmount::One);
+    assert!(bag.stack(9).is_none());
+    assert_eq!(bag.stack(2).unwrap().count, 3);
+}
+
+/// Empty or invalid slots cannot be consumed and taking the last item frees the cell.
+#[test]
+fn taking_items_releases_slots_for_other_kinds() {
+    let mut storage = stocked::<1>(&[(5, 2)]);
+    assert!(!storage.collect_one(0));
+    assert_eq!(storage.take_one(1), None);
+    assert_eq!(storage.take_one(0), Some(5));
+    assert_eq!(storage.stack(0), Some(ItemStack { block: 5, count: 1 }));
+    assert!(!storage.collect_one(7));
+    assert_eq!(storage.take_one(0), Some(5));
+    assert_eq!(storage.take_one(0), None);
+    assert!(storage.collect_one(7));
+}

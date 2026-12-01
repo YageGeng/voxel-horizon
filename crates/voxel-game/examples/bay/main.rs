@@ -3,11 +3,9 @@
 //! Use `off` for single-sampling or `census` to count identical depths and actual optical reuse.
 //! An optional second argument saves the settled view at a fixed animation time to a PNG.
 
-#[path = "bay/depth.rs"]
 mod depth;
-
-#[path = "bay/samples.rs"]
 mod samples;
+
 use samples::Samples;
 use std::{
     path::PathBuf,

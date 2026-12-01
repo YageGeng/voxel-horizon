@@ -5867,6 +5867,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-inventory"
+version = "0.1.0"
+
+[[package]]
 name = "voxel-mesh"
 version = "0.1.0"
 dependencies = [
@@ -5894,6 +5898,7 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-inventory",
  "voxel-physics",
  "voxel-render",
  "voxel-world",

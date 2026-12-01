@@ -101,6 +101,18 @@ impl FenceScene {
             *scene.0.world().resource::<State<GameState>>().get(),
             GameState::InGame
         );
+        // This building fixture supplies finite materials in the original fixture slots.
+        let bar = scene.0.world().resource::<voxel_assets::Hotbar>().0.clone();
+        let mut bag = scene
+            .0
+            .world_mut()
+            .resource_mut::<voxel_player::Inventory>();
+        // Leave the final slot empty so gate use can also be exercised empty-handed.
+        for block in bar.into_iter().take(8) {
+            for _ in 0..4 {
+                assert!(bag.collect_one(block));
+            }
+        }
         scene
     }
 
@@ -305,6 +317,25 @@ fn place_use_and_reload_connected_fences() {
     scene.aim(target + Vec3::Z * 2. - Vec3::Y * Player::EYE_HEIGHT, target);
     scene.click(MouseButton::Right, gate);
     scene.check(gate, "open", "true");
+    assert_eq!(
+        scene
+            .0
+            .world()
+            .resource::<voxel_player::Inventory>()
+            .stack(1)
+            .unwrap()
+            .count,
+        2
+    );
+    scene.select(KeyCode::Digit9);
+    assert!(
+        scene
+            .0
+            .world()
+            .resource::<voxel_player::Inventory>()
+            .stack(8)
+            .is_none()
+    );
     for x in [0.31, 0.5, 0.69] {
         assert!(!scene.blocks_passage(gate, x, 0.));
     }

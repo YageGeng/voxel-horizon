@@ -5,6 +5,7 @@ members = [
     "crates/voxel-block",
     "crates/voxel-chunk",
     "crates/voxel-game",
+    "crates/voxel-inventory",
     "crates/voxel-mesh",
     "crates/voxel-physics",
     "crates/voxel-player",
@@ -61,6 +62,7 @@ mem_forget = "warn"
 voxel-assets = { path = "crates/voxel-assets" }
 voxel-block = { path = "crates/voxel-block" }
 voxel-chunk = { path = "crates/voxel-chunk" }
+voxel-inventory = { path = "crates/voxel-inventory" }
 voxel-mesh = { path = "crates/voxel-mesh" }
 voxel-physics = { path = "crates/voxel-physics" }
 voxel-player = { path = "crates/voxel-player" }

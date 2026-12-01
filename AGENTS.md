@@ -24,4 +24,6 @@
 
 14. Author all project shader sources, including examples, benchmarks, and tests, as `.wesl` assets. Use WESL imports for shared modules and Bevy's shader asset pipeline to compile entry points.
 
+15. When adding a Rust module's first child file, move the parent from `name.rs` to `name/mod.rs` and keep its children alongside it (e.g. `src/hud/mod.rs` and `src/hud/hotbar.rs`). Use `src/lib.rs` or `src/main.rs` for the package's primary crate roots and `name/main.rs` for directory-based binaries, examples, benchmarks, and integration tests.
+
 @RTK.md

@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
-    BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    VoxelAssetsPlugin,
+    BlockIcons, BlockTextures, Blocks, ContentFailure, GameState, Generator,
+    Hotbar, VoxelAssetsPlugin,
 };
 
 fn app_for(dir: &str) -> App {
@@ -101,6 +101,56 @@ fn real_content_reaches_in_game() {
         animations.data,
         ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == 25 * 8
     ));
+}
+
+/// Inventory images retain each wood model's silhouette and the pack's actual texels.
+#[test]
+fn inventory_icons_show_models_and_textures_from_the_pack() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let registry = &world.resource::<Blocks>().0;
+    let icons = world.resource::<BlockIcons>();
+    let images = world.resource::<Assets<Image>>();
+    let pixels = |block| {
+        images
+            .get(icons.get(block).expect("cached block icon"))
+            .unwrap()
+            .data
+            .as_deref()
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+    };
+    assert!(icons.get(0).is_none());
+    assert!(icons.get(u16::MAX).is_none());
+    for block in 1..registry.block_count() {
+        assert!(
+            pixels(u16::try_from(block).unwrap())
+                .iter()
+                .any(|p| p[3] != 0)
+        );
+    }
+    let named = |name| pixels(registry.block_by_name(name).unwrap());
+    let mask = |name| {
+        named(name)
+            .iter()
+            .map(|pixel| pixel[3] != 0)
+            .collect::<Vec<_>>()
+    };
+    let [fence, gate, planks] = ["fence", "fence_gate", "planks"].map(mask);
+    assert_ne!(fence, gate);
+    assert_ne!(fence, planks);
+    assert_ne!(gate, planks);
+    assert_eq!(planks, mask("stone"), "full cubes share a silhouette");
+    let colors: std::collections::HashSet<_> =
+        named("planks").iter().filter(|p| p[3] != 0).collect();
+    assert!(
+        colors.len() > 3,
+        "each lit cube face must retain the wood grain"
+    );
+    assert_ne!(named("planks"), named("stone"));
+    assert!(named("water").iter().all(|p| p[3] <= 64));
 }
 
 /// Pins the shipped world's block names and property values independently of registry IDs.

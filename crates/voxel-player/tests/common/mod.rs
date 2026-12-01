@@ -90,11 +90,37 @@ pub fn registry() -> BlockRegistry {
             .expect("data parses"),
         );
     }
-    let tags = BTreeMap::from([(
-        id("replaceable"),
-        TagFile::from_json(r#"{"values":["horizon:water"]}"#)
-            .expect("tag parses"),
-    )]);
+    // A replaceable, unselectable connected kind exercises placement through its own cell.
+    states.insert(
+        id("vine"),
+        BlockStateFile::from_json(cube_state).expect("vine model parses"),
+    );
+    data.insert(
+        id("vine"),
+        BlockDataFile::from_json(
+            r#"{
+        "properties":{"east":["false","true"],"west":["false","true"],
+                      "north":["false","true"],"south":["false","true"]},
+        "solid":false,"selectable":false,"render_layer":"cutout",
+        "behaviors":{"connects_to":"horizon:support"}
+    }"#,
+        )
+        .expect("connected vine data parses"),
+    );
+    let tags = BTreeMap::from([
+        (
+            id("replaceable"),
+            TagFile::from_json(
+                r#"{"values":["horizon:water","horizon:vine"]}"#,
+            )
+            .expect("replaceable tag parses"),
+        ),
+        (
+            id("support"),
+            TagFile::from_json(r#"{"values":["horizon:stone"]}"#)
+                .expect("support tag parses"),
+        ),
+    ]);
     let models = HashMap::from([(
         id("block/cube"),
         ModelFile::from_json(CUBE).expect("model parses"),

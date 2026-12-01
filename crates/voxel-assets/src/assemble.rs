@@ -21,8 +21,8 @@ use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
 use crate::path::ContentKind;
 use crate::{
-    BlockTextures, Blocks, ContentError, Generator, Hotbar, TextAsset,
-    TextureArrayBuilder,
+    BlockIcons, BlockTextures, Blocks, ContentError, Generator, Hotbar,
+    TextAsset, TextureArrayBuilder,
 };
 
 /// Progress of the content load.
@@ -199,7 +199,7 @@ impl ContentAssets<'_> {
         Ok(files)
     }
 
-    /// Builds the registry, texture array, worldgen and hotbar.
+    /// Builds the registry, texture array, inventory icons, worldgen and hotbar.
     pub(crate) fn assemble(
         &mut self,
         handles: &LoadingHandles,
@@ -266,6 +266,7 @@ impl ContentAssets<'_> {
             .layers(layers as usize)
             .build();
         Ok(Content::builder()
+            .icons(BlockIcons::bake(&registry, &built, &mut self.images))
             .blocks(Blocks(Arc::new(registry)))
             .textures(BlockTextures {
                 array: self.images.add(built.image),

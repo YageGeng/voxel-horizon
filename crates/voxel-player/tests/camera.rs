@@ -58,32 +58,35 @@ fn f4_enables_spectator_with_player_view() {
     assert!((pitch + 0.3).abs() < 1e-3, "{pitch}");
 }
 
+/// All nine key labels persist, including empty slots, and idle frames do no text layout.
 #[test]
-fn hotbar_label_written_once_until_selection_changes() {
+fn nine_hotbar_digits_persist_without_idle_text_changes() {
     let mut app = common::player_app(true);
-    for _ in 0..3 {
-        app.update();
-    }
+    app.update();
     let world = app.world_mut();
-    let mut q = world.query_filtered::<Entity, With<Text>>();
-    let label = q.iter(world).next().expect("hotbar label");
-    let text =
-        |app: &App| app.world().get::<Text>(label).expect("text").0.clone();
-    assert_eq!(text(&app), "[1] log");
-    let tick = app
-        .world()
-        .entity(label)
-        .get_ref::<Text>()
-        .expect("text")
-        .last_changed();
+    let mut query = world.query::<(Entity, &Text)>();
+    let mut digits: Vec<_> = query
+        .iter(world)
+        .filter_map(|(id, text)| {
+            text.parse::<u8>().ok().map(|digit| (digit, id))
+        })
+        .collect();
+    digits.sort_by_key(|(digit, _)| *digit);
+    assert_eq!(
+        digits.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
+        (1..=9).collect::<Vec<_>>()
+    );
+    let (_, label) = digits[0];
+    let tick = |app: &App| {
+        app.world()
+            .entity(label)
+            .get_ref::<Text>()
+            .unwrap()
+            .last_changed()
+    };
+    let initial = tick(&app);
     for _ in 0..5 {
         app.update();
     }
-    let later = app
-        .world()
-        .entity(label)
-        .get_ref::<Text>()
-        .expect("text")
-        .last_changed();
-    assert_eq!(tick, later, "label rewritten without a selection change");
+    assert_eq!(initial, tick(&app));
 }

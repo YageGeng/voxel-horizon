@@ -1,0 +1,180 @@
+//! Isometric inventory images shared by every slot holding the same block kind.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::math::USizeVec2;
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat,
+};
+use voxel_block::{BakedFace, BlockRegistry, BlockState, Face};
+
+use crate::TextureArray;
+
+/// Content-pack inventory images indexed by non-air block kind.
+#[derive(Debug, Default, Resource)]
+pub struct BlockIcons(Vec<Handle<Image>>);
+
+impl BlockIcons {
+    /// Returns the shared image of this kind, or none for air and unknown kinds.
+    #[must_use]
+    pub fn get(&self, block: u16) -> Option<&Handle<Image>> {
+        self.0.get(usize::from(block.checked_sub(1)?))
+    }
+
+    /// Renders one stable pose per kind while the packed texture array is still on the CPU.
+    pub(crate) fn bake(
+        registry: &BlockRegistry,
+        textures: &TextureArray,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let count = registry.block_count().saturating_sub(1);
+        let mut handles = Vec::with_capacity(count);
+        for block in (1..=u16::MAX).take(count) {
+            let default = registry.default_state(block);
+            // Show the rails of connectable blocks along one span; all other kinds keep their default pose.
+            let pose = registry.connected_state(default, |side| {
+                matches!(side, Face::East | Face::West).then_some(default)
+            });
+            let canvas = IconCanvas {
+                textures,
+                pixels: vec![[0; 4]; IconCanvas::PIXELS],
+                depths: vec![f32::NEG_INFINITY; IconCanvas::PIXELS],
+            };
+            handles.push(images.add(canvas.render(registry.state(pose))));
+        }
+        tracing::debug!(
+            "baked {} inventory icons from the loaded block models",
+            handles.len()
+        );
+        Self(handles)
+    }
+}
+
+/// A small orthographic rasterizer over the packed RGBA8 texture layers.
+struct IconCanvas<'a> {
+    textures: &'a TextureArray,
+    pixels: Vec<[u8; 4]>,
+    depths: Vec<f32>,
+}
+
+impl IconCanvas<'_> {
+    const EDGE: usize = 32;
+    const PIXELS: usize = Self::EDGE * Self::EDGE;
+
+    /// Projects model coordinates onto 2:1 pixel diagonals, keeping depth for overlapping quads.
+    fn project(p: Vec3) -> Vec3 {
+        Vec3::new(p.x - p.z, 0.5 * (p.x + p.z) - p.y, p.element_sum())
+    }
+
+    /// Centers the model in the icon and paints a deterministic choice from each baked part.
+    fn render(mut self, state: &BlockState) -> Image {
+        let mut bounds = Rect::EMPTY;
+        state.for_each_face_group(IVec3::ZERO, |group| {
+            for face in group {
+                for point in face.corners {
+                    bounds =
+                        bounds.union_point(Self::project(point).truncate());
+                }
+            }
+        });
+        let extent = bounds.size().max_element();
+        if extent > f32::EPSILON {
+            // Fit the longer axis with a one-pixel gutter, preserving the model's aspect ratio.
+            let scale = (Self::EDGE as f32 - 2.0) / extent;
+            let offset =
+                Vec2::splat(Self::EDGE as f32 * 0.5) - bounds.center() * scale;
+            state.for_each_face_group(IVec3::ZERO, |group| {
+                for face in group {
+                    if face.normal.element_sum() > f32::EPSILON {
+                        self.draw(face, scale, offset);
+                    }
+                }
+            });
+        }
+        let mut image = Image::new(
+            Extent3d {
+                width: Self::EDGE as u32,
+                height: Self::EDGE as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.pixels.into_flattened(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::nearest();
+        image
+    }
+
+    /// Samples each covered pixel through the baked quad's affine UV and depth gradients.
+    fn draw(&mut self, face: &BakedFace, scale: f32, offset: Vec2) {
+        let [p0, p1, _, p3] = face.corners.map(Self::project);
+        let right = p1 - p0;
+        let up = p3 - p0;
+        let basis =
+            Mat2::from_cols(right.truncate() * scale, up.truncate() * scale);
+        if basis.determinant().abs() <= f32::EPSILON {
+            return;
+        }
+        let inverse = basis.inverse();
+        let origin = p0.truncate() * scale + offset;
+        let [uv0, uv1, _, uv3] = face.uvs;
+        let edge = self.textures.image.width() as usize;
+        let Some(texels) = self.textures.base_texels(face.texture.base_layer)
+        else {
+            return;
+        };
+
+        // A brighter top and two differently lit sides make equally textured cube faces legible.
+        let light = if face.paint.shade {
+            (face.normal * face.normal).dot(Vec3::new(0.72, 1.0, 0.86))
+        } else {
+            1.0
+        };
+        let tint =
+            Vec3::from_array(face.paint.tint.map(f32::from)) * (light / 255.0);
+        // The extreme corners of the projected parallelogram bound every covered pixel.
+        let min = (origin
+            + basis.x_axis.min(Vec2::ZERO)
+            + basis.y_axis.min(Vec2::ZERO))
+        .floor();
+        let max = (origin
+            + basis.x_axis.max(Vec2::ZERO)
+            + basis.y_axis.max(Vec2::ZERO))
+        .ceil();
+        let limit = Vec2::splat(Self::EDGE as f32);
+        let min = min.clamp(Vec2::ZERO, limit).as_usizevec2();
+        let max = max.clamp(Vec2::ZERO, limit).as_usizevec2();
+        let (pixels, _) = self.pixels.as_chunks_mut::<{ IconCanvas::EDGE }>();
+        let (depths, _) = self.depths.as_chunks_mut::<{ IconCanvas::EDGE }>();
+        let rows = pixels.iter_mut().zip(depths);
+        for (y, (pixels, depths)) in rows.enumerate().take(max.y).skip(min.y) {
+            let row = pixels.iter_mut().zip(depths);
+            for (x, (pixel, depth)) in row.enumerate().take(max.x).skip(min.x) {
+                let center = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let local = inverse * (center - origin);
+                if local.min_element() < 0.0 || local.max_element() > 1.0 {
+                    continue;
+                }
+                let z = p0.z + local.x * right.z + local.y * up.z;
+                if z < *depth {
+                    continue;
+                }
+                // Packed layers repeat just like the world material, including UVs outside the unit square.
+                let uv = uv0 + local.x * (uv1 - uv0) + local.y * (uv3 - uv0);
+                let xy = (uv.rem_euclid(Vec2::ONE) * edge as f32)
+                    .as_usizevec2()
+                    .min(USizeVec2::splat(edge - 1));
+                if let Some(&[r, g, b, alpha]) = texels.get(xy.y * edge + xy.x)
+                    && alpha != 0
+                {
+                    let rgb = Vec3::from_array([r, g, b].map(f32::from)) * tint;
+                    let [r, g, b] = rgb.round().as_u8vec3().to_array();
+                    *pixel = [r, g, b, alpha];
+                    *depth = z;
+                }
+            }
+        }
+    }
+}

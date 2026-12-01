@@ -3,10 +3,11 @@
 mod camera;
 mod components;
 mod debug_hud;
-mod hotbar;
 mod hud;
 mod input;
 mod interaction;
+mod inventory;
+mod menu;
 mod physics;
 mod spawn;
 
@@ -20,9 +21,12 @@ pub use components::{
     SpectatorCamera, Velocity,
 };
 use debug_hud::DebugHud;
-pub use hotbar::HotbarSelection;
-use hud::HotbarLabel;
+use hud::{DragPreview, FullNotice, InventoryHud};
+pub use hud::{HotbarSelection, InventorySlot};
 pub use interaction::Target;
+pub use inventory::Inventory;
+use menu::{InventoryMenu, InventoryPointer};
+pub use voxel_inventory::{ItemStack, TransferAmount};
 
 /// Ordered player phases.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -45,8 +49,28 @@ impl Plugin for VoxelPlayerPlugin {
         let in_game = in_state(GameState::InGame);
         app.init_resource::<CameraMode>()
             .init_resource::<Target>()
+            .init_resource::<Inventory>()
+            .add_message::<inventory::InventoryFull>()
             .init_resource::<HotbarSelection>()
-            .add_systems(OnEnter(GameState::InGame), HotbarLabel::spawn)
+            .init_resource::<InventoryMenu>()
+            .init_resource::<InventoryPointer>()
+            .add_observer(InventorySlot::enter)
+            .add_observer(InventorySlot::leave)
+            .add_systems(
+                PostUpdate,
+                InventoryPointer::record_layout_scale
+                    .after(bevy::ui::UiSystems::Layout)
+                    .run_if(in_game.clone()),
+            )
+            .add_message::<bevy::window::WindowEvent>()
+            .add_systems(OnEnter(GameState::InGame), InventoryHud::spawn)
+            .add_systems(
+                PreUpdate,
+                InventoryMenu::toggle
+                    .after(bevy::input::InputSystems)
+                    .run_if(in_game.clone()),
+            )
+            .add_systems(OnExit(GameState::InGame), InventoryMenu::leave)
             .add_systems(
                 Update,
                 Player::spawn
@@ -58,8 +82,8 @@ impl Plugin for VoxelPlayerPlugin {
                 Update,
                 (
                     (
-                        MoveIntent::read,
-                        CameraMode::toggle,
+                        MoveIntent::read.run_if(InventoryMenu::gameplay),
+                        CameraMode::toggle.run_if(InventoryMenu::gameplay),
                         HotbarSelection::select,
                     )
                         .in_set(PlayerSet::Input),
@@ -70,12 +94,12 @@ impl Plugin for VoxelPlayerPlugin {
                         // After the clicks, so the capturing click does not
                         // also break a block.
                         MoveIntent::capture_cursor,
-                        HotbarLabel::refresh,
                         Target::draw
                             .run_if(resource_exists::<GizmoConfigStore>),
                     )
                         .chain()
-                        .in_set(PlayerSet::Interact),
+                        .in_set(PlayerSet::Interact)
+                        .run_if(InventoryMenu::gameplay),
                 )
                     .run_if(in_game.clone()),
             )
@@ -90,6 +114,24 @@ impl Plugin for VoxelPlayerPlugin {
                         .run_if(any_with_component::<DebugHud>),
                 )
                     .chain()
+                    .run_if(in_game.clone()),
+            )
+            .add_systems(
+                Update,
+                (
+                    (
+                        InventoryPointer::organize,
+                        (
+                            InventoryHud::focus
+                                .run_if(resource_changed::<InventoryMenu>),
+                            InventorySlot::refresh,
+                            DragPreview::refresh,
+                        ),
+                    )
+                        .chain(),
+                    FullNotice::update,
+                )
+                    .after(PlayerSet::Interact)
                     .run_if(in_game.clone()),
             )
             .configure_sets(

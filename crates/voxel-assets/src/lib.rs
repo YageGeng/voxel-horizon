@@ -6,6 +6,7 @@ mod assemble;
 mod content;
 mod error;
 mod handles;
+mod icons;
 mod loader;
 mod path;
 mod state;
@@ -17,6 +18,7 @@ use crate::handles::LoadingHandles;
 
 pub use content::{BlockTextures, Blocks, ContentFailure, Generator, Hotbar};
 pub use error::ContentError;
+pub use icons::BlockIcons;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;
 pub use texture_array::{TextureArray, TextureArrayBuilder};

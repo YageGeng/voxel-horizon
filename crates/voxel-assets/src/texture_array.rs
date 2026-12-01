@@ -205,6 +205,17 @@ impl TextureArray {
     /// Animated textures listed in a layer-limit error.
     const LARGEST_SHOWN: usize = 3;
 
+    /// Borrows the original-resolution RGBA8 texels at the start of a layer's mip chain.
+    pub(crate) fn base_texels(&self, layer: u16) -> Option<&[[u8; 4]]> {
+        let (texels, _) = self.image.data.as_deref()?.as_chunks::<4>();
+        let layers =
+            self.image.texture_descriptor.size.depth_or_array_layers as usize;
+        let stride = texels.len().checked_div(layers)?;
+        let start = usize::from(layer) * stride;
+        let edge = self.image.width() as usize;
+        texels.get(start..start + edge * edge)
+    }
+
     /// Checks the layer count against the device limit `limit`.
     ///
     /// # Errors

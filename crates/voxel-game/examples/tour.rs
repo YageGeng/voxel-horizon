@@ -1,5 +1,5 @@
 //! Runs the game, waits for the initial load and saves screenshots:
-//! the player's view, the F3 panel, then the spectator camera looking at the sky.
+//! the survival inventory, player HUD, F3 panel and spectator views.
 //!
 //! `cargo run -p voxel-game --release --example tour -- <out-dir>`
 
@@ -7,10 +7,17 @@ use std::path::PathBuf;
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::ecs::system::SystemParam;
+use bevy::input::{
+    ButtonState,
+    keyboard::{Key, KeyboardInput},
+    mouse::MouseButtonInput,
+};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
+use voxel_assets::Blocks;
 use voxel_game::GamePlugin;
-use voxel_player::SpectatorCamera;
+use voxel_player::{Inventory, InventorySlot, SpectatorCamera, TransferAmount};
 use voxel_world::StreamingStats;
 
 /// Output directory for screenshots.
@@ -25,64 +32,191 @@ fn main() -> AppExit {
     App::new()
         .add_plugins((GamePlugin, FrameTimeDiagnosticsPlugin::default()))
         .insert_resource(OutDir(out))
-        .add_systems(Update, tour.before(voxel_player::PlayerSet::Input))
+        .add_systems(
+            Update,
+            TourInfo::advance.before(voxel_player::PlayerSet::Input),
+        )
         .run()
 }
 
-/// Read-only inputs of the tour.
+/// Game state and sample items used by the screenshot tour.
 #[derive(SystemParam)]
-struct TourInfo<'w> {
+struct TourInfo<'w, 's> {
+    window: Single<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
+    cells: Query<'w, 's, (&'static InventorySlot, &'static UiGlobalTransform)>,
     stats: Option<Res<'w, StreamingStats>>,
     out: Res<'w, OutDir>,
+    blocks: Option<Res<'w, Blocks>>,
+    inventory: ResMut<'w, Inventory>,
     diagnostics: Res<'w, DiagnosticsStore>,
 }
 
-/// Steps through the tour once the initial area is meshed.
-fn tour(
-    mut commands: Commands<'_, '_>,
-    info: TourInfo<'_>,
-    mut keys: ResMut<'_, ButtonInput<KeyCode>>,
-    mut spectator: Query<'_, '_, &mut Transform, With<SpectatorCamera>>,
-    mut frames: Local<'_, u32>,
-    mut exit: MessageWriter<'_, AppExit>,
-) {
-    if !info.stats.as_ref().is_some_and(|s| s.initial_done) {
-        return;
+impl TourInfo<'_, '_> {
+    /// Stocks only the screenshot scene so both grids demonstrate real stack icons and counts.
+    fn stock_inventory(&mut self) {
+        let Some(blocks) = self.blocks.as_deref() else {
+            return;
+        };
+        for (index, (name, count)) in [
+            ("grass", 12),
+            ("stone", 48),
+            ("log", 7),
+            ("fence", 4),
+            ("fence_gate", 1),
+            ("sand", 16),
+            ("glass", 8),
+            ("planks", 32),
+            ("lamp", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let block =
+                blocks.0.block_by_name(name).expect("shipped tour block");
+            for _ in 0..count {
+                self.inventory.collect_one(block);
+            }
+            if index >= 6 {
+                self.inventory.transfer(
+                    6,
+                    Inventory::HOTBAR + index - 6,
+                    TransferAmount::Stack,
+                );
+            }
+        }
     }
-    *frames += 1;
-    let shot = |commands: &mut Commands<'_, '_>, name: &str| {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(info.out.0.join(name)));
-    };
-    match *frames {
-        60 => shot(&mut commands, "player.png"),
-        70 | 82 => keys.press(KeyCode::F3),
-        71 | 83 => keys.release(KeyCode::F3),
-        80 => shot(&mut commands, "debug-hud.png"),
-        90 => keys.press(KeyCode::F4),
-        91 => keys.release(KeyCode::F4),
-        95 => {
-            for mut t in &mut spectator {
-                t.translation.y += 40.0;
-                t.rotation = Quat::from_euler(EulerRot::YXZ, 0.6, -0.35, 0.0);
+
+    /// Sends a native-order pointer move and optional left-button transition to a visible cell.
+    fn point_at(
+        &mut self,
+        commands: &mut Commands<'_, '_>,
+        slot: usize,
+        button: Option<ButtonState>,
+    ) {
+        let (_, transform) = self
+            .cells
+            .iter()
+            .find(|(cell, _)| cell.panel_index() == Some(slot))
+            .expect("inventory cell is visible");
+        let (window, settings) = *self.window;
+        if let Some(state) = button {
+            tracing::debug!(
+                "tour pointer {:?} at {} for {} (window focused: {})",
+                state,
+                transform.translation,
+                slot,
+                settings.focused
+            );
+        }
+        commands.write_message(WindowEvent::from(CursorMoved {
+            window,
+            position: transform.translation / settings.scale_factor(),
+            delta: None,
+        }));
+        if let Some(state) = button {
+            let event = MouseButtonInput {
+                window,
+                state,
+                button: MouseButton::Left,
+            };
+            commands.write_message(event);
+            commands.write_message(WindowEvent::from(event));
+        }
+    }
+
+    /// Steps through the tour once the initial area is meshed.
+    fn advance(
+        mut commands: Commands<'_, '_>,
+        mut info: TourInfo<'_, '_>,
+        mut keys: ResMut<'_, ButtonInput<KeyCode>>,
+        mut spectator: Query<'_, '_, &mut Transform, With<SpectatorCamera>>,
+        mut frames: Local<'_, u32>,
+        mut exit: MessageWriter<'_, AppExit>,
+    ) {
+        if !info.stats.as_ref().is_some_and(|s| s.initial_done) {
+            return;
+        }
+        *frames += 1;
+        let shot = |commands: &mut Commands<'_, '_>, name: &str| {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(info.out.0.join(name)));
+        };
+        match *frames {
+            10 => shot(&mut commands, "empty-hotbar.png"),
+            15 => info.stock_inventory(),
+            18 => keys.press(KeyCode::Digit3),
+            19 => keys.release(KeyCode::Digit3),
+            25 => shot(&mut commands, "hotbar.png"),
+            30 | 31 | 53 | 54 => {
+                commands.write_message(KeyboardInput {
+                    key_code: KeyCode::KeyE,
+                    logical_key: Key::Character("e".into()),
+                    state: if matches!(*frames, 30 | 53) {
+                        ButtonState::Pressed
+                    } else {
+                        ButtonState::Released
+                    },
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                });
             }
-        }
-        150 => shot(&mut commands, "overview.png"),
-        160 => {
-            for mut t in &mut spectator {
-                t.rotation = Quat::from_euler(EulerRot::YXZ, 0.6, 0.5, 0.0);
+            40 => shot(&mut commands, "inventory.png"),
+            41 => info.point_at(
+                &mut commands,
+                Inventory::HOTBAR,
+                Some(ButtonState::Pressed),
+            ),
+            42..=44 => info.point_at(&mut commands, 8, None),
+            45 => shot(&mut commands, "dragging.png"),
+            46 => info.point_at(&mut commands, 8, Some(ButtonState::Released)),
+            51 => {
+                // Reject a misleading screenshot if the real window never accepted the gesture.
+                if info.inventory.stack(Inventory::HOTBAR).is_some()
+                    || !info
+                        .inventory
+                        .stack(8)
+                        .is_some_and(|stack| stack.count == 8)
+                {
+                    tracing::error!(
+                        "inventory tour could not move the glass stack; window focused: {}",
+                        info.window.1.focused
+                    );
+                    exit.write(AppExit::error());
+                    return;
+                }
+                shot(&mut commands, "dropped.png");
             }
+            60 => shot(&mut commands, "player.png"),
+            70 | 82 => keys.press(KeyCode::F3),
+            71 | 83 => keys.release(KeyCode::F3),
+            80 => shot(&mut commands, "debug-hud.png"),
+            90 => keys.press(KeyCode::F4),
+            91 => keys.release(KeyCode::F4),
+            95 => {
+                for mut t in &mut spectator {
+                    t.translation.y += 40.0;
+                    t.rotation =
+                        Quat::from_euler(EulerRot::YXZ, 0.6, -0.35, 0.0);
+                }
+            }
+            150 => shot(&mut commands, "overview.png"),
+            160 => {
+                for mut t in &mut spectator {
+                    t.rotation = Quat::from_euler(EulerRot::YXZ, 0.6, 0.5, 0.0);
+                }
+            }
+            220 => shot(&mut commands, "sky.png"),
+            250 => {
+                let fps = info
+                    .diagnostics
+                    .get(&FrameTimeDiagnosticsPlugin::FPS)
+                    .and_then(bevy::diagnostic::Diagnostic::smoothed);
+                tracing::info!("tour finished, smoothed fps {:?}", fps);
+                exit.write(AppExit::Success);
+            }
+            _ => {}
         }
-        220 => shot(&mut commands, "sky.png"),
-        250 => {
-            let fps = info
-                .diagnostics
-                .get(&FrameTimeDiagnosticsPlugin::FPS)
-                .and_then(bevy::diagnostic::Diagnostic::smoothed);
-            tracing::info!("tour finished, smoothed fps {:?}", fps);
-            exit.write(AppExit::Success);
-        }
-        _ => {}
     }
 }

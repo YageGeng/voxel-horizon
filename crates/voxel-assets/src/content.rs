@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation};
 use voxel_worldgen::TerrainGenerator;
 
-use crate::ContentError;
+use crate::{BlockIcons, ContentError};
 
 /// The shared block registry.
 #[derive(Clone, Debug, Resource)]
@@ -102,6 +102,7 @@ impl std::fmt::Display for ContentStats {
 pub(crate) struct Content {
     pub(crate) blocks: Blocks,
     pub(crate) textures: BlockTextures,
+    pub(crate) icons: BlockIcons,
     pub(crate) worldgen: Generator,
     pub(crate) hotbar: Hotbar,
     /// Counts for the load log.

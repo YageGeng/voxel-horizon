@@ -1,9 +1,9 @@
 //! Block targeting, breaking and placing.
 
+use crate::inventory::{Inventory, InventoryFull};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::Hotbar;
 use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
@@ -91,16 +91,39 @@ impl Target {
         }
     }
 
-    /// Left click removes the targeted block.
+    /// Reserves stack capacity before removing the cell and collecting its block kind.
     pub(crate) fn break_block(
         clicks: Clicks<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
+        mut inventory: ResMut<'_, Inventory>,
+        mut full: MessageWriter<'_, InventoryFull>,
     ) {
         let Some(hit) = clicks.clicked(MouseButton::Left) else {
             return;
         };
-        if let Err(err) = world.set_block(hit.cell, BlockId::AIR) {
-            tracing::debug!("break at {} failed: {}", hit.cell, err);
+        let Some(state) =
+            world.block(hit.cell).filter(|id| *id != BlockId::AIR)
+        else {
+            return;
+        };
+        let kind = world.registry().state(state).block;
+        // Reserving only borrows a slot. Notify HUD readers after the world edit commits.
+        let Some(pickup) =
+            inventory.bypass_change_detection().slots.reserve_one(kind)
+        else {
+            full.write(InventoryFull);
+            return;
+        };
+        match world.set_block(hit.cell, BlockId::AIR) {
+            // The exclusive world borrow keeps the inspected cell stable until this edit.
+            Ok(old) if old == state => {
+                pickup.commit();
+                inventory.set_changed();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!("break at {} failed: {}", hit.cell, err)
+            }
         }
     }
 
@@ -110,7 +133,7 @@ impl Target {
     /// [`Placement::REPLACEABLE`].
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
-        held: HeldBlock<'_>,
+        mut held: HeldBlock<'_>,
         players: Query<'_, '_, &PhysicsPos, With<Player>>,
         cameras: Query<'_, '_, &GlobalTransform, With<PlayerCamera>>,
         mut world: VoxelWorld<'_, '_>,
@@ -155,10 +178,17 @@ impl Target {
         if placement.blocked(&world, tag) {
             return;
         }
-        if let Err(err) =
-            world.set_block_if(placement.cell, placement.state, has_room)
-        {
-            tracing::debug!("place at {} failed: {}", placement.cell, err);
+        match world.set_block_if(placement.cell, placement.state, has_room) {
+            // Neighbor rules can resolve a requested state back to the one already present.
+            Ok(old) if world.block(placement.cell) != Some(old) => {
+                let slot = held.selection.index();
+                let removed = held.inventory.slots.take_one(slot);
+                debug_assert_eq!(removed, Some(block));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!("place at {} failed: {}", placement.cell, err)
+            }
         }
     }
 }
@@ -166,14 +196,16 @@ impl Target {
 /// The block in the selected hotbar slot.
 #[derive(SystemParam)]
 pub(crate) struct HeldBlock<'w> {
-    hotbar: Res<'w, Hotbar>,
+    inventory: ResMut<'w, Inventory>,
     selection: Res<'w, HotbarSelection>,
 }
 
 impl HeldBlock<'_> {
     /// Block index in the selected slot; `None` for an empty slot.
     fn block(&self) -> Option<u16> {
-        self.hotbar.0.get(self.selection.0).copied()
+        self.inventory
+            .stack(self.selection.index())
+            .map(|s| s.block)
     }
 }
 
