@@ -35,12 +35,14 @@ pub use config::StreamingConfig;
 pub use drops::{DropStep, DroppedItem, DroppedItemPlugin};
 pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
-pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, TranslucentQuads};
+pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
 pub use planner::ChunkPlanner;
 pub use stats::{StreamingQueues, StreamingStats};
 pub use task::TaskOutcome;
-pub use translucent::SortTask;
-pub use visibility::{SectionCensus, SectionCulling};
+pub use translucent::{SortTask, TranslucentQuads};
+pub use visibility::{
+    FaceCulling, SectionCensus, SectionCulling, TerrainOrder,
+};
 
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]

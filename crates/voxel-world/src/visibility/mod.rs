@@ -1,6 +1,9 @@
 //! Conservative section visibility for the main terrain camera.
 mod camera;
 mod portals;
+mod slice;
+mod submission;
+pub use submission::TerrainOrder;
 
 use std::collections::HashMap;
 
@@ -9,9 +12,9 @@ use voxel_block::Face;
 use voxel_chunk::ChunkPos;
 
 use crate::ChunkCoord;
-pub(crate) use camera::TerrainSlice;
-pub use camera::{SectionCensus, SectionCulling};
+pub use camera::{FaceCulling, SectionCensus, SectionCulling};
 pub(crate) use portals::SectionPortals;
+pub(crate) use slice::{SolidFaces, TerrainSlice};
 
 /// Accepted connectivity for loaded sections. An absent result transmits sight until its worker finishes.
 #[derive(Default, Resource)]

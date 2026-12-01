@@ -61,28 +61,58 @@ impl MeshBuffers {
         self.positions.len() / 4
     }
 
-    /// Reorders quads so the farthest from `eye` (chunk-local) is drawn
-    /// first; each quad keeps its own six indices and diagonal split.
+    /// Tests whether the published quads can be drawn from this eye without rewriting any indices.
+    #[must_use]
+    pub fn is_back_to_front(&self, eye: Vec3) -> bool {
+        self.quad_centers.len().checked_mul(6) == Some(self.indices.len())
+            && self
+                .quad_centers
+                .iter()
+                .map(|c| c.distance_squared(eye))
+                .is_sorted_by(|a, b| a.total_cmp(b).is_ge())
+    }
+
+    /// Reorders quad centers and their original triangle pairs in place, leaving vertex attributes alone.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the sorted source slots form a permutation of both equally sized slices"
+    )]
     pub fn sort_back_to_front(&mut self, eye: Vec3) {
-        let mut order: Vec<usize> = (0..self.quad_centers.len()).collect();
-        order.sort_unstable_by(|a, b| {
-            let da = self.quad_centers.get(*a).map(|c| c.distance_squared(eye));
-            let db = self.quad_centers.get(*b).map(|c| c.distance_squared(eye));
-            let (da, db) = (da.unwrap_or(0.0), db.unwrap_or(0.0));
-            db.total_cmp(&da)
-        });
-        let indices: Vec<u32> = order
+        // Only paired centers and complete triangle groups describe sortable quads.
+        let count = self.quad_centers.len().min(self.indices.len() / 6);
+        self.quad_centers.truncate(count);
+        self.indices.truncate(6 * count);
+        if self.is_back_to_front(eye) {
+            return;
+        }
+        // Cache each distance once. Original slots break ties without shuffling coplanar faces.
+        let mut order: Vec<_> = self
+            .quad_centers
             .iter()
-            .filter_map(|q| self.indices.get(q * 6..q * 6 + 6))
-            .flatten()
-            .copied()
+            .enumerate()
+            .map(|(slot, c)| (c.distance_squared(eye), slot))
             .collect();
-        let centers: Vec<Vec3> = order
-            .iter()
-            .filter_map(|q| self.quad_centers.get(*q).copied())
-            .collect();
-        self.indices = indices;
-        self.quad_centers = centers;
+        order.sort_unstable_by(|(a, i), (b, j)| b.total_cmp(a).then(i.cmp(j)));
+        let groups = self.indices.as_chunks_mut::<6>().0;
+        let centers = &mut self.quad_centers;
+        for start in 0..count {
+            if order[start].1 == start {
+                continue;
+            }
+            // Fill each hole from its source, saving only the first quad until the cycle closes.
+            let saved = (groups[start], centers[start]);
+            let mut dst = start;
+            loop {
+                let src = std::mem::replace(&mut order[dst].1, dst);
+                if src == start {
+                    (groups[dst], centers[dst]) = saved;
+                    break;
+                }
+                groups[dst] = groups[src];
+                centers[dst] = centers[src];
+                dst = src;
+            }
+        }
     }
 
     /// Appends one face placed at `origin` with packed per-corner light and AO.
@@ -312,6 +342,52 @@ mod tests {
         assert!(b.indices[..6].iter().all(|i| (4..8).contains(i)));
         assert!(b.indices[6..].iter().all(|i| (0..4).contains(i)));
         assert_eq!(b.quad_centers[0], Vec3::ZERO);
+    }
+
+    /// Missing and trailing index groups must never detach a surviving quad from its center.
+    #[test]
+    fn incomplete_quads_keep_only_matching_centers_and_indices() {
+        let indices = [0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7];
+        for (centers, extra) in
+            [(vec![1., 3., 8.], vec![8, 9]), (vec![1., 3.], vec![8; 7])]
+        {
+            let mut buffers = MeshBuffers::builder()
+                .indices([indices.as_slice(), &extra].concat())
+                .quad_centers(
+                    centers.into_iter().map(|x| Vec3::X * x).collect(),
+                )
+                .build();
+            buffers.sort_back_to_front(Vec3::ZERO);
+            assert_eq!(buffers.quad_centers, [Vec3::X * 3., Vec3::X]);
+            assert_eq!(buffers.indices, [4, 5, 6, 4, 6, 7, 0, 1, 3, 1, 2, 3]);
+            buffers.sort_back_to_front(Vec3::X * 10.);
+            assert_eq!(buffers.indices, indices);
+            assert!(buffers.is_back_to_front(Vec3::X * 10.));
+        }
+    }
+
+    /// A three-cycle must preserve each quad's diagonal and reuse both owned buffers.
+    #[test]
+    fn translucent_sort_reuses_geometry_across_reorders() {
+        let mut b = MeshBuffers::default();
+        for x in [1., 3., 2.] {
+            quad_at(&mut b, Vec3::X * x, [0, 3, 3, 3]);
+        }
+        let allocations = (b.indices.as_ptr(), b.quad_centers.as_ptr());
+        let original = b.indices.clone();
+        for (eye, order) in [(0., [1, 2, 0]), (4., [0, 2, 1])] {
+            b.sort_back_to_front(Vec3::X * eye);
+            for (i, q) in order.into_iter().enumerate() {
+                assert_eq!(
+                    &b.indices[i * 6..i * 6 + 6],
+                    &original[q * 6..q * 6 + 6]
+                );
+            }
+            assert_eq!(
+                (b.indices.as_ptr(), b.quad_centers.as_ptr()),
+                allocations
+            );
+        }
     }
 
     #[test]

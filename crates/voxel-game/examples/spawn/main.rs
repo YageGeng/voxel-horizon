@@ -1,7 +1,9 @@
 //! Measures the real game window at spawn. Run `cargo run -p voxel-game --example spawn`.
 //! Pass `high` or `performance` to compare both budgets at the same desktop scale.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
-//! Pass `compare` to measure section culling across four views in one loaded world.
+//! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
+//! Use `native` for the unmodified Bevy backend. Run `faces-off` and `faces-on` in separate processes to compare steady spawn frame rates.
+//! Pass `faces` to exercise live mesh replacement and verify images, or `compare` for section culling.
 mod comparison;
 
 use std::time::Duration;
@@ -10,16 +12,37 @@ use bevy::{prelude::*, window::PrimaryWindow};
 use voxel_game::GamePlugin;
 use voxel_player::Look;
 use voxel_render::TerrainQuality;
-use voxel_world::StreamingStats;
+use voxel_world::{FaceCulling, StreamingStats, TerrainOrder};
 
 /// Runs the normal game with an optional quality override and a bounded frame sample.
 fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins(GamePlugin);
-    let mut compare = false;
+    let mut compare = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "compare" => compare = true,
+            "compare" => compare = Some(comparison::Comparison::Sections),
+            "order" => compare = Some(comparison::Comparison::Order),
+            "native" => {
+                compare = Some(comparison::Comparison::Spawn(
+                    FaceCulling::Disabled,
+                    TerrainOrder::Native,
+                ))
+            }
+            "ranges" => compare = Some(comparison::Comparison::Ranges),
+            "faces" => compare = Some(comparison::Comparison::Faces),
+            "faces-off" => {
+                compare = Some(comparison::Comparison::Spawn(
+                    FaceCulling::Disabled,
+                    TerrainOrder::Near,
+                ))
+            }
+            "faces-on" => {
+                compare = Some(comparison::Comparison::Spawn(
+                    FaceCulling::Enabled,
+                    TerrainOrder::Near,
+                ))
+            }
             "small" => {
                 app.add_systems(Startup, SpawnFrames::small_window);
             }
@@ -30,13 +53,15 @@ fn main() -> AppExit {
                 app.insert_resource(TerrainQuality::Performance);
             }
             _ => {
-                eprintln!("Usage: spawn [compare] [high|performance] [small]");
+                eprintln!(
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small]"
+                );
                 return AppExit::error();
             }
         }
     }
-    if compare {
-        app.add_plugins(comparison::Comparison);
+    if let Some(comparison) = compare {
+        app.add_plugins(comparison);
     } else {
         app.add_systems(Last, SpawnFrames::sample);
     }

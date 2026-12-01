@@ -1,5 +1,8 @@
 //! Conversion of mesher output into compressed Bevy meshes.
 
+mod facing;
+pub use facing::{FaceDirections, FaceRanges, IndexRuns, TerrainFaces};
+
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{
     Indices, Mesh, MeshVertexAttribute, PrimitiveTopology,
@@ -20,35 +23,80 @@ pub trait MeshBuffersExt {
 }
 
 impl MeshBuffersExt for MeshBuffers {
-    fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1);
-        if !self.colors.is_empty() {
-            mesh.insert_attribute(
-                MeshVertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    ..Mesh::ATTRIBUTE_COLOR
-                },
-                VertexAttributeValues::Unorm8x4(self.colors),
-            );
-        }
-        mesh.insert_indices(Indices::U32(self.indices));
-        // Bevy narrows to `u16` when at most 65,535 vertices are addressed.
+    /// Transfers the worker indices to Bevy, which narrows them when the vertex count allows it.
+    fn into_mesh(mut self, usage: RenderAssetUsages) -> Mesh {
+        let indices = std::mem::take(&mut self.indices);
+        let mut mesh = compressed_vertices(self, usage);
+        mesh.insert_indices(Indices::U32(indices));
         mesh.compress_indices();
-        // A failure leaves the rest uncompressed; the mesh still renders,
-        // it only costs more memory. The error names the attribute.
-        let compressed = mesh
-            .compress_normals()
-            .and_then(Mesh::compress_uv0)
-            .and_then(Mesh::compress_uv1);
-        if let Err(err) = compressed {
-            tracing::warn!("mesh compression failed: {}", err);
-        }
         mesh
     }
+}
+
+/// A drawable mesh paired with the original CPU geometry needed for translucent reordering.
+pub struct SortableMesh {
+    /// Compressed geometry available to both the main and render worlds.
+    pub mesh: Mesh,
+    /// Original triangle pairs and centers in the same order as the mesh indices.
+    pub quads: MeshBuffers,
+}
+
+impl From<MeshBuffers> for SortableMesh {
+    /// Keeps the worker's indices and writes the render mesh directly in its final index format.
+    fn from(mut buffers: MeshBuffers) -> Self {
+        // A worker sizes its buffers for the previous chunk. Trim unused capacity before retaining them.
+        buffers.positions.shrink_to_fit();
+        let mut indices = std::mem::take(&mut buffers.indices);
+        indices.shrink_to_fit();
+        let mut centers = std::mem::take(&mut buffers.quad_centers);
+        centers.shrink_to_fit();
+        let mut mesh = compressed_vertices(
+            buffers,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        // Match Bevy's vertex-count cutoff, which reserves the primitive restart index.
+        let drawable = if mesh.count_vertices() <= usize::from(u16::MAX) {
+            Indices::U16(indices.iter().map(|&i| i as u16).collect())
+        } else {
+            Indices::U32(indices.clone())
+        };
+        mesh.insert_indices(drawable);
+        Self {
+            mesh,
+            quads: MeshBuffers::builder()
+                .indices(indices)
+                .quad_centers(centers)
+                .build(),
+        }
+    }
+}
+
+/// Transfers vertex streams and applies the same attribute encoding to both terrain layers.
+fn compressed_vertices(buffers: MeshBuffers, usage: RenderAssetUsages) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, buffers.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, buffers.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, buffers.uv0)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, buffers.uv1);
+    if !buffers.colors.is_empty() {
+        mesh.insert_attribute(
+            MeshVertexAttribute {
+                format: VertexFormat::Unorm8x4,
+                ..Mesh::ATTRIBUTE_COLOR
+            },
+            VertexAttributeValues::Unorm8x4(buffers.colors),
+        );
+    }
+    // A failure leaves the rest uncompressed; the mesh still renders,
+    // it only costs more memory. The error names the attribute.
+    let compressed = mesh
+        .compress_normals()
+        .and_then(Mesh::compress_uv0)
+        .and_then(Mesh::compress_uv1);
+    if let Err(err) = compressed {
+        tracing::warn!("mesh compression failed: {}", err);
+    }
+    mesh
 }
 
 #[cfg(test)]
@@ -113,6 +161,111 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    /// Directional draws preserve the exact packed attributes, tint, and both triangle diagonals.
+    #[test]
+    fn index_ranges_keep_vertex_bytes_and_original_quantization_ranges() {
+        use voxel_block::Face;
+        let count = 2 * TerrainFaces::MIN_QUADS + 1;
+        let mut source = quads(&vec![[3.0, 0.8]; 4 * count]);
+        source.colors = vec![[24, 198, 73, 255]; source.positions.len()];
+        for (q, normals) in
+            source.normals.as_chunks_mut::<4>().0.iter_mut().enumerate()
+        {
+            let west = q % 2 == 0;
+            if west {
+                normals.fill([-1., 0., 0.]);
+                for p in &mut source.positions[q * 4..q * 4 + 4] {
+                    *p = [-p[2], p[1], p[0]];
+                }
+                source.uv1[q * 4] = [8., 31.2];
+                source.uv0[q * 4 + 1] = [7., 3.];
+                source.indices[q * 6..q * 6 + 6].copy_from_slice(
+                    &[0, 1, 3, 1, 2, 3].map(|i| (q * 4) as u32 + i),
+                );
+            }
+        }
+        // A tilted quad goes into the mixed draw, including its full-resolution geometry.
+        // Keep the authored normal axial: draw visibility must follow the triangle winding.
+        source.positions[1][0] -= 0.75;
+        source.positions[2][0] -= 0.75;
+        let original =
+            source.clone().into_mesh(RenderAssetUsages::RENDER_WORLD);
+        let groups = TerrainFaces::new(source, Face::West.into());
+        assert!(groups.additional.is_none());
+        let ranges = groups.ranges.unwrap();
+        let mesh = groups.primary;
+        assert_eq!(mesh.final_uv_ranges, original.final_uv_ranges);
+        for (attr, stream) in original.attributes() {
+            assert_eq!(
+                mesh.attribute(attr.id).unwrap().get_bytes(),
+                stream.get_bytes()
+            );
+        }
+        let ordered: Vec<_> = mesh.indices().unwrap().iter().collect();
+        let source: Vec<_> = original.indices().unwrap().iter().collect();
+        let mut visited = vec![false; count];
+        for quad in ordered.as_chunks::<6>().0 {
+            let q = quad[0] / 4;
+            assert!(!std::mem::replace(&mut visited[q], true));
+            assert_eq!(quad, &source[6 * q..6 * q + 6]);
+        }
+        assert!(visited.into_iter().all(|x| x));
+        let visible = |hidden| {
+            ranges
+                .visible(hidden)
+                .iter()
+                .flat_map(|r| {
+                    ordered[r.start as usize..r.end as usize]
+                        .as_chunks::<6>()
+                        .0
+                        .iter()
+                        .map(|q| q[0] / 4)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible(Face::West.into()),
+            std::iter::once(0)
+                .chain((1..count).step_by(2))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            visible(Face::South.into()),
+            (0..count).step_by(2).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ranges
+                .visible(FaceDirections::default())
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![0..(6 * count) as u32]
+        );
+    }
+
+    /// An all-back-facing draw needs no split; independently sorted indices keep the original draw order.
+    #[test]
+    fn homogeneous_and_reordered_quads_keep_a_single_mesh() {
+        use voxel_block::Face;
+        let side = FaceDirections::from(Face::South);
+        let mut source = quads(&vec![[3.0, 0.8]; 4 * TerrainFaces::MIN_QUADS]);
+        let grouped = TerrainFaces::new(source.clone(), side);
+        assert_eq!(grouped.primary_directions, Some(side));
+        assert!(grouped.additional.is_none());
+        source.indices.rotate_left(6);
+        let expected = source.indices.clone();
+        let grouped = TerrainFaces::new(source, side);
+        assert!(grouped.primary_directions.is_none());
+        assert!(grouped.additional.is_none());
+        assert!(
+            grouped
+                .primary
+                .indices()
+                .unwrap()
+                .iter()
+                .eq(expected.into_iter().map(|i| i as usize))
+        );
     }
 
     #[test]

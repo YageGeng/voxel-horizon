@@ -13,12 +13,19 @@ use voxel_chunk::{ChunkNeighborhood, ChunkPos, SkyNeighborhood};
 use voxel_mesh::{
     CellLights, ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch,
 };
-use voxel_render::{MeshBuffersExt, VoxelMaterials, WaterRegion};
+use voxel_render::{
+    FaceDirections, MeshBuffersExt, SortableMesh, TerrainFaces, VoxelMaterials,
+    WaterRegion,
+};
 
 use crate::components::AnchorEye;
 use crate::task::TaskOutcome;
-use crate::translucent::SortTask;
-use crate::visibility::{SectionGraph, SectionPortals, TerrainSlice};
+use crate::translucent::{
+    CheckTranslucentOrder, SortTask, SortWorkspace, TranslucentQuads,
+};
+use crate::visibility::{
+    FaceCulling, SectionGraph, SectionPortals, SolidFaces, TerrainSlice,
+};
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, NeedsMesh, Retries,
     StreamingConfig, StreamingStats, WorldFloor,
@@ -45,6 +52,9 @@ pub struct BuiltMeshes {
     /// Opaque and cutout mesh; `None` when the chunk shows none.
     #[builder(default)]
     pub solid: Option<Mesh>,
+    /// Directional metadata for the exposed solid mesh, carried intact to its terrain slice.
+    #[builder(default, setter(skip))]
+    solid_faces: SolidFaces,
     /// Blended mesh; `None` when the chunk shows none.
     #[builder(default)]
     pub translucent: Option<Mesh>,
@@ -70,40 +80,57 @@ impl BuiltMeshes {
         resortable: bool,
         lights: Option<CellLights>,
         portals: Option<SectionPortals>,
+        group_faces: Option<FaceDirections>,
     ) -> Self {
         let ChunkMeshData {
             solid,
-            mut translucent,
+            translucent,
             water,
         } = data;
-        let quads = (resortable && !translucent.is_empty()).then(|| {
-            // Retained buffers drop the worker scratch's spare capacity.
-            translucent.positions.shrink_to_fit();
-            translucent.indices.shrink_to_fit();
-            let mut centers = std::mem::take(&mut translucent.quad_centers);
-            centers.shrink_to_fit();
-            MeshBuffers::builder()
-                .indices(translucent.indices.clone())
-                .quad_centers(centers)
-                .build()
-        });
-        let translucent_usage = if quads.is_some() {
-            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD
+        let (translucent, quads) = if translucent.is_empty() {
+            (None, None)
+        } else if resortable {
+            let sorted = SortableMesh::from(translucent);
+            (Some(sorted.mesh), Some(sorted.quads))
         } else {
-            RenderAssetUsages::RENDER_WORLD
+            (
+                Some(translucent.into_mesh(RenderAssetUsages::RENDER_WORLD)),
+                None,
+            )
         };
-        let build = |buffers: MeshBuffers, usage| {
-            (!buffers.is_empty()).then(|| buffers.into_mesh(usage))
-        };
-        Self::builder()
+        let mut built = Self::builder()
             .portals(portals)
             .lights(lights)
-            .solid(build(solid, RenderAssetUsages::RENDER_WORLD))
-            .translucent(build(translucent, translucent_usage))
+            .translucent(translucent)
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
-            .build()
+            .build();
+        if !solid.is_empty() {
+            let faces = match group_faces {
+                Some(preferred) => TerrainFaces::new(solid, preferred),
+                None => TerrainFaces::from(
+                    solid.into_mesh(RenderAssetUsages::RENDER_WORLD),
+                ),
+            };
+            built.solid_faces = SolidFaces::from(&faces);
+            built.solid = Some(faces.primary);
+        }
+        built
     }
+
+    /// Transfers the public mesh together with its worker-generated metadata to the solid draw.
+    fn take_solid(&mut self) -> Option<LayerMesh> {
+        Some(LayerMesh::Solid(
+            self.solid.take()?,
+            std::mem::take(&mut self.solid_faces),
+        ))
+    }
+}
+
+/// One installable render layer. Only solid geometry carries directional culling data.
+enum LayerMesh {
+    Solid(Mesh, SolidFaces),
+    Translucent(Mesh),
 }
 
 /// Latest mesh generation requested for a chunk.
@@ -113,16 +140,13 @@ pub struct MeshSeq(pub u32);
 /// Child entities drawing a chunk; present once it was meshed.
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct ChunkMeshes {
-    /// Opaque and cutout mesh.
+    /// Primary opaque and cutout draw.
     pub solid: Option<Entity>,
     /// Blended mesh.
     pub translucent: Option<Entity>,
+    /// Optional legacy second solid child, retired when a section is rebuilt with index ranges.
+    pub additional: Option<Entity>,
 }
-
-/// CPU copy of the translucent indices and quad centres, for re-sorting;
-/// present only on chunks meshed within [`SortTask`]'s range.
-#[derive(Clone, Component, Debug)]
-pub struct TranslucentQuads(pub MeshBuffers);
 
 /// A chunk that may be ready to mesh.
 type MeshCandidate<'a> = (
@@ -149,6 +173,7 @@ type FinishedMesh<'a> = (
 #[derive(SystemParam)]
 pub(crate) struct MeshContext<'w, 's> {
     graph: Option<Res<'w, SectionGraph>>,
+    facing: Option<Res<'w, FaceCulling>>,
     sky: Res<'w, crate::sky::SkyColumns>,
     map: Res<'w, ChunkMap>,
     blocks: Res<'w, Blocks>,
@@ -199,6 +224,15 @@ impl MeshContext<'_, '_> {
             .as_ref()
             .is_some_and(|graph| graph.needs_scan(pos));
         let local_eye = eye - pos.origin().as_vec3();
+        let group_faces = (self.facing.as_deref()
+            == Some(&FaceCulling::Enabled))
+        .then(|| {
+            FaceDirections::behind(
+                local_eye,
+                Vec3::ZERO,
+                Vec3::splat(voxel_chunk::Chunk::SIZE as f32),
+            )
+        });
         let resortable = SortTask::in_range(pos, eye);
         let span = tracing::debug_span!("mesh", chunk = ?pos.0);
         TaskOutcome::spawn(span, move || {
@@ -224,7 +258,7 @@ impl MeshContext<'_, '_> {
                     registry.state(id).is_full_occluder()
                 })
             });
-            BuiltMeshes::new(data, resortable, lights, portals)
+            BuiltMeshes::new(data, resortable, lights, portals, group_faces)
         })
     }
 }
@@ -296,28 +330,27 @@ impl MeshAssets<'_, '_> {
         entity: Entity,
         pos: ChunkPos,
         old: ChunkMeshes,
-        built: BuiltMeshes,
+        mut built: BuiltMeshes,
     ) {
-        let BuiltMeshes {
-            solid,
-            translucent,
-            quads,
-            water,
-            lights,
-            portals,
-        } = built;
-        if let (Some(graph), Some(portals)) = (&mut self.graph, portals) {
+        if let (Some(graph), Some(portals)) = (&mut self.graph, built.portals) {
             graph.set(pos, portals);
         }
         let tracked = self.graph.as_ref().map(|_| pos);
-        let solid = self.swap(entity, old.solid, solid, false, tracked);
-        let translucent =
-            self.swap(entity, old.translucent, translucent, true, tracked);
+        let solid = self.swap(entity, old.solid, built.take_solid(), tracked);
+        if let Some(previous) = old.additional {
+            self.commands.entity(previous).despawn();
+        }
+        let translucent = self.swap(
+            entity,
+            old.translucent,
+            built.translucent.map(LayerMesh::Translucent),
+            tracked,
+        );
         let mut chunk = self.commands.entity(entity);
-        if let Some(cells) = lights {
+        if let Some(cells) = built.lights {
             chunk.insert(ChunkIllumination(Some(cells)));
         }
-        if let Some(water) = water {
+        if let Some(water) = built.water {
             chunk.insert(water);
         } else {
             chunk.remove::<WaterRegion>();
@@ -325,13 +358,21 @@ impl MeshAssets<'_, '_> {
         // Sorts started before this mesh carry its predecessor's quads;
         // dropping them cancels the tasks so they cannot overwrite it.
         chunk
-            .insert(ChunkMeshes { solid, translucent })
+            .insert(ChunkMeshes {
+                solid,
+                translucent,
+                additional: None,
+            })
             .remove::<SortTask>();
+        if translucent.is_some() {
+            // The range and eye captured by the mesh worker may already be stale.
+            chunk.insert(CheckTranslucentOrder);
+        }
         // Quads exist exactly when a re-sortable translucent mesh does.
-        if let Some(quads) = quads {
-            chunk.insert(TranslucentQuads(quads));
+        if let Some(quads) = built.quads {
+            chunk.insert((TranslucentQuads(quads), SortWorkspace::default()));
         } else {
-            chunk.remove::<TranslucentQuads>();
+            chunk.remove::<(TranslucentQuads, SortWorkspace)>();
         }
     }
 
@@ -341,24 +382,31 @@ impl MeshAssets<'_, '_> {
         &mut self,
         chunk: Entity,
         child: Option<Entity>,
-        mesh: Option<Mesh>,
-        translucent: bool,
+        draw: Option<LayerMesh>,
         tracked: Option<ChunkPos>,
     ) -> Option<Entity> {
-        let Some(mesh) = mesh else {
+        let Some(draw) = draw else {
             if let Some(child) = child {
                 self.commands.entity(child).despawn();
             }
             return None;
         };
-        let material = if translucent {
-            self.materials.translucent.clone()
-        } else {
-            self.materials.solid.clone()
+        let (mesh, solid, material) = match draw {
+            LayerMesh::Solid(mesh, faces) => {
+                (mesh, Some(faces), &self.materials.solid)
+            }
+            LayerMesh::Translucent(mesh) => {
+                (mesh, None, &self.materials.translucent)
+            }
         };
-        let slice = tracked.map(|pos| TerrainSlice {
-            pos,
-            triangles: mesh.indices().map_or(0, |indices| indices.len() / 3),
+        let slice = tracked.map(|pos| {
+            TerrainSlice::builder()
+                .pos(pos)
+                .solid(solid)
+                .triangles(
+                    mesh.indices().map_or(0, |indices| indices.len() / 3),
+                )
+                .build()
         });
         let mesh = Mesh3d(self.meshes.add(mesh));
         let mut entity = match child {
@@ -369,7 +417,7 @@ impl MeshAssets<'_, '_> {
             }
             None => self.commands.spawn((
                 mesh,
-                MeshMaterial3d(material),
+                MeshMaterial3d(material.clone()),
                 ChildOf(chunk),
             )),
         };
@@ -457,6 +505,137 @@ impl MeshTask {
             let retried = retries.map_or(0, |r| r.0);
             if assets.finish(entity, coord.0, retried, old, outcome) {
                 swaps += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StreamingAnchor;
+    use bevy::{ecs::system::RunSystemOnce, mesh::Indices};
+    use std::time::{Duration, Instant};
+
+    /// Builds two drawable faces in the order seen from x=10, with the requested index width boundary.
+    fn translucent_data(vertices: usize) -> ChunkMeshData {
+        ChunkMeshData {
+            translucent: MeshBuffers::builder()
+                .positions(vec![[0.; 3]; vertices])
+                .normals(vec![[0., 1., 0.]; vertices])
+                .uv0(vec![[0.; 2]; vertices])
+                .uv1(vec![[0.; 2]; vertices])
+                .indices(vec![0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7])
+                .quad_centers(vec![Vec3::X, Vec3::X * 3.])
+                .build(),
+            ..default()
+        }
+    }
+
+    /// Retained geometry owns the input allocation while the drawable mesh uses Bevy's index width.
+    #[test]
+    fn retained_indices_reuse_the_worker_allocation() {
+        for vertices in [8, 65_535, 65_536, 65_537] {
+            let mut data = translucent_data(vertices);
+            // The largest case references a vertex that cannot be represented by u16.
+            *data.translucent.indices.last_mut().unwrap() = vertices as u32 - 1;
+            let allocation = data.translucent.indices.as_ptr();
+            let built = BuiltMeshes::new(data, true, None, None, None);
+            let retained = built.quads.unwrap();
+            assert_eq!(retained.indices.as_ptr(), allocation);
+            let mesh = built.translucent.unwrap();
+            let indices = mesh.indices().unwrap();
+            assert_eq!(matches!(indices, Indices::U16(_)), vertices <= 65_535);
+            assert!(
+                indices
+                    .iter()
+                    .eq(retained.indices.iter().map(|&v| v as usize))
+            );
+        }
+    }
+
+    /// Near meshes arriving after the last camera move must publish current indices or request sortable geometry.
+    #[test]
+    fn late_mesh_uses_the_stationary_eye() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<StreamingConfig>()
+            .init_resource::<StreamingStats>()
+            .insert_resource(VoxelMaterials {
+                solid: default(),
+                translucent: default(),
+            });
+        let world = app.world_mut();
+        let pos = ChunkPos::default();
+        let chunk = world.spawn((ChunkCoord(pos), MeshSeq(1))).id();
+        let anchor = world
+            .spawn((
+                StreamingAnchor,
+                GlobalTransform::from_translation(Vec3::X * 10.),
+            ))
+            .id();
+        let mut dispatch = Schedule::default();
+        dispatch.add_systems(SortTask::start);
+        dispatch.run(world);
+        world.entity_mut(anchor).insert(GlobalTransform::default());
+        dispatch.run(world);
+
+        for resortable in [true, false] {
+            let old =
+                world.get::<ChunkMeshes>(chunk).copied().unwrap_or_default();
+            let built = BuiltMeshes::new(
+                translucent_data(8),
+                resortable,
+                None,
+                None,
+                None,
+            );
+            world
+                .run_system_once_with(
+                    move |In(built): In<BuiltMeshes>,
+                          mut assets: MeshAssets<'_, '_>| {
+                        assets.install(chunk, pos, old, built)
+                    },
+                    built,
+                )
+                .unwrap();
+            dispatch.run(world);
+            if resortable {
+                assert!(
+                    world.get::<SortTask>(chunk).is_some(),
+                    "late geometry needs a resort"
+                );
+                let mut collect = Schedule::default();
+                collect.add_systems(SortTask::apply);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while world.get::<SortTask>(chunk).is_some() {
+                    assert!(Instant::now() < deadline, "sort did not complete");
+                    collect.run(world);
+                    std::thread::yield_now();
+                }
+                let child = world
+                    .get::<ChunkMeshes>(chunk)
+                    .unwrap()
+                    .translucent
+                    .unwrap();
+                let handle = &world.get::<Mesh3d>(child).unwrap().0;
+                assert_eq!(
+                    world
+                        .resource::<Assets<Mesh>>()
+                        .get(handle)
+                        .unwrap()
+                        .indices()
+                        .unwrap()
+                        .iter()
+                        .next(),
+                    Some(4)
+                );
+            } else {
+                assert!(
+                    world.get::<NeedsMesh>(chunk).is_some(),
+                    "late distant geometry needs a sortable copy"
+                );
             }
         }
     }

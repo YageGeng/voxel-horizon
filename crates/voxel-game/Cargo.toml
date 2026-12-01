@@ -19,6 +19,7 @@ voxel-world = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
+wgpu-types = { workspace = true }
 
 # Infrastructure
 tracing = { workspace = true }

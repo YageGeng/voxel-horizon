@@ -3,11 +3,15 @@
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
+use bevy::render::renderer::RenderAdapterInfo;
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::{GameState, VoxelAssetsPlugin};
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
 use voxel_render::{TerrainQuality, VoxelRenderPlugin};
-use voxel_world::{SectionCulling, StreamingSet, VoxelWorldPlugin};
+use voxel_world::{
+    FaceCulling, SectionCulling, StreamingSet, TerrainOrder, VoxelWorldPlugin,
+};
+use wgpu_types::DeviceType;
 
 /// Everything the game needs: Bevy defaults plus the voxel plugins.
 pub struct GamePlugin;
@@ -55,7 +59,11 @@ impl Plugin for GamePlugin {
             )
                 .chain(),
         )
-        .add_systems(PreStartup, TerrainQuality::configure_game)
+        .insert_resource(TerrainOrder::Automatic)
+        .add_systems(
+            PreStartup,
+            (TerrainQuality::configure_game, Self::configure_terrain),
+        )
         .add_systems(Startup, Self::log_startup)
         .add_systems(Update, Self::log_state_transitions);
     }
@@ -70,6 +78,31 @@ impl GamePlugin {
 
     /// Default log filter; `RUST_LOG` overrides it at runtime.
     const LOG_FILTER: &str = "info,wgpu=error,naga=warn";
+
+    /// Resolves the submission backend before camera creation, retaining explicit benchmark and CLI choices.
+    fn configure_terrain(
+        adapter: Res<'_, RenderAdapterInfo>,
+        mut order: ResMut<'_, TerrainOrder>,
+        mut faces: ResMut<'_, FaceCulling>,
+    ) {
+        if *order == TerrainOrder::Automatic {
+            // The direct path is measured on Intel integrated graphics; other adapters use native batching.
+            if adapter.vendor == 0x8086
+                && adapter.device_type == DeviceType::IntegratedGpu
+            {
+                *order = TerrainOrder::Near;
+                *faces = FaceCulling::Enabled;
+            } else {
+                *order = TerrainOrder::Native;
+            }
+        }
+        tracing::info!(
+            "terrain submission on {} uses {:?} order, directional culling {:?}",
+            adapter.name,
+            *order,
+            *faces
+        );
+    }
 
     /// Task pools for a streaming world: chunk generation and meshing run on
     /// the async compute pool, so it gets most cores instead of Bevy's
@@ -99,6 +132,52 @@ impl GamePlugin {
     ) {
         for t in transitions.read() {
             tracing::info!("game state: {:?} -> {:?}", t.exited, t.entered);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use wgpu_types::{AdapterInfo, Backend};
+
+    /// Only measured adapters opt in automatically; explicit backend and face choices win.
+    #[test]
+    fn terrain_backend_is_resolved_before_camera_creation() {
+        use DeviceType::{DiscreteGpu, IntegratedGpu};
+        use FaceCulling::{Disabled, Enabled};
+        use TerrainOrder::{Asset, Automatic, Native, Near};
+        for (vendor, device, order, faces, expected) in [
+            (0x8086, IntegratedGpu, Automatic, Disabled, (Near, Enabled)),
+            (0x8086, DiscreteGpu, Automatic, Disabled, (Native, Disabled)),
+            (
+                0x1002,
+                IntegratedGpu,
+                Automatic,
+                Disabled,
+                (Native, Disabled),
+            ),
+            (0x8086, IntegratedGpu, Native, Disabled, (Native, Disabled)),
+            (0x8086, IntegratedGpu, Asset, Disabled, (Asset, Disabled)),
+            (0x1002, DiscreteGpu, Near, Enabled, (Near, Enabled)),
+        ] {
+            let mut world = World::new();
+            let mut info = AdapterInfo::new(device, Backend::Vulkan);
+            info.vendor = vendor;
+            world.insert_resource(RenderAdapterInfo::new(info));
+            world.insert_resource(order);
+            world.insert_resource(faces);
+            world
+                .run_system_once(GamePlugin::configure_terrain)
+                .unwrap();
+            assert_eq!(
+                (
+                    *world.resource::<TerrainOrder>(),
+                    *world.resource::<FaceCulling>()
+                ),
+                expected
+            );
         }
     }
 }

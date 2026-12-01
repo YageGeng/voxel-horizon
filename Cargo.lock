@@ -5865,6 +5865,7 @@ dependencies = [
  "voxel-render",
  "voxel-world",
  "voxel-worldgen",
+ "wgpu-types",
 ]
 
 [[package]]
@@ -5913,6 +5914,7 @@ dependencies = [
  "bevy",
  "indexmap",
  "tracing",
+ "typed-builder",
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",

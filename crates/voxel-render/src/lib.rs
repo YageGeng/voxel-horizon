@@ -11,7 +11,10 @@ use voxel_assets::GameState;
 
 pub use environment::{CameraEnvironment, TerrainQuality};
 pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
-pub use mesh::MeshBuffersExt;
+pub use mesh::{
+    FaceDirections, FaceRanges, IndexRuns, MeshBuffersExt, SortableMesh,
+    TerrainFaces,
+};
 pub use water::{WaterPixelEstimates, WaterRegion};
 
 /// Systems that prepare render resources when the world starts.

@@ -19,6 +19,7 @@ wgpu-types = { workspace = true }
 # Infrastructure
 indexmap = { workspace = true }
 tracing = { workspace = true }
+typed-builder = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
