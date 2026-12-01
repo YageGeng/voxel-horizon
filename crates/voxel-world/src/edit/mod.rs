@@ -132,6 +132,7 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 /// Block editing; marks touched chunks and neighbours for remeshing.
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
+    visibility: Option<ResMut<'w, crate::visibility::SectionGraph>>,
     drops: Query<'w, 's, (Entity, &'static mut crate::DroppedItem)>,
     sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
@@ -336,12 +337,16 @@ impl VoxelWorld<'_, '_> {
                 );
             }
             dirty.insert(entity);
+            let before = self.blocks.0.state(change.before);
+            let after = self.blocks.0.state(change.after);
+            // Connectivity depends only on the edited cell's full occlusion, not on adjacent meshes or lighting.
+            if before.is_full_occluder() != after.is_full_occluder()
+                && let Some(graph) = self.visibility.as_deref_mut()
+            {
+                graph.invalidate(pos);
+            }
             if let Some(sky) = self.sky.as_deref_mut()
-                && !self
-                    .blocks
-                    .0
-                    .state(change.before)
-                    .same_light_shape(self.blocks.0.state(change.after))
+                && !before.same_light_shape(after)
             {
                 sky.edit(
                     cell,

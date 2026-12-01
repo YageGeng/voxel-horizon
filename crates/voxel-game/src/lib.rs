@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::{GameState, VoxelAssetsPlugin};
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
-use voxel_render::VoxelRenderPlugin;
-use voxel_world::{StreamingSet, VoxelWorldPlugin};
+use voxel_render::{TerrainQuality, VoxelRenderPlugin};
+use voxel_world::{SectionCulling, StreamingSet, VoxelWorldPlugin};
 
 /// Everything the game needs: Bevy defaults plus the voxel plugins.
 pub struct GamePlugin;
@@ -38,6 +38,7 @@ impl Plugin for GamePlugin {
             VoxelAssetsPlugin,
             VoxelRenderPlugin,
             VoxelWorldPlugin,
+            SectionCulling::Cull,
             VoxelPlayerPlugin,
         ))
         // Player edits land before streaming, so remesh requests start in
@@ -54,6 +55,7 @@ impl Plugin for GamePlugin {
             )
                 .chain(),
         )
+        .add_systems(PreStartup, TerrainQuality::configure_game)
         .add_systems(Startup, Self::log_startup)
         .add_systems(Update, Self::log_state_transitions);
     }

@@ -1,14 +1,13 @@
 //! Sun, atmosphere and fog.
 
 mod probe;
+mod quality;
 
 use bevy::camera::Exposure;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::light_consts::lux;
-use bevy::light::{
-    Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder,
-};
+use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight};
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -16,6 +15,7 @@ use bevy::render::extract_component::ExtractComponent;
 
 pub(crate) use probe::SkyProbePlugin;
 use probe::{InactiveSkyView, SkyProbeLuts};
+pub use quality::TerrainQuality;
 
 /// Components a world camera needs for sky, exposure and distance fog.
 #[derive(Component, Clone, Copy, Default, ExtractComponent)]
@@ -31,6 +31,7 @@ impl CameraEnvironment {
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,
+        quality: Option<Res<'_, TerrainQuality>>,
     ) {
         commands.spawn(Atmosphere::earth(
             media.add(ScatteringMedium::earth(256, 256)),
@@ -41,11 +42,11 @@ impl CameraEnvironment {
                 illuminance: lux::RAW_SUNLIGHT,
                 ..default()
             },
-            CascadeShadowConfigBuilder {
-                maximum_distance: 160.0,
-                ..default()
-            }
-            .build(),
+            quality
+                .as_deref()
+                .copied()
+                .unwrap_or_default()
+                .sun_shadows(),
             Transform::from_xyz(0.4, 1.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y),
         ));
         tracing::info!("environment spawned: sun and atmosphere");

@@ -2,7 +2,7 @@
 
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
-use voxel_render::CameraEnvironment;
+use voxel_render::{CameraEnvironment, TerrainQuality};
 use voxel_world::{Generator, StreamingAnchor};
 
 use crate::{PhysicsPos, Player, PlayerCamera, SpectatorCamera};
@@ -21,7 +21,9 @@ impl Player {
     pub(crate) fn spawn(
         mut commands: Commands<'_, '_>,
         generator: Res<'_, Generator>,
+        quality: Option<Res<'_, TerrainQuality>>,
     ) {
+        let msaa = quality.as_deref().copied().unwrap_or_default().msaa();
         let feet =
             Vec3::new(0.5, generator.0.surface_height(0, 0) as f32 + 1.0, 0.5);
         commands
@@ -36,6 +38,7 @@ impl Player {
             ))
             .with_child((
                 Camera3d::default(),
+                msaa,
                 PlayerCamera,
                 IsDefaultUiCamera,
                 StreamingAnchor,
@@ -44,6 +47,7 @@ impl Player {
             ));
         commands.spawn((
             Camera3d::default(),
+            msaa,
             Camera {
                 is_active: false,
                 ..default()

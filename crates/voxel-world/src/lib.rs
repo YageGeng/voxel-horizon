@@ -17,6 +17,7 @@ mod task;
 mod translucent;
 mod underwater;
 mod unload;
+mod visibility;
 
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub use planner::ChunkPlanner;
 pub use stats::{StreamingQueues, StreamingStats};
 pub use task::TaskOutcome;
 pub use translucent::SortTask;
+pub use visibility::{SectionCensus, SectionCulling};
 
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]

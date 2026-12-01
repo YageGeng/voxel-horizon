@@ -25,8 +25,13 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
+voxel-block = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 [[example]]
 name = "bay"
+test = true
+
+[[example]]
+name = "spawn"
 test = true

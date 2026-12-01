@@ -5860,6 +5860,7 @@ dependencies = [
  "bevy",
  "tracing",
  "voxel-assets",
+ "voxel-block",
  "voxel-player",
  "voxel-render",
  "voxel-world",
@@ -5916,6 +5917,7 @@ dependencies = [
  "voxel-block",
  "voxel-chunk",
  "voxel-mesh",
+ "wgpu-types",
 ]
 
 [[package]]

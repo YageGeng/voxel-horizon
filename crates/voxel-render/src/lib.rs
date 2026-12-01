@@ -9,7 +9,7 @@ use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
-pub use environment::CameraEnvironment;
+pub use environment::{CameraEnvironment, TerrainQuality};
 pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::MeshBuffersExt;
 pub use water::{WaterPixelEstimates, WaterRegion};

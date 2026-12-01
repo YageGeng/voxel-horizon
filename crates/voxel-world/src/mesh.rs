@@ -18,6 +18,7 @@ use voxel_render::{MeshBuffersExt, VoxelMaterials, WaterRegion};
 use crate::components::AnchorEye;
 use crate::task::TaskOutcome;
 use crate::translucent::SortTask;
+use crate::visibility::{SectionGraph, SectionPortals, TerrainSlice};
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, NeedsMesh, Retries,
     StreamingConfig, StreamingStats, WorldFloor,
@@ -35,6 +36,9 @@ pub struct MeshTask {
 /// A chunk's finished meshes, assembled and compressed on a worker.
 #[derive(Debug, typed_builder::TypedBuilder)]
 pub struct BuiltMeshes {
+    /// Boundary connectivity from the same worker snapshot, when requested.
+    #[builder(default)]
+    pub(crate) portals: Option<SectionPortals>,
     /// Optional incident-light samples built only for chunks containing visible item entities.
     #[builder(default)]
     pub lights: Option<CellLights>,
@@ -65,6 +69,7 @@ impl BuiltMeshes {
         data: ChunkMeshData,
         resortable: bool,
         lights: Option<CellLights>,
+        portals: Option<SectionPortals>,
     ) -> Self {
         let ChunkMeshData {
             solid,
@@ -91,6 +96,7 @@ impl BuiltMeshes {
             (!buffers.is_empty()).then(|| buffers.into_mesh(usage))
         };
         Self::builder()
+            .portals(portals)
             .lights(lights)
             .solid(build(solid, RenderAssetUsages::RENDER_WORLD))
             .translucent(build(translucent, translucent_usage))
@@ -142,6 +148,7 @@ type FinishedMesh<'a> = (
 /// World state needed to start meshing.
 #[derive(SystemParam)]
 pub(crate) struct MeshContext<'w, 's> {
+    graph: Option<Res<'w, SectionGraph>>,
     sky: Res<'w, crate::sky::SkyColumns>,
     map: Res<'w, ChunkMap>,
     blocks: Res<'w, Blocks>,
@@ -187,6 +194,10 @@ impl MeshContext<'_, '_> {
         needs_light: bool,
     ) -> Task<TaskOutcome<BuiltMeshes>> {
         let registry = Arc::clone(&self.blocks.0);
+        let scan_portals = self
+            .graph
+            .as_ref()
+            .is_some_and(|graph| graph.needs_scan(pos));
         let local_eye = eye - pos.origin().as_vec3();
         let resortable = SortTask::in_range(pos, eye);
         let span = tracing::debug_span!("mesh", chunk = ?pos.0);
@@ -208,7 +219,12 @@ impl MeshContext<'_, '_> {
             data.translucent.sort_back_to_front(local_eye);
             // Assemble and compress on the worker; the main thread only
             // adds the finished meshes.
-            BuiltMeshes::new(data, resortable, lights)
+            let portals = scan_portals.then(|| {
+                SectionPortals::scan(hood.center(), |id| {
+                    registry.state(id).is_full_occluder()
+                })
+            });
+            BuiltMeshes::new(data, resortable, lights, portals)
         })
     }
 }
@@ -220,6 +236,7 @@ pub(crate) struct MeshAssets<'w, 's> {
     commands: Commands<'w, 's>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: Res<'w, VoxelMaterials>,
+    graph: Option<ResMut<'w, SectionGraph>>,
     stats: ResMut<'w, StreamingStats>,
     config: Res<'w, StreamingConfig>,
 }
@@ -268,7 +285,7 @@ impl MeshAssets<'_, '_> {
             || old.translucent.is_some()
             || data.solid.is_some()
             || data.translucent.is_some();
-        self.install(entity, old, data);
+        self.install(entity, pos, old, data);
         swaps_mesh
     }
 
@@ -277,6 +294,7 @@ impl MeshAssets<'_, '_> {
     fn install(
         &mut self,
         entity: Entity,
+        pos: ChunkPos,
         old: ChunkMeshes,
         built: BuiltMeshes,
     ) {
@@ -286,9 +304,15 @@ impl MeshAssets<'_, '_> {
             quads,
             water,
             lights,
+            portals,
         } = built;
-        let solid = self.swap(entity, old.solid, solid, false);
-        let translucent = self.swap(entity, old.translucent, translucent, true);
+        if let (Some(graph), Some(portals)) = (&mut self.graph, portals) {
+            graph.set(pos, portals);
+        }
+        let tracked = self.graph.as_ref().map(|_| pos);
+        let solid = self.swap(entity, old.solid, solid, false, tracked);
+        let translucent =
+            self.swap(entity, old.translucent, translucent, true, tracked);
         let mut chunk = self.commands.entity(entity);
         if let Some(cells) = lights {
             chunk.insert(ChunkIllumination(Some(cells)));
@@ -319,6 +343,7 @@ impl MeshAssets<'_, '_> {
         child: Option<Entity>,
         mesh: Option<Mesh>,
         translucent: bool,
+        tracked: Option<ChunkPos>,
     ) -> Option<Entity> {
         let Some(mesh) = mesh else {
             if let Some(child) = child {
@@ -331,18 +356,27 @@ impl MeshAssets<'_, '_> {
         } else {
             self.materials.solid.clone()
         };
+        let slice = tracked.map(|pos| TerrainSlice {
+            pos,
+            triangles: mesh.indices().map_or(0, |indices| indices.len() / 3),
+        });
         let mesh = Mesh3d(self.meshes.add(mesh));
-        match child {
+        let mut entity = match child {
             Some(child) => {
-                self.commands.entity(child).insert(mesh);
-                Some(child)
+                let mut entity = self.commands.entity(child);
+                entity.insert(mesh);
+                entity
             }
-            None => Some(
-                self.commands
-                    .spawn((mesh, MeshMaterial3d(material), ChildOf(chunk)))
-                    .id(),
-            ),
+            None => self.commands.spawn((
+                mesh,
+                MeshMaterial3d(material),
+                ChildOf(chunk),
+            )),
+        };
+        if let Some(slice) = slice {
+            entity.insert(slice);
         }
+        Some(entity.id())
     }
 }
 
