@@ -350,8 +350,48 @@ fn place_use_and_reload_connected_fences() {
     scene.click(MouseButton::Right, gate);
     scene.check(gate, "open", "true");
     scene.aim(target + Vec3::Z * 2. - Vec3::Y * Player::EYE_HEIGHT, target);
+    // A closing gate must move a dropped stack out of its tall collision shape.
+    let drop = voxel_world::DroppedItem::new(
+        voxel_player::ItemStack {
+            block: scene
+                .0
+                .world()
+                .resource::<Blocks>()
+                .0
+                .block_by_name("stone")
+                .unwrap(),
+            count: 3,
+        },
+        gate.as_vec3() + Vec3::new(0.5, 1.2, 0.5),
+        Vec3::ZERO,
+    )
+    .unwrap()
+    .spawn(&mut scene.0.world_mut().commands());
+    scene.0.world_mut().flush();
     scene.click(MouseButton::Right, gate);
     scene.check(gate, "open", "false");
+    let closed = scene.block(gate).unwrap();
+    let item = scene
+        .0
+        .world()
+        .get::<voxel_world::DroppedItem>(drop)
+        .unwrap();
+    let bounds = Aabb {
+        min: item.position() - Vec3::splat(0.15),
+        max: item.position() + Vec3::splat(0.15),
+    };
+    assert_eq!(item.stack().count, 3);
+    assert!(
+        scene
+            .0
+            .world()
+            .resource::<Blocks>()
+            .0
+            .state(closed)
+            .collision
+            .iter()
+            .all(|b| !b.translated(gate.as_vec3()).intersects(&bounds))
+    );
     scene.click(MouseButton::Left, gate);
     scene.check(west, "east", "false");
     scene.check(east, "west", "false");

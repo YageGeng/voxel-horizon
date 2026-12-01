@@ -172,7 +172,7 @@ pub fn player_app(with_floor: bool) -> App {
     app.insert_resource(Hotbar(vec![log]));
     app.insert_resource(Blocks(Arc::clone(&registry)));
     app.init_resource::<ChunkMap>();
-    app.add_plugins(VoxelPlayerPlugin);
+    app.add_plugins((voxel_world::DroppedItemPlugin, VoxelPlayerPlugin));
     app.insert_state(GameState::InGame);
     if with_floor {
         let stone = registry

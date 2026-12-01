@@ -11,5 +11,5 @@ mod water;
 pub use buffers::{ChunkMeshData, MeshBuffers};
 pub use mesher::{ChunkMesher, MeshScratch};
 
-pub use light::LightLevels;
+pub use light::{CellLights, LightLevels};
 pub use water::WaterVolume;

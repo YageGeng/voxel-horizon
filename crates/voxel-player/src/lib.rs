@@ -14,7 +14,7 @@ mod spawn;
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
 use voxel_assets::GameState;
-use voxel_world::Generator;
+use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use components::{
     CameraMode, Look, MoveIntent, OnGround, PhysicsPos, Player, PlayerCamera,
@@ -141,8 +141,13 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                Player::step_physics
-                    .in_set(PlayerSet::Physics)
+                (
+                    Player::step_physics.in_set(PlayerSet::Physics),
+                    Inventory::pick_up
+                        .after(PlayerSet::Physics)
+                        .after(DropStep)
+                        .run_if(any_with_component::<DroppedItem>),
+                )
                     .run_if(in_game),
             );
     }

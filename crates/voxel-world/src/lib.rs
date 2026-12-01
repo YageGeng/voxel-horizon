@@ -4,6 +4,7 @@
 mod components;
 mod config;
 mod connections;
+mod drops;
 mod edit;
 mod generate;
 mod map;
@@ -30,6 +31,7 @@ pub use components::{
     StreamingAnchor,
 };
 pub use config::StreamingConfig;
+pub use drops::{DropStep, DroppedItem, DroppedItemPlugin};
 pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, TranslucentQuads};
@@ -56,7 +58,8 @@ pub struct VoxelWorldPlugin;
 
 impl Plugin for VoxelWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<StreamingConfig>()
+        app.add_plugins(DroppedItemPlugin)
+            .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
             .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()

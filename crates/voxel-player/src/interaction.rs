@@ -1,12 +1,12 @@
 //! Block targeting, breaking and placing.
 
-use crate::inventory::{Inventory, InventoryFull};
+use crate::inventory::Inventory;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
-use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
+use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
 use crate::{CameraMode, HotbarSelection, PhysicsPos, Player, PlayerCamera};
 
@@ -91,34 +91,22 @@ impl Target {
         }
     }
 
-    /// Reserves stack capacity before removing the cell and collecting its block kind.
+    /// Emits a physical drop from the state actually removed by the world edit.
     pub(crate) fn break_block(
+        mut commands: Commands<'_, '_>,
         clicks: Clicks<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
-        mut inventory: ResMut<'_, Inventory>,
-        mut full: MessageWriter<'_, InventoryFull>,
     ) {
         let Some(hit) = clicks.clicked(MouseButton::Left) else {
             return;
         };
-        let Some(state) =
-            world.block(hit.cell).filter(|id| *id != BlockId::AIR)
-        else {
-            return;
-        };
-        let kind = world.registry().state(state).block;
-        // Reserving only borrows a slot. Notify HUD readers after the world edit commits.
-        let Some(pickup) =
-            inventory.bypass_change_detection().slots.reserve_one(kind)
-        else {
-            full.write(InventoryFull);
-            return;
-        };
         match world.set_block(hit.cell, BlockId::AIR) {
-            // The exclusive world borrow keeps the inspected cell stable until this edit.
-            Ok(old) if old == state => {
-                pickup.commit();
-                inventory.set_changed();
+            Ok(old) if old != BlockId::AIR => {
+                let kind = world.registry().state(old).block;
+                if let Some(drop) = DroppedItem::mined(kind, hit.cell, hit.face)
+                {
+                    drop.spawn(&mut commands);
+                }
             }
             Ok(_) => {}
             Err(err) => {

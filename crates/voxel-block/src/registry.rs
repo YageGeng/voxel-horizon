@@ -211,6 +211,16 @@ impl BlockRegistry {
         self.states.len()
     }
 
+    /// Stable item pose shared by inventory icons and the three-dimensional dropped model.
+    #[must_use]
+    pub fn item_model(&self, block: u16) -> &BlockState {
+        let default = self.default_state(block);
+        // A connected span shows both the post and the rails in an isolated fence model.
+        self.state(self.connected_state(default, |side| {
+            matches!(side, Face::East | Face::West).then_some(default)
+        }))
+    }
+
     /// Number of blocks including air.
     #[must_use]
     pub fn block_count(&self) -> usize {

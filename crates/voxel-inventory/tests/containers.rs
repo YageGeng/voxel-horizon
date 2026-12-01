@@ -127,3 +127,43 @@ fn taking_items_releases_slots_for_other_kinds() {
     assert_eq!(storage.take_one(0), None);
     assert!(storage.collect_one(7));
 }
+
+/// Bulk pickup fills an existing stack across an empty slot and returns only the overflow.
+#[test]
+fn bulk_pickup_conserves_stacks() {
+    let mut bag = stocked::<2>(&[(1, 63)]);
+    bag.transfer_within(0, 1, TransferAmount::Stack);
+    assert_eq!(bag.insert(ItemStack { block: 1, count: 8 }), 0);
+    assert_eq!(bag.stack(1).unwrap().count, 64);
+    assert_eq!(bag.stack(0).unwrap().count, 7);
+    assert_eq!(
+        bag.insert(ItemStack {
+            block: 1,
+            count: 64
+        }),
+        7
+    );
+    assert_eq!(bag.stack(0).unwrap().count, 64);
+    assert_eq!(bag.insert(ItemStack { block: 2, count: 1 }), 1);
+}
+
+/// Reservations, single pickups and bulk insertion all pass earlier empty slots to fill partial stacks.
+#[test]
+fn every_pickup_path_uses_the_same_slot_priority() {
+    let mut bag = stocked::<4>(&[(3, 64), (3, 12)]);
+    assert!(bag.transfer_within(0, 3, TransferAmount::Stack));
+    assert!(bag.transfer_within(3, 2, TransferAmount::One));
+    bag.reserve_one(3).unwrap().commit();
+    assert!(bag.collect_one(3));
+    assert_eq!(
+        bag.insert(ItemStack {
+            block: 3,
+            count: 64
+        }),
+        0
+    );
+    assert!(bag.stack(0).is_none());
+    assert_eq!(bag.stack(1).unwrap().count, 64);
+    assert_eq!(bag.stack(2).unwrap().count, 15);
+    assert_eq!(bag.stack(3).unwrap().count, 63);
+}

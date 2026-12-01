@@ -208,7 +208,7 @@ impl InventoryHud {
     }
 }
 
-/// Timed feedback when mining would discard an item.
+/// Timed feedback while nearby ground items cannot fit in the inventory.
 #[derive(Component, Default)]
 pub(crate) struct FullNotice(Option<Timer>);
 

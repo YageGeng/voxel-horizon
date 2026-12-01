@@ -77,7 +77,7 @@ impl ChunkMesher<'_> {
     /// Builds a chunk at its absolute position, retaining chunk-local output vertices.
     #[must_use]
     pub fn build_at(self, position: ChunkPos) -> ChunkMeshData {
-        self.mesh(position, None)
+        self.mesh(position, None, None)
     }
 
     /// Builds a world mesh with direct daylight from the complete vertical stacks around it.
@@ -87,7 +87,17 @@ impl ChunkMesher<'_> {
         position: ChunkPos,
         sky: &SkyNeighborhood,
     ) -> ChunkMeshData {
-        self.mesh(position, Some(sky))
+        self.mesh(position, Some(sky), None)
+    }
+
+    /// Captures object lighting during the same propagation pass as terrain surface lighting.
+    pub fn build_with_cell_lights(
+        self,
+        position: ChunkPos,
+        sky: &SkyNeighborhood,
+        lights: &mut crate::CellLights,
+    ) -> ChunkMeshData {
+        self.mesh(position, Some(sky), Some(lights))
     }
 
     /// Standalone previews without a world column snapshot retain full environmental lighting.
@@ -95,6 +105,7 @@ impl ChunkMesher<'_> {
         self,
         position: ChunkPos,
         sky: Option<&SkyNeighborhood>,
+        cells: Option<&mut crate::CellLights>,
     ) -> ChunkMeshData {
         let buried = self.has_nothing_visible();
         let center = self.neighborhood.center().uniform();
@@ -103,7 +114,7 @@ impl ChunkMesher<'_> {
             && center.is_some_and(|id| {
                 registry.block_of(id).view_medium == ViewMedium::Water
             });
-        if buried && !buried_water {
+        if buried && !buried_water && cells.is_none() {
             return ChunkMeshData::default();
         }
         let scratch = self.scratch;
@@ -116,6 +127,12 @@ impl ChunkMesher<'_> {
                 position.origin().y,
             )
         });
+        if let Some(cells) = cells {
+            *cells = crate::CellLights::capture(sky, light);
+            if buried && !buried_water {
+                return ChunkMeshData::default();
+            }
+        }
         let water_light = |cell| {
             LightLevels::new(
                 sky.level(cell),

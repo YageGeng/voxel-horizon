@@ -1,0 +1,158 @@
+//! Active ground stacks and their in-memory streaming lifecycle.
+mod lighting;
+mod merge;
+mod motion;
+mod render;
+mod streaming;
+
+pub(crate) use lighting::ChunkIllumination;
+use lighting::ItemLight;
+use merge::GroundStacks;
+pub(crate) use merge::MergeSlot;
+
+use bevy::prelude::*;
+use voxel_assets::GameState;
+use voxel_block::Face;
+use voxel_inventory::{Container, ItemStack};
+use voxel_render::VoxelMaterials;
+
+use crate::StreamingSet;
+use motion::DropMotion;
+use render::DropModels;
+use streaming::DormantDrops;
+
+/// One collectible stack. Its simulation position is independent of visual rotation and bobbing.
+#[derive(Component, Clone, Copy, Debug)]
+#[require(Transform, Visibility)]
+pub struct DroppedItem {
+    stack: ItemStack,
+    motion: DropMotion,
+    pickup_delay: f32,
+}
+
+impl DroppedItem {
+    /// Creates a physical stack with a short grace period so its launch is visible.
+    pub fn new(
+        stack: ItemStack,
+        position: Vec3,
+        velocity: Vec3,
+    ) -> Option<Self> {
+        (stack.is_valid() && position.is_finite() && velocity.is_finite())
+            .then_some(Self {
+                stack,
+                motion: DropMotion::new(position, velocity),
+                pickup_delay: 0.55,
+            })
+    }
+
+    /// Ejects one item toward the exposed face, with a reproducible sideways impulse.
+    pub fn mined(block: u16, cell: IVec3, face: Face) -> Option<Self> {
+        let normal = face.normal().as_vec3();
+        let seed = cell.x.cast_unsigned().wrapping_mul(73_856_093)
+            ^ cell.y.cast_unsigned().wrapping_mul(19_349_663)
+            ^ cell.z.cast_unsigned().wrapping_mul(83_492_791);
+        let (x, z) = ((seed % 360) as f32).to_radians().sin_cos();
+        Self::new(
+            ItemStack { block, count: 1 },
+            cell.as_vec3() + Vec3::splat(0.5) + normal * 0.22,
+            Vec3::new(x * 0.8 + normal.x, 3.6, z * 0.8 + normal.z),
+        )
+    }
+
+    /// Adds the stack to the current game at its simulated position.
+    pub fn spawn(mut self, commands: &mut Commands<'_, '_>) -> Entity {
+        self.wake(Vec3::ZERO);
+        commands
+            .spawn((
+                self,
+                self.motion.transform(1., 0.),
+                DespawnOnExit(GameState::InGame),
+            ))
+            .id()
+    }
+
+    /// Current physical center in world coordinates.
+    #[must_use]
+    pub fn position(&self) -> Vec3 {
+        self.motion.position
+    }
+
+    /// Contents still owned by the ground entity.
+    #[must_use]
+    pub fn stack(&self) -> ItemStack {
+        self.stack
+    }
+
+    /// Whether an approaching player can pick this stack up.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.pickup_delay <= 0. && self.stack.count != 0
+    }
+
+    /// Gives a container as much as fits and returns the number of items transferred.
+    pub fn collect_into<const N: usize>(
+        &mut self,
+        bag: &mut Container<N>,
+    ) -> u8 {
+        if !self.ready() {
+            return 0;
+        }
+        let before = self.stack.count;
+        self.stack.count = bag.insert(self.stack);
+        // A player standing over a full bag need not retry every fixed tick.
+        self.pickup_delay = 0.4;
+        before - self.stack.count
+    }
+}
+
+/// Pickup runs after ground motion, merging and their deferred despawns.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+pub struct DropStep;
+
+/// Simulates dropped items with optional rendering for headless worlds.
+pub struct DroppedItemPlugin;
+
+impl Plugin for DroppedItemPlugin {
+    /// Wires fixed physics, chunk streaming and shared item models into the game.
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GroundStacks>()
+            .add_observer(GroundStacks::unregister)
+            .init_resource::<DormantDrops>()
+            .init_resource::<DropModels>()
+            .add_systems(
+                OnExit(GameState::InGame),
+                (DormantDrops::clear, DropModels::clear),
+            )
+            .add_systems(
+                FixedUpdate,
+                (DroppedItem::step, GroundStacks::merge)
+                    .chain()
+                    .in_set(DropStep)
+                    .run_if(any_with_component::<DroppedItem>)
+                    .run_if(in_state(GameState::InGame)),
+            )
+            .add_systems(
+                Update,
+                ItemLight::sample
+                    .after(StreamingSet::Apply)
+                    .after(DropModels::attach)
+                    .run_if(in_state(GameState::InGame)),
+            )
+            .add_systems(
+                Update,
+                (
+                    DormantDrops::park,
+                    DormantDrops::resume,
+                    (
+                        DropModels::attach
+                            .run_if(resource_exists::<VoxelMaterials>)
+                            .run_if(resource_exists::<Assets<Mesh>>),
+                        DroppedItem::animate,
+                    ),
+                )
+                    .chain()
+                    .after(StreamingSet::Collect)
+                    .run_if(in_state(GameState::InGame)),
+            );
+    }
+}

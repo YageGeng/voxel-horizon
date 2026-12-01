@@ -62,14 +62,14 @@ fn equip(app: &mut App, name: &str) {
 }
 
 #[test]
-fn breaking_sets_air() {
+fn mining_leaves_a_drop_before_automatic_pickup() {
     let mut app = common::player_app(true);
     standing(&mut app, Vec3::new(0.5, 0.0, 0.5));
     look(&mut app, 0.0, -1.5);
     app.update();
     let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
     click(&mut app, MouseButton::Left);
-    assert_ne!(
+    assert_eq!(
         app.world().resource_ref::<Inventory>().last_changed(),
         previous_tick
     );
@@ -80,6 +80,9 @@ fn breaking_sets_air() {
         .0
         .block_by_name("stone")
         .unwrap();
+    for _ in 0..80 {
+        app.update();
+    }
     let stack = app.world().resource::<Inventory>().stack(0).unwrap();
     assert_eq!((stack.block, stack.count), (kind, 1));
 }
@@ -239,9 +242,9 @@ fn empty_hand_cannot_place() {
     assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
 }
 
-/// A full bag leaves the mined cell untouched and emits user-visible feedback.
+/// A full bag leaves the mined item in the world until a slot becomes available.
 #[test]
-fn full_inventory_preserves_the_block() {
+fn full_inventory_preserves_the_drop() {
     let mut app = common::player_app(true);
     let log = app
         .world()
@@ -257,25 +260,37 @@ fn full_inventory_preserves_the_block() {
     standing(&mut app, Vec3::new(0.5, 0., 0.5));
     look(&mut app, 0., -1.5);
     app.update();
-    let before = block(&mut app, IVec3::NEG_Y);
     let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
     click(&mut app, MouseButton::Left);
-    assert_eq!(block(&mut app, IVec3::NEG_Y), before);
+    assert_eq!(block(&mut app, IVec3::NEG_Y), Some(BlockId::AIR));
+    for _ in 0..64 {
+        app.update();
+    }
     assert_eq!(
         app.world().resource_ref::<Inventory>().last_changed(),
         previous_tick
     );
-    let world = app.world_mut();
-    let notice = world
-        .query::<(&Text, &ChildOf)>()
-        .iter(world)
-        .find(|(t, _)| t.as_str() == "Inventory full")
-        .unwrap()
-        .1
-        .parent();
+    for _ in 0..64 {
+        app.world_mut()
+            .resource_mut::<Inventory>()
+            .slots
+            .take_one(0);
+    }
+    for _ in 0..64 {
+        app.update();
+    }
+    let stone = app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .block_by_name("stone")
+        .unwrap();
     assert_eq!(
-        world.get::<Visibility>(notice),
-        Some(&Visibility::Inherited)
+        app.world().resource::<Inventory>().stack(0),
+        Some(voxel_player::ItemStack {
+            block: stone,
+            count: 1
+        })
     );
 }
 
@@ -309,5 +324,106 @@ fn out_of_range_hotbar_selection_cannot_place_from_storage() {
     assert_eq!(
         app.world().resource::<Inventory>().stack(9).unwrap().count,
         1
+    );
+}
+
+/// A partially accepted stack remains collectible and conserves items across retries.
+#[test]
+fn partially_collected_stack_keeps_the_remainder() {
+    let mut app = common::player_app(true);
+    let block = app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .block_by_name("stone")
+        .unwrap();
+    let mut inventory = app.world_mut().resource_mut::<Inventory>();
+    for _ in 0..Inventory::SLOTS {
+        assert_eq!(
+            inventory
+                .slots
+                .insert(voxel_player::ItemStack { block, count: 64 }),
+            0
+        );
+    }
+    inventory.slots.take_one(0);
+    standing(&mut app, Vec3::new(2.5, 0., 2.5));
+    let drop = voxel_world::DroppedItem::new(
+        voxel_player::ItemStack { block, count: 8 },
+        Vec3::new(2.5, 1., 2.5),
+        Vec3::ZERO,
+    )
+    .unwrap();
+    let id = drop.spawn(&mut app.world_mut().commands());
+    for _ in 0..90 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0).unwrap().count,
+        64
+    );
+    assert_eq!(
+        app.world()
+            .get::<voxel_world::DroppedItem>(id)
+            .unwrap()
+            .stack()
+            .count,
+        7
+    );
+    for _ in 0..7 {
+        app.world_mut()
+            .resource_mut::<Inventory>()
+            .slots
+            .take_one(0);
+    }
+    for _ in 0..40 {
+        app.update();
+    }
+    assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0).unwrap().count,
+        64
+    );
+}
+
+/// Only the survival player's physical body collects items within reach.
+#[test]
+fn distant_and_spectator_drops_wait_for_the_player() {
+    let mut app = common::player_app(true);
+    let block = app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .block_by_name("log")
+        .unwrap();
+    standing(&mut app, Vec3::new(2., 0., 2.));
+    let distant = Vec3::new(15., 0.8, 15.);
+    let id = voxel_world::DroppedItem::new(
+        voxel_player::ItemStack { block, count: 3 },
+        distant,
+        Vec3::ZERO,
+    )
+    .unwrap()
+    .spawn(&mut app.world_mut().commands());
+    for _ in 0..80 {
+        app.update();
+    }
+    assert!(
+        app.world()
+            .get::<voxel_world::DroppedItem>(id)
+            .unwrap()
+            .ready()
+    );
+    app.world_mut()
+        .insert_resource(voxel_player::CameraMode::Spectator);
+    standing(&mut app, distant.with_y(0.));
+    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    app.world_mut()
+        .insert_resource(voxel_player::CameraMode::Player);
+    app.update();
+    assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0).unwrap().count,
+        3
     );
 }

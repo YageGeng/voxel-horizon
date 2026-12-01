@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::drops::ChunkIllumination;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -9,7 +10,9 @@ use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use voxel_assets::Blocks;
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, SkyNeighborhood};
-use voxel_mesh::{ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch};
+use voxel_mesh::{
+    CellLights, ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch,
+};
 use voxel_render::{MeshBuffersExt, VoxelMaterials, WaterRegion};
 
 use crate::components::AnchorEye;
@@ -32,6 +35,9 @@ pub struct MeshTask {
 /// A chunk's finished meshes, assembled and compressed on a worker.
 #[derive(Debug, typed_builder::TypedBuilder)]
 pub struct BuiltMeshes {
+    /// Optional incident-light samples built only for chunks containing visible item entities.
+    #[builder(default)]
+    pub lights: Option<CellLights>,
     /// Opaque and cutout mesh; `None` when the chunk shows none.
     #[builder(default)]
     pub solid: Option<Mesh>,
@@ -55,7 +61,11 @@ impl BuiltMeshes {
     ///
     /// ponytail: Bevy re-uploads the whole mesh when its indices change;
     /// an index-only upload needs a custom render-world buffer.
-    fn new(data: ChunkMeshData, resortable: bool) -> Self {
+    fn new(
+        data: ChunkMeshData,
+        resortable: bool,
+        lights: Option<CellLights>,
+    ) -> Self {
         let ChunkMeshData {
             solid,
             mut translucent,
@@ -81,6 +91,7 @@ impl BuiltMeshes {
             (!buffers.is_empty()).then(|| buffers.into_mesh(usage))
         };
         Self::builder()
+            .lights(lights)
             .solid(build(solid, RenderAssetUsages::RENDER_WORLD))
             .translucent(build(translucent, translucent_usage))
             .quads(quads)
@@ -108,8 +119,13 @@ pub struct ChunkMeshes {
 pub struct TranslucentQuads(pub MeshBuffers);
 
 /// A chunk that may be ready to mesh.
-type MeshCandidate<'a> =
-    (Entity, &'a ChunkCoord, &'a ChunkData, Option<&'a MeshSeq>);
+type MeshCandidate<'a> = (
+    Entity,
+    &'a ChunkCoord,
+    &'a ChunkData,
+    Option<&'a MeshSeq>,
+    Has<ChunkIllumination>,
+);
 /// Chunks flagged for meshing with no task running.
 type MeshCandidateFilter = (With<NeedsMesh>, Without<MeshTask>);
 /// A chunk with a mesh task whose result may be ready.
@@ -168,24 +184,31 @@ impl MeshContext<'_, '_> {
         hood: ChunkNeighborhood,
         sky: SkyNeighborhood,
         eye: Vec3,
+        needs_light: bool,
     ) -> Task<TaskOutcome<BuiltMeshes>> {
         let registry = Arc::clone(&self.blocks.0);
         let local_eye = eye - pos.origin().as_vec3();
         let resortable = SortTask::in_range(pos, eye);
         let span = tracing::debug_span!("mesh", chunk = ?pos.0);
         TaskOutcome::spawn(span, move || {
+            let mut lights = needs_light.then(CellLights::default);
             let mut data = MeshScratch::with_thread_local(|scratch| {
-                ChunkMesher {
+                let mesher = ChunkMesher {
                     registry: &registry,
                     neighborhood: &hood,
                     scratch,
+                };
+                match &mut lights {
+                    Some(cells) => {
+                        mesher.build_with_cell_lights(pos, &sky, cells)
+                    }
+                    None => mesher.build_with_sky(pos, &sky),
                 }
-                .build_with_sky(pos, &sky)
             });
             data.translucent.sort_back_to_front(local_eye);
             // Assemble and compress on the worker; the main thread only
             // adds the finished meshes.
-            BuiltMeshes::new(data, resortable)
+            BuiltMeshes::new(data, resortable, lights)
         })
     }
 }
@@ -262,10 +285,14 @@ impl MeshAssets<'_, '_> {
             translucent,
             quads,
             water,
+            lights,
         } = built;
         let solid = self.swap(entity, old.solid, solid, false);
         let translucent = self.swap(entity, old.translucent, translucent, true);
         let mut chunk = self.commands.entity(entity);
+        if let Some(cells) = lights {
+            chunk.insert(ChunkIllumination(Some(cells)));
+        }
         if let Some(water) = water {
             chunk.insert(water);
         } else {
@@ -349,22 +376,21 @@ impl MeshTask {
                 context.planner.within(coord.0, radius)
                     && meshable.contains(&coord.0.0.xz())
             })
-            .map(|(entity, coord, data, seq)| {
-                (coord.0.distance_sq(anchor), entity, coord.0, data, seq)
+            .map(|(entity, coord, data, seq, lit)| {
+                (coord.0.distance_sq(anchor), entity, coord.0, data, seq, lit)
             })
             .collect();
         nearest.sort_unstable_by_key(|c| c.0);
-        let ready =
-            nearest
-                .into_iter()
-                .filter_map(|(_, entity, pos, data, seq)| {
-                    Some((entity, pos, seq, context.neighborhood(pos, data)?))
-                });
+        let ready = nearest.into_iter().filter_map(
+            |(_, entity, pos, data, seq, lit)| {
+                Some((entity, pos, seq, context.neighborhood(pos, data)?, lit))
+            },
+        );
         let eye = context.anchor.eye().unwrap_or_default();
-        for (entity, pos, seq, hood) in ready.take(free) {
+        for (entity, pos, seq, hood, lit) in ready.take(free) {
             let sky = context.sky.snapshot(pos.0.xz());
             let seq = seq.map_or(0, |s| s.0).wrapping_add(1);
-            let task = context.task(pos, hood, sky, eye);
+            let task = context.task(pos, hood, sky, eye, lit);
             commands
                 .entity(entity)
                 .remove::<NeedsMesh>()

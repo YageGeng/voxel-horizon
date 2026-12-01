@@ -206,6 +206,23 @@ impl MeshBuffers {
     }
 }
 
+impl From<&voxel_block::BlockState> for MeshBuffers {
+    /// Builds an isolated model centered on its block, with authored UVs, tint and open faces.
+    fn from(state: &voxel_block::BlockState) -> Self {
+        let mut mesh = Self::default();
+        state.for_each_face_group(glam::IVec3::ZERO, |group| {
+            for face in group {
+                mesh.push_face(Vec3::splat(-0.5), face, [3; 4]);
+            }
+        });
+        // Zero is outside the baked AO range and selects per-instance light in the voxel shader.
+        for uv in &mut mesh.uv1 {
+            uv[1] = 0.;
+        }
+        mesh
+    }
+}
+
 /// Meshes of one chunk, split by render pass.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChunkMeshData {

@@ -1,6 +1,6 @@
 //! Axis-separated AABB sweeps.
 
-use glam::{BVec3, IVec3, Vec3};
+use glam::{BVec3, Vec3};
 use voxel_block::Aabb;
 
 use crate::{SolidQuery, Sweep, VoxelCollider};
@@ -32,6 +32,38 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
             delta: moved,
             blocked,
         }
+    }
+
+    /// Finds the shortest axial escape from newly overlapping shapes. No escape rejects the edit.
+    #[must_use]
+    pub fn separation(&self, body: Aabb) -> Option<Vec3> {
+        let mut positive = Vec3::ZERO;
+        let mut negative = Vec3::ZERO;
+        self.visit_boxes(body, |obstacle| {
+            if body.intersects(&obstacle) {
+                positive = positive.max(obstacle.max - body.min + Sweep::SKIN);
+                negative = negative.min(obstacle.min - body.max - Sweep::SKIN);
+            }
+        });
+        if positive == Vec3::ZERO {
+            return Some(Vec3::ZERO);
+        }
+        // Try the least displacement first, including the full height of gates and fences.
+        let mut moves = [
+            Vec3::Y * positive.y,
+            Vec3::X * positive.x,
+            Vec3::Z * positive.z,
+            Vec3::X * negative.x,
+            Vec3::Z * negative.z,
+            Vec3::Y * negative.y,
+        ];
+        moves.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        moves.into_iter().find(|&offset| {
+            let target = body.translated(offset);
+            let mut blocked = false;
+            self.visit_boxes(target, |b| blocked |= target.intersects(&b));
+            !blocked
+        })
     }
 
     /// Sweeps a grounded body, trying a step when a low obstacle clips horizontal travel.
@@ -116,23 +148,9 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
 
     /// Visits world-space collision boxes from cells that can reach the swept volume.
     fn visit_boxes(&self, swept: Aabb, mut visit: impl FnMut(Aabb)) {
-        let lo = swept.min.floor().as_ivec3();
-        let hi = swept.max.ceil().as_ivec3();
-        // A Java fence can project half a block above its owning cell. Only
-        // visit that extra row when the swept body could reach the overhang.
-        let bottom = if swept.min.y - lo.y as f32 <= 0.5 {
-            lo.y.saturating_sub(1)
-        } else {
-            lo.y
-        };
-        for y in bottom..hi.y {
-            for z in lo.z..hi.z {
-                for x in lo.x..hi.x {
-                    let cell = IVec3::new(x, y, z);
-                    for b in self.query.collision_boxes(cell) {
-                        visit(b.translated(cell.as_vec3()));
-                    }
-                }
+        for cell in swept.collision_cells() {
+            for b in self.query.collision_boxes(cell) {
+                visit(b.translated(cell.as_vec3()));
             }
         }
     }

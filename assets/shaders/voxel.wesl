@@ -10,6 +10,7 @@ import bevy_render::color_operations::srgb_to_linear;
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::globals,
+    mesh_functions::get_tag,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing}
 };
@@ -39,7 +40,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let texel = textureSample(block_array, block_sampler, in.uv, i32(base + frame));
 
     // Both light channels are constant on a quad. Only corner AO interpolates within a packed level.
-    let packed_light = abs(in.uv_b.y);
+    var packed_light = abs(in.uv_b.y);
+    if packed_light == 0.0 {
+        // Shared item geometry receives its cell light from Bevy's per-instance mesh tag.
+        packed_light = 2.0 * f32(get_tag(in.instance_index)) + 1.0;
+    }
     let levels = floor(packed_light * 0.5);
     let sky_deficit = floor(levels / 16.0);
     let sky_light = 1.0 - sky_deficit / 15.0;

@@ -1,5 +1,6 @@
 //! Reading and editing blocks of loaded chunks.
 
+mod occupancy;
 mod propagation;
 
 use std::sync::Arc;
@@ -131,6 +132,7 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 /// Block editing; marks touched chunks and neighbours for remeshing.
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
+    drops: Query<'w, 's, (Entity, &'static mut crate::DroppedItem)>,
     sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
     chunks: Query<'w, 's, &'static mut ChunkData>,
@@ -201,14 +203,17 @@ impl VoxelWorld<'_, '_> {
                 return Err(EditError::Obstructed(at));
             }
         }
-        self.apply_changes(changes, Some(cell));
+        self.apply_changes(changes, Some(cell))?;
         Ok(old)
     }
 
     /// Reconciles the newly available connections and any changes they propagate.
     pub(crate) fn reconnect(&mut self, cells: &[IVec3]) {
-        match ConnectionUpdate::from(self.view()).settle(cells) {
-            Ok(changes) => self.apply_changes(changes, None),
+        match ConnectionUpdate::from(self.view())
+            .settle(cells)
+            .and_then(|c| self.apply_changes(c, None))
+        {
+            Ok(()) => {}
             Err(err) => {
                 // Independent chunks can arrive together. A malformed connection cycle
                 // must not discard healthy updates elsewhere in the same load batch.
@@ -220,8 +225,12 @@ impl VoxelWorld<'_, '_> {
                     let update = ConnectionUpdate::from(self.view());
                     if let Ok(changes) =
                         update.settle(std::slice::from_ref(seed))
+                        && let Err(err) = self.apply_changes(changes, None)
                     {
-                        self.apply_changes(changes, None);
+                        tracing::debug!(
+                            "skipped obstructed connection update: {}",
+                            err
+                        );
                     }
                 }
             }
@@ -290,7 +299,18 @@ impl VoxelWorld<'_, '_> {
         &mut self,
         changes: BlockChanges,
         explicit: Option<IVec3>,
-    ) {
+    ) -> Result<(), EditError> {
+        let moves = occupancy::EditedTerrain {
+            view: self.view(),
+            changes: &changes,
+        }
+        .displacements(&self.drops)?;
+        for (id, offset) in moves {
+            if let Ok((_, mut item)) = self.drops.get_mut(id) {
+                item.wake(offset);
+                self.commands.entity(id).remove::<crate::drops::MergeSlot>();
+            }
+        }
         let mut dirty = EntityHashSet::default();
         for (cell, change) in changes {
             let (pos, local) = ChunkPos::from_world(cell);
@@ -351,5 +371,6 @@ impl VoxelWorld<'_, '_> {
         for entity in dirty {
             self.commands.entity(entity).insert(NeedsMesh);
         }
+        Ok(())
     }
 }

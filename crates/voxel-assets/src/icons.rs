@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{BakedFace, BlockRegistry, BlockState, Face};
+use voxel_block::{BakedFace, BlockRegistry, BlockState};
 
 use crate::TextureArray;
 
@@ -31,17 +31,12 @@ impl BlockIcons {
         let count = registry.block_count().saturating_sub(1);
         let mut handles = Vec::with_capacity(count);
         for block in (1..=u16::MAX).take(count) {
-            let default = registry.default_state(block);
-            // Show the rails of connectable blocks along one span; all other kinds keep their default pose.
-            let pose = registry.connected_state(default, |side| {
-                matches!(side, Face::East | Face::West).then_some(default)
-            });
             let canvas = IconCanvas {
                 textures,
                 pixels: vec![[0; 4]; IconCanvas::PIXELS],
                 depths: vec![f32::NEG_INFINITY; IconCanvas::PIXELS],
             };
-            handles.push(images.add(canvas.render(registry.state(pose))));
+            handles.push(images.add(canvas.render(registry.item_model(block))));
         }
         tracing::debug!(
             "baked {} inventory icons from the loaded block models",

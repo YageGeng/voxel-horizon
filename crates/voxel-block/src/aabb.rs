@@ -1,6 +1,6 @@
 //! Axis-aligned bounding boxes in block units.
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 
 /// An axis-aligned box in block units. Tall collision shapes extend above their cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +32,22 @@ impl Aabb {
     #[must_use]
     pub fn intersects(&self, other: &Aabb) -> bool {
         self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
+    }
+
+    /// Cells whose baked collision boxes can reach this volume, including half-block fence overhangs.
+    pub fn collision_cells(self) -> impl Iterator<Item = IVec3> {
+        let lo = self.min.floor().as_ivec3();
+        let hi = self.max.ceil().as_ivec3();
+        let bottom = if self.min.y - lo.y as f32 <= 0.5 {
+            lo.y.saturating_sub(1)
+        } else {
+            lo.y
+        };
+        (bottom..hi.y).flat_map(move |y| {
+            (lo.z..hi.z).flat_map(move |z| {
+                (lo.x..hi.x).map(move |x| IVec3::new(x, y, z))
+            })
+        })
     }
 
     /// Smallest box containing both boxes.

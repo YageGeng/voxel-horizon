@@ -169,3 +169,60 @@ impl LightVolume {
         (p.x + Self::SIDE * (p.z + Self::SIDE * p.y)).cast_unsigned() as usize
     }
 }
+
+/// Incident light retained for moving objects in a chunk. Uniform chunks need no voxel array.
+#[derive(Debug)]
+pub enum CellLights {
+    Uniform(LightLevels),
+    Grid(Box<[LightLevels]>),
+}
+
+impl Default for CellLights {
+    /// Full daylight is the standalone mesher's default.
+    fn default() -> Self {
+        Self::Uniform(LightLevels::default())
+    }
+}
+
+impl CellLights {
+    /// Captures the worker fields before their scratch storage is reused.
+    pub(crate) fn capture(
+        sky: SkyLight<'_>,
+        lamp: Option<&LightVolume>,
+    ) -> Self {
+        if let SkyLight::Uniform(level) = sky
+            && lamp.is_none()
+        {
+            return Self::Uniform(LightLevels::new(level, 0));
+        }
+        let mut cells = Vec::with_capacity(Chunk::VOLUME);
+        for y in 0..Chunk::SIZE {
+            for z in 0..Chunk::SIZE {
+                for x in 0..Chunk::SIZE {
+                    let p = IVec3::new(x, y, z);
+                    cells.push(LightLevels::new(
+                        sky.level(p),
+                        lamp.map_or(0, |l| l.face_level(p, None, 0)),
+                    ));
+                }
+            }
+        }
+        if let Some(&first) = cells.first()
+            && cells.iter().all(|&v| v == first)
+        {
+            return Self::Uniform(first);
+        }
+        Self::Grid(cells.into_boxed_slice())
+    }
+
+    /// Reads the same packed levels used on an adjacent terrain face.
+    #[must_use]
+    pub fn at(&self, local: LocalPos) -> LightLevels {
+        match self {
+            Self::Uniform(level) => *level,
+            Self::Grid(cells) => {
+                cells.get(local.index()).copied().unwrap_or_default()
+            }
+        }
+    }
+}

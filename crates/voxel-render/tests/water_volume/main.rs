@@ -730,3 +730,48 @@ fn resolves_fence_glass_and_waterline_edges() {
         );
     });
 }
+
+/// Two instances of a shared item mesh must read their own sky and lamp levels after a lighting edit.
+#[test]
+#[ignore = "requires a GPU adapter for offscreen readback"]
+fn shared_item_instances_use_independent_voxel_light() {
+    use bevy::mesh::MeshTag;
+    let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
+    let world = scene.app.world_mut();
+    let material = world.resource::<VoxelMaterials>().solid.clone();
+    let mut quad = Mesh::from(Rectangle::new(0.27, 0.4));
+    quad.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; 4]);
+    quad.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1., 1., 1., 0.]; 4]);
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(quad);
+    let [left, right] = [(-0.14, 0u32), (0.14, 0xf0)].map(|(x, tag)| {
+        world
+            .spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                MeshTag::new(tag),
+                Transform::from_xyz(x, 0., 0.3),
+            ))
+            .id()
+    });
+    for (label, expected) in [
+        ("daylight and sealed cave", [1., 0.]),
+        ("lamp and daylight", [64. / 225., 1.]),
+    ] {
+        scene.readback(label, |_, image| {
+            for (x, level) in [18, 46].into_iter().zip(expected) {
+                let red = image
+                    .get_color_at(x, View::CENTER)
+                    .unwrap()
+                    .to_linear()
+                    .red;
+                assert!(
+                    (red - level).abs() < 0.045,
+                    "{label} at {x}: expected {level}, read {red}"
+                );
+            }
+        });
+        let world = scene.app.world_mut();
+        world.entity_mut(left).insert(MeshTag::new(0xf8));
+        world.entity_mut(right).insert(MeshTag::new(0));
+    }
+}
