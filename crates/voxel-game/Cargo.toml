@@ -34,5 +34,9 @@ name = "bay"
 test = true
 
 [[example]]
+name = "shoreline"
+test = true
+
+[[example]]
 name = "spawn"
 test = true

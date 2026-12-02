@@ -62,9 +62,9 @@ fn moving_anchor_far_unloads_old_chunks() {
 #[test]
 fn shoreline_survives_unloading_both_neighboring_chunks() {
     let mut app = common::test_app(1);
-    // At this edge of the shipped seed, z=32 is underwater and z=37 is on land.
-    let shore = Vec3::new(64.0, 52.0, 32.0);
-    let chunks = [1, 2].map(|x| ChunkPos(IVec3::new(x, 1, 1)));
+    // Across the z=-320 seam the sea reaches x=-1130 and the dry bank begins at x=-1128.
+    let shore = Vec3::new(-1130.0, 52.0, -320.0);
+    let chunks = [-11, -10].map(|z| ChunkPos(IVec3::new(-36, 1, z)));
     let load = |app: &mut App| {
         common::move_anchor(app, shore);
         assert!(common::run_until(app, 3000, |app| {
@@ -85,11 +85,11 @@ fn shoreline_survives_unloading_both_neighboring_chunks() {
     let registry = &app.world().resource::<Blocks>().0;
     let water = registry
         .default_state(registry.block_by_name("water").expect("water block"));
-    for (chunk, x) in first.iter().zip([31, 0]) {
-        let cell = |y, z| chunk.get(LocalPos::new(x, y, z).expect("edge cell"));
-        assert_eq!(cell(16, 0), water, "wet side at sea level");
-        assert_eq!(cell(17, 0), BlockId::AIR, "air above the water");
-        assert!(registry.state(cell(16, 5)).is_full_occluder(), "dry bank");
+    for (chunk, z) in first.iter().zip([31, 0]) {
+        let cell = |x, y| chunk.get(LocalPos::new(x, y, z).expect("edge cell"));
+        assert_eq!(cell(22, 16), water, "wet side at sea level");
+        assert_eq!(cell(22, 17), BlockId::AIR, "air above the water");
+        assert!(registry.state(cell(24, 16)).is_full_occluder(), "dry bank");
     }
 
     common::move_anchor(&mut app, Vec3::new(2048.0, 52.0, 32.0));
@@ -280,20 +280,28 @@ fn restored_transparent_stacks_unblock_the_anchor_promptly() {
 #[test]
 fn empty_results_do_not_consume_mesh_swaps() {
     use voxel_chunk::Chunk;
-    use voxel_world::{ChunkMeshes, StreamingConfig};
+    use voxel_world::{ChunkMeshes, MeshTask, StreamingConfig};
     let mut app = common::test_app(0);
+    // Hold publication until two real workers have finished, regardless of scheduler load.
+    app.world_mut()
+        .resource_mut::<StreamingConfig>()
+        .mesh_swaps_per_frame = 0;
+    restore_anchor_neighborhood(&mut app, Chunk::Uniform(BlockId::AIR));
+    assert!(common::run_until(&mut app, 3000, |app| {
+        let world = app.world_mut();
+        world
+            .query::<&MeshTask>()
+            .iter(world)
+            .filter(|t| t.task.is_finished())
+            .nth(1)
+            .is_some()
+    }));
     app.world_mut()
         .resource_mut::<StreamingConfig>()
         .mesh_swaps_per_frame = 1;
-    restore_anchor_neighborhood(&mut app, Chunk::Uniform(BlockId::AIR));
-    let mut previous = 0;
-    assert!(common::run_until(&mut app, 40, |app| {
-        let world = app.world_mut();
-        let finished = world.query::<&ChunkMeshes>().iter(world).count();
-        let multiple = finished > previous + 1;
-        previous = finished;
-        multiple
-    }));
+    app.update();
+    let world = app.world_mut();
+    assert!(world.query::<&ChunkMeshes>().iter(world).count() >= 2);
 }
 
 /// Fills the restored anchor and its eight neighbors with the same immutable chunk data.

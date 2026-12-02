@@ -194,6 +194,7 @@ mod tests {
             .insert_resource(Bay {
                 mode,
                 capture: None,
+                validated: true,
             });
         match mode {
             BayMode::Timing(_) => {

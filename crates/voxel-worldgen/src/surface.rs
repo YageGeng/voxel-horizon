@@ -1,121 +1,168 @@
-//! Column materials for biomes, beaches and submerged beds.
-
+//! Final column geometry, ground cover and tree roots shared by vertical chunks.
+use crate::{
+    Biome, TerrainGenerator,
+    hydrology::Landform,
+    trees::{Canopy, Tree},
+};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
 
-use crate::{Biome, TerrainGenerator};
-
-/// Height and soil profile shared by all cells in a chunk column.
+/// One finished column; soil and surface IDs are resolved once per horizontal tile.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Column {
-    pub(super) height: i32,
-    pub(super) top: BlockId,
-    pub(super) soil: BlockId,
+pub(crate) struct Column {
+    pub land: Landform,
+    pub top: BlockId,
+    pub soil: BlockId,
 }
 
-/// Ground materials and the vegetation supported by their terrain role.
-#[derive(Clone, Copy, Default)]
-pub(super) struct SurfaceLayers {
-    pub(super) top: BlockId,
-    pub(super) soil: BlockId,
-    pub(super) supports_trees: bool,
+/// Compact extrema enable uniform air, water and layered shortcuts.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub ground_max: i32,
+    pub water_min: i32,
+    pub water_max: i32,
 }
 
-impl From<BlockId> for SurfaceLayers {
-    /// A uniform deposit uses the same material throughout and has no grassy root bed.
-    fn from(material: BlockId) -> Self {
-        Self {
-            top: material,
-            soil: material,
-            supports_trees: false,
+/// A 32x32 horizontal footprint, shared by all vertical generation jobs.
+pub(crate) struct TerrainTile {
+    pub columns: Box<[Column; 1024]>,
+    pub canopy: Canopy,
+    pub limits: Limits,
+}
+
+impl TerrainTile {
+    /// Samples the local terrain and caches every root that can reach this tile.
+    pub(crate) fn new(
+        g: &TerrainGenerator,
+        x0: i32,
+        z0: i32,
+        mut sample: impl FnMut(i32, i32) -> Landform,
+    ) -> Self {
+        let mut trees = Vec::new();
+        let mut limits = Limits {
+            ground_max: i32::MIN,
+            water_min: i32::MAX,
+            water_max: i32::MIN,
+        };
+        let columns = Box::new(std::array::from_fn(|i| {
+            let x = x0 + (i % 32) as i32;
+            let z = z0 + (i / 32) as i32;
+            let land = sample(x, z);
+            let level = land.water.map_or(i32::MIN, |(_, level)| level);
+            limits.water_min = limits.water_min.min(level);
+            limits.water_max = limits.water_max.max(level);
+            limits.ground_max = limits.ground_max.max(land.height);
+            let climate = g.vegetation(x, z);
+            let (top, soil, grass) = g.ground_cover(x, z, land, climate.0);
+            if grass
+                && let Some(tree) =
+                    Tree::at(g, x, z, Some(climate), |_| Some(land.height))
+            {
+                trees.push(tree);
+            }
+            Column { land, top, soil }
+        }));
+        if g.config.tree_chance > 0. {
+            g.add_border_roots(x0, z0, &mut trees);
         }
+        Self {
+            columns,
+            canopy: Canopy::from(trees),
+            limits,
+        }
+    }
+
+    /// Looks up a column using the low bits of signed world coordinates.
+    pub(crate) fn at(&self, x: i32, z: i32) -> &Column {
+        let index = ((x.cast_unsigned() & 31) | ((z.cast_unsigned() & 31) << 5))
+            as usize;
+        self.columns
+            .get(index)
+            .expect("two five-bit coordinates address the tile")
     }
 }
 
 impl TerrainGenerator {
-    /// Resolves materials once, and skips biome and sediment noise outside the soil layers.
-    pub(super) fn column(&self, x: i32, z: i32, bottom: i32) -> Column {
-        let height = self.surface_height(x, z);
-        let soil_bottom = height.saturating_sub(self.config.dirt_depth.max(0));
-        let layers = if height >= bottom && soil_bottom < bottom + Chunk::SIZE {
-            self.surface_layers(x, z, height, self.biome(x, z))
-        } else {
-            self.ids.stone.into()
+    /// Adds only the two-block strips and corner squares from which neighboring crowns can reach.
+    fn add_border_roots(&self, x0: i32, z0: i32, trees: &mut Vec<Tree>) {
+        let axis = |offset| match offset {
+            -1 => -Tree::CROWN..0,
+            0 => 0..Chunk::SIZE,
+            _ => Chunk::SIZE..Chunk::SIZE + Tree::CROWN,
         };
-        // Only material IDs are needed by the voxel loop; tree eligibility is sampled at candidate roots.
-        Column {
-            height,
-            top: layers.top,
-            soil: layers.soil,
+        let owned = trees.len();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if (dx, dz) == (0, 0) {
+                    // Preserve tile placement order even when a custom pack maps trunks to air.
+                    trees.rotate_left(owned);
+                    continue;
+                }
+                for z in axis(dz).filter_map(|offset| z0.checked_add(offset)) {
+                    for x in
+                        axis(dx).filter_map(|offset| x0.checked_add(offset))
+                    {
+                        let tree = Tree::at(self, x, z, None, |biome| {
+                            let land = self.landform(x, z);
+                            self.ground_cover(x, z, land, biome)
+                                .2
+                                .then_some(land.height)
+                        });
+                        trees.extend(tree);
+                    }
+                }
+            }
         }
     }
 
-    /// Selects ground cover, soil and tree eligibility together for a potential surface.
-    pub(super) fn surface_layers(
+    /// Chooses cover, soil and root eligibility from the local water surface.
+    fn ground_cover(
         &self,
         x: i32,
         z: i32,
-        height: i32,
+        land: Landform,
         biome: Biome,
-    ) -> SurfaceLayers {
+    ) -> (BlockId, BlockId, bool) {
         let ids = &self.ids;
-        let mut layers = match biome {
-            Biome::Plains => SurfaceLayers {
-                top: ids.grass,
-                soil: ids.dirt,
-                supports_trees: true,
-            },
-            Biome::Snowy => SurfaceLayers {
-                top: ids.snowy_grass,
-                soil: ids.dirt,
-                supports_trees: false,
-            },
-            Biome::Desert => ids.sand.into(),
-        };
-        if height >= self.config.snow_line {
-            layers.top = ids.snow;
-            layers.supports_trees = false;
-        } else if biome != Biome::Desert
-            && let Some(material) = self.shore_material(x, z, height)
+        let exposed_water = land.water.filter(|_| land.cave.is_none());
+        if biome == Biome::Desert {
+            return if land.height >= self.config.snow_line
+                && exposed_water.is_none()
+            {
+                (ids.snow, ids.sand, false)
+            } else {
+                (ids.sand, ids.sand, false)
+            };
+        }
+        if let Some((_, level)) = exposed_water {
+            let depth = level.saturating_sub(land.height);
+            let material =
+                ids.sea
+                    .and_then(|sea| sea.gravel)
+                    .map_or(ids.dirt, |gravel| {
+                        let patch = self.noise.sediment(x, z);
+                        if patch > -0.25 && depth as f32 <= 3.5 + 3. * patch {
+                            ids.sand
+                        } else if depth >= 4 && patch < 0.2 {
+                            gravel
+                        } else {
+                            ids.dirt
+                        }
+                    });
+            return (material, material, false);
+        }
+        if land.height >= self.config.snow_line {
+            return (ids.snow, ids.dirt, false);
+        }
+        if land.shore
+            && ids.sea.is_some_and(|sea| sea.gravel.is_some())
+            && self.noise.sediment(x, z) > 0.
         {
-            layers = material.into();
+            return (ids.sand, ids.sand, false);
         }
-        layers
-    }
-
-    /// Returns the deposit covering this column, or none where dry grass can grow.
-    fn shore_material(&self, x: i32, z: i32, height: i32) -> Option<BlockId> {
-        let sea = self.ids.sea?;
-        let depth = sea.level.saturating_sub(height);
-        if depth < -1 {
-            return None;
+        match biome {
+            Biome::Snowy => (ids.snowy_grass, ids.dirt, false),
+            _ => (ids.grass, ids.dirt, true),
         }
-        let Some(gravel) = sea.gravel else {
-            return (depth > 0).then_some(self.ids.dirt);
-        };
-        let patch = self.noise.sediment(x, z);
-        if depth <= 0 {
-            // The water check keeps inland flats at sea level grassy. World-space
-            // probes also see water across the edge of an unloaded neighbor chunk.
-            let near_water = patch > 0.0
-                && [(4, 0), (-4, 0), (0, 4), (0, -4)].into_iter().any(
-                    |(dx, dz)| {
-                        self.surface_height(
-                            x.saturating_add(dx),
-                            z.saturating_add(dz),
-                        ) < sea.level
-                    },
-                );
-            return near_water.then_some(self.ids.sand);
-        }
-        // Vary the lower edge of shallow sand with the same patch used on shore.
-        let material = if patch > -0.25 && depth as f32 <= 3.5 + 3.0 * patch {
-            self.ids.sand
-        } else if depth >= 4 && patch < 0.2 {
-            gravel
-        } else {
-            self.ids.dirt
-        };
-        Some(material)
     }
 }

@@ -29,6 +29,10 @@ pub struct BlockTextures {
 #[derive(Clone, Resource)]
 pub struct Generator(pub Arc<TerrainGenerator>);
 
+/// Optional seed for this world. Insert before loading to override the content pack's seed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Resource)]
+pub struct WorldSeed(pub i32);
+
 /// Block indices of the hotbar slots.
 #[derive(Clone, Debug, Resource)]
 pub struct Hotbar(pub Vec<u16>);

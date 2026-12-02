@@ -1,17 +1,17 @@
 use glam::IVec3;
 use std::collections::HashSet;
-use voxel_block::{BlockId, FromJson};
+use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
+use voxel_worldgen::TerrainGenerator;
 
-use super::common::{CONFIG, registry};
+use super::common::{REFERENCE_SEED, registry, settings};
 
 /// A connecting surface contributes only its actual positions, even when other
 /// non-uniform chunks were generated with the very same palette.
 #[test]
 fn connection_candidates_follow_the_finished_chunk() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.blocks.snow = "fence".parse().unwrap();
     config.snow_line = i32::MIN;
     config.detail_frequency = 0.;
@@ -52,7 +52,7 @@ fn connection_candidates_follow_the_finished_chunk() {
 #[test]
 fn uniform_connecting_rock_yields_every_cell() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.blocks.grass = "rail".parse().unwrap();
     config.blocks.dirt = "fence".parse().unwrap();
     config.blocks.stone = "rail".parse().unwrap();

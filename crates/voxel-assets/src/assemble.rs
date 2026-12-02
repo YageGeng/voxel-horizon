@@ -22,7 +22,7 @@ use crate::handles::LoadingHandles;
 use crate::path::ContentKind;
 use crate::{
     BlockIcons, BlockTextures, Blocks, ContentError, Generator, Hotbar,
-    TextAsset, TextureArrayBuilder,
+    TextAsset, TextureArrayBuilder, WorldSeed,
 };
 
 /// Progress of the content load.
@@ -121,6 +121,7 @@ impl ContentFiles {
 /// Asset storages needed to assemble content.
 #[derive(SystemParam)]
 pub(crate) struct ContentAssets<'w> {
+    seed: Option<Res<'w, WorldSeed>>,
     server: Res<'w, AssetServer>,
     folders: Res<'w, Assets<LoadedFolder>>,
     texts: Res<'w, Assets<TextAsset>>,
@@ -237,7 +238,7 @@ impl ContentAssets<'_> {
             .build()
             .build()?;
 
-        let worldgen =
+        let mut worldgen =
             files.worldgen.take().ok_or_else(|| ContentError::Load {
                 path: format!(
                     "{}/data/{}/worldgen/settings.json",
@@ -246,7 +247,10 @@ impl ContentAssets<'_> {
                 ),
                 reason: "missing".to_owned(),
             })?;
-        // Compile against this registry before publishing either resource.
+        if let Some(seed) = &self.seed {
+            worldgen.seed = seed.0;
+        }
+        // All seed-dependent noise and watersheds derive from this one configuration.
         let generator = TerrainGenerator::new(worldgen, &registry)?;
         let hotbar = Hotbar::resolve(
             files.hotbar.take().unwrap_or_default(),

@@ -5,6 +5,7 @@ mod config;
 mod error;
 mod generator;
 mod hash;
+mod hydrology;
 mod ids;
 mod noise;
 mod ores;
@@ -14,3 +15,5 @@ mod trees;
 pub use config::{GeneratorVersion, OreConfig, WorldgenBlocks, WorldgenConfig};
 pub use error::WorldgenError;
 pub use generator::{Biome, TerrainGenerator};
+
+pub use hydrology::{TerrainSurface, WaterBody, WatershedCacheStats};

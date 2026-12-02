@@ -5,3 +5,4 @@ mod connections;
 mod ores;
 mod shoreline;
 mod terrain;
+mod watersheds;

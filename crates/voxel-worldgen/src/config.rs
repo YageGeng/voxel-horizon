@@ -12,16 +12,18 @@ use crate::noise::TerrainNoise;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum GeneratorVersion {
-    /// First version with reference chunks and stable ore rule salts.
-    #[default]
+    /// Original public version token, accepted when loading existing settings.
     V1,
+    /// Terrain with independent seas and lake- or ocean-draining watersheds.
+    #[default]
+    V2,
 }
 
 /// Noise parameters and block choices for terrain generation.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct WorldgenConfig {
-    /// An omitted version selects V1; unsupported versions fail while loading the pack.
+    /// An omitted version selects the current watershed generator; unsupported versions fail while loading the pack.
     #[builder(default)]
     #[serde(default)]
     pub generator_version: GeneratorVersion,
@@ -246,7 +248,7 @@ mod tests {
         }
     }
 
-    /// Legacy settings use V1 and a newer requested algorithm cannot silently fall back to it.
+    /// Unversioned packs select the current generator; unsupported future versions report an error.
     #[test]
     fn generation_version_is_checked_on_load() {
         let mut pack: serde_json::Value = serde_json::from_str(include_str!(
@@ -256,9 +258,9 @@ mod tests {
         pack.as_object_mut().unwrap().remove("generator_version");
         let config =
             serde_json::from_value::<WorldgenConfig>(pack.clone()).unwrap();
-        assert_eq!(config.generator_version, GeneratorVersion::V1);
-        pack["generator_version"] = "v2".into();
+        assert_eq!(config.generator_version, GeneratorVersion::V2);
+        pack["generator_version"] = "v3".into();
         let err = serde_json::from_value::<WorldgenConfig>(pack).unwrap_err();
-        assert!(err.to_string().contains("v2"));
+        assert!(err.to_string().contains("v3"));
     }
 }

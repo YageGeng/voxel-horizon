@@ -1,21 +1,17 @@
 //! Game executable.
+//! Run `cargo run --release -p voxel-game -- --seed 42` to choose a world.
 
 use bevy::prelude::*;
-use voxel_game::GamePlugin;
-use voxel_world::{FaceCulling, TerrainOrder};
+use voxel_game::{GamePlugin, LaunchOptions};
 
-/// Runs the game. Optional overrides select native batching or directional terrain draws.
+/// Validates launch options before initializing the window or GPU.
 fn main() -> AppExit {
-    let mut app = App::new();
-    app.add_plugins(GamePlugin);
-    for arg in std::env::args_os().skip(1) {
-        if arg == "--face-culling" {
-            app.insert_resource(TerrainOrder::Near)
-                .insert_resource(FaceCulling::Enabled);
-        } else if arg == "--native-terrain" {
-            app.insert_resource(TerrainOrder::Native)
-                .insert_resource(FaceCulling::Disabled);
+    let options = match LaunchOptions::parse(std::env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return AppExit::error();
         }
-    }
-    app.run()
+    };
+    options.into_app(GamePlugin).run()
 }

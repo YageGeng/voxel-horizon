@@ -20,7 +20,7 @@ pub(crate) struct TerrainNoise {
 }
 
 impl TerrainNoise {
-    // Validation uses these same V1 octave counts to bound the last lattice sample.
+    // Validation uses these same octave counts to bound the last lattice sample.
     pub(super) const CONTINENT_OCTAVES: i32 = 4;
     pub(super) const DETAIL_OCTAVES: i32 = 3;
     pub(super) const MOUNTAIN_OCTAVES: i32 = 4;
@@ -148,7 +148,8 @@ mod tests {
             "../../../assets/content/data/horizon/worldgen/settings.json"
         ))
         .unwrap();
-        // These V1 settings put the last octave of each field near the i32 lattice limit.
+        config.seed = 20_261_128;
+        // These settings put the last octave of each field near the i32 lattice limit.
         for sign in [-1.0, 0.0, 1.0] {
             config.continent_frequency = sign * 0.072_168_715;
             config.mountain_frequency = sign * 0.072_168_715;

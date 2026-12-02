@@ -9,8 +9,12 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockIcons, BlockTextures, Blocks, ContentFailure, GameState, Generator,
-    Hotbar, VoxelAssetsPlugin,
+    Hotbar, VoxelAssetsPlugin, WorldSeed,
 };
+use voxel_worldgen::WorldgenConfig;
+
+const PACK_SETTINGS: &str =
+    include_str!("../../../assets/content/data/horizon/worldgen/settings.json");
 
 fn app_for(dir: &str) -> App {
     let mut app = App::new();
@@ -80,7 +84,9 @@ fn real_content_reaches_in_game() {
     }
     assert_eq!(
         app.world().resource::<Generator>().0.config().seed,
-        20261128
+        serde_json::from_str::<WorldgenConfig>(PACK_SETTINGS)
+            .unwrap()
+            .seed
     );
     let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
@@ -101,6 +107,18 @@ fn real_content_reaches_in_game() {
         animations.data,
         ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == u64::from(layers) * 8
     ));
+}
+
+/// A launch seed replaces only the seed when compiling the pack's generator.
+#[test]
+fn loads_worldgen_with_the_requested_seed() {
+    let mut app = app_for("../../assets");
+    app.insert_resource(WorldSeed(-42));
+    run_until_settled(&mut app);
+    let mut expected: WorldgenConfig =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    expected.seed = -42;
+    assert_eq!(app.world().resource::<Generator>().0.config(), &expected);
 }
 
 /// All four placements show the latch on a single front quad and collide only with the inset box.
@@ -209,17 +227,18 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
 
 /// Pins the shipped world's block names and property values independently of registry IDs.
 #[test]
-fn v1_generation_reproduces_the_reference_chunks() {
+fn watershed_generation_reproduces_the_reference_chunks() {
     use std::fmt::Write;
     use voxel_block::BlockId;
     use voxel_chunk::{Chunk, ChunkPos, LocalPos};
     use voxel_worldgen::{GeneratorVersion, TerrainGenerator};
 
     let mut app = app_for("../../assets");
+    app.insert_resource(WorldSeed(20_261_128));
     run_until_settled(&mut app);
     let registry = &app.world().resource::<Blocks>().0;
     let serial = &app.world().resource::<Generator>().0;
-    assert_eq!(serial.config().generator_version, GeneratorVersion::V1);
+    assert_eq!(serial.config().generator_version, GeneratorVersion::V2);
     let keys: Vec<_> = (0..registry.state_count())
         .map(|i| {
             let id = BlockId(u16::try_from(i).unwrap());
@@ -258,9 +277,9 @@ fn v1_generation_reproduces_the_reference_chunks() {
         fingerprints,
         [
             0xa36d_6362_57d1_6bbc,
-            0x1b10_4c9c_d671_b29b,
-            0x1bb5_fcbb_f338_109b,
-            0x8a85_e324_ec46_8096
+            0x1042_59ad_88c0_3e90,
+            0x5306_e4d7_f5c4_e59a,
+            0x692f_2dd0_dfd9_2325
         ]
     );
     let parallel =

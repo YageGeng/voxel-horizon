@@ -4,12 +4,14 @@ use voxel_assets::{Blocks, Generator};
 use voxel_block::{BlockId, Face};
 use voxel_world::{ReadVoxels, VoxelWorld};
 
+use super::SpawnSite;
 use crate::{PhysicsPos, Player};
 
 /// Finite, generation-order-independent list of candidate sites near the spawn column.
 #[derive(Resource)]
 pub(crate) struct StarterChest {
     block: u16,
+    spawn: IVec3,
     sites: std::iter::Peekable<std::array::IntoIter<IVec3, 8>>,
 }
 
@@ -18,6 +20,7 @@ impl StarterChest {
     pub(crate) fn prepare(
         mut commands: Commands<'_, '_>,
         blocks: Res<'_, Blocks>,
+        site: Res<'_, SpawnSite>,
         generator: Res<'_, Generator>,
     ) {
         let Some(block) = blocks
@@ -40,9 +43,13 @@ impl StarterChest {
             (-2, 2),
             (0, 3),
         ]
-        .map(|(x, z)| IVec3::new(x, generator.0.surface_height(x, z) + 1, z));
+        .map(|(dx, dz)| {
+            let (x, z) = (site.0.x + dx, site.0.z + dz);
+            IVec3::new(x, generator.0.surface_height(x, z) + 1, z)
+        });
         commands.insert_resource(Self {
             block,
+            spawn: site.0,
             sites: sites.into_iter().peekable(),
         });
     }
@@ -50,6 +57,7 @@ impl StarterChest {
     /// Discards pending sites when the player leaves the session before terrain is ready.
     pub(crate) fn clear(mut commands: Commands<'_, '_>) {
         commands.remove_resource::<Self>();
+        commands.remove_resource::<SpawnSite>();
     }
 
     /// Waits at the first unknown site so streaming order cannot change the selected position.
@@ -76,7 +84,7 @@ impl StarterChest {
                 && block == BlockId::AIR
                 && above == BlockId::AIR
             {
-                let look = Vec3::new(cell.x as f32, 0., cell.z as f32);
+                let look = (cell - starter.spawn).with_y(0).as_vec3();
                 let state = world.registry().placement_state(
                     starter.block,
                     Face::Up,

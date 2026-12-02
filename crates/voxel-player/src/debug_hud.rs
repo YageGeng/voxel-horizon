@@ -4,7 +4,7 @@ use crate::{PhysicsPos, Player};
 use bevy::prelude::*;
 use std::time::Duration;
 use voxel_chunk::ChunkPos;
-use voxel_world::StreamingQueues;
+use voxel_world::{Generator, StreamingQueues};
 
 /// Owns the wall-time samples accumulated since the last visible refresh.
 #[derive(Component, Default)]
@@ -39,11 +39,12 @@ impl DebugHud {
         ));
     }
 
-    /// Samples queues and rebuilds text at most four times per second after first display.
+    /// Samples the player's biome and streaming queues at most four times per second after first display.
     pub(crate) fn refresh(
         hud: Single<'_, '_, (&mut Self, &mut Text)>,
         time: Res<'_, Time<Real>>,
         player: Query<'_, '_, &PhysicsPos, With<Player>>,
+        generator: Res<'_, Generator>,
         queues: StreamingQueues<'_, '_>,
     ) {
         let (mut hud, mut text) = hud.into_inner();
@@ -55,14 +56,16 @@ impl DebugHud {
         let Ok(player) = player.single() else {
             return;
         };
-        let (chunk, _) = ChunkPos::from_world(player.curr.floor().as_ivec3());
+        let feet = player.curr.floor().as_ivec3();
+        let (chunk, _) = ChunkPos::from_world(feet);
+        let biome = generator.0.biome(feet.x, feet.z);
         let IVec3 { x, y, z } = chunk.0;
         let ms = hud.elapsed.as_secs_f64() * 1000. / f64::from(hud.frames);
         let loaded = queues.loaded();
         let (generation, generating) = queues.generation();
         let (mesh, meshing) = queues.mesh();
         text.set_if_neq(Text(format!(
-            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running"
+            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nBiome  {biome:?}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running"
         )));
         *hud = Self::default();
     }

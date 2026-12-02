@@ -11,6 +11,9 @@ pub(super) const CONFIG: &str = include_str!(
     "../../../../assets/content/data/horizon/worldgen/settings.json"
 );
 
+/// Seed for the reference terrain, independent of the pack's playable default.
+pub(super) const REFERENCE_SEED: i32 = 20_261_128;
+
 pub(super) const NAMES: &[&str] = &[
     "coal_ore",
     "dirt",
@@ -88,13 +91,19 @@ pub(super) fn registry_from_names(names: &[&str]) -> BlockRegistry {
         .expect("worldgen fixture registry")
 }
 
+/// Loads the terrain rules with the seed selected by the test.
+pub(super) fn settings(seed: i32) -> WorldgenConfig {
+    let mut config =
+        WorldgenConfig::from_json(CONFIG).expect("bundled terrain settings");
+    config.seed = seed;
+    config
+}
+
 /// Creates a generator for the bundled settings with a chosen seed.
 pub(super) fn generator_with_seed(
     seed: i32,
 ) -> (TerrainGenerator, BlockRegistry) {
-    let mut config: WorldgenConfig =
-        WorldgenConfig::from_json(CONFIG).expect("bundled terrain settings");
-    config.seed = seed;
+    let config = settings(seed);
     let r = registry();
     (
         TerrainGenerator::new(config, &r).expect("valid worldgen fixture"),

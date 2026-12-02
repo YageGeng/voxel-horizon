@@ -1,10 +1,11 @@
 use glam::IVec3;
-use voxel_block::{BlockId, FromJson};
+use voxel_block::BlockId;
 use voxel_chunk::ChunkPos;
-use voxel_worldgen::{Biome, TerrainGenerator, WorldgenConfig, WorldgenError};
+use voxel_worldgen::{Biome, TerrainGenerator, WorldgenError};
 
 use super::common::{
-    CONFIG, World, block_at, generator_with_seed, name_of, registry,
+    REFERENCE_SEED, World, block_at, generator_with_seed, name_of, registry,
+    settings,
 };
 
 /// Regenerating a chunk with a fixed seed reproduces all its cells.
@@ -31,21 +32,14 @@ fn different_seed_differs() {
 fn column_layers_follow_surface() {
     let (g, r) = generator_with_seed(7);
     let config = g.config();
-    for (x, z) in [(10, 10), (-200, 37), (513, -1024)] {
+    for (x, z, top, above) in [
+        (10, 10, "grass", "air"),
+        (-200, 37, "snowy_grass", "air"),
+        (513, -1024, "snowy_grass", "air"),
+    ] {
         let h = g.surface_height(x, z);
-        let top = name_of(&r, block_at(&g, IVec3::new(x, h, z)));
-        let above = block_at(&g, IVec3::new(x, h + 1, z));
-        let expected = if config.sea_level.is_some_and(|level| h < level) {
-            assert!(matches!(top, "dirt" | "sand" | "gravel"), "{top}");
-            "water"
-        } else {
-            assert!(
-                matches!(top, "grass" | "sand" | "snowy_grass" | "snow"),
-                "{top}"
-            );
-            "air"
-        };
-        assert_eq!(name_of(&r, above), expected);
+        assert_eq!(name_of(&r, block_at(&g, IVec3::new(x, h, z))), top);
+        assert_eq!(name_of(&r, block_at(&g, IVec3::new(x, h + 1, z))), above);
         let deep = IVec3::new(x, h - config.dirt_depth - 1, z);
         assert_eq!(name_of(&r, block_at(&g, deep)), "stone");
     }
@@ -91,7 +85,7 @@ fn chunk_above_terrain_is_uniform_air() {
 /// The outermost columns at both ends of each axis can host a tree.
 #[test]
 fn trees_grow_at_horizontal_world_edges() {
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.height_spline = vec![[-1., 12.], [1., 12.]];
     config.detail_frequency = 0.;
     config.biome_frequency = 0.;
@@ -110,7 +104,7 @@ fn trees_grow_at_horizontal_world_edges() {
 #[test]
 fn maximum_cave_depth_protects_negative_elevations() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.height_spline = vec![[-1., -20.], [1., -20.]];
     config.detail_frequency = 0.;
     config.cave_min_depth = i32::MAX;
@@ -127,7 +121,7 @@ fn maximum_cave_depth_protects_negative_elevations() {
 /// Missing terrain roles identify the field and requested block.
 #[test]
 fn unknown_block_name_reports_field() {
-    let mut config: WorldgenConfig = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.blocks.sand = "sandd".parse().unwrap();
     let err = TerrainGenerator::new(config, &registry())
         .err()
@@ -144,7 +138,7 @@ fn unknown_block_name_reports_field() {
 /// Unknown blocks are reported with their full id.
 #[test]
 fn unknown_block_reports_full_id() {
-    let mut config: WorldgenConfig = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.blocks.stone = "granite".parse().unwrap();
     let err = TerrainGenerator::new(config, &registry())
         .err()
@@ -207,23 +201,39 @@ fn trees_match_across_chunk_border() {
     );
 }
 
-/// Trees grow only on plains grass.
+/// Both grassland biomes grow trees and the forest has distinctly denser cover.
 #[test]
-fn trees_grow_only_on_plains_grass() {
+fn forest_has_more_tree_roots_than_plains() {
     let (g, r) = generator_with_seed(5);
     let mut world = World::from(&g);
-    let mut seen = 0;
+    let mut grass = [0_u32; 2];
+    let mut roots = [0_u32; 2];
     for x in -256..256 {
         for z in -64..64 {
-            let ground = IVec3::new(x, g.surface_height(x, z), z);
-            if name_of(&r, world.block(ground + IVec3::Y)) == "log" {
-                seen += 1;
-                assert_eq!(g.biome(x, z), Biome::Plains);
-                assert_eq!(name_of(&r, world.block(ground)), "grass");
+            let p = IVec3::new(x, g.surface_height(x, z), z);
+            let tree = name_of(&r, world.block(p + IVec3::Y)) == "log";
+            let eligible = name_of(&r, world.block(p)) == "grass";
+            if tree {
+                assert!(
+                    eligible
+                        && matches!(
+                            g.biome(x, z),
+                            Biome::Plains | Biome::Forest
+                        )
+                );
+            }
+            if eligible {
+                let slot = usize::from(g.biome(x, z) == Biome::Forest);
+                grass[slot] += 1;
+                roots[slot] += u32::from(tree);
             }
         }
     }
-    assert!(seen > 0);
+    assert!(roots[0] > 0 && roots[1] > 0);
+    assert!(
+        u64::from(roots[1]) * u64::from(grass[0])
+            > 2 * u64::from(roots[0]) * u64::from(grass[1])
+    );
 }
 
 /// Generation remains deterministic with features.
@@ -239,7 +249,7 @@ fn generation_remains_deterministic_with_features() {
 /// Unsafe settings fail during construction before workers sample a distant column.
 #[test]
 fn generator_rejects_unsafe_continent_frequency() {
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.continent_frequency = 1.0;
     assert!(matches!(
         TerrainGenerator::new(config, &registry()),

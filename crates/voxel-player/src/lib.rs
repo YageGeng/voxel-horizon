@@ -70,8 +70,12 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<bevy::window::WindowEvent>()
             .add_systems(OnEnter(GameState::InGame), InventoryHud::spawn)
             .add_systems(
-                OnEnter(GameState::InGame),
-                spawn::StarterChest::prepare
+                Update,
+                (spawn::SpawnSite::prepare, spawn::StarterChest::prepare)
+                    .chain()
+                    .before(Player::spawn)
+                    .run_if(in_game.clone())
+                    .run_if(not(resource_exists::<spawn::SpawnSite>))
                     .run_if(resource_exists::<Generator>)
                     .run_if(resource_exists::<voxel_assets::Blocks>),
             )
@@ -95,8 +99,9 @@ impl Plugin for VoxelPlayerPlugin {
             .add_systems(
                 Update,
                 Player::spawn
+                    .before(voxel_world::StreamingSet::Plan)
                     .run_if(in_game.clone())
-                    .run_if(resource_exists::<Generator>)
+                    .run_if(resource_exists::<spawn::SpawnSite>)
                     .run_if(not(any_with_component::<Player>)),
             )
             .add_systems(

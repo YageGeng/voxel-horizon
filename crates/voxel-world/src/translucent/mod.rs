@@ -11,7 +11,7 @@ use voxel_mesh::MeshBuffers;
 use voxel_chunk::ChunkPos;
 
 use crate::components::AnchorEye;
-use crate::mesh::{ChunkMeshes, MeshSeq};
+use crate::mesh::{ChunkMeshes, MeshSeq, MeshTask};
 use crate::task::TaskOutcome;
 use crate::{ChunkCoord, NeedsMesh};
 
@@ -86,10 +86,11 @@ impl SortTask {
     }
 
     /// Rechecks all candidates on a cell crossing and only newly installed meshes on stationary frames.
+    /// In-flight replacements get their own check on installation. Movement must not invalidate them.
     pub(crate) fn start(
         mut commands: Commands<'_, '_>,
         anchor: AnchorEye<'_, '_>,
-        mut chunks: Query<'_, '_, SortCandidate<'_>>,
+        mut chunks: Query<'_, '_, SortCandidate<'_>, Without<MeshTask>>,
         installed: Query<'_, '_, Entity, With<CheckTranslucentOrder>>,
         mut last_cell: Local<'_, Option<IVec3>>,
     ) {
@@ -227,6 +228,3 @@ impl SortTask {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

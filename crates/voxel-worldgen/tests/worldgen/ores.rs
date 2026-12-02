@@ -1,24 +1,24 @@
 use glam::IVec3;
 use std::collections::HashSet;
-use voxel_block::FromJson;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 use super::common::{
-    CONFIG, World, block_at, generator_with_seed, name_of, registry,
+    CONFIG, REFERENCE_SEED, World, block_at, generator_with_seed, name_of,
+    registry, settings,
 };
 
 /// Ore replacement depends on the rock stratum even if a deposit uses the stone block.
 #[test]
 fn ore_leaves_stone_mapped_sediment_intact() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.blocks.gravel = Some(config.blocks.stone.clone());
     config.ores.first_mut().unwrap().chance = 1.;
     config.cave_threshold = 0.;
 
     let generator = TerrainGenerator::new(config, &registry).unwrap();
-    let ground = IVec3::new(32, 38, -26);
+    let ground = IVec3::new(-1152, 41, -336);
     let (pos, _) = ChunkPos::from_world(ground);
     let chunk = generator.generate(pos);
     for (depth, expected) in [(0, "stone"), (3, "stone"), (4, "coal_ore")] {
@@ -42,6 +42,7 @@ fn disabled_ore_does_not_move_other_deposits() {
         ore.as_object_mut().unwrap().remove("salt");
     }
     let mut config: WorldgenConfig = serde_json::from_value(source).unwrap();
+    config.seed = REFERENCE_SEED;
     let generate = |config: &WorldgenConfig| {
         TerrainGenerator::new(config.clone(), &registry)
             .unwrap()
@@ -61,7 +62,7 @@ fn disabled_ore_does_not_move_other_deposits() {
 #[test]
 fn bundled_ores_keep_original_placements() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.cave_threshold = 0.;
     let generator = TerrainGenerator::new(config, &registry).unwrap();
     for (x, ore) in [(11, "coal_ore"), (-70, "iron_ore")] {
@@ -78,7 +79,7 @@ fn bundled_ores_keep_original_placements() {
 #[test]
 fn ore_order_only_breaks_ties() {
     let registry = registry();
-    let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     config.cave_threshold = 0.;
     let mut rules = config.ores.clone().into_iter();
     let mut coal = rules.next().unwrap();
@@ -127,7 +128,7 @@ fn ore_order_only_breaks_ties() {
 fn explicit_salts_separate_rules_for_the_same_ore() {
     let registry = registry();
     let samples = |salt| {
-        let mut config = WorldgenConfig::from_json(CONFIG).unwrap();
+        let mut config = settings(REFERENCE_SEED);
         config.cave_threshold = 0.;
         config.ores.truncate(1);
         let ore = config.ores.first_mut().unwrap();
@@ -180,7 +181,7 @@ fn ores_only_replace_stone_in_range() {
 /// Unknown ore reports field.
 #[test]
 fn unknown_ore_reports_field() {
-    let mut config: WorldgenConfig = WorldgenConfig::from_json(CONFIG).unwrap();
+    let mut config = settings(REFERENCE_SEED);
     let disabled = config.ores.get_mut(1).expect("bundled iron rule");
     disabled.chance = 0.;
     disabled.block = "gold_ore".parse().unwrap();

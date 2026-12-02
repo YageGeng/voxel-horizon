@@ -2,6 +2,7 @@
 
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
+use voxel_chunk::ChunkPos;
 
 use crate::generator::Sea;
 use crate::ores::OreRule;
@@ -83,7 +84,9 @@ impl WorldgenIds {
                 .map(|name| terrain("blocks.gravel", name))
                 .transpose()?;
             Some(Sea {
-                level,
+                // The session can fill only the representable vertical world.
+                level: level
+                    .min(ChunkPos::MAX_Y * voxel_chunk::Chunk::SIZE - 1),
                 water,
                 gravel,
             })

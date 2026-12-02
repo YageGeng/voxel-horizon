@@ -5,11 +5,11 @@ use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::caves::CaveField;
+use crate::hydrology::Hydrology;
 use crate::ids::WorldgenIds;
 use crate::noise::TerrainNoise;
 use crate::surface::Column;
-use crate::trees::TreePlacer;
-use crate::{GeneratorVersion, WorldgenConfig, WorldgenError};
+use crate::{WorldgenConfig, WorldgenError};
 
 /// Surface type of a column.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -17,6 +17,8 @@ pub enum Biome {
     /// Grass and trees.
     #[default]
     Plains,
+    /// Wooded grassland with continuous forest cover.
+    Forest,
     /// Sand.
     Desert,
     /// Snow-covered grass.
@@ -56,7 +58,11 @@ impl Sea {
 }
 
 /// Produces reproducible chunks for a fixed generator version, configuration and block registry.
+#[derive(typed_builder::TypedBuilder)]
+#[builder(builder_method(vis = "pub(crate)"), builder_type(vis = "pub(crate)"))]
 pub struct TerrainGenerator {
+    #[builder(default, setter(skip))]
+    pub(crate) hydrology: Hydrology,
     pub(crate) config: WorldgenConfig,
     pub(crate) ids: WorldgenIds,
     pub(crate) noise: TerrainNoise,
@@ -72,18 +78,23 @@ impl TerrainGenerator {
     /// Height above which no terrain exists, keeping trees inside the world.
     const MAX_SURFACE: f32 = 249.0;
 
+    /// Maximum density returned by the grassland climate, used to reject cold border roots.
+    pub(crate) const MAX_TREE_DENSITY: f32 = 3.0;
+
     /// Compiles all terrain rules against the supplied registry for this world.
     ///
     /// # Errors
     /// Returns the invalid configuration field if noise or block resolution fails.
     pub fn new(
-        config: WorldgenConfig,
+        mut config: WorldgenConfig,
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
+        // Older pack headers select the same current algorithm; expose the effective version.
+        config.generator_version = crate::GeneratorVersion::V2;
         config.validate_frequencies()?;
         let ids = WorldgenIds::resolve(&config, registry)?;
         let noise = TerrainNoise::new(&config);
-        Ok(Self { config, ids, noise })
+        Ok(Self::builder().config(config).ids(ids).noise(noise).build())
     }
 
     /// The configuration used to compile this generator.
@@ -92,9 +103,9 @@ impl TerrainGenerator {
         &self.config
     }
 
-    /// Surface block height of column (`x`, `z`).
+    /// Uncarved continental terrain, independent of all water and spatial caches.
     #[must_use]
-    pub fn surface_height(&self, x: i32, z: i32) -> i32 {
+    pub(crate) fn base_height(&self, x: i32, z: i32) -> i32 {
         let (fx, fz) = (x as f32, z as f32);
         let mut h = self.config.spline_height(self.noise.continent(fx, fz));
         if h > TerrainGenerator::MOUNTAIN_BASE {
@@ -110,16 +121,29 @@ impl TerrainGenerator {
     /// Biome of column (`x`, `z`).
     #[must_use]
     pub fn biome(&self, x: i32, z: i32) -> Biome {
-        let (fx, fz) = (x as f32, z as f32);
-        let t = self.noise.temperature(fx, fz);
-        let m = self.noise.humidity(fx, fz);
+        self.vegetation(x, z).0
+    }
+
+    /// Uses one climate sample for the biome and a continuous forest-edge tree density.
+    pub(crate) fn vegetation(&self, x: i32, z: i32) -> (Biome, f32) {
+        let t = self.noise.temperature(x as f32, z as f32);
+        let m = self.noise.humidity(x as f32, z as f32);
         if t < -0.3 {
-            Biome::Snowy
-        } else if t > 0.35 && m < 0.0 {
-            Biome::Desert
-        } else {
-            Biome::Plains
+            return (Biome::Snowy, 0.);
         }
+        if t > 0.35 && m < 0. {
+            return (Biome::Desert, 0.);
+        }
+        let edge = ((m - 0.07) / 0.26).clamp(0., 1.);
+        let cover = edge * edge * (3. - 2. * edge);
+        (
+            if m > 0.20 {
+                Biome::Forest
+            } else {
+                Biome::Plains
+            },
+            0.24 + (Self::MAX_TREE_DENSITY - 0.24) * cover,
+        )
     }
 
     /// Generates every block of chunk `pos`.
@@ -128,32 +152,27 @@ impl TerrainGenerator {
         if !pos.in_world() {
             return Chunk::Uniform(BlockId::AIR);
         }
-        match self.config.generator_version {
-            GeneratorVersion::V1 => self.generate_v1(pos),
-        }
-    }
-
-    /// Generates an in-world chunk using the V1 terrain and vegetation rules.
-    fn generate_v1(&self, pos: ChunkPos) -> Chunk {
         let origin = pos.origin();
-        // Each column shares its height and layers across all 32 cells.
-        let columns: [Column; 1024] = std::array::from_fn(|i| {
-            let (dx, dz) = ((i % 32) as i32, (i / 32) as i32);
-            self.column(origin.x + dx, origin.z + dz, origin.y)
-        });
-        let top = columns.iter().map(|c| c.height).max().unwrap_or(0);
-        let sea = self.ids.sea;
-        let mut chunk = if origin.y > top {
-            sea.map_or(Chunk::Uniform(BlockId::AIR), |sea| {
-                sea.above_terrain(origin.y)
-            })
-        } else {
-            self.fill_terrain(origin, &columns, top)
-        };
-        // A dry shore can overhang any neighboring air, even in an all-sky
-        // chunk. All tree cells are strictly above their dry root and sea level.
-        if sea.is_none_or(|sea| origin.y + Chunk::SIZE - 1 > sea.level) {
-            TreePlacer { generator: self }.place_into(pos, &mut chunk);
+        let tile = self.terrain_tile(pos.0.x, pos.0.z);
+        let limits = tile.limits;
+        let mut chunk =
+            if origin.y > limits.ground_max && origin.y > limits.water_max {
+                Chunk::Uniform(BlockId::AIR)
+            } else if origin.y > limits.ground_max
+                && let Some(sea) = self.ids.sea
+                && (limits.water_min == limits.water_max
+                    || origin.y + 31 <= limits.water_min)
+            {
+                Sea {
+                    level: limits.water_min,
+                    ..sea
+                }
+                .above_terrain(origin.y)
+            } else {
+                self.fill_terrain(origin, &tile.columns, limits.ground_max)
+            };
+        if self.config.tree_chance > 0. {
+            self.place_trees(pos, &tile, &mut chunk);
         }
         chunk
     }
@@ -197,14 +216,38 @@ impl TerrainGenerator {
             let column = columns.get(index).copied().unwrap_or_default();
             let y = origin.y + l.y;
             // The heightmap bounds standing water independently of carved air and ores.
-            if y > column.height {
+            if y > column.land.height {
                 return self
                     .ids
                     .sea
-                    .filter(|sea| y <= sea.level)
+                    .filter(|_| {
+                        column.land.water.is_some_and(|(_, level)| y <= level)
+                    })
                     .map_or(BlockId::AIR, |sea| sea.water);
             }
-            let depth = column.height - y;
+            if let Some(cave) = column.land.cave {
+                let (bed, ceiling) =
+                    (i32::from(cave.bed), i32::from(cave.ceiling));
+                if y > bed && y < ceiling {
+                    return self
+                        .ids
+                        .sea
+                        .filter(|_| {
+                            column
+                                .land
+                                .water
+                                .is_some_and(|(_, level)| y <= level)
+                        })
+                        .map_or(BlockId::AIR, |sea| sea.water);
+                }
+                // Keep a two-block stone lining where unrelated noise caves intersect the bed or the vault.
+                if (bed - 1..=bed).contains(&y)
+                    || (ceiling..=ceiling + 1).contains(&y)
+                {
+                    return self.ids.stone;
+                }
+            }
+            let depth = column.land.height - y;
             if depth > config.cave_min_depth
                 && caves
                     .as_ref()

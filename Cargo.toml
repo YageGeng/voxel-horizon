@@ -82,7 +82,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 # Terrain
-# V1 terrain and its extreme-seed compatibility depend on this noise implementation.
+# Terrain and its extreme-seed samples depend on this noise implementation.
 fastnoise-lite = "=1.1.1"
 
 # Infrastructure

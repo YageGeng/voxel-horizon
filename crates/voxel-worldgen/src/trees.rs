@@ -4,8 +4,8 @@ use glam::IVec3;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 
-use crate::TerrainGenerator;
 use crate::hash::ColumnHash;
+use crate::{Biome, TerrainGenerator};
 
 /// A tree rooted on the ground cell `root`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,70 +18,59 @@ pub(crate) struct Tree {
     hash: ColumnHash,
 }
 
-/// Writes trees touching a chunk into it.
-pub(crate) struct TreePlacer<'a> {
-    pub(crate) generator: &'a TerrainGenerator,
+/// All roots reaching one horizontal tile and the vertical chunks any of them can touch.
+pub(crate) struct Canopy {
+    roots: Vec<Tree>,
+    layers: u16,
 }
 
-impl TreePlacer<'_> {
-    /// Canopy reach from the trunk; also the scan margin around a chunk.
-    const REACH: i32 = 2;
-
-    /// Hash salt for tree decisions.
-    const TREE_SALT: u32 = 0x7e3e;
-
-    /// The tree rooted in column (`x`, `z`), if one grows there.
-    pub(crate) fn tree_at(&self, x: i32, z: i32) -> Option<Tree> {
-        let g = self.generator;
-        let hash = ColumnHash::new(g.config.seed, x, z, TreePlacer::TREE_SALT);
-        // Cheap hash test first; noise only for the rare candidates.
-        if hash.unit() >= g.config.tree_chance {
-            return None;
+impl From<Vec<Tree>> for Canopy {
+    /// Marks both ends of each tree, whose height fits within two consecutive chunk layers.
+    fn from(roots: Vec<Tree>) -> Self {
+        let mut layers = 0;
+        for tree in &roots {
+            for y in [tree.root.y + 1, tree.root.y + tree.trunk + Tree::CROWN] {
+                layers |= 1 << (y.div_euclid(Chunk::SIZE) - ChunkPos::MIN_Y);
+            }
         }
-        let h = g.surface_height(x, z);
-        if !g.surface_layers(x, z, h, g.biome(x, z)).supports_trees {
-            return None;
-        }
-        let trunk = 4 + (hash.0 >> 32).rem_euclid(3) as i32;
-        let fits = h + trunk + Tree::CROWN < 256;
-        fits.then_some(Tree {
-            root: IVec3::new(x, h, z),
-            trunk,
-            hash,
-        })
+        Self { roots, layers }
     }
+}
 
-    /// Writes every trunk and leaf cell of nearby trees that falls
-    /// inside chunk `pos`. Leaves only fill air and trunks overwrite, so
-    /// the result does not depend on the order trees are visited.
-    pub(crate) fn place_into(&self, pos: ChunkPos, chunk: &mut Chunk) {
+impl Canopy {
+    /// Skips the full root list when this vertical chunk lies outside every tree.
+    pub(crate) fn roots(&self, chunk_y: i32) -> &[Tree] {
+        if self.layers & (1 << (chunk_y - ChunkPos::MIN_Y)) == 0 {
+            &[]
+        } else {
+            &self.roots
+        }
+    }
+}
+
+impl TerrainGenerator {
+    /// Writes the tile's cached canopy, clipping it to this vertical chunk.
+    pub(crate) fn place_trees(
+        &self,
+        pos: ChunkPos,
+        tile: &crate::surface::TerrainTile,
+        chunk: &mut Chunk,
+    ) {
         let origin = pos.origin();
-        let ids = &self.generator.ids;
-        // Include the last representable root when the canopy margin spans a world edge.
-        let roots = |start: i32| {
-            start.saturating_sub(Self::REACH)
-                ..=start.saturating_add(Chunk::SIZE - 1 + Self::REACH)
-        };
-        for x in roots(origin.x) {
-            for z in roots(origin.z) {
-                let Some(tree) = self.tree_at(x, z) else {
-                    continue;
-                };
-                let bottom = tree.root.y + 1;
-                let top = tree.root.y + tree.trunk + Tree::CROWN;
-                if top < origin.y || bottom >= origin.y + Chunk::SIZE {
+        for &tree in tile.canopy.roots(pos.0.y) {
+            let dy = tree.root.y - origin.y;
+            if dy + tree.trunk + Tree::CROWN < 0 || dy + 1 >= Chunk::SIZE {
+                continue;
+            }
+            for (cell, trunk) in tree.cells() {
+                let (owner, local) = ChunkPos::from_world(cell);
+                if owner != pos {
                     continue;
                 }
-                for (cell, trunk) in tree.cells() {
-                    let (cell_chunk, local) = ChunkPos::from_world(cell);
-                    if cell_chunk != pos {
-                        continue;
-                    }
-                    if trunk {
-                        chunk.set(local, ids.log);
-                    } else if chunk.get(local) == BlockId::AIR {
-                        chunk.set(local, ids.leaves);
-                    }
+                if trunk {
+                    chunk.set(local, self.ids.log);
+                } else if chunk.get(local) == BlockId::AIR {
+                    chunk.set(local, self.ids.leaves);
                 }
             }
         }
@@ -89,8 +78,40 @@ impl TreePlacer<'_> {
 }
 
 impl Tree {
-    /// Leaves extend this far above the trunk top.
-    const CROWN: i32 = 2;
+    pub(crate) const CROWN: i32 = 2;
+
+    /// Places roots according to local canopy density and clips crowns at the world ceiling.
+    pub(crate) fn at(
+        g: &TerrainGenerator,
+        x: i32,
+        z: i32,
+        climate: Option<(Biome, f32)>,
+        ground: impl FnOnce(Biome) -> Option<i32>,
+    ) -> Option<Self> {
+        let hash = ColumnHash::new(g.config.seed, x, z, 0x7e3e);
+        // A configured probability of one remains useful for fully wooded content packs.
+        let p = g.config.tree_chance;
+        let grows = |density: f32| p >= 1. || hash.unit() < p * density;
+        // A border column normally has no cached climate. Reject most seeds before sampling it.
+        let (biome, density) = match climate {
+            Some(climate) => climate,
+            None if grows(TerrainGenerator::MAX_TREE_DENSITY) => {
+                g.vegetation(x, z)
+            }
+            None => return None,
+        };
+        if !grows(density) {
+            return None;
+        }
+        // Hydrology at a neighboring root is needed only after its density roll succeeds.
+        let height = ground(biome)?;
+        let trunk = 4 + (hash.0 >> 32).rem_euclid(3) as i32;
+        (height + trunk + Self::CROWN < 256).then_some(Self {
+            root: IVec3::new(x, height, z),
+            trunk,
+            hash,
+        })
+    }
 
     /// Cells of the tree, each flagged `true` for trunk.
     ///

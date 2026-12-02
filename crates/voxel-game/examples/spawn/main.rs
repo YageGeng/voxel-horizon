@@ -1,5 +1,6 @@
 //! Measures the real game window at spawn. Run `cargo run -p voxel-game --example spawn`.
 //! Pass `high` or `performance` to compare both budgets at the same desktop scale.
+//! Pass `travel` to measure streaming while flying east from (0.5, 90, 0.5), one block per frame.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
 //! Use `native` for the unmodified Bevy backend. Run `faces-off` and `faces-on` in separate processes to compare steady spawn frame rates.
@@ -9,15 +10,17 @@ mod comparison;
 use std::time::Duration;
 
 use bevy::{prelude::*, window::PrimaryWindow};
+use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
-use voxel_player::Look;
+use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
 use voxel_render::TerrainQuality;
-use voxel_world::{FaceCulling, StreamingStats, TerrainOrder};
+use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
 /// Runs the normal game with an optional quality override and a bounded frame sample.
 fn main() -> AppExit {
     let mut app = App::new();
-    app.add_plugins(GamePlugin);
+    app.add_plugins(GamePlugin)
+        .insert_resource(WorldSeed(20_261_128));
     let mut compare = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -43,6 +46,19 @@ fn main() -> AppExit {
                     TerrainOrder::Near,
                 ))
             }
+            "travel" => {
+                app.init_resource::<Travel>()
+                    .add_systems(
+                        Update,
+                        Travel::advance.before(PlayerSet::Camera),
+                    )
+                    .add_systems(
+                        Last,
+                        Travel::report
+                            .after(SpawnFrames::sample)
+                            .run_if(resource_exists::<Generator>),
+                    );
+            }
             "small" => {
                 app.add_systems(Startup, SpawnFrames::small_window);
             }
@@ -54,11 +70,15 @@ fn main() -> AppExit {
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [travel]"
                 );
                 return AppExit::error();
             }
         }
+    }
+    if compare.is_some() && app.world().contains_resource::<Travel>() {
+        eprintln!("Travel requires its own moving-camera run.");
+        return AppExit::error();
     }
     if let Some(comparison) = compare {
         app.add_plugins(comparison);
@@ -66,6 +86,54 @@ fn main() -> AppExit {
         app.add_systems(Last, SpawnFrames::sample);
     }
     app.add_systems(Update, SpawnFrames::face_canopy).run()
+}
+
+/// Repeats a horizontal flight at a fixed height, independent of local ground shape or frame rate.
+#[derive(Default, Resource)]
+struct Travel {
+    settled_frames: usize,
+}
+
+impl Travel {
+    /// Holds the camera still for sixty frames, then flies through the same columns on every run.
+    fn advance(
+        mut state: ResMut<'_, Self>,
+        stats: Res<'_, StreamingStats>,
+        mut players: Query<'_, '_, (&mut PhysicsPos, &mut Look), With<Player>>,
+    ) {
+        if !stats.initial_done {
+            return;
+        }
+        let Ok((mut pos, mut look)) = players.single_mut() else {
+            return;
+        };
+        let step = state.settled_frames.saturating_sub(60);
+        let feet = Vec3::new(0.5 + step as f32, 90., 0.5);
+        pos.prev = feet;
+        pos.curr = feet;
+        look.yaw = -std::f32::consts::FRAC_PI_2;
+        look.pitch = -0.28;
+        state.settled_frames += 1;
+    }
+
+    /// Records plan occupancy beside the completed flight's wall-clock timings.
+    fn report(
+        travel: Res<'_, Self>,
+        generator: Res<'_, Generator>,
+        mut exits: MessageReader<'_, '_, AppExit>,
+    ) {
+        if exits.read().any(|e| *e == AppExit::Success) {
+            let cache = generator.0.watershed_cache_stats();
+            let last_x = travel.settled_frames.saturating_sub(61) as f32 + 0.5;
+            println!(
+                "seed {}, eastward flight x=0.5..{last_x}, feet y=90 z=0.5, watershed cache {} resident plans, {} peak plans, {} builds",
+                generator.0.config().seed,
+                cache.entries,
+                cache.peak_entries,
+                cache.builds
+            );
+        }
+    }
 }
 
 /// Inter-frame wall times after the initial area and rendering pipelines have settled.

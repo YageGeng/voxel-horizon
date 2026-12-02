@@ -74,7 +74,15 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         id(chest),
         BlockStateFile::from_json(cube_state).expect("chest state"),
     );
-    data.insert(id(chest), BlockDataFile::from_json(r#"{"solid":true,"render_layer":"opaque","behaviors":{"chest":true}}"#).expect("chest fixture"));
+    let chest_data = if chest == "chest" {
+        include_str!("../../../../assets/content/data/horizon/block/chest.json")
+    } else {
+        r#"{"solid":true,"render_layer":"opaque","behaviors":{"chest":true}}"#
+    };
+    data.insert(
+        id(chest),
+        BlockDataFile::from_json(chest_data).expect("chest fixture"),
+    );
     states.insert(
         id("log"),
         BlockStateFile::from_json(LOG).expect("log parses"),
@@ -167,6 +175,15 @@ pub fn player_app_with_registry(
     with_floor: bool,
     registry: BlockRegistry,
 ) -> App {
+    player_app_with_settings(with_floor, registry, |_| {})
+}
+
+/// Creates a fresh world with any test settings installed before the game-entry systems choose spawn.
+pub fn player_app_with_settings(
+    with_floor: bool,
+    registry: BlockRegistry,
+    configure: impl FnOnce(&mut WorldgenConfig),
+) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -179,10 +196,12 @@ pub fn player_app_with_registry(
         Duration::from_secs_f64(1.0 / 64.0),
     ));
     let registry = Arc::new(registry);
-    let config: WorldgenConfig = WorldgenConfig::from_json(include_str!(
+    let mut config: WorldgenConfig = WorldgenConfig::from_json(include_str!(
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
     .expect("worldgen parses");
+    config.seed = 20_261_128;
+    configure(&mut config);
     let generator =
         TerrainGenerator::new(config, &registry).expect("player test terrain");
     app.insert_resource(Generator(Arc::new(generator)));

@@ -3,6 +3,9 @@
 //! `cargo run -p voxel-game --example shoreline -- [output-directory]`
 //! requires a timestamp-capable GPU and defaults to `target/shoreline`.
 
+mod coast;
+
+use coast::Coast;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -20,11 +23,10 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
-use voxel_assets::{GameState, VoxelAssetsPlugin};
+use voxel_assets::{GameState, VoxelAssetsPlugin, WorldSeed};
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
 use voxel_world::{
-    ChunkMeshes, StreamingAnchor, StreamingConfig, StreamingStats,
-    VoxelWorldPlugin,
+    ChunkMeshes, StreamingAnchor, StreamingConfig, VoxelWorldPlugin,
 };
 
 /// Runs the production render and streaming plugins with one offscreen camera.
@@ -68,6 +70,7 @@ fn main() -> AppExit {
             VoxelRenderPlugin,
             VoxelWorldPlugin,
         ))
+        .insert_resource(WorldSeed(Coast::SEED))
         .insert_resource(StreamingConfig::builder().radius(6).build())
         .add_systems(
             OnEnter(GameState::InGame),
@@ -131,8 +134,8 @@ impl Scene {
             CameraEnvironment::bundle(),
             StreamingAnchor,
             RenderTarget::Image(target.clone().into()),
-            Transform::from_xyz(32.0, 66.0, -73.0)
-                .looking_at(Vec3::new(-6.0, 48.0, -26.0), Vec3::Y),
+            Transform::from_translation(Coast::EYE)
+                .looking_at(Coast::TARGET, Vec3::Y),
         ));
         commands.insert_resource(Self {
             target,
@@ -177,7 +180,7 @@ impl Scene {
 /// Production state read together once per GPU readback.
 #[derive(SystemParam)]
 struct Readback<'w, 's> {
-    stats: Res<'w, StreamingStats>,
+    coast: Coast<'w, 's>,
     diagnostics: Res<'w, DiagnosticsStore>,
     chunks: Query<'w, 's, &'static ChunkMeshes>,
 }
@@ -263,7 +266,7 @@ impl Samples {
             exit.write(AppExit::Success);
             return;
         }
-        if !readback.stats.initial_done {
+        if !readback.coast.streaming.initial_done {
             return;
         }
         // Each set of GPU pass statistics from one frame has a common readback timestamp.
@@ -279,6 +282,20 @@ impl Samples {
         };
         if state.last == Some(opaque.time) {
             return;
+        }
+        if state.readbacks == 0 {
+            if let Err(reason) = readback.coast.validate() {
+                tracing::error!(
+                    "Shoreline capture at {} failed terrain validation: {reason}",
+                    Coast::EYE
+                );
+                exit.write(AppExit::error());
+                return;
+            }
+            tracing::info!(
+                "Verified shoreline water, beach and sediment at {}",
+                Coast::TARGET
+            );
         }
         state.last = Some(opaque.time);
         let epoch = state.readbacks / Self::EPOCH;
@@ -331,3 +348,6 @@ impl Samples {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

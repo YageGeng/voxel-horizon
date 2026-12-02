@@ -9,7 +9,6 @@ mod samples;
 use samples::Samples;
 use std::{
     path::PathBuf,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -27,12 +26,14 @@ use bevy::{
     window::ExitCondition,
     winit::WinitPlugin,
 };
-use voxel_assets::{Blocks, GameState, Generator, VoxelAssetsPlugin};
+use voxel_assets::{GameState, Generator, VoxelAssetsPlugin, WorldSeed};
+use voxel_block::ViewMedium;
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
 use voxel_world::{
-    StreamingAnchor, StreamingConfig, StreamingStats, VoxelWorldPlugin,
+    ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats, VoxelReader,
+    VoxelWorldPlugin,
 };
-use voxel_worldgen::TerrainGenerator;
+use voxel_worldgen::WaterBody;
 
 /// Boots the production renderer and generator with one offscreen camera.
 fn main() -> AppExit {
@@ -71,9 +72,14 @@ fn main() -> AppExit {
         VoxelWorldPlugin,
     ))
     .insert_resource(StreamingConfig::builder().radius(6).build())
-    .insert_resource(Bay { mode, capture })
-    .add_systems(OnExit(GameState::Loading), Bay::pin_seed)
+    .insert_resource(Bay {
+        mode,
+        capture,
+        validated: false,
+    })
+    .insert_resource(WorldSeed(Bay::SEED))
     .add_systems(OnEnter(GameState::InGame), Bay::spawn)
+    .add_systems(Last, Bay::validate.run_if(in_state(GameState::InGame)))
     .add_systems(Last, Bay::timeout);
     match mode {
         BayMode::Timing(_) => Samples::register_timing(&mut app),
@@ -125,6 +131,7 @@ impl From<BayMode> for RenderPlugin {
 struct Bay {
     mode: BayMode,
     capture: Option<PathBuf>,
+    validated: bool,
 }
 
 impl Bay {
@@ -132,12 +139,103 @@ impl Bay {
 
     const WARMUP: usize = 40;
 
-    /// Starts sampling once the streamed scene and the submerged view are ready.
-    fn ready(
+    const SEED: i32 = 20261128;
+    const EYE: Vec3 = Vec3::new(-967.5, 47.5, -1359.5);
+    const DIRECTION: Vec3 = Vec3::new(-1., 0.12, 0.1);
+
+    /// Gates both GPU collectors on the one-time inspection of actual streamed blocks.
+    fn ready(bay: Res<'_, Self>) -> bool {
+        bay.validated
+    }
+
+    /// Requires a submerged camera, the near shore across the field of view, and an open seaward mouth.
+    fn validate(
+        mut bay: ResMut<'_, Self>,
         stats: Res<'_, StreamingStats>,
-        camera: Query<'_, '_, &CameraEnvironment, With<StreamingAnchor>>,
-    ) -> bool {
-        stats.initial_done && camera.single().is_ok_and(|env| env.underwater)
+        cameras: Query<
+            '_,
+            '_,
+            (&GlobalTransform, &CameraEnvironment),
+            With<StreamingAnchor>,
+        >,
+        generator: Res<'_, Generator>,
+        world: VoxelReader<'_, '_>,
+        mut exit: MessageWriter<'_, AppExit>,
+    ) {
+        if bay.validated || !stats.initial_done {
+            return;
+        }
+        let Ok((transform, env)) = cameras.single() else {
+            tracing::error!(
+                "Bay camera missing or ambiguous at {} for seed {}",
+                Self::EYE,
+                Self::SEED
+            );
+            exit.write(AppExit::error());
+            return;
+        };
+        let eye = transform.translation();
+        let cell = eye.floor().as_ivec3();
+        let forward =
+            transform.forward().as_vec3().with_y(0.).normalize_or_zero();
+        let right = forward.cross(Vec3::Y);
+        let view = world.view();
+        let is_water = |cell| {
+            view.block(cell).is_some_and(|id| {
+                world.registry().block_of(id).view_medium == ViewMedium::Water
+            })
+        };
+        let reach = |direction: Vec3| {
+            let ray = direction.normalize_or_zero();
+            (0..=120)
+                .take_while(|d| {
+                    is_water((eye + ray * *d as f32).floor().as_ivec3())
+                })
+                .count()
+        };
+        // At eye height the five near-shore rays hit land. Side rays locate both arms,
+        // and the opposite ray must remain in water through the open mouth.
+        let shore =
+            [-0.65, -0.35, 0., 0.35, 0.65].map(|s| reach(forward + s * right));
+        let arms = [reach(-right), reach(right)];
+        let mouth = reach(-forward);
+        let water = generator.0.water_at(cell.x, cell.z);
+        let depth = (0..=64)
+            .take_while(|dy| is_water(cell.with_y(48 - *dy)))
+            .count();
+        if !env.underwater
+            || water != Some((WaterBody::Ocean, 48))
+            || depth != 8
+            || shore != [29, 28, 26, 28, 30]
+            || arms != [94, 93]
+            || mouth < 70
+        {
+            tracing::error!(
+                "Bay mismatch for seed {} at {} facing {}: underwater={}, water={:?}, depth={}, shore={:?}, arms={:?}, mouth={}",
+                Self::SEED,
+                eye,
+                forward,
+                env.underwater,
+                water,
+                depth,
+                shore,
+                arms,
+                mouth
+            );
+            exit.write(AppExit::error());
+            return;
+        }
+        tracing::info!(
+            "validated bay for seed {} at {} facing {}: {} water blocks, visible shore distances {:?}, arms {:?}, open mouth {}+",
+            Self::SEED,
+            eye,
+            transform.forward(),
+            depth,
+            shore,
+            arms,
+            mouth
+        );
+        bay.validated = true;
     }
 
     /// Bounds startup, hardware readback and optional screenshot waits in both modes.
@@ -155,30 +253,7 @@ impl Bay {
         }
     }
 
-    /// Keeps the benchmark bay fixed even when a developer changes the playable world's seed.
-    fn pin_seed(
-        mut generator: ResMut<'_, Generator>,
-        blocks: Res<'_, Blocks>,
-        mut exit: MessageWriter<'_, AppExit>,
-    ) {
-        const SEED: i32 = 20261128;
-        if generator.0.config().seed == SEED {
-            return;
-        }
-        let mut config = generator.0.config().clone();
-        config.seed = SEED;
-        match TerrainGenerator::new(config, &blocks.0) {
-            Ok(fixed) => generator.0 = Arc::new(fixed),
-            Err(error) => {
-                tracing::error!(
-                    "Cannot initialize benchmark seed {SEED}: {error}"
-                );
-                exit.write(AppExit::error());
-            }
-        }
-    }
-
-    /// Looks across the shipped seed's bay from just below sea level.
+    /// Looks across the benchmark bay from just below sea level.
     fn spawn(
         mut commands: Commands<'_, '_>,
         bay: Res<'_, Self>,
@@ -197,8 +272,8 @@ impl Bay {
             CameraEnvironment::bundle(),
             StreamingAnchor,
             RenderTarget::Image(images.add(image).into()),
-            Transform::from_xyz(31.5, 47.5, -25.5)
-                .looking_to(Vec3::new(-1., 0.12, 0.1), Vec3::Y),
+            Transform::from_translation(Self::EYE)
+                .looking_to(Self::DIRECTION, Vec3::Y),
         ));
     }
 

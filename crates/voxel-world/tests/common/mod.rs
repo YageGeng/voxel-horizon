@@ -133,10 +133,11 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
         solid: Handle::default(),
         translucent: Handle::default(),
     });
-    let config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
+    let mut config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))
     .expect("worldgen settings parse");
+    config.seed = 20_261_128;
     let terrain = voxel_worldgen::TerrainGenerator::new(config, &registry)
         .expect("test terrain");
     app.insert_resource(Generator(Arc::new(terrain)));

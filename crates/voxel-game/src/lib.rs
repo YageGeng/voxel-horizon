@@ -1,5 +1,9 @@
 //! Voxel Horizon: assembles the engine plugins into one game.
 
+mod launch;
+
+pub use launch::LaunchOptions;
+
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
