@@ -68,13 +68,16 @@ impl Plugin for Comparison {
                 FaceCulling::Disabled
             })
             .insert_resource(SectionCulling::Measure)
-            .add_plugins(RenderDiagnosticsPlugin)
             .init_resource::<Capture>()
             .add_systems(Last, Self::deadline)
             .add_systems(
                 Last,
                 Epoch::sample.run_if(resource_exists::<voxel_assets::Blocks>),
             );
+        // `passes` may already have registered the unique diagnostics plugin.
+        if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+            app.add_plugins(RenderDiagnosticsPlugin);
+        }
     }
 }
 

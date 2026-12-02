@@ -26,8 +26,12 @@ var<storage, read> animations: array<vec2<u32>>;
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // The sign of AO marks water without another vertex attribute or translucent draw.
-    if !is_front && in.uv_b.y >= 0.0 {
-        discard;
+    // Only blended pipelines see back faces; keeping `discard` out of opaque pipelines
+    // preserves early depth rejection.
+    @if(VOXEL_BLEND) {
+        if !is_front && in.uv_b.y >= 0.0 {
+            discard;
+        }
     }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 

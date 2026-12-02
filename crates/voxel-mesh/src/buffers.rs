@@ -254,13 +254,19 @@ impl From<&voxel_block::BlockState> for MeshBuffers {
 }
 
 /// Meshes of one chunk, split by render pass.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
 pub struct ChunkMeshData {
-    /// Opaque and cutout faces (alpha-tested pass).
+    /// Opaque faces, drawn without alpha testing so early depth rejection stays enabled.
+    #[builder(default)]
     pub solid: MeshBuffers,
+    /// Cutout faces such as leaves (alpha-tested pass).
+    #[builder(default)]
+    pub cutout: MeshBuffers,
     /// Translucent faces (blended pass).
+    #[builder(default)]
     pub translucent: MeshBuffers,
     /// Disjoint world-space boxes occupied by water, including buried water.
+    #[builder(default)]
     pub water: Vec<crate::WaterVolume>,
 }
 
@@ -268,7 +274,9 @@ impl ChunkMeshData {
     /// Whether neither pass has anything to draw.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.solid.is_empty() && self.translucent.is_empty()
+        self.solid.is_empty()
+            && self.cutout.is_empty()
+            && self.translucent.is_empty()
     }
 }
 

@@ -1,4 +1,4 @@
-//! Orders terrain in the main camera's actual alpha-mask draw list before Bevy prepares instances.
+//! Orders terrain in the main camera's actual opaque draw list before Bevy prepares instances.
 mod draw;
 mod order;
 use draw::DrawTerrain;
@@ -7,7 +7,7 @@ use voxel_render::IndexRuns;
 
 use bevy::{
     asset::UntypedAssetId,
-    core_pipeline::core_3d::AlphaMask3d,
+    core_pipeline::core_3d::Opaque3d,
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -21,7 +21,7 @@ use bevy::{
     },
 };
 
-/// Submission strategy for the streaming camera's opaque and cutout terrain.
+/// Submission strategy for the streaming camera's opaque terrain; cutout terrain keeps Bevy's native alpha-mask batching.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerrainOrder {
     /// Let the game select a backend during startup, before it creates world cameras.
@@ -44,13 +44,13 @@ impl Plugin for TerrainOrder {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<ViewTerrain>()
-                .add_render_command::<AlphaMask3d, DrawTerrain>()
+                .add_render_command::<Opaque3d, DrawTerrain>()
                 .add_systems(ExtractSchedule, ViewTerrain::extract)
                 .add_systems(
                     Render,
                     ViewTerrain::order
                         .in_set(RenderSystems::PhaseSort)
-                        .after(sort_binned_render_phase::<AlphaMask3d>),
+                        .after(sort_binned_render_phase::<Opaque3d>),
                 );
         }
     }
@@ -106,8 +106,8 @@ impl ViewTerrain {
     /// Routes partial draws through the terrain command and orders the bins Bevy actually submits.
     fn order(
         current: Res<'_, Self>,
-        functions: Res<'_, DrawFunctions<AlphaMask3d>>,
-        mut phases: ResMut<'_, ViewBinnedRenderPhases<AlphaMask3d>>,
+        functions: Res<'_, DrawFunctions<Opaque3d>>,
+        mut phases: ResMut<'_, ViewBinnedRenderPhases<Opaque3d>>,
         mut orders: Local<'_, HashMap<Entity, (Vec3, BinOrder)>>,
     ) {
         orders.retain(|id, _| current.near && current.views.contains_key(id));

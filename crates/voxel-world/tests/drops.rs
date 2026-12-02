@@ -35,6 +35,7 @@ fn scene() -> App {
     let materials = app.world().resource::<Assets<VoxelMaterial>>();
     app.insert_resource(VoxelMaterials {
         solid: materials.reserve_handle(),
+        cutout: materials.reserve_handle(),
         translucent: materials.reserve_handle(),
     });
     let blocks = common::registry();

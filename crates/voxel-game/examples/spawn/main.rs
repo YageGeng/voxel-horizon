@@ -1,6 +1,8 @@
 //! Measures the real game window at spawn. Run `cargo run -p voxel-game --example spawn`.
 //! Pass `high` or `performance` to compare both budgets at the same desktop scale.
 //! Pass `travel` to measure streaming while flying east from (0.5, 90, 0.5), one block per frame.
+//! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
+//! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
 //! Use `native` for the unmodified Bevy backend. Run `faces-off` and `faces-on` in separate processes to compare steady spawn frame rates.
@@ -9,7 +11,10 @@ mod comparison;
 
 use std::time::Duration;
 
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::{
+    diagnostic::DiagnosticsStore, prelude::*,
+    render::diagnostic::RenderDiagnosticsPlugin, window::PrimaryWindow,
+};
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
@@ -59,6 +64,9 @@ fn main() -> AppExit {
                             .run_if(resource_exists::<Generator>),
                     );
             }
+            "passes" => {
+                app.add_plugins(RenderDiagnosticsPlugin);
+            }
             "small" => {
                 app.add_systems(Startup, SpawnFrames::small_window);
             }
@@ -70,13 +78,17 @@ fn main() -> AppExit {
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [travel]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [passes] [travel]"
                 );
                 return AppExit::error();
             }
         }
     }
-    if compare.is_some() && app.world().contains_resource::<Travel>() {
+    // Fixed spawn layouts only pick the backend and lift the refresh-rate cap, so they can fly too;
+    // paired A/B comparisons place their own cameras.
+    if compare.is_some_and(|c| !matches!(c, comparison::Comparison::Spawn(..)))
+        && app.world().contains_resource::<Travel>()
+    {
         eprintln!("Travel requires its own moving-camera run.");
         return AppExit::error();
     }
@@ -159,12 +171,14 @@ impl SpawnFrames {
     }
 
     /// Reports throughput and tail latency for the same 180 consecutive frames.
+    #[allow(clippy::too_many_arguments)]
     fn sample(
         mut samples: Local<'_, Self>,
         stats: Option<Res<'_, StreamingStats>>,
         time: Res<'_, Time<Real>>,
         window: Single<'_, '_, &Window, With<PrimaryWindow>>,
         quality: Res<'_, TerrainQuality>,
+        diagnostics: Res<'_, DiagnosticsStore>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         if time.elapsed() > Duration::from_secs(120) {
@@ -200,6 +214,16 @@ impl SpawnFrames {
                 ms(frames[89]),
                 ms(frames[170]),
             );
+            // Per-pass render timings exist only when `passes` added the render diagnostics.
+            for d in diagnostics.iter() {
+                let path = d.path().as_str();
+                if (path.ends_with("elapsed_gpu")
+                    || path.ends_with("elapsed_cpu"))
+                    && let Some(avg) = d.average()
+                {
+                    println!("  {path}: {avg:.3} ms");
+                }
+            }
             exit.write(AppExit::Success);
         }
     }

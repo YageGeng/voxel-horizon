@@ -28,6 +28,7 @@ pub struct MeshScratch {
     mask: FaceMask,
     /// Quad counts of the previous build, used as capacity hints.
     last_solid_quads: usize,
+    last_cutout_quads: usize,
     last_translucent_quads: usize,
 }
 
@@ -181,13 +182,13 @@ impl ChunkMesher<'_> {
             .chunk_origin(position.origin())
             .build();
         let mut water = WaterRuns::default();
-        let mut data = ChunkMeshData {
-            water: Vec::new(),
-            solid: MeshBuffers::with_quad_capacity(scratch.last_solid_quads),
-            translucent: MeshBuffers::with_quad_capacity(
+        let mut data = ChunkMeshData::builder()
+            .solid(MeshBuffers::with_quad_capacity(scratch.last_solid_quads))
+            .cutout(MeshBuffers::with_quad_capacity(scratch.last_cutout_quads))
+            .translucent(MeshBuffers::with_quad_capacity(
                 scratch.last_translucent_quads,
-            ),
-        };
+            ))
+            .build();
         for y in 0..32 {
             for z in 0..32 {
                 // Rows are contiguous in x, so one lookup per row suffices.
@@ -212,8 +213,9 @@ impl ChunkMesher<'_> {
             }
         }
         data.water = water.finish(position.origin().as_vec3());
-        scratch.mask.merge_into(&mut data.solid);
+        scratch.mask.merge_into(&mut data.solid, &mut data.cutout);
         scratch.last_solid_quads = data.solid.quad_count();
+        scratch.last_cutout_quads = data.cutout.quad_count();
         scratch.last_translucent_quads = data.translucent.quad_count();
         data
     }
@@ -280,6 +282,8 @@ impl FaceEmitter<'_> {
         let state = self.registry.state(id);
         let block = self.registry.block(state.block);
         let translucent = state.layer == Layer::Translucent;
+        // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
+        let cutout = state.layer == Layer::Cutout;
         let origin = cell.as_vec3();
         let height = self.surface_height(index, block.exposed_height);
         state.for_each_face_group(self.chunk_origin + cell, |faces| {
@@ -341,11 +345,12 @@ impl FaceEmitter<'_> {
                 let [l0, l1, l2, l3] = levels;
                 if let Some(tile) = state.merge_tile(face)
                     && !translucent
+                    && tile.layer <= FaceMask::MAX_LAYER
                     && l0 == l1
                     && l1 == l2
                     && l2 == l3
                 {
-                    mask.insert(cell, tile, l0);
+                    mask.insert(cell, tile, l0, cutout);
                     continue;
                 }
                 if translucent {
@@ -356,6 +361,8 @@ impl FaceEmitter<'_> {
                         bottom..height,
                         block.view_medium,
                     );
+                } else if cutout {
+                    data.cutout.push_face(origin, face, levels);
                 } else {
                     data.solid.push_face(origin, face, levels);
                 }
@@ -951,7 +958,27 @@ mod tests {
             &r,
             &[([1, 1, 1], id(&r, "stone")), ([2, 1, 1], id(&r, "leaves"))],
         );
-        assert_eq!(m.solid.quad_count(), 11);
+        // Leaves hide nothing, so stone keeps all six faces; stone culls one leaf
+        // face and the other five stay in their own alpha-tested buffer.
+        assert_eq!(m.solid.quad_count(), 6);
+        assert_eq!(m.cutout.quad_count(), 5);
+    }
+
+    /// Adjacent leaves still merge, but never with opaque faces.
+    #[test]
+    fn cutout_faces_merge_only_with_cutout() {
+        let r = registry();
+        let leaves = id(&r, "leaves");
+        let m = mesh(
+            &r,
+            &[
+                ([1, 1, 1], leaves),
+                ([2, 1, 1], leaves),
+                ([3, 1, 1], id(&r, "stone")),
+            ],
+        );
+        assert!(m.cutout.quad_count() < 10, "leaf faces were not merged");
+        assert_eq!(m.solid.quad_count(), 6);
     }
 
     #[test]

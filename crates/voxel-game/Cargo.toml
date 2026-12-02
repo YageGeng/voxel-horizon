@@ -19,7 +19,6 @@ voxel-world = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
-wgpu-types = { workspace = true }
 
 # Infrastructure
 tracing = { workspace = true }
@@ -28,6 +27,9 @@ tracing = { workspace = true }
 # Internal crates
 voxel-block = { workspace = true }
 voxel-worldgen = { workspace = true }
+
+# Engine
+wgpu-types = { workspace = true }
 
 [[example]]
 name = "bay"

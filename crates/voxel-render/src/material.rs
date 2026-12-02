@@ -12,6 +12,7 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use voxel_assets::BlockTextures;
+use voxel_block::Layer;
 
 use crate::water::scene::WaterScene;
 
@@ -77,16 +78,28 @@ impl MaterialExtension for VoxelExt {
 /// Block material: Bevy PBR lighting, fog and shadows, voxel textures.
 pub type VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelExt>;
 
-/// The two shared block materials.
+/// The three shared block materials, one per render layer.
 #[derive(Clone, Debug, Resource)]
 pub struct VoxelMaterials {
-    /// Opaque and cutout faces (alpha-tested).
+    /// Opaque faces. No alpha test, so the GPU keeps early depth rejection.
     pub solid: Handle<VoxelMaterial>,
+    /// Cutout faces such as leaves (alpha-tested).
+    pub cutout: Handle<VoxelMaterial>,
     /// Water, glass and other blended faces.
     pub translucent: Handle<VoxelMaterial>,
 }
 
 impl VoxelMaterials {
+    /// Material drawing faces of the given block render layer.
+    #[must_use]
+    pub fn for_layer(&self, layer: Layer) -> &Handle<VoxelMaterial> {
+        match layer {
+            Layer::Opaque => &self.solid,
+            Layer::Cutout => &self.cutout,
+            Layer::Translucent => &self.translucent,
+        }
+    }
+
     /// Creates [`VoxelMaterials`] once the texture array exists.
     pub(crate) fn create(
         mut commands: Commands<'_, '_>,
@@ -114,9 +127,14 @@ impl VoxelMaterials {
                 },
             })
         };
-        let solid = make(AlphaMode::Mask(0.5));
+        let solid = make(AlphaMode::Opaque);
+        let cutout = make(AlphaMode::Mask(0.5));
         let translucent = make(AlphaMode::Blend);
         commands.insert_resource(water);
-        commands.insert_resource(VoxelMaterials { solid, translucent });
+        commands.insert_resource(VoxelMaterials {
+            solid,
+            cutout,
+            translucent,
+        });
     }
 }

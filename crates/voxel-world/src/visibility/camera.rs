@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    /// Both layers count towards section visibility; only solid meshes belong to the alpha-mask phase.
+    /// Both layers count towards section visibility; only solid meshes enter the opaque draw plan.
     #[test]
     fn blended_layers_stay_visible_without_entering_the_draw_plan() {
         let (mut app, _, _) = scene();

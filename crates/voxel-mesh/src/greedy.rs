@@ -10,16 +10,22 @@ use crate::MeshBuffers;
 /// Complete merge key for a solid face with uniform AO.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 struct MaskCell {
-    /// Bits 0–15 hold the texture layer, 16–25 the two light channels and AO, and 26–31 orientation.
+    /// Bits 0–14 hold the texture layer, 15 the cutout render layer, 16–25 the two light
+    /// channels and AO, and 26–31 orientation.
     geometry: u32,
     paint: FacePaint,
 }
 
 impl MaskCell {
-    /// Packs a face once; the greedy scan compares the complete key.
-    fn new(tile: TileKey, shade: u16) -> Self {
+    /// Bit marking faces that belong to the alpha-tested cutout mesh.
+    const CUTOUT: u32 = 1 << 15;
+
+    /// Packs a face once; the greedy scan compares the complete key, so
+    /// opaque and cutout faces never merge into one quad.
+    fn new(tile: TileKey, shade: u16, cutout: bool) -> Self {
         Self {
-            geometry: u32::from(tile.layer)
+            geometry: u32::from(tile.layer & FaceMask::MAX_LAYER)
+                | if cutout { Self::CUTOUT } else { 0 }
                 | (u32::from(shade) << 16)
                 | (u32::from(tile.orientation) << 26),
             paint: tile.paint,
@@ -31,9 +37,14 @@ impl MaskCell {
         TileKey::builder()
             .side(side)
             .orientation((self.geometry >> 26) as u8)
-            .layer(self.geometry as u16)
+            .layer(self.geometry as u16 & FaceMask::MAX_LAYER)
             .paint(self.paint)
             .build()
+    }
+
+    /// Whether the merged quad belongs to the cutout mesh.
+    fn cutout(self) -> bool {
+        self.geometry & Self::CUTOUT != 0
     }
 
     /// Packed sky light, block light and uniform corner AO of the face.
@@ -117,6 +128,8 @@ impl std::fmt::Debug for FaceMask {
 }
 
 impl FaceMask {
+    /// Highest texture layer a merge key can store; faces on later layers are emitted unmerged.
+    pub(crate) const MAX_LAYER: u16 = 0x7fff;
     /// Cells along one edge of a chunk.
     const EDGE: usize = 32;
     /// Cells per slice.
@@ -145,21 +158,32 @@ impl FaceMask {
     }
 
     /// Records a full solid face whose four corners share both light levels and AO.
-    pub(crate) fn insert(&mut self, cell: IVec3, tile: TileKey, shade: u16) {
+    /// `cutout` selects the alpha-tested mesh for the merged quad.
+    pub(crate) fn insert(
+        &mut self,
+        cell: IVec3,
+        tile: TileKey,
+        shade: u16,
+        cutout: bool,
+    ) {
         let [d, a, b] = tile.side.plane(cell.as_uvec3());
         let index = FaceMask::index(tile.side, d, a, b);
         if let (Some(slot), Some(bits)) = (
             self.cells.get_mut(index),
             self.slices.get_mut(tile.side.index()),
         ) {
-            *slot = self.painted.encode(MaskCell::new(tile, shade));
+            *slot = self.painted.encode(MaskCell::new(tile, shade, cutout));
             *bits |= 1 << d;
         }
     }
 
-    /// Greedy-merges every recorded face into `solid`, one quad per
-    /// maximal rectangle of equal cells, leaving the mask empty.
-    pub(crate) fn merge_into(&mut self, solid: &mut MeshBuffers) {
+    /// Greedy-merges every recorded face into `solid` or `cutout`, one quad
+    /// per maximal rectangle of equal cells, leaving the mask empty.
+    pub(crate) fn merge_into(
+        &mut self,
+        solid: &mut MeshBuffers,
+        cutout: &mut MeshBuffers,
+    ) {
         for side in Face::ALL {
             let Some(bits) = self.slices.get_mut(side.index()) else {
                 continue;
@@ -176,6 +200,7 @@ impl FaceMask {
                         side,
                         d,
                         solid: &mut *solid,
+                        cutout: &mut *cutout,
                     }
                     .merge(slice, &self.painted);
                 }
@@ -198,8 +223,10 @@ struct SliceMerger<'a> {
     side: Face,
     /// Position of the slice along the side's normal axis.
     d: usize,
-    /// Buffer receiving the merged quads.
+    /// Buffer receiving merged opaque quads.
     solid: &'a mut MeshBuffers,
+    /// Buffer receiving merged alpha-tested quads.
+    cutout: &'a mut MeshBuffers,
 }
 
 impl SliceMerger<'_> {
@@ -247,12 +274,12 @@ impl SliceMerger<'_> {
         origin[bx] = b as f32;
         extent[ax] = w as f32;
         extent[bx] = h as f32;
-        self.solid.push_tile(
-            origin,
-            cell.tile(self.side),
-            extent,
-            cell.shade(),
-        );
+        let target = if cell.cutout() {
+            &mut *self.cutout
+        } else {
+            &mut *self.solid
+        };
+        target.push_tile(origin, cell.tile(self.side), extent, cell.shade());
     }
 }
 
@@ -306,14 +333,14 @@ mod tests {
     fn greedy_merge_keeps_paint_boundaries_and_packed_colors() {
         let mut mask = FaceMask::default();
         let mut tile = up_tile();
-        mask.insert(IVec3::ZERO, tile, 3);
+        mask.insert(IVec3::ZERO, tile, 3, false);
         tile.paint.tint = [90, 180, 24];
-        mask.insert(IVec3::X, tile, 3);
-        mask.insert(IVec3::X * 2, tile, 3);
+        mask.insert(IVec3::X, tile, 3, false);
+        mask.insert(IVec3::X * 2, tile, 3, false);
         tile.paint.shade = false;
-        mask.insert(IVec3::X * 3, tile, 3);
+        mask.insert(IVec3::X * 3, tile, 3, false);
         let mut mesh = MeshBuffers::default();
-        mask.merge_into(&mut mesh);
+        mask.merge_into(&mut mesh, &mut MeshBuffers::default());
         assert_eq!(mesh.quad_count(), 3);
         let colors = mesh
             .colors
@@ -333,10 +360,10 @@ mod tests {
     fn begin_clears_cells_left_by_a_panicked_build() {
         let mut mask = FaceMask::default();
         // A build that recorded a face and then panicked before merging.
-        mask.insert(IVec3::ZERO, up_tile(), 3);
+        mask.insert(IVec3::ZERO, up_tile(), 3, false);
         mask.begin();
         let mut solid = MeshBuffers::default();
-        mask.merge_into(&mut solid);
+        mask.merge_into(&mut solid, &mut MeshBuffers::default());
         assert!(solid.is_empty());
     }
 
@@ -346,14 +373,14 @@ mod tests {
         let mut mask = FaceMask::default();
         for x in 0..4 {
             for z in 0..4 {
-                mask.insert(IVec3::new(x, 5, z), up_tile(), 3);
+                mask.insert(IVec3::new(x, 5, z), up_tile(), 3, false);
             }
         }
         let mut solid = MeshBuffers::default();
-        mask.merge_into(&mut solid);
+        mask.merge_into(&mut solid, &mut MeshBuffers::default());
         assert_eq!(solid.quad_count(), 1);
         let mut again = MeshBuffers::default();
-        mask.merge_into(&mut again);
+        mask.merge_into(&mut again, &mut MeshBuffers::default());
         assert!(again.is_empty());
     }
 }

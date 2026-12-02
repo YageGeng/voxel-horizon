@@ -1,6 +1,6 @@
 //! Bevy's standard voxel material bindings with a view-specific indexed draw at the end.
 use bevy::{
-    core_pipeline::core_3d::AlphaMask3d,
+    core_pipeline::core_3d::Opaque3d,
     ecs::{
         query::ROQueryItem,
         system::{SystemParamItem, lifetimeless::SRes},
@@ -21,7 +21,7 @@ use bevy::{
 
 use super::ViewTerrain;
 
-/// Only the main alpha-mask phase uses partial geometry. All material and lighting bindings are standard.
+/// Only the main opaque phase uses partial geometry. All material and lighting bindings are standard.
 pub(super) type DrawTerrain = (
     SetItemPipeline,
     SetMeshViewBindGroup<0>,
@@ -33,20 +33,20 @@ pub(super) type DrawTerrain = (
 
 pub(super) struct DrawIndexRanges;
 
-impl RenderCommand<AlphaMask3d> for DrawIndexRanges {
+impl RenderCommand<Opaque3d> for DrawIndexRanges {
     type Param = (
         SRes<ViewTerrain>,
-        <DrawMesh as RenderCommand<AlphaMask3d>>::Param,
+        <DrawMesh as RenderCommand<Opaque3d>>::Param,
     );
     type ViewQuery = (
         &'static ExtractedView,
-        <DrawMesh as RenderCommand<AlphaMask3d>>::ViewQuery,
+        <DrawMesh as RenderCommand<Opaque3d>>::ViewQuery,
     );
     type ItemQuery = ();
 
     /// Draws selected index runs with the original vertex allocation, base instance and shader decode metadata.
     fn render<'w>(
-        item: &AlphaMask3d,
+        item: &Opaque3d,
         (view, prepared): ROQueryItem<'_, '_, Self::ViewQuery>,
         _: Option<()>,
         (terrain, standard): SystemParamItem<'w, '_, Self::Param>,

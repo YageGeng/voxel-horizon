@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
-use voxel_block::Layer;
 use voxel_mesh::MeshBuffers;
 use voxel_render::{MeshBuffersExt, VoxelMaterial, VoxelMaterials};
 
@@ -37,11 +36,7 @@ impl DropModels {
                 );
                 let mesh = meshes
                     .add(geometry.into_mesh(RenderAssetUsages::RENDER_WORLD));
-                let material = if state.layer == Layer::Translucent {
-                    &materials.translucent
-                } else {
-                    &materials.solid
-                };
+                let material = materials.for_layer(state.layer);
                 (Mesh3d(mesh), MeshMaterial3d(material.clone()))
             });
             commands.entity(entity).insert((

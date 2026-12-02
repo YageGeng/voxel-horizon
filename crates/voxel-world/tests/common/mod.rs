@@ -131,6 +131,7 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
     app.insert_resource(VoxelMaterials {
         solid: Handle::default(),
+        cutout: Handle::default(),
         translucent: Handle::default(),
     });
     let mut config = voxel_worldgen::WorldgenConfig::from_json(include_str!(

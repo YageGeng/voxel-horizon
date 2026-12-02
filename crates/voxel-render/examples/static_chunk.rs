@@ -109,6 +109,7 @@ fn spawn_scene(
     .build();
     for (buffers, material) in [
         (data.solid, materials.solid.clone()),
+        (data.cutout, materials.cutout.clone()),
         (data.translucent, materials.translucent.clone()),
     ] {
         if !buffers.is_empty() {

@@ -49,9 +49,12 @@ pub struct BuiltMeshes {
     /// Optional incident-light samples built only for chunks containing visible item entities.
     #[builder(default)]
     pub lights: Option<CellLights>,
-    /// Opaque and cutout mesh; `None` when the chunk shows none.
+    /// Opaque mesh; `None` when the chunk shows none.
     #[builder(default)]
     pub solid: Option<Mesh>,
+    /// Alpha-tested mesh (leaves, plants); `None` when the chunk shows none.
+    #[builder(default)]
+    pub cutout: Option<Mesh>,
     /// Directional metadata for the exposed solid mesh, carried intact to its terrain slice.
     #[builder(default, setter(skip))]
     solid_faces: SolidFaces,
@@ -84,6 +87,7 @@ impl BuiltMeshes {
     ) -> Self {
         let ChunkMeshData {
             solid,
+            cutout,
             translucent,
             water,
         } = data;
@@ -102,6 +106,10 @@ impl BuiltMeshes {
             .portals(portals)
             .lights(lights)
             .translucent(translucent)
+            .cutout(
+                (!cutout.is_empty())
+                    .then(|| cutout.into_mesh(RenderAssetUsages::RENDER_WORLD)),
+            )
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
             .build();
@@ -130,6 +138,7 @@ impl BuiltMeshes {
 /// One installable render layer. Only solid geometry carries directional culling data.
 enum LayerMesh {
     Solid(Mesh, SolidFaces),
+    Cutout(Mesh),
     Translucent(Mesh),
 }
 
@@ -140,12 +149,12 @@ pub struct MeshSeq(pub u32);
 /// Child entities drawing a chunk; present once it was meshed.
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct ChunkMeshes {
-    /// Primary opaque and cutout draw.
+    /// Opaque draw.
     pub solid: Option<Entity>,
+    /// Alpha-tested draw.
+    pub cutout: Option<Entity>,
     /// Blended mesh.
     pub translucent: Option<Entity>,
-    /// Optional legacy second solid child, retired when a section is rebuilt with index ranges.
-    pub additional: Option<Entity>,
 }
 
 /// A chunk that may be ready to mesh.
@@ -316,8 +325,10 @@ impl MeshAssets<'_, '_> {
         }
         // Empty and optical-only results still publish chunk state, but swap no render mesh.
         let swaps_mesh = old.solid.is_some()
+            || old.cutout.is_some()
             || old.translucent.is_some()
             || data.solid.is_some()
+            || data.cutout.is_some()
             || data.translucent.is_some();
         self.install(entity, pos, old, data);
         swaps_mesh
@@ -337,9 +348,12 @@ impl MeshAssets<'_, '_> {
         }
         let tracked = self.graph.as_ref().map(|_| pos);
         let solid = self.swap(entity, old.solid, built.take_solid(), tracked);
-        if let Some(previous) = old.additional {
-            self.commands.entity(previous).despawn();
-        }
+        let cutout = self.swap(
+            entity,
+            old.cutout,
+            built.cutout.take().map(LayerMesh::Cutout),
+            tracked,
+        );
         let translucent = self.swap(
             entity,
             old.translucent,
@@ -360,8 +374,8 @@ impl MeshAssets<'_, '_> {
         chunk
             .insert(ChunkMeshes {
                 solid,
+                cutout,
                 translucent,
-                additional: None,
             })
             .remove::<SortTask>();
         if translucent.is_some() {
@@ -395,6 +409,7 @@ impl MeshAssets<'_, '_> {
             LayerMesh::Solid(mesh, faces) => {
                 (mesh, Some(faces), &self.materials.solid)
             }
+            LayerMesh::Cutout(mesh) => (mesh, None, &self.materials.cutout),
             LayerMesh::Translucent(mesh) => {
                 (mesh, None, &self.materials.translucent)
             }
@@ -519,17 +534,18 @@ mod tests {
 
     /// Builds two drawable faces in the order seen from x=10, with the requested index width boundary.
     fn translucent_data(vertices: usize) -> ChunkMeshData {
-        ChunkMeshData {
-            translucent: MeshBuffers::builder()
-                .positions(vec![[0.; 3]; vertices])
-                .normals(vec![[0., 1., 0.]; vertices])
-                .uv0(vec![[0.; 2]; vertices])
-                .uv1(vec![[0.; 2]; vertices])
-                .indices(vec![0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7])
-                .quad_centers(vec![Vec3::X, Vec3::X * 3.])
-                .build(),
-            ..default()
-        }
+        ChunkMeshData::builder()
+            .translucent(
+                MeshBuffers::builder()
+                    .positions(vec![[0.; 3]; vertices])
+                    .normals(vec![[0., 1., 0.]; vertices])
+                    .uv0(vec![[0.; 2]; vertices])
+                    .uv1(vec![[0.; 2]; vertices])
+                    .indices(vec![0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7])
+                    .quad_centers(vec![Vec3::X, Vec3::X * 3.])
+                    .build(),
+            )
+            .build()
     }
 
     /// Retained geometry owns the input allocation while the drawable mesh uses Bevy's index width.
@@ -564,6 +580,7 @@ mod tests {
             .init_resource::<StreamingStats>()
             .insert_resource(VoxelMaterials {
                 solid: default(),
+                cutout: default(),
                 translucent: default(),
             });
         let world = app.world_mut();

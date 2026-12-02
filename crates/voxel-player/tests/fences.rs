@@ -60,6 +60,7 @@ impl FenceScene {
             ))
             .insert_resource(VoxelMaterials {
                 solid: Handle::default(),
+                cutout: Handle::default(),
                 translucent: Handle::default(),
             })
             .insert_resource(

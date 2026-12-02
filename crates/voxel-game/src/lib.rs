@@ -5,7 +5,9 @@ mod launch;
 pub use launch::LaunchOptions;
 
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
+use bevy::input::common_conditions::input_just_pressed;
 use bevy::log::LogPlugin;
+use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::state::state::StateTransitionEvent;
@@ -15,7 +17,6 @@ use voxel_render::{TerrainQuality, VoxelRenderPlugin};
 use voxel_world::{
     FaceCulling, SectionCulling, StreamingSet, TerrainOrder, VoxelWorldPlugin,
 };
-use wgpu_types::DeviceType;
 
 /// Everything the game needs: Bevy defaults plus the voxel plugins.
 pub struct GamePlugin;
@@ -43,6 +44,8 @@ impl Plugin for GamePlugin {
                     task_pool_options: Self::task_pools(),
                 }),
             FreeCameraPlugin,
+            // Debug triangle overlay; disabled until F6 and skipped on GPUs without line rasterization.
+            WireframePlugin::default(),
             VoxelAssetsPlugin,
             VoxelRenderPlugin,
             VoxelWorldPlugin,
@@ -69,7 +72,11 @@ impl Plugin for GamePlugin {
             (TerrainQuality::configure_game, Self::configure_terrain),
         )
         .add_systems(Startup, Self::log_startup)
-        .add_systems(Update, Self::log_state_transitions);
+        .add_systems(Update, Self::log_state_transitions)
+        .add_systems(
+            Update,
+            Self::cycle_wireframe.run_if(input_just_pressed(KeyCode::F6)),
+        );
     }
 }
 
@@ -90,15 +97,10 @@ impl GamePlugin {
         mut faces: ResMut<'_, FaceCulling>,
     ) {
         if *order == TerrainOrder::Automatic {
-            // The direct path is measured on Intel integrated graphics; other adapters use native batching.
-            if adapter.vendor == 0x8086
-                && adapter.device_type == DeviceType::IntegratedGpu
-            {
-                *order = TerrainOrder::Near;
-                *faces = FaceCulling::Enabled;
-            } else {
-                *order = TerrainOrder::Native;
-            }
+            // Opaque terrain keeps early depth rejection, so front-to-back draws with
+            // directional culling beat native batching on both Intel iGPUs and NVIDIA dGPUs.
+            *order = TerrainOrder::Near;
+            *faces = FaceCulling::Enabled;
         }
         tracing::info!(
             "terrain submission on {} uses {:?} order, directional culling {:?}",
@@ -130,6 +132,24 @@ impl GamePlugin {
         );
     }
 
+    /// Cycles the triangle overlay: off, depth-tested, then x-ray so hidden submitted triangles show too.
+    fn cycle_wireframe(mut config: ResMut<'_, WireframeConfig>) {
+        (config.global, config.xray_mode) =
+            match (config.global, config.xray_mode) {
+                (false, _) => (true, false),
+                (true, false) => (true, true),
+                (true, true) => (false, false),
+            };
+        tracing::info!(
+            "wireframe overlay {}",
+            match (config.global, config.xray_mode) {
+                (false, _) => "off",
+                (true, false) => "on",
+                (true, true) => "on (x-ray)",
+            }
+        );
+    }
+
     /// Logs every `GameState` transition.
     pub(crate) fn log_state_transitions(
         mut transitions: MessageReader<'_, '_, StateTransitionEvent<GameState>>,
@@ -144,9 +164,9 @@ impl GamePlugin {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use wgpu_types::{AdapterInfo, Backend};
+    use wgpu_types::{AdapterInfo, Backend, DeviceType};
 
-    /// Only measured adapters opt in automatically; explicit backend and face choices win.
+    /// Automatic resolves to near-ordered culled draws; explicit backend and face choices win.
     #[test]
     fn terrain_backend_is_resolved_before_camera_creation() {
         use DeviceType::{DiscreteGpu, IntegratedGpu};
@@ -154,14 +174,8 @@ mod tests {
         use TerrainOrder::{Asset, Automatic, Native, Near};
         for (vendor, device, order, faces, expected) in [
             (0x8086, IntegratedGpu, Automatic, Disabled, (Near, Enabled)),
-            (0x8086, DiscreteGpu, Automatic, Disabled, (Native, Disabled)),
-            (
-                0x1002,
-                IntegratedGpu,
-                Automatic,
-                Disabled,
-                (Native, Disabled),
-            ),
+            (0x10de, DiscreteGpu, Automatic, Disabled, (Near, Enabled)),
+            (0x1002, IntegratedGpu, Automatic, Disabled, (Near, Enabled)),
             (0x8086, IntegratedGpu, Native, Disabled, (Native, Disabled)),
             (0x8086, IntegratedGpu, Asset, Disabled, (Asset, Disabled)),
             (0x1002, DiscreteGpu, Near, Enabled, (Near, Enabled)),

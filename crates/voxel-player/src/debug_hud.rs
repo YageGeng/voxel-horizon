@@ -4,7 +4,7 @@ use crate::{PhysicsPos, Player};
 use bevy::prelude::*;
 use std::time::Duration;
 use voxel_chunk::ChunkPos;
-use voxel_world::{Generator, StreamingQueues};
+use voxel_world::{Generator, SectionCensus, StreamingQueues};
 
 /// Owns the wall-time samples accumulated since the last visible refresh.
 #[derive(Component, Default)]
@@ -21,8 +21,12 @@ impl DebugHud {
     ) {
         if let Ok(entity) = hud.single() {
             commands.entity(entity).despawn();
+            // Stop the per-refresh terrain census along with the panel.
+            commands.remove_resource::<SectionCensus>();
             return;
         }
+        // Reset rather than init: a census left by a despawn on state exit may hold a stale sample.
+        commands.insert_resource(SectionCensus::default());
         commands.spawn((
             Self::default(),
             Text::default(),
@@ -46,6 +50,7 @@ impl DebugHud {
         player: Query<'_, '_, &PhysicsPos, With<Player>>,
         generator: Res<'_, Generator>,
         queues: StreamingQueues<'_, '_>,
+        mut census: Option<ResMut<'_, SectionCensus>>,
     ) {
         let (mut hud, mut text) = hud.into_inner();
         hud.frames += 1;
@@ -64,8 +69,20 @@ impl DebugHud {
         let loaded = queues.loaded();
         let (generation, generating) = queues.generation();
         let (mesh, meshing) = queues.mesh();
+        // The census records one main-view sample, then waits for the next refresh to re-arm it.
+        let terrain = census.as_deref_mut().filter(|c| c.sampled).map_or_else(
+            String::new,
+            |census| {
+                let [frustum, drawn] = census.triangles;
+                let [_, sections] = census.sections;
+                *census = SectionCensus::default();
+                format!(
+                    "\nTerrain  {drawn} tris drawn ({frustum} in frustum), {sections} chunks"
+                )
+            },
+        );
         text.set_if_neq(Text(format!(
-            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nBiome  {biome:?}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running"
+            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nBiome  {biome:?}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running{terrain}"
         )));
         *hud = Self::default();
     }

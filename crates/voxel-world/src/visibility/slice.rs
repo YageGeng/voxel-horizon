@@ -10,12 +10,12 @@ use super::{SectionGraph, ViewReach};
 pub(crate) struct TerrainSlice {
     pub(crate) pos: ChunkPos,
     pub(crate) triangles: usize,
-    /// Present on the solid/cutout layer, including small full-draw meshes. Water and glass use their own phase.
+    /// Present on the opaque layer, including small full-draw meshes. Cutout and blended layers draw in full.
     #[builder(default)]
     pub(crate) solid: Option<SolidFaces>,
 }
 
-/// Optional directional metadata belonging to one alpha-mask mesh.
+/// Optional directional metadata belonging to one opaque mesh.
 #[derive(Debug, Default)]
 pub(crate) struct SolidFaces {
     pub(super) directions: Option<FaceDirections>,
