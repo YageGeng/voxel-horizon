@@ -41,6 +41,14 @@ const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
     "east":{"texture":"block/t","cullface":"east"},
     "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
+/// Upper half slab, so the eye-level ray of the mining scene strikes its side.
+const SLAB_TOP: &str = r#"{"elements":[{"from":[0,8,0],"to":[16,16,16],"faces":{
+    "up":{"texture":"block/t","cullface":"up"},
+    "down":{"texture":"block/t"},
+    "north":{"texture":"block/t","cullface":"north"},
+    "south":{"texture":"block/t","cullface":"south"},
+    "east":{"texture":"block/t","cullface":"east"},
+    "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 const LOG: &str = r#"{"variants":{
     "axis=y":{"model":"block/cube"},
     "axis=x":{"model":"block/cube","x":90,"y":90},
@@ -123,6 +131,20 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         BlockDataFile::from_json(chest_data).expect("chest fixture"),
     );
     states.insert(
+        id("slab"),
+        BlockStateFile::from_json(
+            r#"{"variants":{"":{"model":"block/slab_top"}}}"#,
+        )
+        .expect("slab state parses"),
+    );
+    data.insert(
+        id("slab"),
+        BlockDataFile::from_json(
+            r#"{"hardness":0.3,"solid":true,"render_layer":"opaque"}"#,
+        )
+        .expect("slab data parses"),
+    );
+    states.insert(
         id("log"),
         BlockStateFile::from_json(LOG).expect("log parses"),
     );
@@ -183,10 +205,16 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
                 .expect("support tag parses"),
         ),
     ]);
-    let models = HashMap::from([(
-        id("block/cube"),
-        ModelFile::from_json(CUBE).expect("model parses"),
-    )]);
+    let models = HashMap::from([
+        (
+            id("block/cube"),
+            ModelFile::from_json(CUBE).expect("model parses"),
+        ),
+        (
+            id("block/slab_top"),
+            ModelFile::from_json(SLAB_TOP).expect("slab model parses"),
+        ),
+    ]);
     let textures = TextureTable(HashMap::from([(
         id("block/t"),
         TextureRef { base_layer: 0 },

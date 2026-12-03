@@ -7,12 +7,13 @@ use bevy::image::{
     Image, ImageAddressMode, ImageFilterMode, ImageSampler,
     ImageSamplerDescriptor,
 };
-use bevy::math::UVec2;
+use bevy::math::{IVec3, UVec2, Vec2};
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
 use voxel_block::{
-    CompositeTextureFile, ResourceLocation, TextureRef, TextureTable,
+    BlockState, CompositeTextureFile, ResourceLocation, TextureRef,
+    TextureTable,
 };
 
 use crate::ContentError;
@@ -366,6 +367,82 @@ impl TextureArray {
     }
 }
 
+/// Which base-level texels of every layer are at least half opaque, kept on the CPU for
+/// effects that pick single texels after the array's pixels move to the GPU.
+#[derive(Clone, Debug, Default)]
+pub struct OpaqueTexels {
+    /// Texels per layer edge; zero until content loads.
+    edge: u32,
+    /// One bit per texel, layer by layer in row-major order.
+    bits: Vec<u64>,
+}
+
+impl From<&TextureArray> for OpaqueTexels {
+    /// Reads every layer's base level while the array still holds its pixels.
+    fn from(array: &TextureArray) -> Self {
+        let edge = array.image.width();
+        let per_layer = (edge * edge) as usize;
+        let layers = array.image.texture_descriptor.size.depth_or_array_layers;
+        let mut bits = vec![0; (per_layer * layers as usize).div_ceil(64)];
+        for layer in (0..layers).filter_map(|layer| u16::try_from(layer).ok()) {
+            let Some(texels) = array.base_texels(layer) else {
+                continue;
+            };
+            let start = usize::from(layer) * per_layer;
+            for (i, [.., alpha]) in texels.iter().enumerate() {
+                let bit = start + i;
+                if *alpha >= 128
+                    && let Some(word) = bits.get_mut(bit / 64)
+                {
+                    *word |= 1 << (bit % 64);
+                }
+            }
+        }
+        Self { edge, bits }
+    }
+}
+
+impl OpaqueTexels {
+    /// Texels per layer edge; zero until content loads.
+    #[must_use]
+    pub fn edge(&self) -> u32 {
+        self.edge
+    }
+
+    /// Cells of an `edge`×`edge` grid over face parameters, numbered row by row from the
+    /// bottom-left corner, whose center shows an opaque texel on at least one of `state`'s faces.
+    #[must_use]
+    pub fn covering(&self, state: &BlockState) -> Vec<u16> {
+        let mut faces = Vec::new();
+        state.for_each_face_group(IVec3::ZERO, |group| faces.extend(group));
+        let edge = self.edge;
+        (0..edge * edge)
+            .filter(|&cell| {
+                let p = (UVec2::new(cell % edge, cell / edge).as_vec2() + 0.5)
+                    / edge as f32;
+                faces.iter().any(|face| {
+                    self.contains(face.texture.base_layer, face.uv_at(p))
+                })
+            })
+            .filter_map(|cell| u16::try_from(cell).ok())
+            .collect()
+    }
+
+    /// Whether `layer`'s texel under `uv` is opaque; coordinates wrap like the array's sampler.
+    fn contains(&self, layer: u16, uv: Vec2) -> bool {
+        let edge = self.edge as usize;
+        let texel = (uv.rem_euclid(Vec2::ONE) * self.edge as f32)
+            .as_uvec2()
+            .min(UVec2::splat(self.edge.saturating_sub(1)));
+        let bit = usize::from(layer) * edge * edge
+            + texel.y as usize * edge
+            + texel.x as usize;
+        self.bits
+            .get(bit / 64)
+            .is_some_and(|word| word >> (bit % 64) & 1 == 1)
+    }
+}
+
 /// RGBA8 access to images of any loadable format.
 trait Rgba8 {
     /// RGBA8 pixels, converting other formats; `None` if unsupported.
@@ -388,6 +465,7 @@ impl Rgba8 for Image {
 mod tests {
     use bevy::asset::RenderAssetUsages;
     use bevy::image::Image;
+    use bevy::math::Vec3;
     use bevy::render::render_resource::{
         Extent3d, TextureDimension, TextureFormat,
     };
@@ -626,6 +704,52 @@ mod tests {
             .push_composite(&id("still"), &file, source)
             .unwrap_err();
         assert!(err.to_string().contains("already"), "{err}");
+    }
+
+    /// Only grid cells whose face texel is opaque are offered, following the face's own UVs.
+    #[test]
+    fn covering_follows_each_faces_uvs_to_opaque_texels() {
+        // A 2x2 layer whose only opaque texel is the top-right one (x = 1, row 0).
+        let mut pixels = [0_u8; 16];
+        pixels[7] = 255;
+        let mut b = TextureArrayBuilder::default();
+        b.push(
+            &id("dot"),
+            &Image::new(
+                Extent3d {
+                    width: 2,
+                    height: 2,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels.to_vec(),
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::all(),
+            ),
+            None,
+        )
+        .unwrap();
+        let opaque = OpaqueTexels::from(&b.finish());
+        let face = |uvs| {
+            voxel_block::BlockState::builder()
+                .block(1)
+                .faces(vec![
+                    voxel_block::BakedFace::builder()
+                        .corners([Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y])
+                        .uvs(uvs)
+                        .normal(Vec3::NEG_Z)
+                        .texture(TextureRef { base_layer: 0 })
+                        .build(),
+                ])
+                .build()
+        };
+        // Upright, the top-right texel sits at the top-right grid cell (x = 1, y = 1).
+        let upright = [Vec2::Y, Vec2::ONE, Vec2::X, Vec2::ZERO];
+        assert_eq!(opaque.covering(&face(upright)), [3]);
+        // Mirrored horizontally, it moves to the top-left cell.
+        let mirrored = [Vec2::ONE, Vec2::Y, Vec2::ZERO, Vec2::X];
+        assert_eq!(opaque.covering(&face(mirrored)), [2]);
+        assert!(OpaqueTexels::default().covering(&face(upright)).is_empty());
     }
 
     #[test]

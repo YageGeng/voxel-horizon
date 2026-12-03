@@ -253,7 +253,22 @@ impl MeshBuffers {
 impl From<&voxel_block::BlockState> for MeshBuffers {
     /// Builds an isolated model centered on its block, with authored UVs, tint and open faces.
     fn from(state: &voxel_block::BlockState) -> Self {
+        Self::cropped(state, [Vec2::ZERO, Vec2::ONE])
+    }
+}
+
+impl MeshBuffers {
+    /// Builds an isolated model centered on its block whose faces show only the `[min, max]`
+    /// fraction of their authored UV rectangles, as small fragments of the block do.
+    #[must_use]
+    pub fn cropped(
+        state: &voxel_block::BlockState,
+        [min, max]: [Vec2; 2],
+    ) -> Self {
         let mut mesh = Self::default();
+        // Window corners in face parameters: bottom-left, bottom-right, top-right, top-left.
+        let window = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
+            .map(|p| min + p * (max - min));
         state.for_each_face_group(glam::IVec3::ZERO, |group| {
             for face in group {
                 let mut surface = PackedVertex::surface(
@@ -262,11 +277,11 @@ impl From<&voxel_block::BlockState> for MeshBuffers {
                     face.paint,
                     false,
                 );
-                // Dropped items take their cell light from the per-instance mesh tag instead.
+                // Item models take their cell light from the per-instance mesh tag instead.
                 surface.item_light = true;
                 mesh.push_quad(
                     face.corners.map(|c| c - Vec3::splat(0.5)),
-                    face.uvs,
+                    window.map(|p| face.uv_at(p)),
                     surface,
                     [0; 4],
                 );
@@ -448,6 +463,42 @@ mod tests {
                 allocations
             );
         }
+    }
+
+    /// A crop shows the matching part of each face's own UV rectangle; the full window is the item model.
+    #[test]
+    fn cropped_models_map_each_face_into_its_window() {
+        // A mirrored face whose authored U runs right to left over the texture's right half.
+        let authored = [
+            Vec2::new(1., 1.),
+            Vec2::new(0.5, 1.),
+            Vec2::new(0.5, 0.),
+            Vec2::new(1., 0.),
+        ];
+        let face = BakedFace::builder()
+            .corners([Vec3::ZERO, Vec3::X, Vec3::new(1., 1., 0.), Vec3::Y])
+            .uvs(authored)
+            .normal(Vec3::NEG_Z)
+            .texture(TextureRef { base_layer: 3 })
+            .build();
+        let state = voxel_block::BlockState::builder()
+            .block(1)
+            .faces(vec![face])
+            .build();
+        let uvs = |mesh: &MeshBuffers| {
+            decoded(mesh).iter().map(|v| v.uv).collect::<Vec<_>>()
+        };
+        assert_eq!(uvs(&MeshBuffers::from(&state)), authored);
+        let window = [Vec2::splat(0.25), Vec2::splat(0.5)];
+        assert_eq!(
+            uvs(&MeshBuffers::cropped(&state, window)),
+            [
+                Vec2::new(0.875, 0.75),
+                Vec2::new(0.75, 0.75),
+                Vec2::new(0.75, 0.5),
+                Vec2::new(0.875, 0.5),
+            ]
+        );
     }
 
     #[test]

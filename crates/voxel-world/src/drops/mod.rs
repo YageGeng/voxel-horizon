@@ -1,4 +1,5 @@
-//! Active ground stacks and their in-memory streaming lifecycle.
+//! Active ground stacks and their in-memory streaming lifecycle, plus visual mining debris.
+mod debris;
 mod index;
 mod lighting;
 mod merge;
@@ -6,6 +7,8 @@ mod motion;
 mod render;
 mod streaming;
 
+use debris::DebrisModels;
+pub use debris::{Debris, MiningDebris};
 pub(crate) use index::{DropBin, DropIndex};
 pub(crate) use lighting::ChunkIllumination;
 use lighting::ItemLight;
@@ -164,9 +167,11 @@ impl Plugin for DroppedItemPlugin {
             .init_resource::<DormantDrops>()
             .add_observer(DormantDrops::departed)
             .init_resource::<DropModels>()
+            .init_resource::<DebrisModels>()
+            .add_observer(MiningDebris::scatter)
             .add_systems(
                 OnExit(GameState::InGame),
-                (DormantDrops::clear, DropModels::clear),
+                (DormantDrops::clear, DropModels::clear, DebrisModels::clear),
             )
             .add_systems(
                 FixedUpdate,
@@ -178,9 +183,13 @@ impl Plugin for DroppedItemPlugin {
             )
             .add_systems(
                 Update,
-                ItemLight::sample
-                    .after(StreamingSet::Apply)
-                    .after(DropModels::attach)
+                (
+                    Debris::step.run_if(any_with_component::<Debris>),
+                    ItemLight::sample
+                        .after(StreamingSet::Apply)
+                        .after(DropModels::attach),
+                )
+                    .chain()
                     .run_if(in_state(GameState::InGame)),
             )
             .add_systems(

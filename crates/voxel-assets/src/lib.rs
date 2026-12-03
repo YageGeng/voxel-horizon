@@ -23,7 +23,7 @@ pub use error::ContentError;
 pub use icons::BlockIcons;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;
-pub use texture_array::{TextureArray, TextureArrayBuilder};
+pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
 
 /// Registers content asset types and drives `Loading -> InGame`.
 pub struct VoxelAssetsPlugin;

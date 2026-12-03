@@ -262,10 +262,10 @@ impl Frame {
                 keys.press(KeyCode::KeyA);
             }
             69 => keys.release(KeyCode::F5),
-            83 => {
-                keys.release(KeyCode::KeyA);
-                mouse.release(MouseButton::Left);
-            }
+            // The stroke from frame 68 lasts through the rear strike; releasing first clears the
+            // crack, which starts at the face center and would cover the reticle being checked.
+            70 => mouse.release(MouseButton::Left),
+            83 => keys.release(KeyCode::KeyA),
             97 | 99 => keys.press(KeyCode::F5),
             98 | 100 => keys.release(KeyCode::F5),
             _ => {}

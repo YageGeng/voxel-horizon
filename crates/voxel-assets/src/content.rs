@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
 use voxel_worldgen::TerrainGenerator;
 
-use crate::{BlockIcons, ContentError};
+use crate::{BlockIcons, ContentError, OpaqueTexels};
 
 /// The shared block registry.
 #[derive(Clone, Debug, Resource)]
@@ -28,6 +28,9 @@ pub struct BlockTextures {
     /// Texture id to layer, for effects that sample the array outside block models.
     #[builder(default)]
     pub table: TextureTable,
+    /// Base-level opacity of every layer, for effects that show single texels.
+    #[builder(default)]
+    pub opaque: OpaqueTexels,
 }
 
 /// Terrain rules compiled against the registry of the loaded content pack.

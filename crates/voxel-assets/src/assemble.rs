@@ -22,7 +22,7 @@ use crate::handles::LoadingHandles;
 use crate::path::ContentKind;
 use crate::{
     BlockIcons, BlockTextures, Blocks, ContentError, Generator, Hotbar,
-    TextAsset, TextureArrayBuilder, WorldSeed,
+    OpaqueTexels, TextAsset, TextureArrayBuilder, WorldSeed,
 };
 
 /// Progress of the content load.
@@ -294,6 +294,8 @@ impl ContentAssets<'_> {
             .states(registry.state_count())
             .layers(layers as usize)
             .build();
+        // Read before the array's pixels move into the image asset.
+        let opaque = OpaqueTexels::from(&built);
         // Collected before the registry moves into its shared handle.
         let paints: Vec<u32> = registry
             .paints()
@@ -315,6 +317,7 @@ impl ContentAssets<'_> {
                         RenderAssetUsages::RENDER_WORLD,
                     )))
                     .table(built.table)
+                    .opaque(opaque)
                     .build(),
             )
             .worldgen(Generator(Arc::new(generator)))

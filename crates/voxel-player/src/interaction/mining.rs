@@ -2,9 +2,12 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
+use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, Hardness};
 use voxel_render::{CrackTarget, MiningCracks};
-use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
+use voxel_world::{
+    DroppedItem, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld,
+};
 
 use super::{Clicks, CurrentAim};
 use crate::HandSwing;
@@ -24,14 +27,18 @@ pub(crate) struct Mining {
 }
 
 /// Only a new target starts a fresh clock and resolves its mining duration.
+#[derive(TypedBuilder)]
 struct Attempt {
     target: (IVec3, BlockId),
     duration: Duration,
     started: Duration,
+    /// Game time of the next round of chips; a new target throws its first round at once.
+    next_chips: Duration,
 }
 
 enum Damage {
-    InProgress(f64),
+    /// Fractional progress, and whether this frame throws a round of chips.
+    InProgress(f64, bool),
     Complete,
 }
 
@@ -70,6 +77,10 @@ impl MinedBlock {
                 {
                     drop.spawn(&mut commands);
                 }
+                commands.trigger(MiningDebris::Break {
+                    state: old,
+                    cell: hit.cell,
+                });
             }
             Ok(_) => {}
             Err(err) => {
@@ -123,35 +134,46 @@ impl Mining {
         }
         mining.armed = held;
         let view = world.view();
-        let visible =
-            clicks.target.0.and_then(|hit| {
-                let state =
-                    view.block(hit.cell).filter(|&id| id != BlockId::AIR)?;
-                match mining.advance((hit.cell, state), time.elapsed(), || {
-                    world.registry().block_of(state).hardness
-                }) {
-                    Damage::InProgress(progress) if held => Some(
+        let visible = clicks.target.0.and_then(|hit| {
+            let state =
+                view.block(hit.cell).filter(|&id| id != BlockId::AIR)?;
+            match mining.advance((hit.cell, state), time.elapsed(), || {
+                world.registry().block_of(state).hardness
+            }) {
+                Damage::InProgress(progress, chips) if held => {
+                    if chips {
+                        commands.trigger(MiningDebris::Hit {
+                            state,
+                            point: hit.point,
+                            face: hit.face,
+                        });
+                    }
+                    Some(
                         CrackTarget::new(hit.cell, state, progress)
                             .with_neighbors(world.registry(), |offset| {
                                 view.block(hit.cell + offset)
                                     .unwrap_or(BlockId::AIR)
                             }),
-                    ),
-                    Damage::InProgress(_) => None,
-                    Damage::Complete => {
-                        commands.trigger(MinedBlock {
-                            cell: hit.cell,
-                            state,
-                        });
-                        None
-                    }
+                    )
                 }
-            });
+                Damage::InProgress(..) => None,
+                Damage::Complete => {
+                    commands.trigger(MinedBlock {
+                        cell: hit.cell,
+                        state,
+                    });
+                    None
+                }
+            }
+        });
         if visible.is_none() {
             mining.attempt = None;
         }
         feedback.cracks.set_if_neq(MiningCracks(visible));
     }
+
+    /// Game time between rounds of chips while a block holds.
+    const CHIP_INTERVAL: Duration = Duration::from_millis(200);
 
     /// Advances game-clock time independently of target acquisition, rendering and editing.
     fn advance(
@@ -160,19 +182,25 @@ impl Mining {
         now: Duration,
         hardness: impl FnOnce() -> Hardness,
     ) -> Damage {
-        let attempt = match &self.attempt {
-            Some(current) if current.target == target => current,
-            _ => self.attempt.insert(Attempt {
-                target,
-                started: now,
-                duration: hardness().bare_hand_duration(),
-            }),
-        };
+        if self.attempt.as_ref().is_some_and(|a| a.target != target) {
+            self.attempt = None;
+        }
+        let attempt = self.attempt.get_or_insert_with(|| {
+            Attempt::builder()
+                .target(target)
+                .started(now)
+                .duration(hardness().bare_hand_duration())
+                .next_chips(now)
+                .build()
+        });
         let elapsed = now.saturating_sub(attempt.started);
         if elapsed >= attempt.duration {
-            Damage::Complete
-        } else {
-            Damage::InProgress(elapsed.div_duration_f64(attempt.duration))
+            return Damage::Complete;
         }
+        let chips = now >= attempt.next_chips;
+        if chips {
+            attempt.next_chips = now + Self::CHIP_INTERVAL;
+        }
+        Damage::InProgress(elapsed.div_duration_f64(attempt.duration), chips)
     }
 }

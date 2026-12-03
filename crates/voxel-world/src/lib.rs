@@ -34,7 +34,9 @@ pub use components::{
     StreamingAnchor,
 };
 pub use config::StreamingConfig;
-pub use drops::{DropStep, DroppedItem, DroppedItemPlugin};
+pub use drops::{
+    Debris, DropStep, DroppedItem, DroppedItemPlugin, MiningDebris,
+};
 pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};

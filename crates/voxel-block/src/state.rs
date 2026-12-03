@@ -37,6 +37,16 @@ pub struct BakedFace {
     pub tile: Option<TileKey>,
 }
 
+impl BakedFace {
+    /// Texture coordinates at face parameters `p`, `0..=1` from the bottom-left corner towards
+    /// the top-right one. Bilinear in the corner UVs, so rotated and mirrored faces map alike.
+    #[must_use]
+    pub fn uv_at(&self, p: Vec2) -> Vec2 {
+        let [bl, br, tr, tl] = self.uvs;
+        bl.lerp(br, p.x).lerp(tl.lerp(tr, p.x), p.y)
+    }
+}
+
 /// A face covering a whole cell side, as the greedy mesher sees it: equal
 /// keys on neighbouring cells tile into one quad.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, TypedBuilder)]
