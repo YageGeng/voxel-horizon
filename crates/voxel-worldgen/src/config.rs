@@ -12,8 +12,6 @@ use crate::noise::TerrainNoise;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum GeneratorVersion {
-    /// Original public version token, accepted when loading existing settings.
-    V1,
     /// Terrain with independent seas and lake- or ocean-draining watersheds.
     #[default]
     V2,
@@ -58,6 +56,9 @@ pub struct WorldgenConfig {
     pub ores: Vec<OreConfig>,
     /// Block names used by the generator.
     pub blocks: WorldgenBlocks,
+    /// Grassland, woodland and freshwater bank vegetation; omission leaves the terrain bare.
+    #[builder(default, setter(strip_option))]
+    pub habitats: Option<HabitatBlocks>,
 }
 
 impl WorldgenConfig {
@@ -177,6 +178,24 @@ impl OreConfig {
     }
 }
 
+/// Every plant role placed by habitat-aware vegetation, named in content and resolved at load.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub struct HabitatBlocks<T = ResourceLocation> {
+    /// Low tufts forming the bulk of open grassland.
+    pub short_grass: T,
+    /// Knee-high tufts mixed into open grassland.
+    pub tall_grass: T,
+    /// Clustered flowers in unshaded grassland.
+    pub flower: T,
+    /// Taller flowering grass in dense patches.
+    pub seed_grass: T,
+    /// Broad-leaved ground cover beneath tree crowns.
+    pub fern: T,
+    /// Tall vegetation at exposed freshwater margins.
+    pub reed: T,
+}
+
 /// Block ids for each terrain role.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -248,7 +267,7 @@ mod tests {
         }
     }
 
-    /// Unversioned packs select the current generator; unsupported future versions report an error.
+    /// Unversioned packs select the current generator; retired and future versions report an error.
     #[test]
     fn generation_version_is_checked_on_load() {
         let mut pack: serde_json::Value = serde_json::from_str(include_str!(
@@ -259,8 +278,11 @@ mod tests {
         let config =
             serde_json::from_value::<WorldgenConfig>(pack.clone()).unwrap();
         assert_eq!(config.generator_version, GeneratorVersion::V2);
-        pack["generator_version"] = "v3".into();
-        let err = serde_json::from_value::<WorldgenConfig>(pack).unwrap_err();
-        assert!(err.to_string().contains("v3"));
+        for version in ["v1", "v3"] {
+            pack["generator_version"] = version.into();
+            let err = serde_json::from_value::<WorldgenConfig>(pack.clone())
+                .unwrap_err();
+            assert!(err.to_string().contains(version), "{err}");
+        }
     }
 }

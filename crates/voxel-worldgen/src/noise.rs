@@ -15,6 +15,7 @@ pub(crate) struct TerrainNoise {
     temperature: FastNoiseLite,
     humidity: FastNoiseLite,
     sediment: FastNoiseLite,
+    meadow: FastNoiseLite,
     pub(crate) cave_a: FastNoiseLite,
     pub(crate) cave_b: FastNoiseLite,
 }
@@ -101,6 +102,7 @@ impl TerrainNoise {
             .cave_a(field(6, config.cave_frequency, FractalType::None, 1))
             .cave_b(field(7, config.cave_frequency, FractalType::None, 1))
             .sediment(field(8, 0.045, FractalType::None, 1))
+            .meadow(field(9, 0.035, FractalType::None, 1))
             .build()
     }
 
@@ -128,6 +130,11 @@ impl TerrainNoise {
     /// Humidity in about `-1..=1`.
     pub(crate) fn humidity(&self, x: f32, z: f32) -> f32 {
         self.humidity.get_noise_2d(x, z)
+    }
+
+    /// Varies ground vegetation over several neighboring columns with a seed independent of trees.
+    pub(crate) fn meadow(&self, x: i32, z: i32) -> f32 {
+        self.meadow.get_noise_2d(x as f32, z as f32)
     }
 
     /// Samples one octave at world coordinates so nearby columns share deposits.

@@ -7,7 +7,7 @@ use bevy::image::Image;
 use bevy::prelude::Resource;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockRegistry, ResourceLocation};
+use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
 use voxel_worldgen::TerrainGenerator;
 
 use crate::{BlockIcons, ContentError};
@@ -17,7 +17,7 @@ use crate::{BlockIcons, ContentError};
 pub struct Blocks(pub Arc<BlockRegistry>);
 
 /// The block texture array, its per-layer animation table and the face paint palette.
-#[derive(Clone, Debug, Resource)]
+#[derive(Clone, Debug, Resource, TypedBuilder)]
 pub struct BlockTextures {
     /// Every block texture, one layer per texture or animation frame.
     pub array: Handle<Image>,
@@ -25,6 +25,9 @@ pub struct BlockTextures {
     pub animations: Handle<ShaderBuffer>,
     /// Packed `FacePaint` entries indexed by a packed vertex's palette field.
     pub paints: Handle<ShaderBuffer>,
+    /// Texture id to layer, for effects that sample the array outside block models.
+    #[builder(default)]
+    pub table: TextureTable,
 }
 
 /// Terrain rules compiled against the registry of the loaded content pack.

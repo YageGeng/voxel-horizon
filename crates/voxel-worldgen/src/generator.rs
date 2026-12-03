@@ -86,11 +86,9 @@ impl TerrainGenerator {
     /// # Errors
     /// Returns the invalid configuration field if noise or block resolution fails.
     pub fn new(
-        mut config: WorldgenConfig,
+        config: WorldgenConfig,
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
-        // Older pack headers select the same current algorithm; expose the effective version.
-        config.generator_version = crate::GeneratorVersion::V2;
         config.validate_frequencies()?;
         let ids = WorldgenIds::resolve(&config, registry)?;
         let noise = TerrainNoise::new(&config);
@@ -174,6 +172,7 @@ impl TerrainGenerator {
         if self.config.tree_chance > 0. {
             self.place_trees(pos, &tile, &mut chunk);
         }
+        tile.meadow.place(pos.0.y, &mut chunk);
         chunk
     }
 

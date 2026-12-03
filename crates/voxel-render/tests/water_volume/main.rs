@@ -12,6 +12,7 @@ use bevy::app::PluginsState;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{RenderTarget, ScalingMode};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{
@@ -22,8 +23,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
-use voxel_assets::{BlockTextures, GameState};
-use voxel_block::Aabb;
+use voxel_assets::{BlockTextures, GameState, TextureArrayBuilder};
+use voxel_block::{Aabb, ResourceLocation};
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
     CameraEnvironment, MeshBuffersExt, VoxelMaterials, VoxelRenderPlugin,
@@ -309,20 +310,50 @@ impl Scene {
             Transform::from_xyz(0.0, 0.0, -7.5),
         ));
 
-        let image = Image::new(
-            Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 2,
-            },
-            TextureDimension::D2,
-            vec![255, 0, 0, 160, 0, 0, 255, 192],
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::all(),
-        );
-        let array = world.resource_mut::<Assets<Image>>().add(image);
+        // Uniform red and blue pane layers, then the pack's unmodified crack stages for the mining overlay.
+        let id =
+            |name: &str| name.parse::<ResourceLocation>().expect("valid id");
+        let mut builder = TextureArrayBuilder::default();
+        for (name, rgba) in
+            [("red", [255, 0, 0, 160]), ("blue", [0, 0, 255, 192])]
+        {
+            let fill = Image::new_fill(
+                Extent3d {
+                    width: 16,
+                    height: 16,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                &rgba,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::all(),
+            );
+            builder
+                .push(&id(&format!("block/{name}")), &fill, None)
+                .expect("pane layer");
+        }
+        for stage in 0..10 {
+            let name = format!("block/destroy_stage_{stage}");
+            let png = std::fs::read(format!(
+                "{}/../../assets/content/assets/horizon/textures/{name}.png",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("crack stage file");
+            let image = Image::from_buffer(
+                &png,
+                ImageType::Extension("png"),
+                CompressedImageFormats::NONE,
+                true,
+                ImageSampler::Default,
+                RenderAssetUsages::all(),
+            )
+            .expect("crack stage png");
+            builder.push(&id(&name), &image, None).expect("crack layer");
+        }
+        let built = builder.finish();
+        let array = world.resource_mut::<Assets<Image>>().add(built.image);
         let animations = world.resource_mut::<Assets<ShaderBuffer>>().add(
-            ShaderBuffer::new(vec![[1_u32, 1]; 2], RenderAssetUsages::all()),
+            ShaderBuffer::new(built.animations, RenderAssetUsages::all()),
         );
         // Shaded white at index zero and unshaded white at `UNSHADED`, as a registry would bake them.
         let paints = world.resource_mut::<Assets<ShaderBuffer>>().add(
@@ -331,11 +362,14 @@ impl Scene {
                 RenderAssetUsages::all(),
             ),
         );
-        world.insert_resource(BlockTextures {
-            array,
-            animations,
-            paints,
-        });
+        world.insert_resource(
+            BlockTextures::builder()
+                .array(array)
+                .animations(animations)
+                .paints(paints)
+                .table(built.table)
+                .build(),
+        );
         world.run_schedule(OnEnter(GameState::InGame));
         let glass = world.resource::<VoxelMaterials>().translucent.clone();
         // The offset rear pane overlaps the front pane only on the right sample in both projections.

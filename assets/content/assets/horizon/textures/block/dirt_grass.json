@@ -1,0 +1,6 @@
+{
+  "layers": [
+    { "texture": "horizon:block/grass_block_side" },
+    { "texture": "horizon:block/grass_block_side_overlay", "tint": [145, 189, 89] }
+  ]
+}

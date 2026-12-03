@@ -2,6 +2,8 @@
 
 mod common;
 mod connections;
+mod habitats;
+mod meadow;
 mod ores;
 mod shoreline;
 mod terrain;

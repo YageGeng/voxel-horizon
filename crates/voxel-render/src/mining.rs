@@ -11,7 +11,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use voxel_assets::{BlockTextures, Blocks, GameState};
-use voxel_block::{BlockId, BlockRegistry, Face, Layer};
+use voxel_block::{BlockId, BlockRegistry, Face, Layer, ResourceLocation};
 
 use voxel_mesh::{CellSurface, FaceSpan, SurfaceQuad};
 
@@ -19,10 +19,11 @@ use voxel_mesh::{CellSurface, FaceSpan, SurfaceQuad};
 #[derive(Default, Resource, PartialEq, Eq)]
 pub struct MiningCracks(pub Option<CrackTarget>);
 
-/// The world cell and baked model on which to reveal successive crack pixels.
+/// The world cell and baked model on which to draw one of the ten crack stages.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CrackTarget {
     model: Overlay,
+    /// Zero-based index of the `destroy_stage_N` texture.
     stage: u8,
 }
 
@@ -41,7 +42,7 @@ struct FaceSpans {
 }
 
 impl CrackTarget {
-    /// Quantizes normalized progress into ten distinct stages for the overlay shader.
+    /// Quantizes normalized progress into the ten destroy stage textures.
     #[must_use]
     pub fn new(cell: IVec3, state: BlockId, progress: f64) -> Self {
         #[expect(
@@ -55,7 +56,7 @@ impl CrackTarget {
                 state,
                 spans: None,
             },
-            stage: stage.min(9) + 1,
+            stage: stage.min(9),
         }
     }
 
@@ -156,12 +157,10 @@ struct CrackMaterial {
     array: Handle<Image>,
     #[storage(2, read_only)]
     animations: Handle<ShaderBuffer>,
-    #[texture(3)]
-    mask: Handle<Image>,
 }
 
 impl Material for CrackMaterial {
-    /// Reads the stage from the mesh instance tag.
+    /// Reads the stage's array layer from the mesh instance tag.
     fn fragment_shader() -> ShaderRef {
         "shaders/mining_cracks.wesl".into()
     }
@@ -179,24 +178,44 @@ impl Material for CrackMaterial {
     }
 }
 
+/// The shared material and the array layer of each `destroy_stage_N` block texture.
 #[derive(Resource)]
-struct OverlayMaterial(Handle<CrackMaterial>);
+struct OverlayMaterial {
+    material: Handle<CrackMaterial>,
+    stages: [u16; 10],
+}
 
 impl Overlay {
-    /// Binds the current pack and loads the shared damage mask once per world.
+    /// Binds the current pack and finds its destroy stages; a pack without them draws no cracks.
     fn prepare(
         mut commands: Commands<'_, '_>,
         textures: Res<'_, BlockTextures>,
-        assets: Res<'_, AssetServer>,
         mut materials: ResMut<'_, Assets<CrackMaterial>>,
     ) {
-        commands.insert_resource(OverlayMaterial(materials.add(
-            CrackMaterial {
+        let mut stages = [0; 10];
+        for (index, layer) in stages.iter_mut().enumerate() {
+            let found = ResourceLocation::new(
+                ResourceLocation::DEFAULT_NAMESPACE,
+                &format!("block/destroy_stage_{index}"),
+            )
+            .ok()
+            .and_then(|id| textures.table.get(&id));
+            let Some(texture) = found else {
+                tracing::error!(
+                    "mining cracks disabled: the content pack has no block/destroy_stage_{} texture",
+                    index
+                );
+                return;
+            };
+            *layer = texture.base_layer;
+        }
+        commands.insert_resource(OverlayMaterial {
+            material: materials.add(CrackMaterial {
                 array: textures.array.clone(),
                 animations: textures.animations.clone(),
-                mask: assets.load("textures/mining_cracks.png"),
-            },
-        )));
+            }),
+            stages,
+        });
     }
 
     /// Reuses the entity and geometry across stage changes, dropping the mesh handle on cancel.
@@ -208,11 +227,16 @@ impl Overlay {
         mut meshes: ResMut<'_, Assets<Mesh>>,
         mut drawn: Query<'_, '_, (Entity, &Self, &mut MeshTag)>,
     ) {
+        // The tag names the stage texture's layer directly.
+        let layer = |target: CrackTarget| {
+            let stage = material.stages.get(usize::from(target.stage));
+            MeshTag::new(u32::from(stage.copied().unwrap_or_default()))
+        };
         if let Ok((entity, overlay, mut tag)) = drawn.single_mut() {
             if let Some(target) = cracks.0
                 && target.model == *overlay
             {
-                tag.set_if_neq(MeshTag::new(u32::from(target.stage)));
+                tag.set_if_neq(layer(target));
                 return;
             }
             commands.entity(entity).despawn();
@@ -221,8 +245,8 @@ impl Overlay {
             commands.spawn((
                 target.model,
                 Mesh3d(meshes.add(target.model.mesh(&blocks.0))),
-                MeshMaterial3d(material.0.clone()),
-                MeshTag::new(u32::from(target.stage)),
+                MeshMaterial3d(material.material.clone()),
+                layer(target),
                 Transform::from_translation(target.model.cell.as_vec3()),
                 DespawnOnExit(GameState::InGame),
             ));

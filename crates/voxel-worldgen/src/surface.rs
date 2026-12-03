@@ -2,6 +2,7 @@
 use crate::{
     Biome, TerrainGenerator,
     hydrology::Landform,
+    meadow::{Footprint, HabitatTile, Meadow},
     trees::{Canopy, Tree},
 };
 use voxel_block::BlockId;
@@ -24,9 +25,11 @@ pub(crate) struct Limits {
 }
 
 /// A 32x32 horizontal footprint, shared by all vertical generation jobs.
+#[derive(typed_builder::TypedBuilder)]
 pub(crate) struct TerrainTile {
     pub columns: Box<[Column; 1024]>,
     pub canopy: Canopy,
+    pub meadow: Meadow,
     pub limits: Limits,
 }
 
@@ -39,6 +42,8 @@ impl TerrainTile {
         mut sample: impl FnMut(i32, i32) -> Landform,
     ) -> Self {
         let mut trees = Vec::new();
+        let mut meadow = Meadow::default();
+        let mut eligible = Footprint::default();
         let mut limits = Limits {
             ground_max: i32::MIN,
             water_min: i32::MAX,
@@ -54,22 +59,39 @@ impl TerrainTile {
             limits.ground_max = limits.ground_max.max(land.height);
             let climate = g.vegetation(x, z);
             let (top, soil, grass) = g.ground_cover(x, z, land, climate.0);
-            if grass
-                && let Some(tree) =
+            if grass {
+                if let Some(tree) =
                     Tree::at(g, x, z, Some(climate), |_| Some(land.height))
-            {
-                trees.push(tree);
+                {
+                    trees.push(tree);
+                } else {
+                    eligible.insert(i);
+                }
             }
             Column { land, top, soil }
         }));
         if g.config.tree_chance > 0. {
             g.add_border_roots(x0, z0, &mut trees);
         }
-        Self {
-            columns,
-            canopy: Canopy::from(trees),
-            limits,
+        if let Some(roles) = &g.ids.habitats
+            && g.ids.grass != BlockId::AIR
+            && !eligible.is_empty()
+        {
+            let habitat = HabitatTile::builder()
+                .g(g)
+                .roles(roles)
+                .columns(&columns)
+                .origin(glam::IVec2::new(x0, z0))
+                .build();
+            habitat.populate(eligible, &trees, &mut meadow);
         }
+        meadow.exclude_surface_caves(g, x0, z0);
+        Self::builder()
+            .columns(columns)
+            .canopy(Canopy::from(trees))
+            .meadow(meadow)
+            .limits(limits)
+            .build()
     }
 
     /// Looks up a column using the low bits of signed world coordinates.

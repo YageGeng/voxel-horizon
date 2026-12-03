@@ -63,7 +63,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 22);
+    assert_eq!(blocks.0.block_count(), 27);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
@@ -94,9 +94,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 19 still textures plus 8 water frames.
+    // 25 still block PNGs, 10 destroy stages, 3 composites and 32 water frames;
+    // the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 27);
+    assert_eq!(layers, 70);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -107,6 +108,68 @@ fn real_content_reaches_in_game() {
         animations.data,
         ShaderBufferData::Initialized { buffer_size, .. } if buffer_size == u64::from(layers) * 8
     ));
+}
+
+/// Natural ground cover can be targeted and replaced without obstructing movement or chest placement.
+#[test]
+fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    let cover = registry
+        .tag(&"horizon:ground_cover".parse().unwrap())
+        .expect("ground cover tag");
+    let replaceable = registry
+        .tag(&"horizon:replaceable".parse().unwrap())
+        .unwrap();
+    for (name, height) in [
+        ("short_grass", 12_u8),
+        ("tall_grass", 16),
+        ("seed_grass", 16),
+        ("fern", 16),
+        ("reed", 16),
+        ("poppy", 12),
+    ] {
+        let kind = registry
+            .block_by_name(name)
+            .expect("registered meadow plant");
+        let id = registry.default_state(kind);
+        let state = registry.state(id);
+        assert!(
+            registry.has_tag(id, cover) && registry.has_tag(id, replaceable),
+            "{name}"
+        );
+        assert_eq!(state.layer, voxel_block::Layer::Cutout);
+        assert!(
+            state.collision.is_empty() && !state.selection.is_empty(),
+            "{name}"
+        );
+        assert_eq!(registry.block(kind).hardness.bare_hand_seconds(), 0.);
+        let top = state
+            .selection
+            .iter()
+            .map(|bounds| bounds.max.y)
+            .fold(0., f32::max);
+        assert!(
+            (top - f32::from(height) / 16.).abs() < 0.001,
+            "{name}: {top}"
+        );
+        // The common grass heights have more than one baked silhouette on this fixed transect.
+        if matches!(name, "short_grass" | "tall_grass") {
+            let mut textures = std::collections::BTreeSet::new();
+            for x in -16..16 {
+                state.for_each_face_group(IVec3::new(x, 50, -1), |faces| {
+                    textures.extend(
+                        faces.iter().map(|face| face.texture.base_layer),
+                    );
+                });
+            }
+            assert!(textures.len() >= 2, "{name} repeats the same silhouette");
+        }
+    }
+    let water =
+        registry.default_state(registry.block_by_name("water").unwrap());
+    assert!(!registry.has_tag(water, cover));
 }
 
 /// Shipped stone and ore use Java hardness values with the project's continuous bare-hand timing.
@@ -304,10 +367,18 @@ fn watershed_generation_reproduces_the_reference_chunks() {
             key
         })
         .collect();
-    // FNV-1a over null-terminated semantic keys in dense cell order.
-    let digest = |chunk: Chunk| {
+    let ground_cover = registry
+        .tag(&"horizon:ground_cover".parse().unwrap())
+        .unwrap();
+    // Hash semantic keys so adding a block to the registry cannot change the fingerprints by itself.
+    let digest = |chunk: &Chunk, include_plants: bool| {
         (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
             let id = chunk.get(LocalPos::from_index(i).unwrap());
+            let id = if !include_plants && registry.has_tag(id, ground_cover) {
+                BlockId::AIR
+            } else {
+                id
+            };
             keys[usize::from(id.0)].bytes().fold(hash, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
             })
@@ -320,13 +391,24 @@ fn watershed_generation_reproduces_the_reference_chunks() {
         IVec3::new(0, 2, 0),
     ]
     .map(ChunkPos);
-    let fingerprints = positions.map(|pos| digest(serial.generate(pos)));
+    let chunks = positions.map(|pos| serial.generate(pos));
+    // Preserve the original watershed fingerprints under every new plant.
     assert_eq!(
-        fingerprints,
+        chunks.each_ref().map(|chunk| digest(chunk, false)),
         [
             0xa36d_6362_57d1_6bbc,
             0x1042_59ad_88c0_3e90,
             0x5306_e4d7_f5c4_e59a,
+            0x692f_2dd0_dfd9_2325
+        ]
+    );
+    let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
+    assert_eq!(
+        fingerprints,
+        [
+            0xa36d_6362_57d1_6bbc,
+            0x4106_05b9_0e49_b86d,
+            0x2f0f_7108_6fad_b74b,
             0x692f_2dd0_dfd9_2325
         ]
     );
@@ -339,7 +421,7 @@ fn watershed_generation_reproduces_the_reference_chunks() {
             .map(|&pos| scope.spawn(move || parallel.generate(pos)))
             .collect();
         for (job, expected) in jobs.into_iter().zip(fingerprints.iter().rev()) {
-            assert_eq!(digest(job.join().unwrap()), *expected);
+            assert_eq!(digest(&job.join().unwrap(), true), *expected);
         }
     });
 }

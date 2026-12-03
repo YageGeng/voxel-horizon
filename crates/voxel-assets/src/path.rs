@@ -15,6 +15,8 @@ pub(crate) enum ContentKind {
     Texture,
     /// `assets/<ns>/textures/<path>.png.mcmeta`.
     McMeta,
+    /// `assets/<ns>/textures/<path>.json`, built from other textures at load time.
+    CompositeTexture,
     /// `data/<ns>/block/<block>.json`.
     BlockData,
     /// `data/<ns>/tags/block/<tag>.json`.
@@ -76,6 +78,9 @@ impl ContentKind {
         let name = rest.strip_prefix("textures/")?;
         if let Some(texture) = name.strip_suffix(".png.mcmeta") {
             return Some((ContentKind::McMeta, texture.to_owned()));
+        }
+        if let Some(texture) = name.strip_suffix(".json") {
+            return Some((ContentKind::CompositeTexture, texture.to_owned()));
         }
         Some((ContentKind::Texture, name.strip_suffix(".png")?.to_owned()))
     }
@@ -141,6 +146,11 @@ mod tests {
                 "content/assets/horizon/textures/block/water.png.mcmeta",
                 ContentKind::McMeta,
                 "horizon:block/water",
+            ),
+            (
+                "content/assets/horizon/textures/block/dirt_grass.json",
+                ContentKind::CompositeTexture,
+                "horizon:block/dirt_grass",
             ),
             (
                 "content/data/horizon/block/log.json",

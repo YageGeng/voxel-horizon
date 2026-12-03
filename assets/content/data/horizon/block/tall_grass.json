@@ -1,5 +1,12 @@
 {
   "hardness": 0,
   "solid": false,
-  "render_layer": "cutout"
+  "render_layer": "cutout",
+  "tints": [
+    [
+      145,
+      189,
+      89
+    ]
+  ]
 }

@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/short_grass",
+  "textures": {
+    "cross": "horizon:block/short_grass_bent"
+  }
+}

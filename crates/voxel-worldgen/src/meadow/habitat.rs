@@ -1,0 +1,279 @@
+//! Habitat-dependent plant choices for a finished horizontal terrain tile.
+use glam::{I64Vec2, IVec2, IVec3};
+use voxel_block::BlockId;
+
+use super::Meadow;
+use crate::{
+    HabitatBlocks, TerrainGenerator, WaterBody, hash::ColumnHash,
+    surface::Column, trees::Tree,
+};
+
+/// A transient bit for each of the 1024 columns; local indices are row-major in X then Z.
+#[derive(Default)]
+pub(crate) struct Footprint([u32; 32]);
+
+impl Footprint {
+    /// Sets a local column using the same ordering as TerrainTile.
+    pub(crate) fn insert(&mut self, index: usize) {
+        if let Some(row) = self.0.get_mut(index / 32) {
+            *row |= 1 << (index % 32);
+        }
+    }
+
+    /// Avoids all habitat work on tiles without any supported ground.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.iter().all(|row| *row == 0)
+    }
+
+    /// Enumerates only set bits, in the same row-major order as the terrain columns.
+    fn marked(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(z, mut row)| {
+            std::iter::from_fn(move || {
+                if row == 0 {
+                    return None;
+                }
+                let bit = row.trailing_zeros() as usize;
+                row &= row - 1;
+                Some(z * 32 + bit)
+            })
+        })
+    }
+
+    /// Tests membership without rebuilding an iterator over the other marked cells.
+    fn contains(&self, index: usize) -> bool {
+        self.0
+            .get(index / 32)
+            .is_some_and(|row| row & (1 << (index % 32)) != 0)
+    }
+}
+
+/// Samples sparse cover with borrowed tile data; the footprint masks disappear after generation.
+#[derive(typed_builder::TypedBuilder)]
+pub(crate) struct HabitatTile<'a> {
+    g: &'a TerrainGenerator,
+    roles: &'a HabitatBlocks<BlockId>,
+    columns: &'a [Column; 1024],
+    origin: IVec2,
+}
+
+impl HabitatTile<'_> {
+    /// Combines cross-border crowns and flower groups before resolving competing plants.
+    pub(crate) fn populate(
+        &self,
+        eligible: Footprint,
+        trees: &[Tree],
+        meadow: &mut Meadow,
+    ) {
+        let shade = self.shade(trees);
+        let flowers = self.flowers();
+        for index in eligible.marked() {
+            // Visit only dry unoccupied ground and leave water, bare shores and mountains untouched.
+            let column =
+                self.columns.get(index).expect("bit indexes a tile column");
+            let cell = IVec3::new(
+                self.origin.x + (index % 32) as i32,
+                column.land.height + 1,
+                self.origin.y + (index / 32) as i32,
+            );
+            let hash = ColumnHash::new(
+                self.g.config.seed,
+                cell.x,
+                cell.z,
+                0x6861_6269,
+            );
+            let roll = hash.unit();
+            // River reeds and unshaded flowers do not depend on the grass cover noise.
+            if roll < 0.66
+                && column.land.shore
+                && column.land.cave.is_none()
+                && self.reed_patch(cell.x, cell.z)
+                && self.freshwater_near(cell)
+            {
+                meadow.record(cell, self.roles.reed);
+                continue;
+            }
+            let shaded = shade.contains(index);
+            if !shaded && flowers.contains(index) {
+                meadow.record(cell, self.roles.flower);
+                continue;
+            }
+
+            // Cover is clamped to one. Rolls above the maximum chance need no noise sample.
+            let (base, gain) =
+                if shaded { (0.07, 0.13) } else { (0.018, 0.22) };
+            if roll >= base + gain {
+                continue;
+            }
+            let cover =
+                (self.g.noise.meadow(cell.x, cell.z) + 0.46).clamp(0., 1.);
+            if roll >= base + gain * cover {
+                continue;
+            }
+            let plant = if shaded {
+                self.roles.fern
+            } else {
+                // Independent low bits choose heights within the shared grassy patch.
+                let shape = hash.0 & 15;
+                if cover > 0.68 && shape < 3 {
+                    self.roles.seed_grass
+                } else if shape < 5 {
+                    self.roles.tall_grass
+                } else {
+                    self.roles.short_grass
+                }
+            };
+            meadow.record(cell, plant);
+        }
+    }
+
+    /// Projects the inner crown onto nearby terrain, including trees rooted in neighboring tiles.
+    fn shade(&self, trees: &[Tree]) -> Footprint {
+        let mut shade = Footprint::default();
+        if self.g.ids.leaves == BlockId::AIR {
+            return shade;
+        }
+        for tree in trees {
+            let root = IVec2::new(tree.root.x, tree.root.z) - self.origin;
+            let crown = tree.root.y + tree.trunk;
+            for dz in -Tree::CROWN..=Tree::CROWN {
+                for dx in -Tree::CROWN..=Tree::CROWN {
+                    // Trim all four outer corners: these can be missing on either foliage layer.
+                    if dx.abs() == Tree::CROWN && dz.abs() == Tree::CROWN {
+                        continue;
+                    }
+                    let p = root + IVec2::new(dx, dz);
+                    if let Some(i) = Self::index(p)
+                        && self.columns.get(i).is_some_and(|col| {
+                            (2..=11).contains(&(crown - col.land.height))
+                        })
+                    {
+                        shade.insert(i);
+                    }
+                }
+            }
+        }
+        shade
+    }
+
+    /// Stamps 3–5 adjacent flowers per selected 15-block cell using a two-block halo.
+    fn flowers(&self) -> Footprint {
+        const RING: [IVec2; 8] = [
+            IVec2::new(2, 0),
+            IVec2::new(1, 2),
+            IVec2::new(0, 1),
+            IVec2::new(-2, 1),
+            IVec2::new(-1, -1),
+            IVec2::new(0, -2),
+            IVec2::new(1, -1),
+            IVec2::new(2, 1),
+        ];
+        let mut mask = Footprint::default();
+        // Use wide integers so the halo never wraps between the two edges of the world.
+        let origin = self.origin.as_i64vec2();
+        let lo = (origin - 2).div_euclid(I64Vec2::splat(15));
+        let hi = (origin + 33).div_euclid(I64Vec2::splat(15));
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let h = ColumnHash::new(
+                    self.g.config.seed,
+                    x as i32,
+                    z as i32,
+                    0x666c_6f72,
+                );
+                if h.unit() >= 0.52 {
+                    continue;
+                }
+                let center = I64Vec2::new(
+                    x * 15 + 2 + ((h.0 & 255) % 11) as i64,
+                    z * 15 + 2 + (((h.0 >> 8) & 255) % 11) as i64,
+                ) - origin;
+                let center = center.as_ivec2();
+                if let Some(i) = Self::index(center) {
+                    mask.insert(i);
+                }
+                let start = ((h.0 >> 16) & 7) as usize;
+                let count = 2 + ((h.0 >> 20) % 3) as usize;
+                for j in 0..count {
+                    // Walking the ring with an odd stride produces distinct offsets around the center.
+                    if let Some(i) = Self::index(
+                        center
+                            + RING
+                                .get((start + 3 * j) % 8)
+                                .expect("eight ring offsets"),
+                    ) {
+                        mask.insert(i);
+                    }
+                }
+            }
+        }
+        mask
+    }
+
+    /// Locates a small elliptical stand in a world-space nine-column cell, leaving some cells empty.
+    fn reed_patch(&self, x: i32, z: i32) -> bool {
+        let center = ColumnHash::new(
+            self.g.config.seed,
+            x.div_euclid(9),
+            z.div_euclid(9),
+            0x7265_6564,
+        );
+        if center.0 >> 61 == 0 {
+            return false;
+        }
+        let dx = x.rem_euclid(9) - (3 + ((center.0 & 255) % 3) as i32);
+        let dz = z.rem_euclid(9) - (3 + (((center.0 >> 8) & 255) % 3) as i32);
+        // The jittered ellipse fits inside its coarse cell and can straddle any terrain tile edge.
+        let (a, b) = if center.0 & (1 << 18) == 0 {
+            (dx, dz)
+        } else {
+            (dz, dx)
+        };
+        4 * a * a + 6 * b * b <= 52
+    }
+
+    /// Only dry support close to visible freshwater and at its level can host reeds.
+    fn freshwater_near(&self, cell: IVec3) -> bool {
+        const OFFSETS: [IVec2; 12] = [
+            IVec2::X,
+            IVec2::NEG_X,
+            IVec2::Y,
+            IVec2::NEG_Y,
+            IVec2::new(1, 1),
+            IVec2::new(1, -1),
+            IVec2::new(-1, 1),
+            IVec2::new(-1, -1),
+            IVec2::new(2, 0),
+            IVec2::new(-2, 0),
+            IVec2::new(0, 2),
+            IVec2::new(0, -2),
+        ];
+        let world = IVec2::new(cell.x, cell.z);
+        OFFSETS.into_iter().any(|offset| {
+            let Some(p) = world.checked_add(offset) else {
+                return false;
+            };
+            let local = world - self.origin + offset;
+            // Interior candidates borrow finished columns; border points never build another terrain tile.
+            let land = Self::index(local)
+                .and_then(|i| self.columns.get(i))
+                .map_or_else(
+                    || self.g.landform(p.x, p.y),
+                    |column| column.land,
+                );
+            if let Some((WaterBody::River | WaterBody::Lake, level)) =
+                land.water
+            {
+                return land.cave.is_none()
+                    && land.height < level
+                    && (cell.y - 1 - level).abs() <= 1;
+            }
+            false
+        })
+    }
+
+    /// Maps a tile-local column to its row-major index, discarding cells owned by other tiles.
+    fn index(p: IVec2) -> Option<usize> {
+        ((0..32).contains(&p.x) && (0..32).contains(&p.y))
+            .then(|| (p.x + p.y * 32).cast_unsigned() as usize)
+    }
+}

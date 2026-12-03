@@ -1,17 +1,20 @@
 //! Places the initial empty chest once, through the normal block editing transaction.
 use bevy::prelude::*;
+use typed_builder::TypedBuilder;
 use voxel_assets::{Blocks, Generator};
-use voxel_block::{BlockId, Face};
+use voxel_block::{BlockId, Face, TagId};
 use voxel_world::{ReadVoxels, VoxelWorld};
 
 use super::SpawnSite;
 use crate::{PhysicsPos, Player};
 
 /// Finite, generation-order-independent list of candidate sites near the spawn column.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 pub(crate) struct StarterChest {
     block: u16,
     spawn: IVec3,
+    #[builder(default)]
+    ground_cover: Option<TagId>,
     sites: std::iter::Peekable<std::array::IntoIter<IVec3, 8>>,
 }
 
@@ -47,11 +50,18 @@ impl StarterChest {
             let (x, z) = (site.0.x + dx, site.0.z + dz);
             IVec3::new(x, generator.0.surface_height(x, z) + 1, z)
         });
-        commands.insert_resource(Self {
-            block,
-            spawn: site.0,
-            sites: sites.into_iter().peekable(),
-        });
+        let ground_cover = "horizon:ground_cover"
+            .parse()
+            .ok()
+            .and_then(|tag| blocks.0.tag(&tag));
+        commands.insert_resource(
+            Self::builder()
+                .block(block)
+                .spawn(site.0)
+                .ground_cover(ground_cover)
+                .sites(sites.into_iter().peekable())
+                .build(),
+        );
     }
 
     /// Discards pending sites when the player leaves the session before terrain is ready.
@@ -78,18 +88,22 @@ impl StarterChest {
             ) else {
                 return;
             };
-            let support = world.registry().state(ground);
+            let registry = world.registry();
+            let support = registry.state(ground);
+            // Clear only dry ground cover at the chosen site. Water is also replaceable during
+            // normal building, but the starter chest must never drain a shoreline cell.
+            let clear = block == BlockId::AIR
+                || starter
+                    .ground_cover
+                    .is_some_and(|tag| registry.has_tag(block, tag));
             if support.solid
                 && support.occludes.get(Face::Up.index()) == Some(&true)
-                && block == BlockId::AIR
+                && clear
                 && above == BlockId::AIR
             {
                 let look = (cell - starter.spawn).with_y(0).as_vec3();
-                let state = world.registry().placement_state(
-                    starter.block,
-                    Face::Up,
-                    look,
-                );
+                let state =
+                    registry.placement_state(starter.block, Face::Up, look);
                 // Validate the player's actual body against every changed collision shape,
                 // including neighboring blocks whose connections may change.
                 let mut player_obstructs = false;

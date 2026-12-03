@@ -62,6 +62,10 @@ impl ConnectionScene {
         let mut states = BTreeMap::new();
         let water = BlockDataFile::from_json(common::WATER_DATA)
             .expect("water block data");
+        let plant = BlockDataFile::from_json(include_str!(
+            "../../../assets/content/data/horizon/block/tall_grass.json"
+        ))
+        .expect("ground cover data");
         for (name, behavior, visual) in [
             ("stone", &solid, full),
             (
@@ -74,6 +78,7 @@ impl ConnectionScene {
             ("inverter", &connected, inverter),
         ]
         .into_iter()
+        .chain(common::PLANTS.iter().map(|&name| (name, &plant, full)))
         .chain(
             [
                 "grass",

@@ -1,0 +1,15 @@
+{
+  "variants": {
+    "": [
+      {
+        "model": "horizon:block/short_grass",
+        "weight": 3
+      },
+      {
+        "model": "horizon:block/short_grass_bent",
+        "weight": 2,
+        "y": 180
+      }
+    ]
+  }
+}

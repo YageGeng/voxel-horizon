@@ -24,15 +24,21 @@ fn registry() -> Option<BlockRegistry> {
     let names = [
         "coal_ore",
         "dirt",
+        "fern",
         "grass",
         "gravel",
         "iron_ore",
         "leaves",
         "log",
+        "poppy",
+        "reed",
         "sand",
+        "seed_grass",
+        "short_grass",
         "snow",
         "snowy_grass",
         "stone",
+        "tall_grass",
         "water",
     ];
     let id = |s: &str| s.parse::<ResourceLocation>().ok();

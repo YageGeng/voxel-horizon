@@ -96,13 +96,10 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
                 "../../../../assets/content/data/horizon/block/dirt.json"
             ),
         ),
-        (
-            "tall_grass",
-            include_str!(
-                "../../../../assets/content/data/horizon/block/tall_grass.json"
-            ),
-        ),
-    ] {
+    ].into_iter().chain(
+        ["short_grass", "tall_grass", "seed_grass", "poppy", "fern", "reed"].map(|name|
+            (name, include_str!("../../../../assets/content/data/horizon/block/tall_grass.json")))
+    ) {
         data.insert(
             id(name),
             BlockDataFile::from_json(source).expect("shipped mining data"),
@@ -169,9 +166,14 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
     );
     let tags = BTreeMap::from([
         (
+            id("ground_cover"),
+            TagFile::from_json(include_str!("../../../../assets/content/data/horizon/tags/block/ground_cover.json"))
+                .expect("ground cover tag"),
+        ),
+        (
             id("replaceable"),
             TagFile::from_json(
-                r#"{"values":["horizon:water","horizon:vine"]}"#,
+                r##"{"values":["horizon:water","horizon:vine","#horizon:ground_cover"]}"##,
             )
             .expect("replaceable tag parses"),
         ),

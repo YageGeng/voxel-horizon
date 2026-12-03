@@ -13,6 +13,9 @@ use super::common::{
 fn a_lake_cannot_rise_above_a_bank_at_the_world_floor() {
     let mut config = settings(166);
     config.sea_level = Some(-128);
+    // Isolate the height and water profile so approved vegetation cannot occupy the expected air.
+    config.habitats = None;
+    config.tree_chance = 0.;
     let registry = registry();
     let g = TerrainGenerator::new(config, &registry).unwrap();
     let mut world = World::from(&g);

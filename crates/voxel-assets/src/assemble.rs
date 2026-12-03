@@ -12,8 +12,8 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    AnimationMeta, BlockDataFile, BlockStateFile, McMeta, ModelFile,
-    RegistryBuilder, ResourceLocation, TagFile,
+    AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile, McMeta,
+    ModelFile, RegistryBuilder, ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -52,6 +52,9 @@ struct ContentFiles {
     textures: BTreeMap<ResourceLocation, Handle<Image>>,
     #[builder(default)]
     mcmeta: BTreeMap<ResourceLocation, McMeta>,
+    /// Textures drawn from other textures once every image has loaded.
+    #[builder(default)]
+    composites: BTreeMap<ResourceLocation, CompositeTextureFile>,
     #[builder(default)]
     worldgen: Option<WorldgenConfig>,
     #[builder(default)]
@@ -86,6 +89,9 @@ impl ContentFiles {
             }
             ContentKind::McMeta => {
                 self.mcmeta.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::CompositeTexture => {
+                self.composites.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::Worldgen if default_ns => {
                 self.worldgen = Some(serde_json::from_str(text)?);
@@ -209,7 +215,11 @@ impl ContentAssets<'_> {
 
         let mut array = TextureArrayBuilder::default();
         let mut animated = 0;
+        // Only block textures become layers; others, such as entity atlases, are composite sources.
         for (id, handle) in &files.textures {
+            if !id.path().starts_with("block/") {
+                continue;
+            }
             let image =
                 self.images.get(handle).ok_or_else(|| ContentError::Load {
                     path: id.to_string(),
@@ -223,6 +233,18 @@ impl ContentAssets<'_> {
             animated += usize::from(frame_ms.is_some());
             array.push_with_opacity(id, image, frame_ms, opacity)?;
         }
+        for (id, file) in &files.composites {
+            array.push_composite(id, file, |source| {
+                files
+                    .textures
+                    .get(source)
+                    .and_then(|handle| self.images.get(handle))
+            })?;
+        }
+        tracing::info!(
+            "built {} composite textures from unmodified sources",
+            files.composites.len()
+        );
         let built = array.finish();
         // Headless builds have no device limit but still need the packed-vertex cap.
         built.check_layers(
@@ -281,17 +303,20 @@ impl ContentAssets<'_> {
         Ok(Content::builder()
             .icons(BlockIcons::bake(&registry, &built, &mut self.images))
             .blocks(Blocks(Arc::new(registry)))
-            .textures(BlockTextures {
-                array: self.images.add(built.image),
-                animations: self.shader_buffers.add(ShaderBuffer::new(
-                    built.animations,
-                    RenderAssetUsages::RENDER_WORLD,
-                )),
-                paints: self.shader_buffers.add(ShaderBuffer::new(
-                    paints,
-                    RenderAssetUsages::RENDER_WORLD,
-                )),
-            })
+            .textures(
+                BlockTextures::builder()
+                    .array(self.images.add(built.image))
+                    .animations(self.shader_buffers.add(ShaderBuffer::new(
+                        built.animations,
+                        RenderAssetUsages::RENDER_WORLD,
+                    )))
+                    .paints(self.shader_buffers.add(ShaderBuffer::new(
+                        paints,
+                        RenderAssetUsages::RENDER_WORLD,
+                    )))
+                    .table(built.table)
+                    .build(),
+            )
             .worldgen(Generator(Arc::new(generator)))
             .hotbar(hotbar)
             .stats(stats)

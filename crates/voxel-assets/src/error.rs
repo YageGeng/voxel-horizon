@@ -29,6 +29,14 @@ pub enum ContentError {
         /// Texture name.
         texture: String,
     },
+    /// A composite texture names a missing source or draws outside a source or its canvas.
+    #[error("composite texture `{texture}`: {reason}")]
+    Composite {
+        /// Composite texture name.
+        texture: String,
+        /// What is wrong with the offending layer.
+        reason: String,
+    },
     /// Block content is inconsistent.
     #[error(transparent)]
     Registry(#[from] RegistryError),

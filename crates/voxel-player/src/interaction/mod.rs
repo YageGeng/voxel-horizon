@@ -8,7 +8,7 @@ use crate::inventory::Inventory;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
+use voxel_block::{BlockId, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
@@ -124,15 +124,15 @@ impl Target {
         let Some((hit, direction)) = view.aim.pick(&world.view()) else {
             return;
         };
+        let Some(target) = world.block(hit.cell) else {
+            return;
+        };
         if let Some(chest) = world.open_chest(hit.cell) {
             commands.trigger(crate::menu::OpenChest(chest));
             return;
         }
         // Using a block consumes the click, including when a body prevents closing it.
-        if let Some(state) = world
-            .block(hit.cell)
-            .and_then(|id| world.registry().toggled(id))
-        {
+        if let Some(state) = world.registry().toggled(target) {
             if let Err(err) =
                 world.set_block_if(hit.cell, state, |cell, state| {
                     view.accepts(cell, state)
@@ -148,26 +148,42 @@ impl Target {
         // Content loads once per run, so the tag lookup is cached on the
         // first click instead of parsing the id on every click.
         let tag = *replaceable.get_or_insert_with(|| {
-            Placement::replaceable_tag(world.registry())
+            "horizon:replaceable"
+                .parse()
+                .ok()
+                .and_then(|name| world.registry().tag(&name))
         });
-        let placement = Placement::new(world.registry(), hit, block, direction);
-        if placement.blocked(&world, tag) {
-            return;
-        }
-        match world.set_block_if(
-            placement.cell,
-            placement.state,
-            |cell, state| view.accepts(cell, state),
-        ) {
+        let accepts_placement = |id| {
+            id == BlockId::AIR
+                || tag.is_some_and(|tag| world.registry().has_tag(id, tag))
+        };
+        // A selectable plant receives the click itself. A solid face points to the next cell,
+        // which must also be loaded and replaceable (including water skipped by the ray).
+        let cell = if accepts_placement(target) {
+            hit.cell
+        } else {
+            let Some(next) = hit.cell.checked_add(hit.face.normal()) else {
+                return;
+            };
+            if !world.block(next).is_some_and(accepts_placement) {
+                return;
+            }
+            next
+        };
+        let state =
+            world.registry().placement_state(block, hit.face, direction);
+        match world
+            .set_block_if(cell, state, |cell, state| view.accepts(cell, state))
+        {
             // Neighbor rules can resolve a requested state back to the one already present.
-            Ok(old) if world.block(placement.cell) != Some(old) => {
+            Ok(old) if world.block(cell) != Some(old) => {
                 let slot = held.selection.index();
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(block));
             }
             Ok(_) => {}
             Err(err) => {
-                tracing::debug!("place at {} failed: {}", placement.cell, err)
+                tracing::debug!("place at {} failed: {}", cell, err)
             }
         }
     }
@@ -203,56 +219,5 @@ impl HeldBlock<'_> {
         self.inventory
             .stack(self.selection.index())
             .map(|s| s.block)
-    }
-}
-
-/// A block about to be placed: where, and in which state.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Placement {
-    /// Cell in front of the clicked face.
-    cell: IVec3,
-    /// State chosen by the block's placement rules.
-    state: BlockId,
-}
-
-impl Placement {
-    /// Tag of blocks a placement may overwrite (water, plants).
-    const REPLACEABLE: &str = "horizon:replaceable";
-
-    /// Placement of `block` against the clicked face of `hit`, oriented
-    /// for a player looking along `look`.
-    fn new(
-        registry: &BlockRegistry,
-        hit: RayHit,
-        block: u16,
-        look: Vec3,
-    ) -> Self {
-        Self {
-            cell: hit.cell + hit.face.normal(),
-            state: registry.placement_state(block, hit.face, look),
-        }
-    }
-
-    /// The [`Placement::REPLACEABLE`] tag of `registry`, if it defines it.
-    fn replaceable_tag(registry: &BlockRegistry) -> Option<TagId> {
-        Placement::REPLACEABLE
-            .parse()
-            .ok()
-            .and_then(|tag| registry.tag(&tag))
-    }
-
-    /// Whether the cell holds a block placement may not overwrite: any
-    /// block except air and members of `replaceable`. Without that tag
-    /// only air is replaceable.
-    fn blocked(
-        &self,
-        world: &VoxelWorld<'_, '_>,
-        replaceable: Option<TagId>,
-    ) -> bool {
-        let registry = world.registry();
-        world.block(self.cell).is_some_and(|id| {
-            id != BlockId::AIR
-                && !replaceable.is_some_and(|tag| registry.has_tag(id, tag))
-        })
     }
 }

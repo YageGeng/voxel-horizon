@@ -6,7 +6,7 @@ use voxel_chunk::ChunkPos;
 
 use crate::generator::Sea;
 use crate::ores::OreRule;
-use crate::{WorldgenConfig, WorldgenError};
+use crate::{HabitatBlocks, WorldgenConfig, WorldgenError};
 
 /// Default states of every block the generator places.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -19,6 +19,8 @@ pub(crate) struct WorldgenIds {
     pub(crate) snow: BlockId,
     pub(crate) log: BlockId,
     pub(crate) leaves: BlockId,
+    #[builder(default)]
+    pub(crate) habitats: Option<HabitatBlocks<BlockId>>,
     /// Inclusive upper water level paired with the registered state.
     #[builder(default)]
     pub(crate) sea: Option<Sea>,
@@ -71,7 +73,7 @@ impl WorldgenIds {
         };
 
         let blocks = &config.blocks;
-        // Disabled seas never require water content, including in legacy packs.
+        // Disabled seas never require water content.
         let sea = if let Some(level) = config.sea_level {
             let name = blocks.water.as_ref().ok_or_else(|| {
                 tracing::error!("{}", WorldgenError::MissingWaterBlock);
@@ -93,7 +95,31 @@ impl WorldgenIds {
         } else {
             None
         };
+        let habitats = config
+            .habitats
+            .as_ref()
+            .map(|names| -> Result<_, WorldgenError> {
+                Ok(HabitatBlocks::builder()
+                    .short_grass(terrain(
+                        "habitats.short_grass",
+                        &names.short_grass,
+                    )?)
+                    .tall_grass(terrain(
+                        "habitats.tall_grass",
+                        &names.tall_grass,
+                    )?)
+                    .flower(terrain("habitats.flower", &names.flower)?)
+                    .seed_grass(terrain(
+                        "habitats.seed_grass",
+                        &names.seed_grass,
+                    )?)
+                    .fern(terrain("habitats.fern", &names.fern)?)
+                    .reed(terrain("habitats.reed", &names.reed)?)
+                    .build())
+            })
+            .transpose()?;
         let roles = Self::builder()
+            .habitats(habitats)
             .grass(terrain("grass", &blocks.grass)?)
             .snowy_grass(terrain("snowy_grass", &blocks.snowy_grass)?)
             .dirt(terrain("dirt", &blocks.dirt)?)
@@ -167,6 +193,7 @@ mod tests {
         }
         let mut config: WorldgenConfig =
             serde_json::from_value(settings).unwrap();
+        config.habitats = None;
         config.ores.truncate(1);
         let ore = config.ores.first_mut().unwrap();
         ore.block = fence;

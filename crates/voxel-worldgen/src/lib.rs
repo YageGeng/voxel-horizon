@@ -7,12 +7,15 @@ mod generator;
 mod hash;
 mod hydrology;
 mod ids;
+mod meadow;
 mod noise;
 mod ores;
 mod surface;
 mod trees;
 
-pub use config::{GeneratorVersion, OreConfig, WorldgenBlocks, WorldgenConfig};
+pub use config::{
+    GeneratorVersion, HabitatBlocks, OreConfig, WorldgenBlocks, WorldgenConfig,
+};
 pub use error::WorldgenError;
 pub use generator::{Biome, TerrainGenerator};
 

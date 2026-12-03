@@ -1,4 +1,4 @@
-//! JSON schemas for block content and texture animation metadata.
+//! JSON schemas for block content, composite textures and texture animation metadata.
 //!
 //! MC formats (block states, models, tags, mcmeta) ignore fields this
 //! engine does not read, as MC does; this engine's own block data format
@@ -6,6 +6,7 @@
 
 mod block_data;
 mod blockstate;
+mod composite;
 mod mcmeta;
 mod model;
 mod tag;
@@ -14,6 +15,7 @@ use serde::de::DeserializeOwned;
 
 pub use block_data::{BlockDataFile, Layer, ViewMedium};
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
+pub use composite::{CompositeLayer, CompositeTextureFile};
 pub use mcmeta::{AnimationMeta, McMeta};
 pub use model::{ElementFile, FaceFile, ModelFile, RotationFile};
 pub use tag::{TagEntry, TagFile};

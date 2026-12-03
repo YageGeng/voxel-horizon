@@ -17,6 +17,14 @@
     { "block": "horizon:coal_ore", "salt": 0, "min_y": -128, "max_y": 120, "chance": 0.012 },
     { "block": "horizon:iron_ore", "salt": 1, "min_y": -128, "max_y": 60, "chance": 0.006 }
   ],
+  "habitats": {
+    "short_grass": "horizon:short_grass",
+    "tall_grass": "horizon:tall_grass",
+    "flower": "horizon:poppy",
+    "seed_grass": "horizon:seed_grass",
+    "fern": "horizon:fern",
+    "reed": "horizon:reed"
+  },
   "blocks": {
     "grass": "horizon:grass",
     "snowy_grass": "horizon:snowy_grass",

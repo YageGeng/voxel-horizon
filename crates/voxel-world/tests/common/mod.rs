@@ -19,7 +19,17 @@ use voxel_world::{StreamingAnchor, StreamingConfig, VoxelWorldPlugin};
 pub const WATER_DATA: &str =
     include_str!("../../../../assets/content/data/horizon/block/water.json");
 
-/// Every block the worldgen config names, plus glass for edit tests.
+/// Non-solid plants named by the built-in terrain rules.
+pub const PLANTS: &[&str] = &[
+    "poppy",
+    "short_grass",
+    "seed_grass",
+    "tall_grass",
+    "fern",
+    "reed",
+];
+
+/// Terrain materials plus glass for edit tests.
 const NAMES: &[(&str, &str)] = &[
     ("coal_ore", "opaque"),
     ("dirt", "opaque"),
@@ -55,10 +65,14 @@ pub fn registry() -> BlockRegistry {
 /// Builds the streaming fixture with optional single chests for world storage tests.
 pub fn registry_with_storage(chests: bool) -> BlockRegistry {
     let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
-    let mut states: BTreeMap<_, _> = NAMES
+    let names = NAMES
         .iter()
+        .copied()
+        .chain(PLANTS.iter().map(|&name| (name, "cutout")));
+    let mut states: BTreeMap<_, _> = names
+        .clone()
         .map(|(n, _)| {
-            let src = if *n == "slab" {
+            let src = if n == "slab" {
                 r#"{"variants":{"":{"model":"block/slab"}}}"#
             } else {
                 r#"{"variants":{"":{"model":"block/cube"}}}"#
@@ -69,12 +83,15 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
             )
         })
         .collect();
-    let mut data: BTreeMap<_, _> = NAMES
-        .iter()
+    let mut data: BTreeMap<_, _> = names
         .map(|(n, layer)| {
-            let data = if *n == "water" {
+            let data = if n == "water" {
                 BlockDataFile::from_json(WATER_DATA)
-            } else if *n == "lamp" {
+            } else if PLANTS.contains(&n) {
+                BlockDataFile::from_json(
+                    r#"{"hardness":0,"solid":false,"render_layer":"cutout"}"#,
+                )
+            } else if n == "lamp" {
                 BlockDataFile::from_json(include_str!(
                     "../../../../assets/content/data/horizon/block/lamp.json"
                 ))

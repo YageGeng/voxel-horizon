@@ -40,6 +40,10 @@ name = "bay"
 test = true
 
 [[example]]
+name = "meadow"
+test = true
+
+[[example]]
 name = "shoreline"
 test = true
 

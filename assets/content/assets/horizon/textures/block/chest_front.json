@@ -1,0 +1,7 @@
+{
+  "layers": [
+    { "texture": "horizon:entity/chest/normal", "region": [42, 14, 14, 5], "at": [1, 2], "flip_y": true },
+    { "texture": "horizon:entity/chest/normal", "region": [42, 33, 14, 9], "at": [1, 7], "flip_y": true },
+    { "texture": "horizon:entity/chest/normal", "region": [1, 1, 2, 4], "at": [7, 5], "flip_y": true }
+  ]
+}

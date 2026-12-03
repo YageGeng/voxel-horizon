@@ -4,5 +4,12 @@
   "render_layer": "translucent",
   "cull_same": true,
   "view_medium": "water",
-  "surface_drop": 2
+  "surface_drop": 2,
+  "tints": [
+    [
+      63,
+      118,
+      228
+    ]
+  ]
 }

@@ -1,6 +1,6 @@
 {
   "values": [
     "horizon:water",
-    "horizon:tall_grass"
+    "#horizon:ground_cover"
   ]
 }

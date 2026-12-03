@@ -166,8 +166,8 @@ fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
         })
         .expect("system runs")
         .expect("edits apply");
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
-    // Yaw +90 degrees looks along -X, through (3,1,0) at the stone.
+    standing(&mut app, Vec3::new(5.5, 0.0, 0.5));
+    // Leave (4,1,0) free so a direct hit on the occupant can also place against its east face.
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
     click(&mut app, MouseButton::Right);
@@ -181,6 +181,69 @@ fn placement_replaces_only_tagged_blocks() {
     let (app, cell) = place_into("water", "log");
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(cell).name.to_string(), "horizon:log");
+}
+
+/// A direct hit replaces each selectable ground cover in place using the clicked face.
+#[test]
+fn placement_replaces_the_targeted_plant() {
+    for plant in [
+        "short_grass",
+        "tall_grass",
+        "seed_grass",
+        "fern",
+        "poppy",
+        "reed",
+    ] {
+        let (mut app, placed) = place_into(plant, "log");
+        let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+        assert_eq!(registry.block_of(placed).name.path(), "log", "{plant}");
+        assert_eq!(registry.property(placed, "axis"), Some("x"));
+        assert_eq!(block(&mut app, IVec3::new(4, 1, 0)), Some(BlockId::AIR));
+        assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    }
+}
+
+/// Foliage outside the replaceable tag remains in place and supports ordinary face placement.
+#[test]
+fn placement_against_leaves_keeps_the_foliage() {
+    let (mut app, leaves) = place_into("leaves", "log");
+    assert_eq!(leaves, common::id(&app, "leaves"));
+    let adjacent = block(&mut app, IVec3::new(4, 1, 0)).unwrap();
+    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+    assert_eq!(registry.block_of(adjacent).name.path(), "log");
+    assert_eq!(registry.property(adjacent, "axis"), Some("x"));
+    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+}
+
+/// Replacing a plant still respects the player's body and consumes no item on rejection.
+#[test]
+fn replacing_a_plant_inside_the_player_is_rejected() {
+    let mut app = common::player_app(true);
+    let plant = common::id(&app, "tall_grass");
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(IVec3::ZERO, plant)
+        })
+        .unwrap()
+        .unwrap();
+    equip(&mut app, "stone");
+    standing(&mut app, Vec3::new(0.5, 0., 0.5));
+    look(&mut app, 0., -1.5);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<voxel_player::Target>()
+            .0
+            .unwrap()
+            .cell,
+        IVec3::ZERO
+    );
+    click(&mut app, MouseButton::Right);
+    assert_eq!(block(&mut app, IVec3::ZERO), Some(plant));
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0).unwrap().count,
+        1
+    );
 }
 
 /// A non-solid block outside the tag is not replaced.

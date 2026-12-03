@@ -11,7 +11,9 @@ use bevy::math::UVec2;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{ResourceLocation, TextureRef, TextureTable};
+use voxel_block::{
+    CompositeTextureFile, ResourceLocation, TextureRef, TextureTable,
+};
 
 use crate::ContentError;
 
@@ -104,6 +106,113 @@ impl TextureArrayBuilder {
         }
         self.table.insert(id.clone(), TextureRef { base_layer });
         Ok(())
+    }
+
+    /// Draws `file`'s layers in order onto a transparent square of the array's edge
+    /// and adds the result as a still texture, leaving every source file untouched.
+    ///
+    /// # Errors
+    /// A missing or unconvertible source, a region outside its source or the
+    /// canvas, a PNG texture of the same name, or no earlier texture to fix the array's edge.
+    pub(crate) fn push_composite<'a>(
+        &mut self,
+        id: &ResourceLocation,
+        file: &CompositeTextureFile,
+        source: impl Fn(&ResourceLocation) -> Option<&'a Image>,
+    ) -> Result<(), ContentError> {
+        let fail = |reason: String| {
+            let error = ContentError::Composite {
+                texture: id.to_string(),
+                reason,
+            };
+            tracing::error!("{}", error);
+            error
+        };
+        if self.table.contains_key(id) {
+            return Err(fail("a PNG texture already has this name".to_owned()));
+        }
+        let size = self.size.ok_or_else(|| {
+            fail("no block texture precedes it to fix the size".to_owned())
+        })?;
+        let fits = |start: u32, len: u32, limit: u32| {
+            start.checked_add(len).is_some_and(|end| end <= limit)
+        };
+        let mut canvas =
+            vec![0_u8; (size * size) as usize * TextureArrayBuilder::TEXEL];
+        for layer in &file.layers {
+            let name = &layer.texture;
+            let image = source(name)
+                .ok_or_else(|| fail(format!("unknown source `{name}`")))?;
+            let pixels = image.rgba8().ok_or_else(|| {
+                fail(format!("source `{name}` has an unsupported pixel format"))
+            })?;
+            let UVec2 {
+                x: width,
+                y: height,
+            } = image.size();
+            let [x, y, w, h] = layer.region.unwrap_or([0, 0, width, height]);
+            let [dx, dy] = layer.at;
+            if !(fits(x, w, width)
+                && fits(y, h, height)
+                && fits(dx, w, size)
+                && fits(dy, h, size))
+            {
+                return Err(fail(format!(
+                    "region {:?} of `{name}` ({width}x{height}) at {:?} leaves the {size}x{size} canvas or its source",
+                    [x, y, w, h],
+                    layer.at
+                )));
+            }
+            let [tr, tg, tb] = layer.tint.unwrap_or([u8::MAX; 3]);
+            let scale = |c: u8, by: u8| {
+                ((u16::from(c) * u16::from(by) + 127) / 255) as u8
+            };
+            for row in 0..h {
+                let from_row = if layer.flip_y {
+                    y + h - 1 - row
+                } else {
+                    y + row
+                };
+                for col in 0..w {
+                    let from = ((from_row * width + x + col) as usize)
+                        * TextureArrayBuilder::TEXEL;
+                    let to = (((dy + row) * size + dx + col) as usize)
+                        * TextureArrayBuilder::TEXEL;
+                    let (Some(&[r, g, b, a]), Some([dr, dg, db, da])) = (
+                        pixels.get(from..from + TextureArrayBuilder::TEXEL),
+                        canvas.get_mut(to..to + TextureArrayBuilder::TEXEL),
+                    ) else {
+                        continue;
+                    };
+                    // Straight-alpha "over": the canvas shows only where the source leaves it
+                    // uncovered, and colors are divided back out of the combined coverage so a
+                    // translucent texel on the empty canvas keeps its own color.
+                    let cover = u32::from(a);
+                    let below = u32::from(*da) * (255 - cover) / 255;
+                    let alpha = cover + below;
+                    let color = [scale(r, tr), scale(g, tg), scale(b, tb)];
+                    for (d, c) in [dr, dg, db].into_iter().zip(color) {
+                        *d = ((u32::from(c) * cover
+                            + u32::from(*d) * below
+                            + alpha / 2)
+                            / alpha.max(1)) as u8;
+                    }
+                    *da = alpha as u8;
+                }
+            }
+        }
+        let image = Image::new(
+            Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            canvas,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        self.push(id, &image, None)
     }
 
     /// Halves a square RGBA8 level of edge `edge` with a 2×2 box filter.
@@ -424,6 +533,99 @@ mod tests {
         assert_eq!(d.mag_filter, ImageFilterMode::Nearest);
         assert_eq!(d.min_filter, ImageFilterMode::Nearest);
         assert_eq!(d.mipmap_filter, ImageFilterMode::Linear);
+    }
+
+    /// A tinted overlay covers its base only where opaque, a flipped atlas region
+    /// lands at its offset, a translucent source keeps its color on the empty
+    /// canvas, and bad regions name the composite.
+    #[test]
+    fn composites_tint_flip_and_place_regions() {
+        use voxel_block::{CompositeLayer, CompositeTextureFile};
+
+        // A 2x2 atlas whose rows are 10 and 20, and an overlay opaque only on top.
+        let mut atlas = image(2, 2, 10);
+        atlas.data.as_mut().unwrap()[8..]
+            .copy_from_slice(&[20, 20, 20, 255, 20, 20, 20, 255]);
+        let mut overlay = image(2, 2, 200);
+        overlay.data.as_mut().unwrap()[8..].fill(0);
+        let base = image(2, 2, 100);
+        let mut glass = image(2, 2, 200);
+        for alpha in glass.data.as_mut().unwrap().iter_mut().skip(3).step_by(4)
+        {
+            *alpha = 128;
+        }
+        let sources = [
+            (id("base"), base),
+            (id("overlay"), overlay),
+            (id("atlas"), atlas),
+            (id("glass"), glass),
+        ];
+        let source = |name: &ResourceLocation| {
+            sources
+                .iter()
+                .find(|(id, _)| id == name)
+                .map(|(_, image)| image)
+        };
+        let file = CompositeTextureFile {
+            layers: vec![
+                CompositeLayer::builder().texture(id("base")).build(),
+                CompositeLayer::builder()
+                    .texture(id("overlay"))
+                    .tint([255, 128, 0])
+                    .build(),
+                CompositeLayer::builder()
+                    .texture(id("atlas"))
+                    .region([1, 0, 1, 2])
+                    .at([0, 0])
+                    .flip_y(true)
+                    .build(),
+            ],
+        };
+        let mut b = TextureArrayBuilder::default();
+        b.push(&id("still"), &image(2, 2, 1), None).unwrap();
+        b.push_composite(&id("mix"), &file, source).unwrap();
+        let veil = CompositeTextureFile {
+            layers: vec![
+                CompositeLayer::builder().texture(id("glass")).build(),
+            ],
+        };
+        b.push_composite(&id("veil"), &veil, source).unwrap();
+        let data = b.finish().image.data.unwrap();
+        // Layer 2 starts after two 2x2 + 1x1 mip chains.
+        assert_eq!(&data[10 * 4..14 * 4], [200, 200, 200, 128].repeat(4));
+        // Layer 1 starts after layer 0's 2x2 + 1x1 mip chain.
+        let mix = &data[5 * 4..9 * 4];
+        assert_eq!(
+            mix,
+            &[
+                20, 20, 20, 255, 200, 100, 0,
+                255, // flipped atlas, tinted overlay
+                10, 10, 10, 255, 100, 100, 100,
+                255, // flipped atlas, base
+            ]
+        );
+        let outside = CompositeTextureFile {
+            layers: vec![
+                CompositeLayer::builder()
+                    .texture(id("atlas"))
+                    .region([1, 1, 2, 1])
+                    .build(),
+            ],
+        };
+        let err = TextureArrayBuilder::default()
+            .push_composite(&id("bad"), &outside, source)
+            .unwrap_err();
+        assert!(matches!(err, ContentError::Composite { .. }), "{err}");
+        let mut sized = TextureArrayBuilder::default();
+        sized.push(&id("still"), &image(2, 2, 1), None).unwrap();
+        let err = sized
+            .push_composite(&id("bad"), &outside, source)
+            .unwrap_err();
+        assert!(err.to_string().contains("horizon:block/bad"), "{err}");
+        let err = sized
+            .push_composite(&id("still"), &file, source)
+            .unwrap_err();
+        assert!(err.to_string().contains("already"), "{err}");
     }
 
     #[test]

@@ -111,6 +111,56 @@ fn starter_chest_waits_for_clearance_and_is_not_replaced_after_breaking() {
     );
 }
 
+/// A meadow plant at the preferred site does not displace the starter chest, but water is preserved.
+#[test]
+fn starter_chest_replaces_ground_cover_without_draining_water() {
+    for (name, should_replace) in [
+        ("tall_grass", true),
+        ("poppy", true),
+        ("fern", true),
+        ("reed", true),
+        ("water", false),
+    ] {
+        let mut app = common::player_app_with_registry(
+            false,
+            common::registry_with_chest("chest"),
+        );
+        let feet = common::feet(&mut app).floor().as_ivec3();
+        let z = feet.z - 3;
+        let y = app
+            .world()
+            .resource::<Generator>()
+            .0
+            .surface_height(feet.x, z);
+        let cell = IVec3::new(feet.x, y + 1, z);
+        load_terrain(&mut app, cell);
+        let before = common::id(&app, name);
+        app.world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, before).unwrap();
+            })
+            .unwrap();
+        app.update();
+        let after = app
+            .world_mut()
+            .run_system_once(move |world: VoxelWorld<'_, '_>| {
+                world.block(cell).unwrap()
+            })
+            .unwrap();
+        if should_replace {
+            assert!(
+                app.world()
+                    .resource::<voxel_assets::Blocks>()
+                    .0
+                    .is_chest(after),
+                "{name} remained at {cell:?}"
+            );
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+}
+
 /// Custom storage blocks are available without opting a pack into the starter chest.
 #[test]
 fn pack_without_the_named_starter_chest_keeps_its_original_terrain() {
