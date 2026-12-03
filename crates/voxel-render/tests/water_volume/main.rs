@@ -34,7 +34,17 @@ const UNSHADED: u16 = 1;
 
 /// Packed quad in the XY plane facing +Z with Bevy's `Rectangle` corners and UVs; every
 /// corner copies `vertex`'s layer, light and paint.
-fn packed_rectangle(width: f32, height: f32, mut vertex: PackedVertex) -> Mesh {
+fn packed_rectangle(width: f32, height: f32, vertex: PackedVertex) -> Mesh {
+    tiled_rectangle(width, height, Vec2::ONE, vertex)
+}
+
+/// Extends UVs across a single quad just as the greedy mesher does.
+fn tiled_rectangle(
+    width: f32,
+    height: f32,
+    tiles: Vec2,
+    mut vertex: PackedVertex,
+) -> Mesh {
     let (x, y) = (width / 2.0, height / 2.0);
     vertex.face = PackedVertex::face_code(Vec3::Z);
     let mut buffers = MeshBuffers::builder()
@@ -47,7 +57,7 @@ fn packed_rectangle(width: f32, height: f32, mut vertex: PackedVertex) -> Mesh {
         ([x, -y], [1., 1.]),
     ] {
         vertex.position = Vec2::from_array(position).extend(0.);
-        vertex.uv = Vec2::from_array(uv);
+        vertex.uv = Vec2::from_array(uv) * tiles;
         buffers.push(vertex);
     }
     buffers.into_mesh(RenderAssetUsages::all())

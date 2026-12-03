@@ -1,32 +1,42 @@
-// Forward vertex entry for packed voxel meshes; outputs Bevy's standard forward VertexOutput.
+// Shared vertex entry for forward rendering, depth prepasses and shadows.
 
+import super::voxel_io::VoxelOutput;
 import super::voxel_packed::{VoxelInput, unpack};
-import bevy_pbr::render::{
-    forward_io::VertexOutput,
-    mesh_functions,
-    view_transformations::position_world_to_clip,
-};
+import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
 
-// Decodes one packed vertex into world, clip and shading inputs for the forward pass.
+// Both packed and editable meshes use the same clip positions and texture coordinates.
 @vertex
-fn vertex(vertex: VoxelInput) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex: VoxelInput) -> VoxelOutput {
+    var out: VoxelOutput;
     let v = unpack(vertex);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
-    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
-    out.position = position_world_to_clip(out.world_position.xyz);
+    let world_position = mesh_functions::mesh_position_local_to_world(
+            world_from_local,
+            vec4<f32>(v.position, 1.0),
+        );
+    out.position = position_world_to_clip(world_position.xyz);
+    // Keep the original shadow depth on devices that emulate unclipped orthographic depth.
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth = out.position.z;
+        out.position.z = min(out.position.z, 1.0);
+    }
     // Zero normals (tilted faces) stay zero and are derived in the fragment stage.
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex.instance_index);
-    @if(VERTEX_UVS_A)
-    out.uv = v.uv;
-    @if(VERTEX_UVS_B)
-    out.uv_b = v.uv_b;
-    @if(VERTEX_COLORS)
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS) {
+        out.world_position = world_position;
+        out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex.instance_index);
+    }
+    @if(!PREPASS_PIPELINE || MAY_DISCARD) {
+        // A tile spans 0..N, even when its corners are rotated. Repeat maps an
+        // inclusive edge at exactly N back to zero. Inset only integer endpoints
+        // by 1/32 of a packed UV step, leaving fractional cuts and interior repeats intact.
+        let inset = 1.0 / 8192.0;
+        let edge = select(v.uv + inset, v.uv - inset, v.uv > vec2(0.0));
+        out.uv = select(v.uv, edge, v.uv == floor(v.uv));
+        out.uv_b = v.uv_b;
+    }
+    @if(!PREPASS_PIPELINE && VERTEX_COLORS)
     out.color = v.color;
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @if(!PREPASS_PIPELINE)
     out.instance_index = vertex.instance_index;
-    @if(VISIBILITY_RANGE_DITHER)
-    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
-        vertex.instance_index, world_from_local[3]);
     return out;
 }

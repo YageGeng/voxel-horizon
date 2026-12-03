@@ -96,11 +96,8 @@ impl VoxelExt {
     /// Forward fragment shader: picks the array layer and animation frame.
     const SHADER: &str = "shaders/voxel.wesl";
 
-    /// Forward vertex shader: decodes the packed vertex.
+    /// Shared vertex entry keeps texture interpolation consistent across passes.
     const VERTEX_SHADER: &str = "shaders/voxel_vertex.wesl";
-
-    /// Prepass and shadow vertex shader: decodes the packed vertex.
-    const PREPASS_VERTEX_SHADER: &str = "shaders/voxel_prepass_vertex.wesl";
 
     /// Points the pipeline at the single packed attribute and restores the defines Bevy
     /// derives from standard attributes, which a packed mesh does not have.
@@ -205,7 +202,7 @@ impl MaterialExtension for VoxelExt {
 
     /// Decodes the packed vertex for prepass and shadow passes.
     fn prepass_vertex_shader() -> ShaderRef {
-        VoxelExt::PREPASS_VERTEX_SHADER.into()
+        VoxelExt::VERTEX_SHADER.into()
     }
 
     fn fragment_shader() -> ShaderRef {

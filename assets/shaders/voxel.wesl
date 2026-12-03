@@ -3,6 +3,7 @@
 
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
+import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
 @if(VOXEL_BLEND)
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -22,10 +23,18 @@ var block_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<storage, read> animations: array<vec2<u32>>;
 
+// Adapt the centroid-interpolated inputs to Bevy's standard PBR interface locally.
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var vertex = in;
+fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var vertex: VertexOutput;
+    vertex.position = in.position;
+    vertex.world_position = in.world_position;
     vertex.world_normal = surface_normal(in.world_normal, in.world_position.xyz, is_front);
+    vertex.uv = in.uv;
+    vertex.uv_b = in.uv_b;
+    vertex.instance_index = in.instance_index;
+    @if(VERTEX_COLORS)
+    vertex.color = in.color;
     // The sign of AO marks water without another vertex attribute or translucent draw.
     // Only blended pipelines see back faces; keeping `discard` out of opaque pipelines
     // preserves early depth rejection.

@@ -173,12 +173,13 @@ impl TextureArrayBuilder {
         );
         image.data = Some(data);
         image.texture_descriptor.mip_level_count = mip_levels;
-        // Merged quads carry UVs past 1, tiling each layer across them.
+        // Merged quads tile past UV 1. Filter between mip levels, but keep each
+        // lookup on one texel so a grass side's green top cannot bleed into its bottom.
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             address_mode_v: ImageAddressMode::Repeat,
             mag_filter: ImageFilterMode::Nearest,
-            min_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Nearest,
             mipmap_filter: ImageFilterMode::Linear,
             ..ImageSamplerDescriptor::default()
         });
@@ -408,9 +409,9 @@ mod tests {
         );
     }
 
-    /// Tiled quads need repeat addressing within each layer.
+    /// Tile merged quads without blending opposite edges within a mip level.
     #[test]
-    fn sampler_repeats_for_tiled_quads() {
+    fn tiled_sampler_blends_only_between_mip_levels() {
         let mut b = TextureArrayBuilder::default();
         b.push(&id("a"), &image(4, 4, 1), None).unwrap();
         let ImageSampler::Descriptor(d) = b.finish().image.sampler else {
@@ -420,6 +421,9 @@ mod tests {
             (d.address_mode_u, d.address_mode_v),
             (ImageAddressMode::Repeat, ImageAddressMode::Repeat)
         );
+        assert_eq!(d.mag_filter, ImageFilterMode::Nearest);
+        assert_eq!(d.min_filter, ImageFilterMode::Nearest);
+        assert_eq!(d.mipmap_filter, ImageFilterMode::Linear);
     }
 
     #[test]

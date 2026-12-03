@@ -1,0 +1,9 @@
+# Run `python3 scripts/setup-wesl.py` after checkout, cargo clean or a Bevy upgrade.
+# These paths are for editor navigation. Bevy resolves the same packages at runtime.
+edition = "2026_pre"
+root = "assets/shaders"
+
+[dependencies]
+bevy_pbr = { path = "target/wesl/bevy_pbr" }
+bevy_render = { path = "target/wesl/bevy_render" }
+constants = { path = "target/wesl/constants" }

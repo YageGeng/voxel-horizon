@@ -19,7 +19,13 @@ fn count(@builtin(global_invocation_id) p: vec3<u32>, @builtin(local_invocation_
             atomicAdd(&reused, 1u);
         }
         let d = textureLoad(depth, xy, 0);
-        if all(vec3(textureLoad(depth, xy, 1), textureLoad(depth, xy, 2), textureLoad(depth, xy, 3)) == vec3(d)) {
+        if all(
+                vec3(
+                    textureLoad(depth, xy, 1),
+                    textureLoad(depth, xy, 2),
+                    textureLoad(depth, xy, 3),
+                ) == vec3(d),
+            ) {
             atomicAdd(&equal, 1u);
         }
     }
