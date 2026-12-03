@@ -200,3 +200,187 @@ fn decimal_hardness_finishes_on_its_deadline() {
         assert_eq!(scene.block(FRONT), BlockId::AIR, "{kind}");
     }
 }
+
+/// The rear lens can sit beyond reach while the same held swing finishes at the original deadline.
+#[test]
+fn third_person_keeps_the_eye_ray_and_mining_deadline() {
+    use voxel_player::{PlayerCamera, PlayerView};
+    let mut scene = Scene::new(64);
+    scene.place(FRONT, "dirt");
+    scene.press();
+    scene.frames(24);
+    let phase = |app: &App| {
+        app.world()
+            .resource::<voxel_player::HandSwing>()
+            .phase(app.world().resource::<Time<Virtual>>().elapsed())
+            .unwrap()
+    };
+    let before = phase(&scene.0);
+    scene
+        .0
+        .world_mut()
+        .write_message(bevy::input::keyboard::KeyboardInput {
+            key_code: KeyCode::F5,
+            logical_key: bevy::input::keyboard::Key::F5,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    scene.frames(1);
+    assert_eq!(*scene.0.world().resource::<PlayerView>(), PlayerView::Rear);
+    assert!((phase(&scene.0) - before - 1. / (64. * 0.30)).abs() < 1e-5);
+    let world = scene.0.world_mut();
+    let mut camera = world.query_filtered::<&Transform, With<PlayerCamera>>();
+    assert!(camera.single(world).unwrap().translation.z > 3.);
+    assert_eq!(world.resource::<Target>().0.unwrap().cell, FRONT);
+    scene.frames(23);
+    assert_eq!(scene.block(FRONT), BlockId::AIR);
+}
+
+/// Even an empty-air tap wholly between frames starts one full visual swing.
+#[test]
+fn tap_swings_without_a_target_and_settles() {
+    let mut scene = Scene::new(64);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        scene.0.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+    scene.frames(1);
+    let swinging = |app: &App| {
+        app.world()
+            .resource::<voxel_player::HandSwing>()
+            .phase(app.world().resource::<Time<Virtual>>().elapsed())
+            .is_some()
+    };
+    assert!(swinging(&scene.0));
+    scene.frames(8);
+    assert!(swinging(&scene.0));
+    scene.frames(30);
+    assert!(!swinging(&scene.0));
+}
+
+/// Input regained with a still-held button cannot resume mining or a canceled swing.
+#[test]
+fn focus_loss_cancels_the_hand_until_a_new_press() {
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+    use voxel_player::HandSwing;
+    let mut scene = Scene::new(64);
+    let window = scene
+        .0
+        .world_mut()
+        .spawn((
+            Window::default(),
+            PrimaryWindow,
+            CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                ..default()
+            },
+        ))
+        .id();
+    scene.place(FRONT, "stone");
+    scene.press();
+    let swinging = |app: &App| {
+        app.world()
+            .resource::<HandSwing>()
+            .phase(app.world().resource::<Time<Virtual>>().elapsed())
+            .is_some()
+    };
+    assert!(swinging(&scene.0));
+    scene
+        .0
+        .world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .focused = false;
+    scene.frames(1);
+    assert!(!swinging(&scene.0));
+    scene
+        .0
+        .world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .focused = true;
+    scene.frames(16);
+    assert!(!swinging(&scene.0));
+    assert!(scene.0.world().resource::<MiningCracks>().0.is_none());
+}
+
+/// A block only reachable by starting the ray between the back camera and the player's head is ignored.
+#[test]
+fn a_block_behind_the_player_cannot_be_mined_in_rear_view() {
+    use voxel_player::PlayerView;
+    let mut scene = Scene::new(32);
+    let behind = IVec3::new(2, 1, 6);
+    let original = scene.place(behind, "tall_grass");
+    scene.0.insert_resource(PlayerView::Rear);
+    scene.press();
+    assert!(scene.0.world().resource::<Target>().0.is_none());
+    assert_eq!(scene.block(behind), original);
+}
+
+/// Two distinct taps inside the first stroke preserve the follow-up even after both releases.
+#[test]
+fn rapid_double_tap_finishes_two_strokes() {
+    let mut scene = Scene::new(60);
+    for _ in 0..2 {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            scene.0.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        scene.frames(9);
+    }
+    scene.frames(6);
+    let phase = |app: &App| {
+        app.world()
+            .resource::<voxel_player::HandSwing>()
+            .phase(app.world().resource::<Time<Virtual>>().elapsed())
+    };
+    assert!(phase(&scene.0).is_some());
+    scene.frames(20);
+    assert!(phase(&scene.0).is_none());
+}
+
+/// The camera can see a neighboring block from either shoulder, but eye reach governs the whole swing.
+#[test]
+fn swapping_shoulders_while_mining_keeps_the_hit_and_deadline() {
+    use voxel_player::{PlayerView, ShoulderSide};
+    let mut scene = Scene::new(64);
+    scene.place(FRONT, "dirt");
+    let stone = scene.place(FRONT + IVec3::X, "stone");
+    scene.place(FRONT - IVec3::X, "stone");
+    scene.0.insert_resource(PlayerView::Shoulder);
+    scene.press();
+    let first = scene.0.world().resource::<Target>().0.unwrap();
+    assert_eq!(first.cell, FRONT);
+    scene.frames(24);
+    scene
+        .0
+        .world_mut()
+        .write_message(bevy::input::keyboard::KeyboardInput {
+            key_code: KeyCode::KeyU,
+            logical_key: bevy::input::keyboard::Key::Character("u".into()),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    scene.frames(24 - 1);
+    assert_eq!(
+        *scene.0.world().resource::<ShoulderSide>(),
+        ShoulderSide::Left
+    );
+    assert_eq!(scene.0.world().resource::<Target>().0, Some(first));
+    assert_ne!(scene.block(FRONT), BlockId::AIR);
+    scene.frames(1);
+    assert_eq!(scene.block(FRONT), BlockId::AIR);
+    for side in [IVec3::X, IVec3::NEG_X] {
+        assert_eq!(scene.block(FRONT + side), stone);
+    }
+}

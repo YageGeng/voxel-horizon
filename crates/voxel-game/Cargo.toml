@@ -32,6 +32,10 @@ voxel-worldgen = { workspace = true }
 wgpu-types = { workspace = true }
 
 [[example]]
+name = "avatar"
+test = true
+
+[[example]]
 name = "bay"
 test = true
 

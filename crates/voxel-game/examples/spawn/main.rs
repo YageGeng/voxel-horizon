@@ -2,6 +2,7 @@
 //! Pass `high` or `performance` to compare both budgets at the same desktop scale.
 //! Pass `travel` to measure streaming while flying east from (0.5, 90, 0.5), one block per frame.
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
+//! Pass `rear` to sample the player-controlled third-person camera at the same spawn.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
@@ -79,6 +80,9 @@ fn main() -> AppExit {
                             .run_if(resource_exists::<Generator>),
                     );
             }
+            "rear" => {
+                app.insert_resource(voxel_player::PlayerView::Rear);
+            }
             "passes" => {
                 app.add_plugins(RenderDiagnosticsPlugin);
             }
@@ -93,7 +97,7 @@ fn main() -> AppExit {
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [passes] [travel] [shot <png>]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [rear] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
             }
@@ -102,9 +106,13 @@ fn main() -> AppExit {
     // Fixed spawn layouts only pick the backend and lift the refresh-rate cap, so they can fly too;
     // paired A/B comparisons place their own cameras.
     if compare.is_some_and(|c| !matches!(c, comparison::Comparison::Spawn(..)))
-        && app.world().contains_resource::<Travel>()
+        && (app.world().contains_resource::<Travel>()
+            || app.world().get_resource::<voxel_player::PlayerView>()
+                == Some(&voxel_player::PlayerView::Rear))
     {
-        eprintln!("Travel requires its own moving-camera run.");
+        eprintln!(
+            "Fixed-view comparisons own the lens and cannot be combined with travel or rear."
+        );
         return AppExit::error();
     }
     if let Some(comparison) = compare {

@@ -7,13 +7,12 @@ pub(crate) use mining::{MinedBlock, Mining};
 use crate::inventory::Inventory;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::transform::helper::TransformHelper;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
-use crate::{CameraMode, HotbarSelection, PhysicsPos, Player, PlayerCamera};
+use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
 
 /// The block under the crosshair.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
@@ -24,21 +23,19 @@ impl Target {
     pub const REACH: f32 = 5.0;
 }
 
-/// Resolves the first-person eye from current local transforms, before PostUpdate propagation.
+/// Resolves gameplay aim from the interpolated feet independently of the rendering lens.
 #[derive(SystemParam)]
 pub(crate) struct CurrentAim<'w, 's> {
-    cameras: Query<'w, 's, Entity, With<PlayerCamera>>,
-    transforms: TransformHelper<'w, 's>,
+    players: Query<'w, 's, (&'static Transform, &'static Look), With<Player>>,
 }
 
 impl CurrentAim<'_, '_> {
     /// Returns the hit and facing direction from one reach-limited ray through this world view.
     fn pick(&self, world: &WorldView<'_, '_>) -> Option<(RayHit, Vec3)> {
-        let camera = self.cameras.single().ok()?;
-        let eye = self.transforms.compute_global_transform(camera).ok()?;
+        let (feet, look) = self.players.single().ok()?;
         let ray = Ray {
-            origin: eye.translation(),
-            dir: eye.forward().into(),
+            origin: feet.translation + Vec3::Y * Player::EYE_HEIGHT,
+            dir: look.direction(),
         };
         let hit = VoxelCollider::new(world).raycast(ray, Target::REACH)?;
         Some((hit, ray.dir))

@@ -94,7 +94,29 @@ impl Look {
     }
 }
 
-/// The first-person camera (child of the player).
+/// Perspective of the player-controlled camera, retained during spectator mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+pub enum PlayerView {
+    /// Eye-level camera with the local right arm.
+    #[default]
+    First,
+    /// Follow the player from behind, shortening the distance near solid terrain.
+    Rear,
+    /// Follow from the selected shoulder while keeping interaction at the player's eyes.
+    Shoulder,
+}
+
+/// Preferred shoulder, retained across player perspectives and spectator mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+pub enum ShoulderSide {
+    /// Place the camera to the player's right.
+    #[default]
+    Right,
+    /// Place the camera to the player's left.
+    Left,
+}
+
+/// The player-controlled world camera (child of the player).
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct PlayerCamera;
 

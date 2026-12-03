@@ -1,11 +1,18 @@
 //! Rendered transforms, camera orientation and spectator switching.
 
+mod aim;
+mod follow;
+
+pub(crate) use aim::AimProjection;
+pub(crate) use follow::FollowCamera;
+
 use bevy::camera_controller::free_camera::FreeCameraState;
 use bevy::prelude::*;
 use voxel_world::StreamingAnchor;
 
 use crate::{
-    CameraMode, Look, PhysicsPos, Player, PlayerCamera, SpectatorCamera,
+    CameraMode, Look, PhysicsPos, Player, PlayerCamera, PlayerView,
+    ShoulderSide, SpectatorCamera,
 };
 
 /// Cameras toggled by F4.
@@ -21,6 +28,9 @@ type Cameras<'a> = (
 /// Either of the two world cameras.
 type AnyCamera = Or<(With<PlayerCamera>, With<SpectatorCamera>)>;
 
+/// Selects a player lens independently from the transform at the player’s feet.
+type PlayerLens = (With<PlayerCamera>, Without<Player>);
+
 impl PhysicsPos {
     /// Places the player between the last two fixed steps and orients the
     /// first-person camera.
@@ -32,19 +42,47 @@ impl PhysicsPos {
             (&PhysicsPos, &Look, &mut Transform),
             With<Player>,
         >,
-        mut cameras: Query<
-            '_,
-            '_,
-            &mut Transform,
-            (With<PlayerCamera>, Without<Player>),
-        >,
+        mut cameras: Query<'_, '_, &mut Transform, PlayerLens>,
     ) {
         let t = fixed.overstep_fraction();
-        for (pos, look, mut transform) in &mut players {
-            transform.translation = pos.prev.lerp(pos.curr, t);
-            for mut camera in &mut cameras {
-                camera.rotation = look.rotation();
+        for (pos, look, transform) in &mut players {
+            transform
+                .map_unchanged(|t| &mut t.translation)
+                .set_if_neq(pos.prev.lerp(pos.curr, t));
+            for camera in &mut cameras {
+                camera
+                    .map_unchanged(|t| &mut t.rotation)
+                    .set_if_neq(look.rotation());
             }
+        }
+    }
+}
+
+impl PlayerView {
+    /// F5 cycles perspectives; U changes the remembered side only while the shoulder camera is active.
+    pub(crate) fn toggle(
+        mut view: ResMut<'_, Self>,
+        mut side: ResMut<'_, ShoulderSide>,
+        keys: Res<'_, ButtonInput<KeyCode>>,
+        mode: Res<'_, CameraMode>,
+    ) {
+        if *mode != CameraMode::Player {
+            return;
+        }
+        // Process at most one transition for a chord, independent of the order of key events.
+        if keys.just_pressed(KeyCode::F5) {
+            *view = match *view {
+                Self::First => Self::Rear,
+                Self::Rear => Self::Shoulder,
+                Self::Shoulder => Self::First,
+            };
+            tracing::info!("player perspective changed to {:?}", *view);
+        } else if *view == Self::Shoulder && keys.just_pressed(KeyCode::KeyU) {
+            *side = match *side {
+                ShoulderSide::Right => ShoulderSide::Left,
+                ShoulderSide::Left => ShoulderSide::Right,
+            };
+            tracing::info!("shoulder camera switched to {:?}", *side);
         }
     }
 }

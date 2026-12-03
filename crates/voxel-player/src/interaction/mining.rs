@@ -1,12 +1,20 @@
 //! A read-only mining timer and the one world edit it requests on completion.
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use voxel_block::{BlockId, Hardness};
 use voxel_render::{CrackTarget, MiningCracks};
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
 use super::{Clicks, CurrentAim};
+use crate::HandSwing;
+
+/// Presentation outputs updated alongside eligible input, including taps with no damage stage.
+#[derive(SystemParam)]
+pub(crate) struct MiningFeedback<'w> {
+    cracks: ResMut<'w, MiningCracks>,
+    swing: ResMut<'w, HandSwing>,
+}
 
 /// An eligible press stays armed between targets until released or interrupted by UI.
 #[derive(Default, Resource)]
@@ -75,16 +83,17 @@ impl Mining {
     /// Discards input and visual progress when leaving the world.
     pub(crate) fn reset(
         mut mining: ResMut<'_, Self>,
-        mut cracks: ResMut<'_, MiningCracks>,
+        mut feedback: MiningFeedback<'_>,
     ) {
+        feedback.swing.cancel();
         *mining = Self::default();
-        cracks.set_if_neq(MiningCracks::default());
+        feedback.cracks.set_if_neq(MiningCracks::default());
     }
 
     /// Reads the current target and requests write access only by emitting a completed attempt.
     pub(crate) fn update(
         mut mining: ResMut<'_, Self>,
-        mut cracks: ResMut<'_, MiningCracks>,
+        mut feedback: MiningFeedback<'_>,
         clicks: Clicks<'_, '_>,
         time: Res<'_, Time<Virtual>>,
         world: VoxelReader<'_, '_>,
@@ -92,11 +101,21 @@ impl Mining {
     ) {
         let held = clicks.mouse.pressed(MouseButton::Left);
         let fresh = clicks.mouse.just_pressed(MouseButton::Left);
-        if !(fresh || held && mining.armed) || !clicks.active() {
-            if mining.armed {
-                Self::reset(mining, cracks);
+        if !clicks.active() {
+            if mining.armed || feedback.swing.phase(time.elapsed()).is_some() {
+                Self::reset(mining, feedback);
             }
             return;
+        }
+        if !(fresh || held && mining.armed) {
+            if mining.armed {
+                *mining = Self::default();
+                feedback.cracks.set_if_neq(MiningCracks::default());
+            }
+            return;
+        }
+        if fresh || clicks.target.0.is_some() {
+            feedback.swing.strike(time.elapsed(), fresh);
         }
         // A complete subframe tap can harvest grass but cannot leave a crack on a harder block.
         if fresh {
@@ -131,7 +150,7 @@ impl Mining {
         if visible.is_none() {
             mining.attempt = None;
         }
-        cracks.set_if_neq(MiningCracks(visible));
+        feedback.cracks.set_if_neq(MiningCracks(visible));
     }
 
     /// Advances game-clock time independently of target acquisition, rendering and editing.

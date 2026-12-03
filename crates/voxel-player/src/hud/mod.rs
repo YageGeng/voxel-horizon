@@ -1,5 +1,6 @@
 //! Crosshair, persistent nine-cell hotbar and the modal storage grid.
 mod hotbar;
+mod perspective;
 mod preview;
 mod slot;
 
@@ -11,6 +12,7 @@ use voxel_assets::GameState;
 
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
+pub(crate) use perspective::PerspectiveHud;
 pub(crate) use preview::DragPreview;
 pub use slot::InventorySlot;
 
@@ -91,7 +93,7 @@ impl InventoryHud {
                         height: px(h),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(1., 1., 1., 0.85)),
+                    BackgroundColor(Self::CROSSHAIR_COLOR),
                 ))
                 .id();
             commands.entity(crosshair).add_child(line);

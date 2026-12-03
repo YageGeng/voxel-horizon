@@ -46,17 +46,15 @@ impl Ray {
         normal[axis] = if self.dir[axis] > 0.0 { -1 } else { 1 };
         Face::from_normal(normal).map(|face| (t_near.max(0.0), face))
     }
-}
 
-impl<Q: SolidQuery> VoxelCollider<'_, Q> {
-    /// First selection box hit by a ray within `max_dist`.
-    ///
-    /// Walks the grid cell by cell along the ray (DDA) and tests each
-    /// cell's boxes exactly, so partial blocks such as slabs only catch
-    /// rays that really touch them.
+    /// Walks grid cells front to back and intersects the caller's local shapes within reach.
     #[must_use]
-    pub fn raycast(&self, ray: Ray, max_dist: f32) -> Option<RayHit> {
-        let ray = ray.normalized()?;
+    pub fn cast_boxes<'a>(
+        self,
+        max_dist: f32,
+        mut boxes: impl FnMut(IVec3) -> &'a [Aabb],
+    ) -> Option<RayHit> {
+        let ray = self.normalized()?;
         let Ray { origin, dir } = ray;
         let mut cell = origin.floor().as_ivec3();
         let step = dir.signum().as_ivec3() * IVec3::from(dir.cmpne(Vec3::ZERO));
@@ -74,9 +72,7 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
         let t_delta = inv;
         let mut t = 0.0;
         while t <= max_dist {
-            let hit = self
-                .query
-                .selection_boxes(cell)
+            let hit = boxes(cell)
                 .iter()
                 .filter_map(|b| ray.enter(&b.translated(cell.as_vec3())))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -94,5 +90,13 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
             t_max[axis] += t_delta[axis];
         }
         None
+    }
+}
+
+impl<Q: SolidQuery> VoxelCollider<'_, Q> {
+    /// Picks the first selectable shape, including selectable translucent blocks.
+    #[must_use]
+    pub fn raycast(&self, ray: Ray, max_dist: f32) -> Option<RayHit> {
+        ray.cast_boxes(max_dist, |cell| self.query.selection_boxes(cell))
     }
 }

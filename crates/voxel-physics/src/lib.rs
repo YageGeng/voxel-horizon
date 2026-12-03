@@ -1,5 +1,6 @@
 //! Voxel collision: AABB sweeps and DDA ray casts against block boxes.
 
+mod clearance;
 mod raycast;
 mod sweep;
 
