@@ -16,13 +16,15 @@ use crate::{BlockIcons, ContentError};
 #[derive(Clone, Debug, Resource)]
 pub struct Blocks(pub Arc<BlockRegistry>);
 
-/// The block texture array and its per-layer animation table.
+/// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource)]
 pub struct BlockTextures {
     /// Every block texture, one layer per texture or animation frame.
     pub array: Handle<Image>,
     /// `[frames, frame_ms]` per layer, read by the voxel shader.
     pub animations: Handle<ShaderBuffer>,
+    /// Packed `FacePaint` entries indexed by a packed vertex's palette field.
+    pub paints: Handle<ShaderBuffer>,
 }
 
 /// Terrain rules compiled against the registry of the loaded content pack.

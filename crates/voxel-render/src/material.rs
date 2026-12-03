@@ -7,18 +7,66 @@ use bevy::pbr::{
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, Face, PolygonMode, RenderPipelineDescriptor,
+    SpecializedMeshPipelineError,
 };
+use bevy::render::renderer::RenderDevice;
+use bevy::render::settings::WgpuFeatures;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
+use crate::PACKED_VERTEX;
 use crate::water::scene::WaterScene;
 
-/// Material extension binding the block texture array and its
-/// animation table.
-#[derive(Asset, AsBindGroup, Clone, Debug, Reflect)]
+/// Debug rendering of voxel triangles, cycled with F6.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Reflect)]
+pub enum DebugView {
+    /// Normal shaded surfaces.
+    #[default]
+    Off,
+    /// Triangle edges only, depth-tested.
+    Lines,
+    /// Triangle edges that ignore occlusion, so hidden submitted triangles show too.
+    XRay,
+}
+
+impl DebugView {
+    /// The next view in the F6 cycle.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Lines,
+            Self::Lines => Self::XRay,
+            Self::XRay => Self::Off,
+        }
+    }
+}
+
+/// Pipeline specialization key derived from the material extension.
+#[repr(C)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct VoxelExtKey {
+    debug: DebugView,
+}
+
+impl From<&VoxelExt> for VoxelExtKey {
+    /// Only the debug view changes the pipeline; bindings are per-material data.
+    fn from(extension: &VoxelExt) -> Self {
+        Self {
+            debug: extension.debug,
+        }
+    }
+}
+
+/// Material extension binding the block texture array, its animation
+/// table and the face paint palette read by the packed vertex decoder.
+#[derive(
+    Asset, AsBindGroup, Clone, Debug, Reflect, typed_builder::TypedBuilder,
+)]
+#[bind_group_data(VoxelExtKey)]
 pub struct VoxelExt {
     /// All block textures, one layer per texture or animation frame.
     #[texture(100, dimension = "2d_array")]
@@ -33,6 +81,12 @@ pub struct VoxelExt {
     /// Water intervals shared across every blended voxel surface.
     #[storage(103, read_only)]
     pub water: Handle<ShaderBuffer>,
+    /// Packed `FacePaint` entries indexed by each vertex's palette field; read in the vertex stage.
+    #[storage(104, read_only)]
+    pub paints: Handle<ShaderBuffer>,
+    /// Triangle debug view; part of the pipeline key, not a binding.
+    #[builder(default)]
+    pub debug: DebugView,
 }
 
 impl VoxelExt {
@@ -41,6 +95,60 @@ impl VoxelExt {
 
     /// Forward fragment shader: picks the array layer and animation frame.
     const SHADER: &str = "shaders/voxel.wesl";
+
+    /// Forward vertex shader: decodes the packed vertex.
+    const VERTEX_SHADER: &str = "shaders/voxel_vertex.wesl";
+
+    /// Prepass and shadow vertex shader: decodes the packed vertex.
+    const PREPASS_VERTEX_SHADER: &str = "shaders/voxel_prepass_vertex.wesl";
+
+    /// Points the pipeline at the single packed attribute and restores the defines Bevy
+    /// derives from standard attributes, which a packed mesh does not have.
+    fn use_packed_layout(
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        prepass: bool,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Fails with a missing-attribute error for any mesh that was not packed.
+        descriptor.vertex.buffers = vec![
+            layout
+                .0
+                .get_layout(&[PACKED_VERTEX.at_shader_location(0)])?,
+        ];
+        let mut defs = vec![
+            "VERTEX_POSITIONS",
+            "VERTEX_UVS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+        ];
+        if !prepass {
+            defs.extend(["VERTEX_NORMALS", "VERTEX_COLORS"]);
+        }
+        for def in defs {
+            descriptor.vertex.shader_defs.push(def.into());
+            if let Some(fragment) = &mut descriptor.fragment {
+                fragment.shader_defs.push(def.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws triangle edges for the main pass; x-ray also ignores occlusion. Depth is still
+    /// written so the sky and fog that follow cannot paint over the lines.
+    fn apply_debug_view(
+        descriptor: &mut RenderPipelineDescriptor,
+        view: DebugView,
+    ) {
+        if view == DebugView::Off {
+            return;
+        }
+        descriptor.primitive.polygon_mode = PolygonMode::Line;
+        if view == DebugView::XRay
+            && let Some(depth) = &mut descriptor.depth_stencil
+        {
+            depth.depth_compare = Some(CompareFunction::Always);
+        }
+    }
 }
 
 impl MaterialExtension for VoxelExt {
@@ -48,9 +156,18 @@ impl MaterialExtension for VoxelExt {
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        // Prepass and shadow pipelines share this hook; only the main pass draws debug lines.
+        let prepass = descriptor
+            .vertex
+            .shader_defs
+            .contains(&"PREPASS_PIPELINE".into());
+        Self::use_packed_layout(descriptor, layout, prepass)?;
+        if !prepass {
+            Self::apply_debug_view(descriptor, key.bind_group_data.debug);
+        }
         if key
             .mesh_key
             .intersection(MeshPipelineKey::BLEND_RESERVED_BITS)
@@ -64,6 +181,16 @@ impl MaterialExtension for VoxelExt {
             ));
         }
         Ok(())
+    }
+
+    /// Decodes the packed vertex for the forward pass.
+    fn vertex_shader() -> ShaderRef {
+        VoxelExt::VERTEX_SHADER.into()
+    }
+
+    /// Decodes the packed vertex for prepass and shadow passes.
+    fn prepass_vertex_shader() -> ShaderRef {
+        VoxelExt::PREPASS_VERTEX_SHADER.into()
     }
 
     fn fragment_shader() -> ShaderRef {
@@ -120,11 +247,12 @@ impl VoxelMaterials {
                     reflectance: 0.1,
                     ..default()
                 },
-                extension: VoxelExt {
-                    array: textures.array.clone(),
-                    animations: textures.animations.clone(),
-                    water: water.0.clone(),
-                },
+                extension: VoxelExt::builder()
+                    .array(textures.array.clone())
+                    .animations(textures.animations.clone())
+                    .water(water.0.clone())
+                    .paints(textures.paints.clone())
+                    .build(),
             })
         };
         let solid = make(AlphaMode::Opaque);
@@ -136,5 +264,61 @@ impl VoxelMaterials {
             cutout,
             translucent,
         });
+    }
+
+    /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.
+    pub fn cycle_debug_view(
+        materials: Res<'_, Self>,
+        mut assets: ResMut<'_, Assets<VoxelMaterial>>,
+        device: Option<Res<'_, RenderDevice>>,
+        mut warned: Local<'_, bool>,
+    ) {
+        if !device.is_some_and(|d| {
+            d.features().contains(WgpuFeatures::POLYGON_MODE_LINE)
+        }) {
+            if !std::mem::replace(&mut *warned, true) {
+                tracing::warn!(
+                    "voxel debug view unavailable: the GPU cannot draw polygon lines"
+                );
+            }
+            return;
+        }
+        let view = assets
+            .get(&materials.solid)
+            .map_or(DebugView::Off, |m| m.extension.debug)
+            .next();
+        for handle in
+            [&materials.solid, &materials.cutout, &materials.translucent]
+        {
+            if let Some(mut material) = assets.get_mut(handle) {
+                material.extension.debug = view;
+            }
+        }
+        tracing::info!("voxel debug view {:?}", view);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The extension is built through its builder; the debug view defaults to normal shading.
+    #[test]
+    fn voxel_ext_builder_defaults_to_shaded_view() {
+        let extension = VoxelExt::builder()
+            .array(Handle::default())
+            .animations(Handle::default())
+            .water(Handle::default())
+            .paints(Handle::default())
+            .build();
+        assert_eq!(extension.debug, DebugView::Off);
+    }
+
+    /// F6 steps through lines and x-ray before returning to normal shading.
+    #[test]
+    fn debug_view_cycles() {
+        assert_eq!(DebugView::Off.next(), DebugView::Lines);
+        assert_eq!(DebugView::Lines.next(), DebugView::XRay);
+        assert_eq!(DebugView::XRay.next(), DebugView::Off);
     }
 }

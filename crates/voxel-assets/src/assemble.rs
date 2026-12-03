@@ -224,9 +224,12 @@ impl ContentAssets<'_> {
             array.push_with_opacity(id, image, frame_ms, opacity)?;
         }
         let built = array.finish();
-        if let Some(device) = &self.device {
-            built.check_layers(device.limits().max_texture_array_layers)?;
-        }
+        // Headless builds have no device limit but still need the packed-vertex cap.
+        built.check_layers(
+            self.device.as_ref().map_or(u32::MAX, |device| {
+                device.limits().max_texture_array_layers
+            }),
+        )?;
         let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
         let registry = RegistryBuilder::builder()
@@ -269,6 +272,12 @@ impl ContentAssets<'_> {
             .states(registry.state_count())
             .layers(layers as usize)
             .build();
+        // Collected before the registry moves into its shared handle.
+        let paints: Vec<u32> = registry
+            .paints()
+            .iter()
+            .map(|paint| paint.packed())
+            .collect();
         Ok(Content::builder()
             .icons(BlockIcons::bake(&registry, &built, &mut self.images))
             .blocks(Blocks(Arc::new(registry)))
@@ -276,6 +285,10 @@ impl ContentAssets<'_> {
                 array: self.images.add(built.image),
                 animations: self.shader_buffers.add(ShaderBuffer::new(
                     built.animations,
+                    RenderAssetUsages::RENDER_WORLD,
+                )),
+                paints: self.shader_buffers.add(ShaderBuffer::new(
+                    paints,
                     RenderAssetUsages::RENDER_WORLD,
                 )),
             })

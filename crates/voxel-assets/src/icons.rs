@@ -31,11 +31,12 @@ impl BlockIcons {
         let count = registry.block_count().saturating_sub(1);
         let mut handles = Vec::with_capacity(count);
         for block in (1..=u16::MAX).take(count) {
-            let canvas = IconCanvas {
-                textures,
-                pixels: vec![[0; 4]; IconCanvas::PIXELS],
-                depths: vec![f32::NEG_INFINITY; IconCanvas::PIXELS],
-            };
+            let canvas = IconCanvas::builder()
+                .textures(textures)
+                .registry(registry)
+                .pixels(vec![[0; 4]; IconCanvas::PIXELS])
+                .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
+                .build();
             handles.push(images.add(canvas.render(registry.item_model(block))));
         }
         tracing::debug!(
@@ -47,8 +48,11 @@ impl BlockIcons {
 }
 
 /// A small orthographic rasterizer over the packed RGBA8 texture layers.
+#[derive(typed_builder::TypedBuilder)]
 struct IconCanvas<'a> {
     textures: &'a TextureArray,
+    /// Resolves each face's paint index to its tint and lighting.
+    registry: &'a BlockRegistry,
     pixels: Vec<[u8; 4]>,
     depths: Vec<f32>,
 }
@@ -122,13 +126,14 @@ impl IconCanvas<'_> {
         };
 
         // A brighter top and two differently lit sides make equally textured cube faces legible.
-        let light = if face.paint.shade {
+        let paint = self.registry.paint(face.paint);
+        let light = if paint.shade {
             (face.normal * face.normal).dot(Vec3::new(0.72, 1.0, 0.86))
         } else {
             1.0
         };
         let tint =
-            Vec3::from_array(face.paint.tint.map(f32::from)) * (light / 255.0);
+            Vec3::from_array(paint.tint.map(f32::from)) * (light / 255.0);
         // The extreme corners of the projected parallelogram bound every covered pixel.
         let min = (origin
             + basis.x_axis.min(Vec2::ZERO)

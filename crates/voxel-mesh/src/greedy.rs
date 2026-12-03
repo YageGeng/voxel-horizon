@@ -330,20 +330,33 @@ mod tests {
 
     /// Matching paint merges; a lighting or tint boundary starts a separate quad.
     #[test]
-    fn greedy_merge_keeps_paint_boundaries_and_packed_colors() {
+    fn greedy_merge_keeps_paint_boundaries_and_palette_indices() {
+        let mut palette = voxel_block::PaintPalette::default();
+        let tint = voxel_block::Paint {
+            tint: [90, 180, 24],
+            shade: true,
+        };
         let mut mask = FaceMask::default();
         let mut tile = up_tile();
         mask.insert(IVec3::ZERO, tile, 3, false);
-        tile.paint.tint = [90, 180, 24];
+        tile.paint = palette.intern(tint).unwrap();
         mask.insert(IVec3::X, tile, 3, false);
         mask.insert(IVec3::X * 2, tile, 3, false);
-        tile.paint.shade = false;
+        tile.paint = palette
+            .intern(voxel_block::Paint {
+                shade: false,
+                ..tint
+            })
+            .unwrap();
         mask.insert(IVec3::X * 3, tile, 3, false);
         let mut mesh = MeshBuffers::default();
         mask.merge_into(&mut mesh, &mut MeshBuffers::default());
         assert_eq!(mesh.quad_count(), 3);
-        let colors = mesh
-            .colors
+        let paints = mesh
+            .vertices()
+            .iter()
+            .map(|&words| crate::PackedVertex::from(words).paint)
+            .collect::<Vec<_>>()
             .as_chunks::<4>()
             .0
             .iter()
@@ -352,7 +365,7 @@ mod tests {
                 quad[0]
             })
             .collect::<Vec<_>>();
-        assert_eq!(colors, [[255; 4], [90, 180, 24, 255], [90, 180, 24, 0]]);
+        assert_eq!(paints, [0, 1, 2]);
     }
 
     /// A mask left dirty by a panicked build is empty after `begin`.

@@ -1,52 +1,78 @@
-//! Vertex buffers produced by the mesher, in Bevy attribute layout.
+//! Vertex buffers produced by the mesher, already in the packed GPU vertex layout.
 
 use std::ops::Range;
 
 use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{BakedFace, FacePaint, TileKey, ViewMedium};
+use voxel_block::{BakedFace, TileKey, ViewMedium};
+
+use crate::PackedVertex;
 
 /// One render layer's vertices; four vertices and six indices per quad.
 #[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
 pub struct MeshBuffers {
-    /// Chunk-local positions.
-    #[builder(default)]
-    pub positions: Vec<[f32; 3]>,
-    /// Unit normals.
-    #[builder(default)]
-    pub normals: Vec<[f32; 3]>,
-    /// Texture coordinates inside one array layer.
-    #[builder(default)]
-    pub uv0: Vec<[f32; 2]>,
-    /// Texture layer and signed (32 × sky deficit + 2 × block light + AO brightness). The sign marks water.
-    /// Light is constant across a quad, so interpolating this attribute interpolates only AO.
-    #[builder(default)]
-    pub uv1: Vec<[f32; 2]>,
-    /// Optional sRGB tint and shade flag. Plain chunks omit this vertex stream.
-    #[builder(default)]
-    pub colors: Vec<[u8; 4]>,
+    /// GPU-ready [`PackedVertex`] words, appended only through [`MeshBuffers::push`].
+    #[builder(default, setter(skip))]
+    vertices: Vec<[u32; 4]>,
     /// Triangle list.
     #[builder(default)]
     pub indices: Vec<u32>,
     /// Chunk-local centre per quad; filled only for translucent buffers.
     #[builder(default)]
     pub quad_centers: Vec<Vec3>,
+    /// Minimum and maximum of every pushed position.
+    #[builder(default, setter(skip))]
+    bounds: Option<(Vec3, Vec3)>,
+    /// Vertices with a field outside the packed range, saturated on encoding.
+    #[builder(default, setter(skip))]
+    clamped: usize,
 }
 
 impl MeshBuffers {
-    /// Vertex brightness for AO levels 0 (darkest) to 3 (open).
-    pub const AO_BRIGHTNESS: [f32; 4] = [0.45, 0.6, 0.8, 1.0];
-
     /// Empty buffers with room for `quads` quads.
     #[must_use]
     pub fn with_quad_capacity(quads: usize) -> Self {
-        Self::builder()
-            .positions(Vec::with_capacity(quads * 4))
-            .normals(Vec::with_capacity(quads * 4))
-            .uv0(Vec::with_capacity(quads * 4))
-            .uv1(Vec::with_capacity(quads * 4))
+        let mut buffers = Self::builder()
             .indices(Vec::with_capacity(quads * 6))
-            .build()
+            .build();
+        buffers.vertices.reserve(quads * 4);
+        buffers
+    }
+
+    /// GPU-ready words of every vertex, in buffer order.
+    #[must_use]
+    pub fn vertices(&self) -> &[[u32; 4]] {
+        &self.vertices
+    }
+
+    /// Minimum and maximum of every pushed position, or `None` when empty.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.bounds
+    }
+
+    /// Number of vertices with a field saturated on encoding.
+    #[must_use]
+    pub fn clamped(&self) -> usize {
+        self.clamped
+    }
+
+    /// Hands the vertex words over, for example to a GPU mesh.
+    #[must_use]
+    pub fn into_vertices(self) -> Vec<[u32; 4]> {
+        self.vertices
+    }
+
+    /// Encodes one vertex, growing the bounds and counting saturated fields.
+    pub fn push(&mut self, vertex: PackedVertex) {
+        let (words, clamped) = vertex.encode();
+        self.vertices.push(words);
+        self.clamped += usize::from(clamped);
+        let p = vertex.position;
+        self.bounds = Some(
+            self.bounds
+                .map_or((p, p), |(min, max)| (min.min(p), max.max(p))),
+        );
     }
 
     /// Whether there is nothing to draw.
@@ -58,7 +84,7 @@ impl MeshBuffers {
     /// Number of quads.
     #[must_use]
     pub fn quad_count(&self) -> usize {
-        self.positions.len() / 4
+        self.vertices.len() / 4
     }
 
     /// Tests whether the published quads can be drawn from this eye without rewriting any indices.
@@ -125,8 +151,12 @@ impl MeshBuffers {
         self.push_quad(
             face.corners.map(|c| origin + c),
             face.uvs,
-            face.normal,
-            (face.texture.base_layer, face.paint, ViewMedium::Air),
+            PackedVertex::surface(
+                face.normal,
+                face.texture.base_layer,
+                face.paint,
+                false,
+            ),
             shades,
         );
     }
@@ -160,8 +190,12 @@ impl MeshBuffers {
         self.push_quad(
             corners.map(|corner| origin + corner),
             uvs,
-            face.normal,
-            (face.texture.base_layer, face.paint, medium),
+            PackedVertex::surface(
+                face.normal,
+                face.texture.base_layer,
+                face.paint,
+                medium == ViewMedium::Water,
+            ),
             shades,
         );
     }
@@ -185,45 +219,31 @@ impl MeshBuffers {
         self.push_quad(
             corners.map(|c| origin + c * extent),
             TileKey::UVS.map(|uv| uv * scale),
-            tile.side.normal().as_vec3(),
-            (tile.layer, tile.paint, ViewMedium::Air),
+            PackedVertex::surface(
+                tile.side.normal().as_vec3(),
+                tile.layer,
+                tile.paint,
+                false,
+            ),
             [shade; 4],
         );
     }
 
-    /// Writes four vertices and six indices of one quad with chunk-local
-    /// `corners` and packed per-corner light and AO.
+    /// Writes four vertices and six indices of one quad with chunk-local `corners`
+    /// and packed per-corner light and AO; `surface` carries the fields shared by all corners.
     fn push_quad(
         &mut self,
         corners: [Vec3; 4],
         uvs: [Vec2; 4],
-        normal: Vec3,
-        (layer, paint, medium): (u16, FacePaint, ViewMedium),
+        mut surface: PackedVertex,
         shades: [u16; 4],
     ) {
-        let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
-        // Plain chunks keep the original vertex stride. Backfill preceding quads
-        // only when the first painted or unshaded face actually appears.
-        if !self.colors.is_empty() || paint != FacePaint::default() {
-            self.colors.resize(self.positions.len(), [255; 4]);
-            self.colors.extend([paint.vertex(); 4]);
-        }
-        let layer = f32::from(layer);
-        let ao_sign = if medium == ViewMedium::Water {
-            -1.0
-        } else {
-            1.0
-        };
-        for ((corner, uv), level) in corners.iter().zip(uvs).zip(shades) {
-            let b = 2.0 * f32::from(level >> 2)
-                + Self::AO_BRIGHTNESS
-                    .get(usize::from(level & 3))
-                    .copied()
-                    .unwrap_or(1.0);
-            self.positions.push(corner.to_array());
-            self.normals.push(normal.to_array());
-            self.uv0.push(uv.to_array());
-            self.uv1.push([layer, ao_sign * b]);
+        let base = u32::try_from(self.vertices.len()).unwrap_or(u32::MAX);
+        for ((corner, uv), light) in corners.into_iter().zip(uvs).zip(shades) {
+            surface.position = corner;
+            surface.uv = uv;
+            surface.light = light;
+            self.push(surface);
         }
         let [a0, a1, a2, a3] = shades;
         // Split along the brighter diagonal to avoid AO streaks.
@@ -242,13 +262,22 @@ impl From<&voxel_block::BlockState> for MeshBuffers {
         let mut mesh = Self::default();
         state.for_each_face_group(glam::IVec3::ZERO, |group| {
             for face in group {
-                mesh.push_face(Vec3::splat(-0.5), face, [3; 4]);
+                let mut surface = PackedVertex::surface(
+                    face.normal,
+                    face.texture.base_layer,
+                    face.paint,
+                    false,
+                );
+                // Dropped items take their cell light from the per-instance mesh tag instead.
+                surface.item_light = true;
+                mesh.push_quad(
+                    face.corners.map(|c| c - Vec3::splat(0.5)),
+                    face.uvs,
+                    surface,
+                    [0; 4],
+                );
             }
         });
-        // Zero is outside the baked AO range and selects per-instance light in the voxel shader.
-        for uv in &mut mesh.uv1 {
-            uv[1] = 0.;
-        }
         mesh
     }
 }
@@ -287,6 +316,14 @@ mod tests {
 
     use super::*;
 
+    /// Decoded vertices of `b`, in buffer order.
+    fn decoded(b: &MeshBuffers) -> Vec<PackedVertex> {
+        b.vertices()
+            .iter()
+            .map(|&w| PackedVertex::from(w))
+            .collect()
+    }
+
     /// Up-face key with the given unit corners and texture layer.
     fn up_tile(corners: [[f32; 3]; 4], layer: u16) -> TileKey {
         TileKey::new(Face::Up, &corners.map(Vec3::from), layer)
@@ -302,10 +339,18 @@ mod tests {
         );
         let mut b = MeshBuffers::default();
         b.push_tile(Vec3::new(4., 0., 4.), up, Vec3::new(3., 1., 2.), 3);
-        assert_eq!(b.positions[2], [7.0, 1.0, 4.0]);
-        assert_eq!(b.uv0, vec![[0., 2.], [3., 2.], [3., 0.], [0., 0.]]);
-        assert_eq!(b.uv1, vec![[7.0, 1.0]; 4]);
-        assert_eq!(b.normals, vec![[0.0, 1.0, 0.0]; 4]);
+        let v: Vec<_> = decoded(&b);
+        assert_eq!(v[2].position, Vec3::new(7.0, 1.0, 4.0));
+        assert_eq!(
+            v.iter().map(|v| v.uv.to_array()).collect::<Vec<_>>(),
+            [[0., 2.], [3., 2.], [3., 0.], [0., 0.]]
+        );
+        let up = PackedVertex::face_code(Vec3::Y);
+        assert!(v.iter().all(|v| (v.layer, v.light, v.face) == (7, 3, up)));
+        assert_eq!(
+            b.bounds,
+            Some((Vec3::new(4., 1., 4.), Vec3::new(7., 1., 6.)))
+        );
         assert_eq!(b.indices, vec![0, 1, 2, 0, 2, 3]);
     }
 
@@ -320,8 +365,9 @@ mod tests {
         );
         let mut b = MeshBuffers::default();
         b.push_tile(Vec3::ZERO, up, Vec3::new(3., 1., 2.), 3);
-        assert_eq!(b.uv0[2], [2.0, 0.0]);
-        assert_eq!(b.uv0[0], [0.0, 3.0]);
+        let v: Vec<_> = decoded(&b);
+        assert_eq!(v[2].uv, Vec2::new(2.0, 0.0));
+        assert_eq!(v[0].uv, Vec2::new(0.0, 3.0));
     }
 
     fn quad_at(buffers: &mut MeshBuffers, center: Vec3, ao: [u16; 4]) {

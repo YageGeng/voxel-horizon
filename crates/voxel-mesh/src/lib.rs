@@ -6,10 +6,12 @@ mod buffers;
 mod greedy;
 mod light;
 mod mesher;
+mod packed;
 mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
 pub use mesher::{ChunkMesher, MeshScratch};
+pub use packed::PackedVertex;
 
 pub use light::{CellLights, LightLevels};
 pub use water::WaterVolume;

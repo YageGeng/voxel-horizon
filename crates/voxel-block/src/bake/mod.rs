@@ -9,6 +9,7 @@ use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
 use crate::coverage::{LightShapePool, SurfaceRect};
+use crate::paint::PaintPalette;
 use crate::resolve::{ModelResolver, ResolvedElement, ResolvedFace};
 use crate::schema::{
     BlockDataFile, BlockStateFile, ModelFile, RotationFile, TagFile,
@@ -73,6 +74,8 @@ impl RegistryBuilder<'_> {
         let mut by_name = HashMap::from([(air, 0)]);
 
         let mut light_shapes = LightShapePool::default();
+        // Shared by every block so equal paints receive one palette index.
+        let mut paints = PaintPalette::default();
         for (id, data) in self.data {
             let state_file = self.states.get(id).ok_or_else(|| {
                 RegistryError::MissingBlockState {
@@ -81,12 +84,13 @@ impl RegistryBuilder<'_> {
             })?;
             let block = Self::fit_u16(blocks.len())?;
             let first_state = BlockId(Self::fit_u16(states.len())?);
-            let baker = BlockBaker::builder()
+            let mut baker = BlockBaker::builder()
                 .id(id)
                 .data(data)
                 .states(state_file)
                 .block(block)
                 .builder(&self)
+                .paints(&mut paints)
                 .build();
             let properties = baker.properties();
             // Large property products must reach the state-limit error even
@@ -160,6 +164,7 @@ impl RegistryBuilder<'_> {
             .states(states)
             .by_name(by_name)
             .tags(tags)
+            .paints(paints.into())
             .build();
         registry.install_behaviors(self.data)?;
         Ok(registry)
@@ -204,6 +209,8 @@ struct BlockBaker<'a> {
     states: &'a BlockStateFile,
     block: u16,
     builder: &'a RegistryBuilder<'a>,
+    /// Registry-wide paint palette filled while faces are baked.
+    paints: &'a mut PaintPalette,
 }
 
 impl BlockBaker<'_> {
@@ -272,7 +279,7 @@ impl BlockBaker<'_> {
 
     /// Bakes one visual candidate and its geometry before any per-state assembly.
     fn bake_model(
-        &self,
+        &mut self,
         variant: &VariantModel,
     ) -> Result<(Vec<BakedFace>, ModelGeometry), RegistryError> {
         // Checked here so a missing top-level reference names the owning block.
@@ -360,7 +367,7 @@ impl<'a> ElementShape<'a> {
     fn bake_face(
         &self,
         face: &ResolvedFace,
-        baker: &BlockBaker<'_>,
+        baker: &mut BlockBaker<'_>,
     ) -> Result<(BakedFace, Option<Face>), RegistryError> {
         let quad = FaceQuad::new(face.side, &self.cell);
         let corners = quad.corners.map(|c| self.place(c));
@@ -377,14 +384,15 @@ impl<'a> ElementShape<'a> {
         if self.pose.uvlock {
             self.pose.lock_uvs(face.side, turned, &mut uvs);
         }
-        let paint = crate::FacePaint {
-            tint: face
-                .tint
-                .and_then(|index| baker.data.tints.get(index))
-                .copied()
-                .unwrap_or([255; 3]),
+        let tint = face
+            .tint
+            .and_then(|index| baker.data.tints.get(index))
+            .copied()
+            .unwrap_or([255; 3]);
+        let paint = baker.paints.intern(crate::Paint {
+            tint,
             shade: face.shade,
-        };
+        })?;
         let cull = face
             .cullface
             .map(|c| c.rotated(self.pose.rotate_x, self.pose.rotate_y));
@@ -886,8 +894,8 @@ mod tests {
             .build().unwrap();
         let face = &state(&r, "panel").single_face_group()[0];
         assert_eq!(face.ao_face, Some(Face::Up));
-        assert_eq!(face.paint.tint, [255; 3]);
-        assert!(!face.paint.shade);
+        assert_eq!(r.paint(face.paint).tint, [255; 3]);
+        assert!(!r.paint(face.paint).shade);
     }
 
     /// A rotated, tinted face keeps identical UVs and paint after greedy merging.
@@ -900,8 +908,8 @@ mod tests {
             .build().unwrap();
         let face = &state(&r, "panel").single_face_group()[0];
         assert!(face.ao_face.is_none());
-        assert_eq!(face.paint.tint, [128, 64, 32]);
-        assert!(!face.paint.shade);
+        assert_eq!(r.paint(face.paint).tint, [128, 64, 32]);
+        assert!(!r.paint(face.paint).shade);
         let tile = face.tile.unwrap();
         assert_eq!(tile.paint, face.paint);
         for (corner, uv) in tile.corners().into_iter().zip(TileKey::UVS) {
@@ -910,6 +918,19 @@ mod tests {
         }
         assert_eq!(face.uvs[0], TileKey::UVS[1]);
         assert!(state(&r, "panel").occludes[Face::Up.index()]);
+    }
+
+    /// Tinted faces point at their own registry palette entry; index zero stays the default paint.
+    #[test]
+    fn baked_faces_carry_palette_indices() {
+        let r = Fixture::new().model("block/panel_base", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],
+            "faces":{"up":{"texture":"block/stone","tintindex":0}}}]}"#)
+            .simple("panel", "block/panel_base", "{}", r#"{"solid":true,"render_layer":"opaque","tints":[[128,64,32]]}"#)
+            .build().unwrap();
+        let paint = state(&r, "panel").single_face_group()[0].paint;
+        assert_ne!(paint.index(), 0);
+        assert_eq!(r.paint(paint).tint, [128, 64, 32]);
+        assert_eq!(r.paints()[0], crate::Paint::default());
     }
 
     /// Even a small authored crop must keep its rotated sampling rectangle on a full face.

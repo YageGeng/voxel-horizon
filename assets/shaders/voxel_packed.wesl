@@ -1,0 +1,78 @@
+// Decodes the 16-byte packed voxel vertex shared by the forward and prepass vertex entries.
+// The 128-bit layout must match `PackedVertex` in crates/voxel-mesh/src/packed.rs:
+// x 0..20, y 20..40, z 40..60, u 60..74, v 74..88, layer 88..100, face 100..103,
+// water 103, item light 104, light + AO 105..115, paint 115..127.
+
+import bevy_render::color_operations::srgb_to_linear;
+
+// Packed `Paint` entries: sRGB RGB in bytes 0-2, the shade switch in bit 24.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var<storage, read> paints: array<u32>;
+
+// The single vertex attribute of every voxel mesh.
+struct PackedInput {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) packed: vec4<u32>,
+}
+
+// Fields in the shape Bevy's standard vertex outputs expect.
+struct Unpacked {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    uv_b: vec2<f32>,
+    color: vec4<f32>,
+}
+
+// Reads `count` bits starting at bit `offset` of the 128-bit stream; fields may straddle two words.
+fn bits(w: vec4<u32>, offset: u32, count: u32) -> u32 {
+    let word = offset / 32u;
+    let shift = offset % 32u;
+    var value = w[word] >> shift;
+    if shift + count > 32u {
+        value |= w[word + 1u] << (32u - shift);
+    }
+    return value & ((1u << count) - 1u);
+}
+
+// Axis normal for face codes 0-5 (+X, -X, +Y, -Y, +Z, -Z); tilted faces (6) get zero and are derived per fragment.
+fn face_normal(code: u32) -> vec3<f32> {
+    var normal = vec3<f32>(0.0);
+    if code < 6u {
+        normal[code / 2u] = select(1.0, -1.0, (code & 1u) == 1u);
+    }
+    return normal;
+}
+
+// Restores position, normal, UVs, signed light and paint exactly as the mesher encoded them.
+fn unpack(w: vec4<u32>) -> Unpacked {
+    var out: Unpacked;
+    out.position = vec3<f32>(
+        f32(bits(w, 0u, 20u)),
+        f32(bits(w, 20u, 20u)),
+        f32(bits(w, 40u, 20u)),
+    ) / 16384.0 - 8.0;
+    out.uv = vec2<f32>(f32(bits(w, 60u, 14u)), f32(bits(w, 74u, 14u))) / 256.0;
+    out.normal = face_normal(bits(w, 100u, 3u));
+
+    // |uv_b.y| = 2 * light levels + AO brightness; the sign marks water and zero selects per-instance light.
+    var ao_brightness = array<f32, 4>(0.45, 0.6, 0.8, 1.0);
+    let level = bits(w, 105u, 10u);
+    var light = 2.0 * f32(level >> 2u) + ao_brightness[level & 3u];
+    if bits(w, 103u, 1u) == 1u {
+        light = -light;
+    }
+    if bits(w, 104u, 1u) == 1u {
+        light = 0.0;
+    }
+    out.uv_b = vec2<f32>(f32(bits(w, 88u, 12u)), light);
+
+    // Clamp so a corrupt index can never read past the palette. Paint is constant per quad,
+    // so linearizing per vertex matches per-fragment conversion at a fraction of the cost.
+    let paint = paints[min(bits(w, 115u, 12u), arrayLength(&paints) - 1u)];
+    out.color = vec4<f32>(
+        srgb_to_linear(vec3<f32>(f32(paint & 0xFFu), f32((paint >> 8u) & 0xFFu), f32((paint >> 16u) & 0xFFu)) / 255.0),
+        f32((paint >> 24u) & 1u),
+    );
+    return out;
+}

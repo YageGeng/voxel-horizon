@@ -109,6 +109,33 @@ fn real_content_reaches_in_game() {
     ));
 }
 
+/// The GPU paint palette mirrors the registry: default white first, the fence tint present.
+#[test]
+fn paint_palette_buffer_matches_registry() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let count = app.world().resource::<Blocks>().0.paints().len();
+    let textures = app.world().resource::<BlockTextures>().clone();
+    let buffer = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&textures.paints)
+        .unwrap();
+    let ShaderBufferData::Initialized { data, .. } = &buffer.data else {
+        panic!("palette buffer is uninitialized");
+    };
+    let entries: Vec<u32> = data
+        .as_slice()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(entries.len(), count);
+    assert_eq!(entries[0], 0x01FF_FFFF);
+    assert!(entries.contains(&0x01BE_D3E0), "fence tint missing");
+}
+
 /// A launch seed replaces only the seed when compiling the pack's generator.
 #[test]
 fn loads_worldgen_with_the_requested_seed() {

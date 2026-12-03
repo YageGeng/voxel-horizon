@@ -3,10 +3,7 @@
 
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
-@if(VOXEL_BLEND)
 import bevy_pbr::render::mesh_view_bindings::view;
-@if(VERTEX_COLORS)
-import bevy_render::color_operations::srgb_to_linear;
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::globals,
@@ -25,6 +22,21 @@ var<storage, read> animations: array<vec2<u32>>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // Tilted model faces carry a zero packed normal. Screen-space derivatives must run in
+    // uniform control flow, before any discard; only tilted faces pay for the rest.
+    let edge = cross(dpdx(in.world_position.xyz), dpdy(in.world_position.xyz));
+    var vertex = in;
+    if dot(in.world_normal, in.world_normal) < 0.25 {
+        var derived = normalize(edge);
+        if dot(derived, view.world_position.xyz - in.world_position.xyz) < 0.0 {
+            derived = -derived;
+        }
+        // Bevy flips double-sided back faces again; pre-flip so the lit side faces the camera.
+        if !is_front {
+            derived = -derived;
+        }
+        vertex.world_normal = derived;
+    }
     // The sign of AO marks water without another vertex attribute or translucent draw.
     // Only blended pipelines see back faces; keeping `discard` out of opaque pipelines
     // preserves early depth rejection.
@@ -33,7 +45,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             discard;
         }
     }
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    var pbr_input = pbr_input_from_standard_material(vertex, is_front);
 
     // UV_1.x is the base array layer; decompression and interpolation can
     // turn 3.0 into 2.9999, so round before truncating. Clamp so a bad
@@ -56,8 +68,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var modulation = vec3<f32>(packed_light - 2.0 * levels);
     var shaded = true;
     @if(VERTEX_COLORS) {
-        // RGB carries sRGB paint; the fourth channel controls lighting independently of opacity.
-        modulation *= srgb_to_linear(in.color.rgb);
+        // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
+        modulation *= in.color.rgb;
         shaded = in.color.a > 0.5;
     }
 

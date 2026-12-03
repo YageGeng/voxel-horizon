@@ -134,17 +134,12 @@ fn drops_share_model_geometry_and_select_material_by_layer() {
     assert_eq!(slab_mesh.0, w.get::<Mesh3d>(b).unwrap().0);
     assert_ne!(slab_mesh.0, w.get::<Mesh3d>(glass).unwrap().0);
     let mesh = w.resource::<Assets<Mesh>>().get(&slab_mesh.0).unwrap();
-    let positions = mesh
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-        .as_float3()
-        .unwrap();
-    assert_eq!(positions.len(), 24);
-    assert!(positions.iter().all(|p| (-0.5..=0.).contains(&p[1])));
-    assert!(
-        mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0)
-            && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1)
-    );
+    let vertices = common::decode_mesh(mesh).unwrap();
+    assert_eq!(vertices.len(), 24);
+    // Item models read their light from the instance tag; a lost flag renders them black.
+    assert!(vertices.iter().all(|v| v.item_light));
+    assert!(vertices.iter().all(|v| (-0.5..=0.).contains(&v.position.y)));
+    assert_eq!(mesh.attributes().count(), 1);
     let materials = w.resource::<VoxelMaterials>();
     assert_eq!(
         w.get::<MeshMaterial3d<VoxelMaterial>>(a).unwrap().0,

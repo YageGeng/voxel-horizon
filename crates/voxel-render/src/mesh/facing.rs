@@ -3,7 +3,7 @@ use super::MeshBuffersExt;
 use bevy::{asset::RenderAssetUsages, mesh::Mesh, prelude::Vec3};
 use std::ops::Range;
 use voxel_block::Face;
-use voxel_mesh::MeshBuffers;
+use voxel_mesh::{MeshBuffers, PackedVertex};
 
 /// Axis directions present in a draw. A tilted face always requires submission.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -43,8 +43,7 @@ impl FaceDirections {
     const UNCLASSIFIED: Self = Self(1 << 6);
 
     /// Reads both triangle windings for either baked AO diagonal; other topology keeps the entire mesh.
-    fn winding(quad: &[[f32; 3]; 4], triangle: [u32; 6]) -> Option<Self> {
-        let mut corners = quad.map(Vec3::from);
+    fn winding(mut corners: [Vec3; 4], triangle: [u32; 6]) -> Option<Self> {
         match triangle {
             [0, 1, 2, 0, 2, 3] => {}
             [0, 1, 3, 1, 2, 3] => corners.rotate_left(1),
@@ -143,7 +142,7 @@ impl FaceRanges {
         buffers: &mut MeshBuffers,
         preferred: FaceDirections,
     ) -> Option<Self> {
-        let (quads, tail) = buffers.positions.as_chunks::<4>();
+        let (quads, tail) = buffers.vertices().as_chunks::<4>();
         let (triangles, remainder) = buffers.indices.as_chunks::<6>();
         if quads.len() < TerrainFaces::MIN_QUADS
             || !buffers.quad_centers.is_empty()
@@ -159,7 +158,7 @@ impl FaceRanges {
         let mut bins = Vec::with_capacity(quads.len());
         for (i, (quad, triangles)) in quads.iter().zip(triangles).enumerate() {
             let facing = FaceDirections::winding(
-                quad,
+                quad.map(PackedVertex::decode_position),
                 triangles.map(|v| v.wrapping_sub((4 * i) as u32)),
             )?;
             let bin = if facing.0.is_power_of_two() {
@@ -270,7 +269,10 @@ mod tests {
         .flat_map(|quad| std::iter::repeat_n(quad, half))
         .enumerate()
         {
-            buffers.positions.extend(corners.map(|p| p.to_array()));
+            for position in corners {
+                buffers
+                    .push(PackedVertex::builder().position(position).build());
+            }
             buffers
                 .indices
                 .extend([0, 1, 2, 0, 2, 3].map(|i| 4 * q as u32 + i));

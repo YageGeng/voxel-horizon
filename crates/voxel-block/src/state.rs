@@ -7,30 +7,18 @@ use typed_builder::TypedBuilder;
 
 use crate::{Aabb, Face, Layer, TextureRef};
 
-/// Per-face color and lighting; RGB channels use the source texture's sRGB encoding.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct FacePaint {
-    /// Color multiplier before conversion to linear light.
-    pub tint: [u8; 3],
-    /// Whether the surface participates in directional lighting.
-    pub shade: bool,
-}
-
-impl Default for FacePaint {
-    /// White with the normal material lighting preserves legacy models.
-    fn default() -> Self {
-        Self {
-            tint: [255; 3],
-            shade: true,
-        }
-    }
-}
+/// Index of a face's [`Paint`](crate::Paint) in the registry palette; zero is the default paint.
+///
+/// Only [`PaintPalette::intern`](crate::PaintPalette::intern) creates indices, so every
+/// index names exactly one palette entry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct FacePaint(pub(crate) u16);
 
 impl FacePaint {
-    /// Packs the color and lighting switch for a normalized vertex attribute.
-    pub fn vertex(self) -> [u8; 4] {
-        let [r, g, b] = self.tint;
-        [r, g, b, if self.shade { 255 } else { 0 }]
+    /// Position in [`BlockRegistry::paints`](crate::BlockRegistry::paints).
+    #[must_use]
+    pub fn index(self) -> u16 {
+        self.0
     }
 }
 

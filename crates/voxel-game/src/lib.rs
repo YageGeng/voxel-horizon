@@ -7,13 +7,12 @@ pub use launch::LaunchOptions;
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::log::LogPlugin;
-use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::{GameState, VoxelAssetsPlugin};
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
-use voxel_render::{TerrainQuality, VoxelRenderPlugin};
+use voxel_render::{TerrainQuality, VoxelMaterials, VoxelRenderPlugin};
 use voxel_world::{
     FaceCulling, SectionCulling, StreamingSet, TerrainOrder, VoxelWorldPlugin,
 };
@@ -44,8 +43,6 @@ impl Plugin for GamePlugin {
                     task_pool_options: Self::task_pools(),
                 }),
             FreeCameraPlugin,
-            // Debug triangle overlay; disabled until F6 and skipped on GPUs without line rasterization.
-            WireframePlugin::default(),
             VoxelAssetsPlugin,
             VoxelRenderPlugin,
             VoxelWorldPlugin,
@@ -75,7 +72,10 @@ impl Plugin for GamePlugin {
         .add_systems(Update, Self::log_state_transitions)
         .add_systems(
             Update,
-            Self::cycle_wireframe.run_if(input_just_pressed(KeyCode::F6)),
+            // Triangle debug view on the voxel materials: lines, then x-ray, then off.
+            VoxelMaterials::cycle_debug_view
+                .run_if(resource_exists::<VoxelMaterials>)
+                .run_if(input_just_pressed(KeyCode::F6)),
         );
     }
 }
@@ -129,24 +129,6 @@ impl GamePlugin {
             env!("CARGO_PKG_VERSION"),
             GamePlugin::LOG_FILTER,
             workers
-        );
-    }
-
-    /// Cycles the triangle overlay: off, depth-tested, then x-ray so hidden submitted triangles show too.
-    fn cycle_wireframe(mut config: ResMut<'_, WireframeConfig>) {
-        (config.global, config.xray_mode) =
-            match (config.global, config.xray_mode) {
-                (false, _) => (true, false),
-                (true, false) => (true, true),
-                (true, true) => (false, false),
-            };
-        tracing::info!(
-            "wireframe overlay {}",
-            match (config.global, config.xray_mode) {
-                (false, _) => "off",
-                (true, false) => "on",
-                (true, true) => "on (x-ray)",
-            }
         );
     }
 

@@ -131,17 +131,14 @@ fn world_floor_is_not_drawn() {
         .resource::<Assets<Mesh>>()
         .get(&handle)
         .expect("mesh asset");
-    let positions = mesh
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .and_then(|a| a.as_float3())
-        .expect("positions");
-    // Normals are compressed; a floor quad is the one whose four corners
-    // all lie at y = 0 (side faces touch it with two corners only).
-    let floor_faces = positions
+    let vertices = common::decode_mesh(mesh).expect("packed vertices");
+    // A floor quad is the one whose four corners all lie at y = 0
+    // (side faces touch it with two corners only).
+    let floor_faces = vertices
         .as_chunks::<4>()
         .0
         .iter()
-        .filter(|quad| quad.iter().all(|p| p[1].abs() < 1e-3))
+        .filter(|quad| quad.iter().all(|v| v.position.y.abs() < 1e-3))
         .count();
     assert_eq!(floor_faces, 0);
 }

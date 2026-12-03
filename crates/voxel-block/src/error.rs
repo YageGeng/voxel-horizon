@@ -181,6 +181,12 @@ pub enum RegistryError {
         /// Total number of states requested.
         count: usize,
     },
+    /// More distinct face paints than a packed vertex can index.
+    #[error("too many distinct face paints: {count} (limit {max})", max = crate::PaintPalette::MAX)]
+    TooManyPaints {
+        /// Number of paints requested.
+        count: usize,
+    },
 }
 
 /// A reference cycle written as `a -> b -> a`, for error messages.

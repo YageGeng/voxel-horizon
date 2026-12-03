@@ -10,10 +10,10 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub use environment::{CameraEnvironment, TerrainQuality};
-pub use material::{VoxelExt, VoxelMaterial, VoxelMaterials};
+pub use material::{DebugView, VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::{
-    FaceDirections, FaceRanges, IndexRuns, MeshBuffersExt, SortableMesh,
-    TerrainFaces,
+    FaceDirections, FaceRanges, IndexRuns, MeshBuffersExt, PACKED_VERTEX,
+    SortableMesh, TerrainFaces,
 };
 pub use water::{WaterPixelEstimates, WaterRegion};
 

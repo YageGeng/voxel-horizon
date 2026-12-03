@@ -12,6 +12,11 @@ pub struct TextureRef {
     pub base_layer: u16,
 }
 
+impl TextureRef {
+    /// Array layers addressable by the 12-bit layer field of a packed voxel vertex.
+    pub const MAX_LAYERS: u32 = 4096;
+}
+
 /// Texture name to array location, produced when the array is built.
 #[derive(Clone, Debug, Default)]
 pub struct TextureTable(pub HashMap<ResourceLocation, TextureRef>);

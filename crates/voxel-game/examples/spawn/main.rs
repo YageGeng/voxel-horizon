@@ -3,17 +3,24 @@
 //! Pass `travel` to measure streaming while flying east from (0.5, 90, 0.5), one block per frame.
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
+//! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
 //! Use `native` for the unmodified Bevy backend. Run `faces-off` and `faces-on` in separate processes to compare steady spawn frame rates.
 //! Pass `faces` to exercise live mesh replacement and verify images, or `compare` for section culling.
 mod comparison;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use bevy::{
-    diagnostic::DiagnosticsStore, prelude::*,
-    render::diagnostic::RenderDiagnosticsPlugin, window::PrimaryWindow,
+    diagnostic::DiagnosticsStore,
+    prelude::*,
+    render::{
+        diagnostic::RenderDiagnosticsPlugin,
+        view::screenshot::{Screenshot, save_to_disk},
+    },
+    window::PrimaryWindow,
 };
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
@@ -27,8 +34,16 @@ fn main() -> AppExit {
     app.add_plugins(GamePlugin)
         .insert_resource(WorldSeed(20_261_128));
     let mut compare = None;
-    for arg in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
+            "shot" => {
+                let Some(path) = args.next() else {
+                    eprintln!("shot expects an output png path");
+                    return AppExit::error();
+                };
+                app.insert_resource(ShotPath(PathBuf::from(path)));
+            }
             "compare" => compare = Some(comparison::Comparison::Sections),
             "order" => compare = Some(comparison::Comparison::Order),
             "native" => {
@@ -78,7 +93,7 @@ fn main() -> AppExit {
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [passes] [travel]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
             }
@@ -99,6 +114,10 @@ fn main() -> AppExit {
     }
     app.add_systems(Update, SpawnFrames::face_canopy).run()
 }
+
+/// Destination of the single screenshot taken during the frame sample.
+#[derive(Resource)]
+struct ShotPath(PathBuf);
 
 /// Repeats a horizontal flight at a fixed height, independent of local ground shape or frame rate.
 #[derive(Default, Resource)]
@@ -179,6 +198,8 @@ impl SpawnFrames {
         window: Single<'_, '_, &Window, With<PrimaryWindow>>,
         quality: Res<'_, TerrainQuality>,
         diagnostics: Res<'_, DiagnosticsStore>,
+        shot: Option<Res<'_, ShotPath>>,
+        mut commands: Commands<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         if time.elapsed() > Duration::from_secs(120) {
@@ -197,6 +218,14 @@ impl SpawnFrames {
         }
         let frames = &mut samples.frames;
         frames.push(time.delta());
+        // One capture mid-sample keeps the timing window intact apart from a single readback.
+        if frames.len() == 30
+            && let Some(shot) = &shot
+        {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(shot.0.clone()));
+        }
         if let Ok(frames) =
             <&mut [Duration; 180]>::try_from(frames.as_mut_slice())
         {

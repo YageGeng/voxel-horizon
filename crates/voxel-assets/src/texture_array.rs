@@ -216,12 +216,14 @@ impl TextureArray {
         texels.get(start..start + edge * edge)
     }
 
-    /// Checks the layer count against the device limit `limit`.
+    /// Checks the layer count against the device limit `device_limit`, capped at the
+    /// layers a packed voxel vertex can address.
     ///
     /// # Errors
     /// [`ContentError::TooManyLayers`], naming the animated textures with
     /// the most frames, since frames are what usually exhausts layers.
-    pub fn check_layers(&self, limit: u32) -> Result<(), ContentError> {
+    pub fn check_layers(&self, device_limit: u32) -> Result<(), ContentError> {
+        let limit = device_limit.min(TextureRef::MAX_LAYERS);
         let layers = self.image.texture_descriptor.size.depth_or_array_layers;
         if layers <= limit {
             return Ok(());
@@ -379,6 +381,29 @@ mod tests {
         );
         assert!(
             err.to_string().contains("horizon:block/water (8 frames)"),
+            "{err}"
+        );
+    }
+
+    /// Layers past the packed vertex's 12-bit layer field fail at load even on a generous GPU.
+    #[test]
+    fn layer_limit_never_exceeds_the_packed_layer_field() {
+        let mut b = TextureArrayBuilder::default();
+        // Strips hold at most 255 frames; 17 of them overflow 4096 layers.
+        for i in 0..17 {
+            b.push(&id(&format!("t{i}")), &image(1, 255, 1), Some(50))
+                .unwrap();
+        }
+        let err = b.finish().check_layers(u32::MAX).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ContentError::TooManyLayers {
+                    layers: 4335,
+                    limit: 4096,
+                    ..
+                }
+            ),
             "{err}"
         );
     }

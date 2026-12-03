@@ -7,7 +7,10 @@ use glam::Vec3;
 use typed_builder::TypedBuilder;
 
 use crate::tags::TagTable;
-use crate::{BlockId, BlockState, Face, ResourceLocation, TagId, ViewMedium};
+use crate::{
+    BlockId, BlockState, Face, FacePaint, Paint, ResourceLocation, TagId,
+    ViewMedium,
+};
 
 /// One block kind and its contiguous range of state ids.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -132,6 +135,8 @@ pub struct BlockRegistry {
     pub(crate) states: Vec<BlockState>,
     pub(crate) by_name: HashMap<ResourceLocation, u16>,
     pub(crate) tags: TagTable,
+    /// Distinct face paints; entry `i` is the paint of [`FacePaint`] index `i`.
+    pub(crate) paints: Vec<Paint>,
 }
 
 impl BlockRegistry {
@@ -139,6 +144,21 @@ impl BlockRegistry {
     #[must_use]
     pub fn max_light_emission(&self) -> u8 {
         self.emissions.maximum
+    }
+
+    /// Face paints indexed by [`FacePaint::index`], uploaded for packed vertices.
+    #[must_use]
+    pub fn paints(&self) -> &[Paint] {
+        &self.paints
+    }
+
+    /// The palette entry of a baked face's paint.
+    #[must_use]
+    pub fn paint(&self, paint: FacePaint) -> Paint {
+        self.paints
+            .get(usize::from(paint.index()))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Shared state lookup used to index and update light sources.

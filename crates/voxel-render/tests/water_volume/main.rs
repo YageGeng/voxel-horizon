@@ -22,10 +22,40 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::{BlockTextures, GameState};
 use voxel_block::Aabb;
-use voxel_mesh::{LightLevels, WaterVolume};
+use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
-    CameraEnvironment, VoxelMaterials, VoxelRenderPlugin, WaterRegion,
+    CameraEnvironment, MeshBuffersExt, VoxelMaterials, VoxelRenderPlugin,
+    WaterRegion,
 };
+
+/// Palette index of the fixture's unshaded white paint; index zero is shaded white.
+const UNSHADED: u16 = 1;
+
+/// Packed quad in the XY plane facing +Z with Bevy's `Rectangle` corners and UVs; every
+/// corner copies `vertex`'s layer, light and paint.
+fn packed_rectangle(width: f32, height: f32, mut vertex: PackedVertex) -> Mesh {
+    let (x, y) = (width / 2.0, height / 2.0);
+    vertex.face = PackedVertex::face_code(Vec3::Z);
+    let mut buffers = MeshBuffers::builder()
+        .indices(vec![0, 1, 2, 0, 2, 3])
+        .build();
+    for (position, uv) in [
+        ([x, y], [1., 0.]),
+        ([-x, y], [0., 0.]),
+        ([-x, -y], [0., 1.]),
+        ([x, -y], [1., 1.]),
+    ] {
+        vertex.position = Vec2::from_array(position).extend(0.);
+        vertex.uv = Vec2::from_array(uv);
+        buffers.push(vertex);
+    }
+    buffers.into_mesh(RenderAssetUsages::all())
+}
+
+/// Light word of an open-AO vertex with the given sky deficit and block light nibbles.
+fn light(levels: u16) -> u16 {
+    levels << 2 | 3
+}
 
 /// Incident illumination used for the analytical pixel reference.
 #[derive(Clone, Copy)]
@@ -195,10 +225,13 @@ impl View {
 }
 
 /// Keeps the same geometry, materials, cameras and render targets throughout the streaming edits.
+#[derive(typed_builder::TypedBuilder)]
 struct Scene {
     app: App,
     views: Vec<(View, Entity, Handle<Image>)>,
     regions: [Entity; 2],
+    /// Glass panes as (mesh, width, texture layer), rebuilt when their baked light changes.
+    panes: Vec<(Handle<Mesh>, f32, u16)>,
 }
 
 impl Scene {
@@ -279,21 +312,36 @@ impl Scene {
         let animations = world.resource_mut::<Assets<ShaderBuffer>>().add(
             ShaderBuffer::new(vec![[1_u32, 1]; 2], RenderAssetUsages::all()),
         );
-        world.insert_resource(BlockTextures { array, animations });
+        // Shaded white at index zero and unshaded white at `UNSHADED`, as a registry would bake them.
+        let paints = world.resource_mut::<Assets<ShaderBuffer>>().add(
+            ShaderBuffer::new(
+                vec![0x01FF_FFFF_u32, 0x00FF_FFFF],
+                RenderAssetUsages::all(),
+            ),
+        );
+        world.insert_resource(BlockTextures {
+            array,
+            animations,
+            paints,
+        });
         world.run_schedule(OnEnter(GameState::InGame));
         let glass = world.resource::<VoxelMaterials>().translucent.clone();
         // The offset rear pane overlaps the front pane only on the right sample in both projections.
-        for (layer, width, x, z) in
-            [(0.0, 0.4, 0.0, -1.0), (1.0, 0.54, 0.32, -4.0)]
+        let mut panes = Vec::new();
+        for (layer, width, x, z) in [(0, 0.4, 0.0, -1.0), (1, 0.54, 0.32, -4.0)]
         {
-            let mut mesh = Mesh::from(Rectangle::new(width, 0.4));
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[layer, 1.0]; 4]);
-            // Zero vertex alpha disables lighting while the texture controls transparency.
-            mesh.insert_attribute(
-                Mesh::ATTRIBUTE_COLOR,
-                vec![[1.0, 1.0, 1.0, 0.0]; 4],
+            // The unshaded paint disables lighting while the texture controls transparency.
+            let mesh = packed_rectangle(
+                width,
+                0.4,
+                PackedVertex::builder()
+                    .layer(layer)
+                    .light(light(0))
+                    .paint(UNSHADED)
+                    .build(),
             );
             let pane = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            panes.push((pane.clone(), width, layer));
             world.spawn((
                 Mesh3d(pane),
                 MeshMaterial3d(glass.clone()),
@@ -305,10 +353,30 @@ impl Scene {
             .iter()
             .map(|view| view.spawn(world, extent))
             .collect();
-        Self {
-            app,
-            regions,
-            views,
+        Self::builder()
+            .app(app)
+            .views(views)
+            .regions(regions)
+            .panes(panes)
+            .build()
+    }
+
+    /// Rebuilds every pane with the light nibbles chosen for its texture layer.
+    fn relight(&mut self, levels: impl Fn(u16) -> u16) {
+        let mut meshes = self.app.world_mut().resource_mut::<Assets<Mesh>>();
+        for &(ref handle, width, layer) in &self.panes {
+            let mesh = packed_rectangle(
+                width,
+                0.4,
+                PackedVertex::builder()
+                    .layer(layer)
+                    .light(light(levels(layer)))
+                    .paint(UNSHADED)
+                    .build(),
+            );
+            meshes
+                .insert(handle, mesh)
+                .expect("pane handle stays valid");
         }
     }
 
@@ -558,20 +626,7 @@ fn blends_only_water_in_front_of_visible_geometry() {
     );
     // Red receives sky 9 and lamp 6, while blue sees only a level-15 lamp.
     // The same material must apply these channels before the camera's water attenuation.
-    for (_, mesh) in scene
-        .app
-        .world_mut()
-        .resource_mut::<Assets<Mesh>>()
-        .iter_mut()
-    {
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1)
-        {
-            for value in uv {
-                value[1] = if value[0] < 0.5 { 205.0 } else { 511.0 };
-            }
-        }
-    }
+    scene.relight(|layer| if layer == 0 { 0x66 } else { 0xFF });
     scene.capture(
         "independent sky and lamp light",
         [0.5, 1.5, 3.5],
@@ -587,20 +642,7 @@ fn blends_only_water_in_front_of_visible_geometry() {
     {
         mat.base_color = Color::BLACK;
     }
-    for (_, mesh) in scene
-        .app
-        .world_mut()
-        .resource_mut::<Assets<Mesh>>()
-        .iter_mut()
-    {
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1)
-        {
-            for value in uv {
-                value[1] = 481.0;
-            }
-        }
-    }
+    scene.relight(|_| 0xF0);
     let segment = |front, back, lamp| WaterVolume {
         bounds: Aabb {
             min: Vec3::new(-10., -10., back),
@@ -739,9 +781,15 @@ fn shared_item_instances_use_independent_voxel_light() {
     let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
     let world = scene.app.world_mut();
     let material = world.resource::<VoxelMaterials>().solid.clone();
-    let mut quad = Mesh::from(Rectangle::new(0.27, 0.4));
-    quad.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; 4]);
-    quad.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1., 1., 1., 0.]; 4]);
+    // The item-light flag selects the per-instance mesh tag, as dropped item models do.
+    let quad = packed_rectangle(
+        0.27,
+        0.4,
+        PackedVertex::builder()
+            .item_light(true)
+            .paint(UNSHADED)
+            .build(),
+    );
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad);
     let [left, right] = [(-0.14, 0u32), (0.14, 0xf0)].map(|(x, tag)| {
         world

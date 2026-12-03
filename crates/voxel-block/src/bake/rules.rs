@@ -78,7 +78,7 @@ impl LoweredPart {
 impl BlockBaker<'_> {
     /// Combines every matching part, or just the first matching ordinary variant.
     pub(super) fn bake_states(
-        &self,
+        &mut self,
         def: &BlockDef,
         light_shapes: &mut crate::coverage::LightShapePool,
     ) -> Result<Vec<BlockState>, RegistryError> {
@@ -163,9 +163,11 @@ impl BlockBaker<'_> {
     }
 
     /// Compiles the two blockstate formats in file order and validates all candidate models.
-    fn rules(&self) -> Result<Vec<Rule>, RegistryError> {
-        if let Some(parts) = &self.states.multipart {
-            if self.states.variants.is_some() {
+    fn rules(&mut self) -> Result<Vec<Rule>, RegistryError> {
+        // Copy the file reference out of `self` so the part closures can bake through `&mut self`.
+        let states = self.states;
+        if let Some(parts) = &states.multipart {
+            if states.variants.is_some() {
                 return Err(self.bad_rule(
                     "multipart",
                     "cannot declare both variants and multipart",
@@ -215,7 +217,7 @@ impl BlockBaker<'_> {
 
     /// Resolves all alternatives and retains their shared geometry separately from their faces.
     fn bake_rule(
-        &self,
+        &mut self,
         index: usize,
         key: &str,
         when: Condition,

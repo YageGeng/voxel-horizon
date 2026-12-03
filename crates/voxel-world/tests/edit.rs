@@ -69,7 +69,7 @@ fn chunks_get_mesh_children() {
             .is_some_and(|child| app.world().get::<Mesh3d>(child).is_some())
     });
     assert!(drawn);
-    // Workers hand back meshes that are already compressed.
+    // Workers hand back meshes that are already packed.
     let compressed = (-4..8).any(|y| {
         entity(&app, IVec3::new(0, y, 0))
             .and_then(|e| app.world().get::<ChunkMeshes>(e))
@@ -78,8 +78,8 @@ fn chunks_get_mesh_children() {
             .and_then(|m| app.world().resource::<Assets<Mesh>>().get(&m.0))
             .is_some_and(|mesh| {
                 mesh.attributes().any(|(a, _)| {
-                    a.id == Mesh::ATTRIBUTE_NORMAL.id
-                        && a.format == VertexFormat::Snorm16x2
+                    a.id == voxel_render::PACKED_VERTEX.id
+                        && a.format == VertexFormat::Uint32x4
                 })
             })
     });
@@ -133,19 +133,10 @@ fn streamed_receiver_recovers_light_after_reload_and_removal() {
             .resource::<Assets<Mesh>>()
             .get(handle)
             .expect("built mesh");
-        let range =
-            mesh.final_uv_ranges[1].expect("compressed light attribute");
-        let Some(bevy::mesh::VertexAttributeValues::Unorm16x2(uv)) =
-            mesh.attribute(Mesh::ATTRIBUTE_UV_1)
-        else {
-            panic!("compressed lights")
-        };
-        uv.iter()
-            .map(|v| {
-                let brightness = range.min.y
-                    + (range.max.y - range.min.y) * f32::from(v[1]) / 65535.0;
-                (brightness.abs() * 0.5) as i32 & 15
-            })
+        common::decode_mesh(mesh)
+            .expect("packed light attribute")
+            .iter()
+            .map(|v| i32::from((v.light >> 2) & 15))
             .max()
             .unwrap()
     };
@@ -587,39 +578,25 @@ fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
     check(&app, [false, false]);
 }
 
-/// Reads the two independent light channels from the compressed top face under a tunnel cell.
+/// Reads the two independent light channels from the packed top face under a tunnel cell.
 fn floor_light(app: &App, air: IVec3) -> Option<(i32, i32)> {
-    use bevy::mesh::VertexAttributeValues;
     let (pos, local) = ChunkPos::from_world(air - IVec3::Y);
     let world = app.world();
     let chunk = entity(app, pos.0)?;
     let child = world.get::<ChunkMeshes>(chunk)?.solid?;
     let handle = &world.get::<Mesh3d>(child)?.0;
     let mesh = world.resource::<Assets<Mesh>>().get(handle)?;
-    let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
-    let VertexAttributeValues::Unorm16x2(uv) =
-        mesh.attribute(Mesh::ATTRIBUTE_UV_1)?
-    else {
-        return None;
-    };
-    let range = mesh.final_uv_ranges[1]?;
+    let vertices = common::decode_mesh(mesh)?;
     let point = local.as_ivec3().as_vec3() + Vec3::new(0.5, 1.0, 0.5);
-    for (quad, [first, ..]) in positions
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(uv.as_chunks::<4>().0)
-    {
-        let corners = quad.iter().copied().map(Vec3::from);
+    for quad @ [first, ..] in vertices.as_chunks::<4>().0 {
+        let corners = quad.iter().map(|v| v.position);
         let min = corners.clone().fold(Vec3::splat(f32::INFINITY), Vec3::min);
         let max = corners.fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         if (min.y - max.y).abs() < f32::EPSILON
             && point.cmpge(min).all()
             && point.cmple(max).all()
         {
-            let packed = range.min.y
-                + f32::from(first[1]) / 65535.0 * (range.max.y - range.min.y);
-            let light = (packed.abs() * 0.5) as i32;
+            let light = i32::from(first.light >> 2);
             return Some((15 - (light >> 4), light & 15));
         }
     }

@@ -535,16 +535,16 @@ mod tests {
     /// Builds two drawable faces in the order seen from x=10, with the requested index width boundary.
     fn translucent_data(vertices: usize) -> ChunkMeshData {
         ChunkMeshData::builder()
-            .translucent(
-                MeshBuffers::builder()
-                    .positions(vec![[0.; 3]; vertices])
-                    .normals(vec![[0., 1., 0.]; vertices])
-                    .uv0(vec![[0.; 2]; vertices])
-                    .uv1(vec![[0.; 2]; vertices])
+            .translucent({
+                let mut buffers = MeshBuffers::builder()
                     .indices(vec![0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7])
                     .quad_centers(vec![Vec3::X, Vec3::X * 3.])
-                    .build(),
-            )
+                    .build();
+                for _ in 0..vertices {
+                    buffers.push(voxel_mesh::PackedVertex::default());
+                }
+                buffers
+            })
             .build()
     }
 

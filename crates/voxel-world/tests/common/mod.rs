@@ -186,3 +186,22 @@ pub fn run_until(
     }
     false
 }
+
+/// Decodes every vertex of a packed voxel mesh, or `None` for other meshes.
+#[allow(
+    dead_code,
+    reason = "shared fixture; only the mesh-inspecting test crates decode vertices"
+)]
+pub fn decode_mesh(mesh: &Mesh) -> Option<Vec<voxel_mesh::PackedVertex>> {
+    let bevy::mesh::VertexAttributeValues::Uint32x4(words) =
+        mesh.attribute(voxel_render::PACKED_VERTEX)?
+    else {
+        return None;
+    };
+    Some(
+        words
+            .iter()
+            .map(|&w| voxel_mesh::PackedVertex::from(w))
+            .collect(),
+    )
+}

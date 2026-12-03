@@ -583,6 +583,30 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
     }
 
+    /// Test-only view of mesher output as decoded vertices.
+    trait Decoded {
+        /// Decoded vertices, in buffer order.
+        fn decoded(&self) -> impl Iterator<Item = crate::PackedVertex> + '_;
+    }
+
+    impl Decoded for MeshBuffers {
+        fn decoded(&self) -> impl Iterator<Item = crate::PackedVertex> + '_ {
+            self.vertices()
+                .iter()
+                .map(|&words| crate::PackedVertex::from(words))
+        }
+    }
+
+    /// Decoded vertices of `b`, in buffer order.
+    fn verts(b: &MeshBuffers) -> Vec<crate::PackedVertex> {
+        b.decoded().collect()
+    }
+
+    /// Packed face code of an axial normal.
+    fn face(normal: [f32; 3]) -> u8 {
+        crate::PackedVertex::face_code(Vec3::from_array(normal))
+    }
+
     fn id(r: &BlockRegistry, name: &str) -> BlockId {
         r.default_state(r.block_by_name(name).unwrap())
     }
@@ -684,9 +708,8 @@ mod tests {
                     });
                     hood.insert(offset, Arc::new(shell));
                     let reference = mesh_hood(&registry, &hood).solid;
-                    assert!(mesh.uv1.iter().any(|uv| uv[1] >= 2.0));
-                    assert_eq!(mesh.positions, reference.positions);
-                    assert_eq!(mesh.uv1, reference.uv1);
+                    assert!(mesh.decoded().any(|v| v.light >> 2 >= 1));
+                    assert_eq!(mesh.vertices(), reference.vertices());
                 }
             }
         }
@@ -705,15 +728,12 @@ mod tests {
             let mut hood = ChunkNeighborhood::new(Arc::new(center.clone()));
             hood.insert(IVec3::NEG_X, Arc::new(west.clone()));
             let mesh = mesh_hood(&r, &hood).solid;
-            mesh.positions
-                .iter()
-                .zip(&mesh.normals)
-                .zip(&mesh.uv1)
-                .find(|((p, n), _)| {
-                    (p[0] - 2.0).abs() < f32::EPSILON
-                        && near(**n, [-1., 0., 0.])
+            mesh.decoded()
+                .find(|v| {
+                    (v.position.x - 2.0).abs() < f32::EPSILON
+                        && v.face == face([-1., 0., 0.])
                 })
-                .map(|(_, uv)| (uv[1].abs() * 0.5) as i32)
+                .map(|v| i32::from(v.light >> 2))
                 .expect("receiving face")
         };
         assert_eq!(level(&center, &west), 12);
@@ -763,15 +783,12 @@ mod tests {
                 )
                 .solid;
                 let level = m
-                    .positions
-                    .iter()
-                    .zip(&m.normals)
-                    .zip(&m.uv1)
-                    .find(|((p, n), _)| {
-                        (p[1] - surface_y).abs() < f32::EPSILON
-                            && (n[1] - normal).abs() < f32::EPSILON
+                    .decoded()
+                    .find(|v| {
+                        (v.position.y - surface_y).abs() < f32::EPSILON
+                            && v.face == face([0., normal, 0.])
                     })
-                    .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                    .map(|v| i32::from(v.light >> 2))
                     .expect("receiver face");
                 assert_eq!(
                     level,
@@ -801,15 +818,12 @@ mod tests {
             let m =
                 mesh_hood(&r, &ChunkNeighborhood::new(Arc::new(chunk))).solid;
             let level = m
-                .positions
-                .iter()
-                .zip(&m.normals)
-                .zip(&m.uv1)
-                .find(|((p, n), _)| {
-                    (p[0] - 18.).abs() < f32::EPSILON
-                        && (n[0] + 1.).abs() < f32::EPSILON
+                .decoded()
+                .find(|v| {
+                    (v.position.x - 18.).abs() < f32::EPSILON
+                        && v.face == face([-1., 0., 0.])
                 })
-                .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                .map(|v| i32::from(v.light >> 2))
                 .expect("receiver face");
             assert_eq!(level, expected);
         }
@@ -837,20 +851,17 @@ mod tests {
             .build();
             let received = m
                 .solid
-                .positions
-                .iter()
-                .zip(&m.solid.normals)
-                .zip(&m.solid.uv1)
-                .find(|((p, n), _)| {
-                    (p[0] - 10.).abs() < f32::EPSILON
-                        && near(**n, [-1., 0., 0.])
+                .decoded()
+                .find(|v| {
+                    (v.position.x - 10.).abs() < f32::EPSILON
+                        && v.face == face([-1., 0., 0.])
                 })
-                .map(|(_, uv)| (uv[1] * 0.5) as i32)
+                .map(|v| i32::from(v.light >> 2))
                 .expect("receiving face");
             assert_eq!(received, expected);
-            assert!(m.translucent.uv1.iter().all(|uv| uv[1] < 0.));
+            assert!(m.translucent.decoded().all(|v| v.water));
             assert_eq!(
-                m.translucent.uv1.iter().any(|uv| uv[1] < -2.),
+                m.translucent.decoded().any(|v| v.light >> 2 > 0),
                 expected > 0
             );
             center.set(LocalPos::new(8, 8, 8).unwrap(), BlockId::AIR);
@@ -905,11 +916,9 @@ mod tests {
             .build_at(ChunkPos(IVec3::new(x, -1, 2)));
             assert_eq!(mesh.solid.quad_count(), 64);
             mesh.solid
-                .uv1
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|uv| uv[0][0] > 0.5)
+                .decoded()
+                .step_by(4)
+                .map(|v| v.layer > 0)
                 .collect::<Vec<_>>()
         };
         let west = build(-1);
@@ -934,7 +943,7 @@ mod tests {
         let m = mesh(&r, &[([1, 1, 1], id(&r, "stone"))]);
         assert_eq!(m.solid.quad_count(), 6);
         assert_eq!(m.solid.indices.len(), 36);
-        assert_eq!(m.solid.positions.len(), 24);
+        assert_eq!(m.solid.vertices().len(), 24);
         assert!(m.translucent.is_empty());
     }
 
@@ -999,12 +1008,7 @@ mod tests {
         for (name, water) in [("liquid", true), ("glass", false)] {
             let mesh = mesh(&registry, &[([1, 1, 1], id(&registry, name))]);
             assert_eq!(mesh.translucent.quad_count(), 6);
-            assert!(
-                mesh.translucent
-                    .uv1
-                    .iter()
-                    .all(|uv| uv[1].is_sign_negative() == water)
-            );
+            assert!(mesh.translucent.decoded().all(|v| v.water == water));
         }
     }
 
@@ -1024,11 +1028,12 @@ mod tests {
         assert!(b.quad_centers.contains(&Vec3::new(1.0, 1.4375, 1.5)));
         assert!(b.quad_centers.contains(&Vec3::new(1.0, 0.5, 1.5)));
         assert!(b.quad_centers.contains(&Vec3::new(2.5, 1.0, 1.5)));
-        let (quads, tail) = b.positions.as_chunks::<4>();
+        let vertices = verts(b);
+        let (quads, tail) = vertices.as_chunks::<4>();
         assert!(tail.is_empty());
         for (quad, center) in quads.iter().zip(&b.quad_centers) {
-            assert!(quad.iter().all(|p| p[1] <= 1.875));
-            let sum: Vec3 = quad.iter().copied().map(Vec3::from_array).sum();
+            assert!(quad.iter().all(|v| v.position.y <= 1.875));
+            let sum: Vec3 = quad.iter().map(|v| v.position).sum();
             assert!(center.abs_diff_eq(sum / 4.0, 1e-6));
         }
     }
@@ -1078,29 +1083,27 @@ mod tests {
             .iter()
             .position(|&c| c == Vec3::new(32.0, 31.9375, 5.5))
             .unwrap();
-        assert!(near(b.normals[seam * 4], [1.0, 0.0, 0.0]));
-        let band = seam * 4..seam * 4 + 4;
-        let positions = &b.positions[band.clone()];
+        let vertices = verts(&b);
+        let band = &vertices[seam * 4..seam * 4 + 4];
+        assert_eq!(band[0].face, face([1.0, 0.0, 0.0]));
         assert_eq!(
-            positions
-                .iter()
-                .filter(|p| (p[1] - 31.875).abs() < 1e-6)
+            band.iter()
+                .filter(|v| (v.position.y - 31.875).abs() < 1e-6)
                 .count(),
             2
         );
         assert_eq!(
-            positions
-                .iter()
-                .filter(|p| (p[1] - 32.0).abs() < 1e-6)
+            band.iter()
+                .filter(|v| (v.position.y - 32.0).abs() < 1e-6)
                 .count(),
             2
         );
         // Only the top two texel rows belong on the exposed side band.
-        for (p, uv) in positions.iter().zip(&b.uv0[band]) {
-            assert!((uv[1] - (32.0 - p[1])).abs() < 1e-6);
+        for v in band {
+            assert!((v.uv.y - (32.0 - v.position.y)).abs() < 1e-6);
         }
         assert!(b.quad_centers.contains(&Vec3::new(31.0, 31.5, 5.5)));
-        assert!(b.normals.iter().all(|n| !near(*n, [0.0, 1.0, 0.0])));
+        assert!(vertices.iter().all(|v| v.face != face([0.0, 1.0, 0.0])));
 
         let mut cap_hood = ChunkNeighborhood::new(cap);
         cap_hood.insert(
@@ -1110,8 +1113,8 @@ mod tests {
         assert!(
             mesh_hood(&r, &cap_hood)
                 .solid
-                .normals
-                .contains(&[0.0, -1.0, 0.0])
+                .decoded()
+                .any(|v| v.face == face([0.0, -1.0, 0.0]))
         );
 
         hood.insert(
@@ -1119,7 +1122,7 @@ mod tests {
             Arc::new(chunk_with(&[([0, 0, 5], water)])),
         );
         let capped = mesh_hood(&r, &hood).translucent;
-        assert!(capped.normals.iter().all(|n| !near(*n, [1.0, 0.0, 0.0])));
+        assert!(capped.decoded().all(|v| v.face != face([1.0, 0.0, 0.0])));
     }
 
     #[test]
@@ -1144,13 +1147,15 @@ mod tests {
         let s = id(&r, "stone");
         let m = mesh(&r, &[([1, 0, 1], s), ([0, 1, 1], s), ([1, 1, 0], s)]);
         let b = &m.solid;
-        let i = (0..b.positions.len())
-            .find(|&i| {
-                near(b.positions[i], [1.0, 1.0, 1.0])
-                    && near(b.normals[i], [0.0, 1.0, 0.0])
+        let corner = b
+            .decoded()
+            .find(|v| {
+                near(v.position.to_array(), [1.0, 1.0, 1.0])
+                    && v.face == face([0.0, 1.0, 0.0])
             })
             .unwrap();
-        assert!((b.uv1[i][1] - MeshBuffers::AO_BRIGHTNESS[0]).abs() < 1e-6);
+        // Unlit, with the darkest AO level.
+        assert_eq!(corner.light, 0);
     }
 
     #[test]
@@ -1160,12 +1165,14 @@ mod tests {
         // One occluder darkens a single corner of the top face.
         let m = mesh(&r, &[([1, 0, 1], s), ([0, 1, 0], s)]);
         let b = &m.solid;
+        let vertices = verts(b);
         let top = (0..b.quad_count())
-            .find(|q| near(b.normals[q * 4], [0.0, 1.0, 0.0]))
+            .find(|q| vertices[q * 4].face == face([0.0, 1.0, 0.0]))
             .unwrap();
         let tri = &b.indices[top * 6..top * 6 + 6];
+        // Open corners carry AO level 3.
         let dark = (0..4u32)
-            .find(|v| b.uv1[top * 4 + *v as usize][1] < 1.0)
+            .find(|v| vertices[top * 4 + *v as usize].light & 3 < 3)
             .unwrap()
             + u32::try_from(top * 4).unwrap();
         // The dark corner must not lie on the shared diagonal.
@@ -1190,25 +1197,24 @@ mod tests {
         }
         let m = mesh(&r, &cells);
         let b = &m.solid;
-        let top_side: Vec<f32> = (0..b.positions.len())
-            .filter(|&i| {
-                (b.positions[i][1] - 5.5).abs() < 1e-6
-                    && near(b.normals[i], [0.0, 0.0, -1.0])
+        let top_side: Vec<u16> = b
+            .decoded()
+            .filter(|v| {
+                (v.position.y - 5.5).abs() < 1e-6
+                    && v.face == face([0.0, 0.0, -1.0])
             })
-            .map(|i| b.uv1[i][1])
+            .map(|v| v.light)
             .collect();
         assert_eq!(top_side.len(), 2);
-        assert!(
-            top_side.iter().all(|c| (c - 1.0).abs() < 1e-6),
-            "{top_side:?}"
-        );
+        // Unlit with open AO.
+        assert!(top_side.iter().all(|&light| light == 3), "{top_side:?}");
     }
 
     #[test]
     fn open_face_has_full_brightness() {
         let r = registry();
         let m = mesh(&r, &[([5, 5, 5], id(&r, "stone"))]);
-        assert!(m.solid.uv1.iter().all(|uv| (uv[1] - 1.0).abs() < 1e-6));
+        assert!(m.solid.decoded().all(|v| v.light == 3));
     }
 
     #[test]
@@ -1394,40 +1400,52 @@ mod tests {
             hood.insert(side.normal() + IVec3::Y, Arc::new(cap));
             let b = mesh_hood(&r, &hood).translucent;
             assert_eq!(b.quad_centers, [Vec3::from_array(center)], "{side:?}");
-            assert_eq!(b.normals, [side.normal().as_vec3().to_array(); 4]);
+            assert!(
+                b.decoded()
+                    .all(|v| v.face == face(side.normal().as_vec3().to_array()))
+            );
+            assert_eq!(b.quad_count(), 1);
         }
     }
 
     #[test]
-    fn uv1_holds_layer_and_ao() {
+    fn vertices_hold_layer_and_ao() {
         let r = registry();
         let s = id(&r, "stone");
         let m = mesh(&r, &[([1, 0, 1], s), ([0, 1, 1], s), ([1, 1, 0], s)]);
         let b = &m.solid;
         // stone uses array layer 0; the occluded corner of its top face is
         // the darkest.
-        assert!(b.uv1.iter().all(|uv| uv[0].abs() < 1e-6));
-        let i = (0..b.positions.len())
-            .find(|&i| {
-                near(b.positions[i], [1.0, 1.0, 1.0])
-                    && near(b.normals[i], [0.0, 1.0, 0.0])
+        assert!(b.decoded().all(|v| v.layer == 0));
+        let corner = b
+            .decoded()
+            .find(|v| {
+                near(v.position.to_array(), [1.0, 1.0, 1.0])
+                    && v.face == face([0.0, 1.0, 0.0])
             })
             .unwrap();
-        assert!((b.uv1[i][1] - MeshBuffers::AO_BRIGHTNESS[0]).abs() < 1e-6);
+        // Unlit, with the darkest AO level.
+        assert_eq!(corner.light, 0);
     }
 
     #[test]
-    fn glass_uv1_names_its_base_layer() {
+    fn glass_vertices_name_their_base_layer() {
         let r = registry();
         let m = mesh(&r, &[([1, 1, 1], id(&r, "glass"))]);
         // glass sits at base layer 3 with 4 frames; frames no longer ride
         // on vertices.
-        assert!(m.translucent.uv1.iter().all(|uv| near(*uv, [3.0, 1.0])));
+        assert!(
+            m.translucent
+                .decoded()
+                .all(|v| (v.layer, v.light) == (3, 3))
+        );
     }
 
     /// Area of quad `q`: the lengths of its two edges from corner 0.
     fn quad_area(b: &MeshBuffers, q: usize) -> f32 {
-        let p = |i: usize| Vec3::from(b.positions[q * 4 + i]);
+        let p = |i: usize| {
+            crate::PackedVertex::from(b.vertices()[q * 4 + i]).position
+        };
         (p(1) - p(0)).length() * (p(3) - p(0)).length()
     }
 
@@ -1441,12 +1459,13 @@ mod tests {
             .collect();
         let m = mesh(&r, &layer);
         assert_eq!(m.solid.quad_count(), 6);
+        let vertices = verts(&m.solid);
         let top = (0..6)
-            .find(|q| near(m.solid.normals[q * 4], [0., 1., 0.]))
+            .find(|q| vertices[q * 4].face == face([0., 1., 0.]))
             .unwrap();
-        let max = m.solid.uv0[top * 4..top * 4 + 4]
+        let max = vertices[top * 4..top * 4 + 4]
             .iter()
-            .fold(0.0f32, |a, uv| a.max(uv[0]).max(uv[1]));
+            .fold(0.0f32, |a, v| a.max(v.uv.max_element()));
         assert!((max - 32.0).abs() < 1e-6, "{max}");
     }
 
@@ -1461,10 +1480,11 @@ mod tests {
             .collect();
         cells.push(([2, 1, 2], s));
         let b = mesh(&r, &cells).solid;
+        let vertices = verts(&b);
         let shaded: Vec<usize> = (0..b.quad_count())
             .filter(|q| {
-                let ao = &b.uv1[q * 4..q * 4 + 4];
-                ao.iter().any(|v| (v[1] - ao[0][1]).abs() > 1e-6)
+                let ao = &vertices[q * 4..q * 4 + 4];
+                ao.iter().any(|v| v.light != ao[0].light)
             })
             .collect();
         assert!(shaded.len() >= 8, "{}", shaded.len());

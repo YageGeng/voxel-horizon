@@ -49,12 +49,12 @@ pub enum ContentError {
     },
     /// The texture array needs more layers than the GPU allows.
     #[error(
-        "texture array needs {layers} layers but the GPU allows {limit}; largest animations: {largest}"
+        "texture array needs {layers} layers but at most {limit} are supported; largest animations: {largest}"
     )]
     TooManyLayers {
         /// Layers needed, animation frames included.
         layers: u32,
-        /// The device's `max_texture_array_layers`.
+        /// The device's `max_texture_array_layers`, capped at the packed vertex's 4096 layers.
         limit: u32,
         /// Up to three animated textures with the most frames.
         largest: String,
