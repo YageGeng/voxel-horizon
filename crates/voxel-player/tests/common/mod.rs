@@ -70,6 +70,48 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         .iter()
         .map(|n| (id(n), BlockDataFile::from_json(SOLID).expect("data parses")))
         .collect();
+    // Mining exercises the shipped short and zero durations alongside legacy default-hardness stone.
+    for (name, source) in [
+        (
+            "glass",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/glass.json"
+            ),
+        ),
+        (
+            "leaves",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/leaves.json"
+            ),
+        ),
+        (
+            "gravel",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/gravel.json"
+            ),
+        ),
+        (
+            "dirt",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/dirt.json"
+            ),
+        ),
+        (
+            "tall_grass",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/tall_grass.json"
+            ),
+        ),
+    ] {
+        data.insert(
+            id(name),
+            BlockDataFile::from_json(source).expect("shipped mining data"),
+        );
+        states.insert(
+            id(name),
+            BlockStateFile::from_json(cube_state).expect("test cube"),
+        );
+    }
     states.insert(
         id(chest),
         BlockStateFile::from_json(cube_state).expect("chest state"),

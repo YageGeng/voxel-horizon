@@ -177,21 +177,8 @@ impl MeshBuffers {
         height: Range<f32>,
         medium: ViewMedium,
     ) {
-        let mut corners = face.corners;
-        let mut uvs = face.uvs;
-        if height.start > 0.0 || height.end < 1.0 {
-            // The vertical texture gradient follows the authored orientation, including rotated UVs.
-            // On horizontal faces both edge heights are zero, preserving the entire surface texture.
-            let [p0, p1, _, p3] = corners;
-            let [uv0, uv1, _, uv3] = uvs;
-            let uv_per_y =
-                (uv1 - uv0) * (p1.y - p0.y) + (uv3 - uv0) * (p3.y - p0.y);
-            for (corner, uv) in corners.iter_mut().zip(&mut uvs) {
-                let y = height.start + corner.y * (height.end - height.start);
-                *uv += uv_per_y * (y - corner.y);
-                corner.y = y;
-            }
-        }
+        let crate::SurfaceQuad { corners, uvs } =
+            crate::SurfaceQuad::clipped(face, height);
         self.quad_centers
             .push(origin + corners.iter().copied().sum::<Vec3>() / 4.0);
         self.push_quad(

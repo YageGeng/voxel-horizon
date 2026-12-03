@@ -25,6 +25,7 @@ use hud::{DragPreview, FullNotice, InventoryHud};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 pub use interaction::Target;
+use interaction::{MinedBlock, Mining};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
 pub use voxel_inventory::{ItemStack, TransferAmount};
@@ -50,6 +51,9 @@ impl Plugin for VoxelPlayerPlugin {
         let in_game = in_state(GameState::InGame);
         app.init_resource::<CameraMode>()
             .init_resource::<Target>()
+            .init_resource::<Mining>()
+            .add_observer(MinedBlock::commit)
+            .init_resource::<voxel_render::MiningCracks>()
             .init_resource::<Inventory>()
             .add_message::<inventory::InventoryFull>()
             .init_resource::<HotbarSelection>()
@@ -95,7 +99,10 @@ impl Plugin for VoxelPlayerPlugin {
                     .after(bevy::input::InputSystems)
                     .run_if(in_game.clone()),
             )
-            .add_systems(OnExit(GameState::InGame), InventoryMenu::leave)
+            .add_systems(
+                OnExit(GameState::InGame),
+                (InventoryMenu::leave, Mining::reset),
+            )
             .add_systems(
                 Update,
                 Player::spawn
@@ -115,17 +122,21 @@ impl Plugin for VoxelPlayerPlugin {
                         .in_set(PlayerSet::Input),
                     PhysicsPos::interpolate.in_set(PlayerSet::Camera),
                     (
-                        Target::update,
-                        (Target::break_block, Target::place_block).chain(),
+                        // Resolve gameplay targeting after a right click has changed the sightline.
+                        Target::place_block
+                            .run_if(InventoryMenu::gameplay)
+                            .run_if(input_just_pressed(MouseButton::Right)),
+                        Target::update.run_if(InventoryMenu::gameplay),
+                        Mining::update,
                         // After the clicks, so the capturing click does not
                         // also break a block.
-                        CursorCapture::apply,
+                        CursorCapture::apply.run_if(InventoryMenu::gameplay),
                         Target::draw
+                            .run_if(InventoryMenu::gameplay)
                             .run_if(resource_exists::<GizmoConfigStore>),
                     )
                         .chain()
-                        .in_set(PlayerSet::Interact)
-                        .run_if(InventoryMenu::gameplay),
+                        .in_set(PlayerSet::Interact),
                 )
                     .run_if(in_game.clone()),
             )

@@ -3,6 +3,7 @@
 mod environment;
 mod material;
 mod mesh;
+mod mining;
 mod water;
 
 use bevy::pbr::MaterialPlugin;
@@ -15,6 +16,7 @@ pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
     MissingPaint, PACKED_VERTEX, SortableMesh, TerrainFaces,
 };
+pub use mining::{CrackTarget, MiningCracks};
 pub use water::{WaterPixelEstimates, WaterRegion};
 
 /// Systems that prepare render resources when the world starts.
@@ -32,6 +34,7 @@ impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             MaterialPlugin::<VoxelMaterial>::default(),
+            mining::MiningOverlayPlugin,
             water::WaterPlugin,
             environment::SkyProbePlugin,
         ))

@@ -1,12 +1,17 @@
 //! Block targeting, breaking and placing.
 
+mod mining;
+
+pub(crate) use mining::{MinedBlock, Mining};
+
 use crate::inventory::Inventory;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::transform::helper::TransformHelper;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_block::{BlockId, BlockRegistry, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
-use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
+use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::{CameraMode, HotbarSelection, PhysicsPos, Player, PlayerCamera};
 
@@ -19,29 +24,52 @@ impl Target {
     pub const REACH: f32 = 5.0;
 }
 
+/// Resolves the first-person eye from current local transforms, before PostUpdate propagation.
+#[derive(SystemParam)]
+pub(crate) struct CurrentAim<'w, 's> {
+    cameras: Query<'w, 's, Entity, With<PlayerCamera>>,
+    transforms: TransformHelper<'w, 's>,
+}
+
+impl CurrentAim<'_, '_> {
+    /// Returns the hit and facing direction from one reach-limited ray through this world view.
+    fn pick(&self, world: &WorldView<'_, '_>) -> Option<(RayHit, Vec3)> {
+        let camera = self.cameras.single().ok()?;
+        let eye = self.transforms.compute_global_transform(camera).ok()?;
+        let ray = Ray {
+            origin: eye.translation(),
+            dir: eye.forward().into(),
+        };
+        let hit = VoxelCollider::new(world).raycast(ray, Target::REACH)?;
+        Some((hit, ray.dir))
+    }
+}
+
 /// Mouse, target and cursor state for click handling.
 #[derive(SystemParam)]
 pub(crate) struct Clicks<'w, 's> {
     mouse: Res<'w, ButtonInput<MouseButton>>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
     target: Res<'w, Target>,
+    menu: Res<'w, crate::menu::InventoryMenu>,
     mode: Res<'w, CameraMode>,
-    cursor: Query<'w, 's, &'static CursorOptions, With<PrimaryWindow>>,
+    cursor: Query<
+        'w,
+        's,
+        (&'static CursorOptions, &'static Window),
+        With<PrimaryWindow>,
+    >,
 }
 
 impl Clicks<'_, '_> {
-    /// The targeted block if `button` was just clicked while playing
-    /// with a captured cursor (the capturing click itself is ignored,
-    /// because the cursor is captured only after interaction runs).
-    fn clicked(&self, button: MouseButton) -> Option<RayHit> {
-        let captured = self
-            .cursor
-            .iter()
-            .next()
-            .is_none_or(|c| c.grab_mode != CursorGrabMode::None);
-        let active = *self.mode == CameraMode::Player && captured;
-        (active && self.mouse.just_pressed(button))
-            .then_some(self.target.0)
-            .flatten()
+    /// Headless simulations have no window; windowed input requires a focused, captured cursor.
+    fn active(&self) -> bool {
+        self.menu.accepts_game_input()
+            && *self.mode == CameraMode::Player
+            && !self.keys.just_pressed(KeyCode::Escape)
+            && self.cursor.iter().next().is_none_or(|(cursor, window)| {
+                window.focused && cursor.grab_mode != CursorGrabMode::None
+            })
     }
 }
 
@@ -49,22 +77,15 @@ impl Target {
     /// Casts the view ray from the first-person camera.
     pub(crate) fn update(
         mode: Res<'_, CameraMode>,
-        cameras: Query<'_, '_, &GlobalTransform, With<PlayerCamera>>,
+        aim: CurrentAim<'_, '_>,
         world: VoxelReader<'_, '_>,
         mut target: ResMut<'_, Target>,
     ) {
-        let hit = cameras
-            .iter()
-            .next()
-            .filter(|_| *mode == CameraMode::Player)
-            .and_then(|eye| {
-                let view = world.view();
-                let ray = Ray {
-                    origin: eye.translation(),
-                    dir: eye.forward().into(),
-                };
-                VoxelCollider::new(&view).raycast(ray, Target::REACH)
-            });
+        let hit = if *mode == CameraMode::Player {
+            aim.pick(&world.view()).map(|(hit, _)| hit)
+        } else {
+            None
+        };
         target.set_if_neq(Target(hit));
     }
 
@@ -91,30 +112,6 @@ impl Target {
         }
     }
 
-    /// Emits a physical drop from the state actually removed by the world edit.
-    pub(crate) fn break_block(
-        mut commands: Commands<'_, '_>,
-        clicks: Clicks<'_, '_>,
-        mut world: VoxelWorld<'_, '_>,
-    ) {
-        let Some(hit) = clicks.clicked(MouseButton::Left) else {
-            return;
-        };
-        match world.set_block(hit.cell, BlockId::AIR) {
-            Ok(old) if old != BlockId::AIR => {
-                let kind = world.registry().state(old).block;
-                if let Some(drop) = DroppedItem::mined(kind, hit.cell, hit.face)
-                {
-                    drop.spawn(&mut commands);
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::debug!("break at {} failed: {}", hit.cell, err)
-            }
-        }
-    }
-
     /// Uses the targeted chest or toggle first, then tries to place the held block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
@@ -124,7 +121,10 @@ impl Target {
         mut replaceable: Local<'_, Option<Option<TagId>>>,
         mut commands: Commands<'_, '_>,
     ) {
-        let Some(hit) = clicks.clicked(MouseButton::Right) else {
+        if !clicks.active() {
+            return;
+        }
+        let Some((hit, direction)) = view.aim.pick(&world.view()) else {
             return;
         };
         if let Some(chest) = world.open_chest(hit.cell) {
@@ -153,8 +153,7 @@ impl Target {
         let tag = *replaceable.get_or_insert_with(|| {
             Placement::replaceable_tag(world.registry())
         });
-        let placement =
-            Placement::new(world.registry(), hit, block, view.direction());
+        let placement = Placement::new(world.registry(), hit, block, direction);
         if placement.blocked(&world, tag) {
             return;
         }
@@ -181,7 +180,7 @@ impl Target {
 #[derive(SystemParam)]
 pub(crate) struct PlacementView<'w, 's> {
     players: Query<'w, 's, &'static PhysicsPos, With<Player>>,
-    cameras: Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
+    aim: CurrentAim<'w, 's>,
 }
 
 impl PlacementView<'_, '_> {
@@ -191,14 +190,6 @@ impl PlacementView<'_, '_> {
             .players
             .iter()
             .any(|player| player.overlaps_block(cell, state))
-    }
-
-    /// Uses the interaction camera's forward direction for horizontal and axis placement rules.
-    fn direction(&self) -> Vec3 {
-        self.cameras
-            .iter()
-            .next()
-            .map_or(Vec3::NEG_Z, |c| c.forward().into())
     }
 }
 

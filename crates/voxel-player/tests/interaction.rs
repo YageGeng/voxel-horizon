@@ -33,6 +33,15 @@ fn click(app: &mut App, button: MouseButton) {
     app.update();
 }
 
+/// Delivers a physical mining button change before the next game frame.
+fn left(app: &mut App, state: ButtonState) {
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state,
+        window: Entity::PLACEHOLDER,
+    });
+}
+
 fn block(app: &mut App, cell: IVec3) -> Option<BlockId> {
     app.world_mut()
         .run_system_once(move |r: VoxelReader<'_, '_>| r.block(cell))
@@ -68,7 +77,25 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
     look(&mut app, 0.0, -1.5);
     app.update();
     let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
+    // A tap and a partial attempt must leave both the floor and the inventory intact.
+    let cell = IVec3::new(0, -1, 0);
+    let original = block(&mut app, cell);
     click(&mut app, MouseButton::Left);
+    assert_eq!(block(&mut app, cell), original);
+    left(&mut app, ButtonState::Pressed);
+    for _ in 0..60 {
+        app.update();
+    }
+    left(&mut app, ButtonState::Released);
+    app.update();
+    left(&mut app, ButtonState::Pressed);
+    for _ in 0..96 {
+        app.update();
+    }
+    assert_eq!(block(&mut app, cell), original);
+    app.update();
+    left(&mut app, ButtonState::Released);
+    app.update();
     assert_eq!(
         app.world().resource_ref::<Inventory>().last_changed(),
         previous_tick
@@ -261,7 +288,12 @@ fn full_inventory_preserves_the_drop() {
     look(&mut app, 0., -1.5);
     app.update();
     let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
-    click(&mut app, MouseButton::Left);
+    left(&mut app, ButtonState::Pressed);
+    for _ in 0..97 {
+        app.update();
+    }
+    left(&mut app, ButtonState::Released);
+    app.update();
     assert_eq!(block(&mut app, IVec3::NEG_Y), Some(BlockId::AIR));
     for _ in 0..64 {
         app.update();

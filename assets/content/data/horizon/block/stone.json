@@ -1,4 +1,5 @@
 {
+  "hardness": 1.5,
   "solid": true,
   "render_layer": "opaque"
 }

@@ -65,6 +65,7 @@ impl RegistryBuilder<'_> {
                 source,
             })?;
         let air_def = BlockDef::builder()
+            .hardness(crate::Hardness::ZERO)
             .name(air.clone())
             .first_state(BlockId::AIR)
             .state_count(1)
@@ -127,6 +128,7 @@ impl RegistryBuilder<'_> {
                 });
             }
             let def = BlockDef::builder()
+                .hardness(data.hardness)
                 .light_emission(data.light_emission)
                 .name(id.clone())
                 .first_state(first_state)

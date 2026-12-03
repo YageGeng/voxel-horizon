@@ -285,40 +285,17 @@ impl FaceEmitter<'_> {
         // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
         let cutout = state.layer == Layer::Cutout;
         let origin = cell.as_vec3();
-        let height = self.surface_height(index, block.exposed_height);
+        let surface = crate::CellSurface::new(self.registry, state, |delta| {
+            self.blocks
+                .at(index.wrapping_add_signed(PaddedBlocks::offset(delta)))
+        });
         state.for_each_face_group(self.chunk_origin + cell, |faces| {
             for face in faces {
-                let mut bottom = 0.0;
-                if let Some(side) = face.cull {
-                    let neighbor_index = index.wrapping_add_signed(
-                        PaddedBlocks::offset(side.normal()),
-                    );
-                    let neighbor =
-                        self.registry.state(self.blocks.at(neighbor_index));
-                    if neighbor
-                        .occludes
-                        .get(side.opposite().index())
-                        .copied()
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if block.cull_same && neighbor.block == state.block {
-                        // Only the taller cell can have an exposed strip on a shared side.
-                        if height <= block.exposed_height
-                            || matches!(side, Face::Up | Face::Down)
-                        {
-                            continue;
-                        }
-                        bottom = self.surface_height(
-                            neighbor_index,
-                            block.exposed_height,
-                        );
-                        if bottom >= height {
-                            continue;
-                        }
-                    }
-                }
+                let Some(height) =
+                    surface.span(face.cull).bounds(block.exposed_height)
+                else {
+                    continue;
+                };
                 let ao = face.ao_face.map_or([3; 4], |side| {
                     self.ao.levels(index, side, &face.corners)
                 });
@@ -358,7 +335,7 @@ impl FaceEmitter<'_> {
                         origin,
                         face,
                         levels,
-                        bottom..height,
+                        height,
                         block.view_medium,
                     );
                 } else if cutout {
@@ -368,21 +345,7 @@ impl FaceEmitter<'_> {
                 }
             }
         });
-        (block.view_medium == ViewMedium::Water).then_some(height)
-    }
-
-    /// Samples the cell above only for models that lower their exposed surface.
-    fn surface_height(&self, index: usize, exposed_height: f32) -> f32 {
-        if exposed_height < 1.0
-            && self
-                .blocks
-                .at(index.wrapping_add_signed(PaddedBlocks::offset(IVec3::Y)))
-                == BlockId::AIR
-        {
-            exposed_height
-        } else {
-            1.0
-        }
+        (block.view_medium == ViewMedium::Water).then_some(surface.height())
     }
 }
 

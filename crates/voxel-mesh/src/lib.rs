@@ -7,11 +7,13 @@ mod greedy;
 mod light;
 mod mesher;
 mod packed;
+mod surface;
 mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
 pub use mesher::{ChunkMesher, MeshScratch};
 pub use packed::PackedVertex;
+pub use surface::{CellSurface, FaceSpan, SurfaceQuad};
 
 pub use light::{CellLights, LightLevels};
 pub use water::WaterVolume;

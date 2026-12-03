@@ -109,6 +109,27 @@ fn real_content_reaches_in_game() {
     ));
 }
 
+/// Shipped stone and ore use Java hardness values with the project's continuous bare-hand timing.
+#[test]
+fn shipped_stone_and_ore_mining_durations() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let blocks = app.world().resource::<Blocks>();
+    for (name, seconds) in [
+        ("stone", 2.25),
+        ("stone_slab", 3.0),
+        ("coal_ore", 4.5),
+        ("iron_ore", 4.5),
+    ] {
+        let kind = blocks.0.block_by_name(name).expect("shipped block");
+        let actual = blocks.0.block(kind).hardness.bare_hand_seconds();
+        assert!(
+            (actual - seconds).abs() < f64::EPSILON,
+            "{name}: expected {seconds}s, got {actual}s"
+        );
+    }
+}
+
 /// The GPU paint palette mirrors the registry: default white first, the fence tint present.
 #[test]
 fn paint_palette_buffer_matches_registry() {

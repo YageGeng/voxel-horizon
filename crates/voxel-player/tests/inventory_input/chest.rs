@@ -288,6 +288,41 @@ fn breaking_a_stored_chest_drops_the_container_and_all_contents() {
     app.update();
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
     app.update();
+    for _ in 0..80 {
+        app.update();
+    }
+    // Opening and closing a menu while the button remains held must not resume mining.
+    key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+    app.update();
+    assert!(
+        app.world()
+            .resource::<voxel_render::MiningCracks>()
+            .0
+            .is_none()
+    );
+    key(&mut app, KeyCode::KeyE, ButtonState::Released);
+    app.update();
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    app.update();
+    for _ in 0..100 {
+        app.update();
+    }
+    assert!(app.world().resource::<Chests>().get(id).is_some());
+    button(&mut app, MouseButton::Left, ButtonState::Released);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.update();
+    button(&mut app, MouseButton::Left, ButtonState::Pressed);
+    app.update();
+    for _ in 0..95 {
+        app.update();
+    }
+    let chest = app
+        .world()
+        .resource::<Chests>()
+        .get(id)
+        .expect("intact until the final frame");
+    assert_eq!(chest.stack(0), Some(stacks[0]));
+    app.update();
     let chest_kind = app
         .world()
         .resource::<voxel_assets::Blocks>()

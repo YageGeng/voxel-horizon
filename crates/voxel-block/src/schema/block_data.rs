@@ -34,6 +34,10 @@ pub enum ViewMedium {
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct BlockDataFile {
+    /// Resistance to bare-hand mining, shared by every state.
+    #[serde(default)]
+    #[builder(default)]
+    pub hardness: crate::Hardness,
     /// Property name to allowed values; the first value is the default.
     #[serde(default)]
     #[builder(default)]

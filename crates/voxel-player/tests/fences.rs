@@ -393,7 +393,26 @@ fn place_use_and_reload_connected_fences() {
             .iter()
             .all(|b| !b.translated(gate.as_vec3()).intersects(&bounds))
     );
-    scene.click(MouseButton::Left, gate);
+    // The building fixture freezes physics to keep the player at the chosen eye position.
+    // Advance the virtual mining clock by the shipped gate duration without moving the player.
+    scene.0.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Pressed,
+        window: Entity::PLACEHOLDER,
+    });
+    scene.0.update();
+    scene
+        .0
+        .world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .advance_by(Duration::from_secs(3));
+    scene.0.update();
+    scene.0.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Released,
+        window: Entity::PLACEHOLDER,
+    });
+    scene.0.update();
     scene.check(west, "east", "false");
     scene.check(east, "west", "false");
 
