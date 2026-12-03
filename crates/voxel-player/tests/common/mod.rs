@@ -9,12 +9,14 @@ use bevy::input::InputPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState, Hotbar};
+use voxel_assets::{Blocks, GameState, Hotbar, ItemRegistry, Items};
 use voxel_block::{
-    BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson, ModelFile,
-    RegistryBuilder, ResourceLocation, TagFile, TextureRef, TextureTable,
+    BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
+    ItemDataFile, ItemDisplay, ItemModel, ModelFile, RegistryBuilder,
+    ResourceLocation, TagFile, TextureRef, TextureTable,
 };
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_player::Item;
 use voxel_player::{PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
@@ -231,6 +233,35 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
 }
 
 /// State id of `name`.
+/// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per slot.
+pub fn pickaxe_items(
+    registry: &BlockRegistry,
+    display: ItemDisplay,
+) -> ItemRegistry {
+    let model = ItemModel::generated(
+        TextureRef { base_layer: 0 },
+        16,
+        |_| true,
+        display,
+    );
+    let pickaxe = (
+        "stone_pickaxe".parse().expect("item id"),
+        ItemDataFile { max_stack_size: 1 },
+        model,
+    );
+    ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe])
+        .expect("test items")
+}
+
+/// The item called `name`: a block name or `stone_pickaxe`.
+pub fn item(app: &App, name: &str) -> Item {
+    app.world()
+        .resource::<Items>()
+        .0
+        .by_name(&name.parse().expect("item id"))
+        .expect("fixture knows the item")
+}
+
 pub fn id(app: &App, name: &str) -> BlockId {
     let r = &app.world().resource::<Blocks>().0;
     r.default_state(r.block_by_name(name).expect("known block"))
@@ -279,6 +310,10 @@ pub fn player_app_with_settings(
     app.insert_resource(Generator(Arc::new(generator)));
     let log = registry.block_by_name("log").expect("log block");
     app.insert_resource(Hotbar(vec![log]));
+    app.insert_resource(Items(Arc::new(pickaxe_items(
+        &registry,
+        ItemDisplay::default(),
+    ))));
     app.insert_resource(Blocks(Arc::clone(&registry)));
     app.init_resource::<ChunkMap>();
     app.add_plugins((voxel_world::DroppedItemPlugin, VoxelPlayerPlugin));

@@ -8,6 +8,11 @@ const CELL: IVec3 = IVec3::new(2, 1, 1);
 
 /// Opens a real world block with the player's hotbar occupied.
 fn scene() -> App {
+    scene_holding(|_| Item::new(1, 64), 4)
+}
+
+/// Opens the chest by right-clicking it while holding `count` of the item `held` picks.
+fn scene_holding(held: fn(&App) -> Item, count: usize) -> App {
     let mut app = common::player_app(true);
     app.world_mut().spawn((
         Window::default(),
@@ -26,8 +31,11 @@ fn scene() -> App {
         })
         .expect("world editing system runs")
         .expect("chest can be placed in the loaded air cell");
-    for _ in 0..4 {
-        app.world_mut().resource_mut::<Inventory>().collect_one(1);
+    let item = held(&app);
+    for _ in 0..count {
+        app.world_mut()
+            .resource_mut::<Inventory>()
+            .collect_one(item);
     }
     app.update();
     app.update();
@@ -60,6 +68,21 @@ fn panel_layout(app: &mut App) -> usize {
         *transform = UiGlobalTransform::from_translation(point);
     }
     count
+}
+
+/// A held pickaxe places nothing, so right-clicking a chest still opens it.
+#[test]
+fn a_held_pickaxe_still_opens_the_chest() {
+    let mut app = scene_holding(|app| common::item(app, "stone_pickaxe"), 1);
+    assert_eq!(panel_layout(&mut app), 27);
+    let pick = common::item(&app, "stone_pickaxe");
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
 }
 
 /// Equal indices in opposite containers stay independent and the closing click never places a block.
@@ -172,7 +195,7 @@ fn chest_throws_debit_only_the_hovered_container() {
             .resource_mut::<Chests>()
             .get_mut(id)
             .unwrap()
-            .collect_one(2);
+            .collect_one(Item::new(2, 64));
     }
     pointer(&mut app, Vec2::splat(30.));
     key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
@@ -207,7 +230,7 @@ fn chest_throws_debit_only_the_hovered_container() {
     let total: u16 = w
         .query::<&DroppedItem>()
         .iter(w)
-        .filter(|d| d.stack().block == 2)
+        .filter(|d| d.stack().item.id() == 2)
         .map(|d| u16::from(d.stack().count))
         .sum();
     assert_eq!(total, 3);
@@ -228,7 +251,10 @@ fn chest_merge_full_stack_and_swap_conserve_items() {
             .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
             .unwrap()
             .unwrap();
-        let item = |(block, count)| ItemStack { block, count };
+        let item = |(block, count)| ItemStack {
+            item: Item::new(block, 64),
+            count,
+        };
         assert_eq!(
             app.world_mut()
                 .resource_mut::<Chests>()
@@ -264,11 +290,11 @@ fn breaking_a_stored_chest_drops_the_container_and_all_contents() {
         .unwrap();
     let stacks = [
         ItemStack {
-            block: 1,
+            item: Item::new(1, 64),
             count: 12,
         },
         ItemStack {
-            block: 2,
+            item: Item::new(2, 64),
             count: 32,
         },
     ];
@@ -334,7 +360,7 @@ fn breaking_a_stored_chest_drops_the_container_and_all_contents() {
     let mut ground: Vec<_> = world
         .query::<&DroppedItem>()
         .iter(world)
-        .map(|drop| (drop.stack().block, drop.stack().count))
+        .map(|drop| (drop.stack().item.id(), drop.stack().count))
         .collect();
     ground.sort_unstable();
     let mut expected = [(1, 12), (2, 32), (chest_kind, 1)];
@@ -380,7 +406,7 @@ fn reopening_a_chest_targets_the_stationary_window_pointer() {
         .resource_mut::<Chests>()
         .get_mut(id)
         .unwrap()
-        .collect_one(2);
+        .collect_one(Item::new(2, 64));
     // Start on the player's four planks, then close the screen and move the cursor during gameplay.
     pointer(&mut app, Vec2::new(30., 150.));
     app.update();

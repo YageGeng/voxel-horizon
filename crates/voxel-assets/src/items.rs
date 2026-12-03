@@ -1,0 +1,380 @@
+//! The item registry: one block item per block, then the pack's other items.
+
+use std::collections::HashMap;
+
+use bevy::math::IVec3;
+use typed_builder::TypedBuilder;
+use voxel_block::{
+    BlockRegistry, ItemDataFile, ItemDisplay, ItemModel, ModelResolver,
+    ResourceLocation, TextureTable,
+};
+use voxel_inventory::Item;
+
+use crate::{ContentError, OpaqueTexels};
+
+/// One registered item.
+#[derive(Debug, TypedBuilder)]
+pub struct ItemDef {
+    /// Item id; block items share their block's id.
+    pub name: ResourceLocation,
+    /// The handle stored in stacks.
+    pub item: Item,
+    /// Block placed by this item; `None` for items that cannot be placed.
+    #[builder(default)]
+    pub block: Option<u16>,
+    /// Dropped and held geometry with its display poses.
+    pub model: ItemModel,
+}
+
+/// Every item of the loaded pack, numbered from 1 with block items first.
+#[derive(Debug, Default)]
+pub struct ItemRegistry {
+    /// Definition of item `i` at index `i - 1`.
+    defs: Vec<ItemDef>,
+    /// Item by id.
+    names: HashMap<ResourceLocation, Item>,
+}
+
+impl ItemRegistry {
+    /// Registers a block item for every non-air block, then `generated` items by name.
+    ///
+    /// # Errors
+    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, or more
+    /// items than a `u16` numbers.
+    pub fn build(
+        blocks: &BlockRegistry,
+        block_display: ItemDisplay,
+        generated: impl IntoIterator<
+            Item = (ResourceLocation, ItemDataFile, ItemModel),
+        >,
+    ) -> Result<Self, ContentError> {
+        let mut registry = Self::default();
+        for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
+        {
+            let state = blocks.item_model(block);
+            let mut faces = Vec::new();
+            state.for_each_face_group(IVec3::ZERO, |group| {
+                faces.extend_from_slice(group);
+            });
+            let model = ItemModel::builder()
+                .faces(faces)
+                .layer(state.layer)
+                .display(block_display)
+                .build();
+            registry.push(
+                blocks.block(block).name.clone(),
+                ItemDataFile::FULL_STACK,
+                Some(block),
+                model,
+            )?;
+        }
+        let mut generated: Vec<_> = generated.into_iter().collect();
+        generated.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, data, model) in generated {
+            registry.push(name, data.max_stack_size, None, model)?;
+        }
+        Ok(registry)
+    }
+
+    /// Appends the next item after checking its name and slot limit.
+    fn push(
+        &mut self,
+        name: ResourceLocation,
+        max_stack_size: u8,
+        block: Option<u16>,
+        model: ItemModel,
+    ) -> Result<(), ContentError> {
+        if self.names.contains_key(&name) {
+            return Err(ContentError::item(
+                &name,
+                "the name is already taken by a block or item",
+            ));
+        }
+        if !(1..=ItemDataFile::FULL_STACK).contains(&max_stack_size) {
+            return Err(ContentError::item(
+                &name,
+                format_args!(
+                    "max_stack_size {max_stack_size} is outside 1..={}",
+                    ItemDataFile::FULL_STACK
+                ),
+            ));
+        }
+        let id = u16::try_from(self.defs.len() + 1).map_err(|err| {
+            ContentError::item(&name, format_args!("too many items: {err}"))
+        })?;
+        let item = Item::new(id, max_stack_size);
+        self.names.insert(name.clone(), item);
+        self.defs.push(
+            ItemDef::builder()
+                .name(name)
+                .item(item)
+                .block(block)
+                .model(model)
+                .build(),
+        );
+        Ok(())
+    }
+
+    /// Definition of `item`, or `None` for handles this registry did not issue.
+    #[must_use]
+    pub fn get(&self, item: Item) -> Option<&ItemDef> {
+        let def = self.defs.get(usize::from(item.id()).checked_sub(1)?)?;
+        (def.item == item).then_some(def)
+    }
+
+    /// The item that places `block`; `None` for air and unknown blocks.
+    #[must_use]
+    pub fn block_item(&self, block: u16) -> Option<Item> {
+        let def = self.defs.get(usize::from(block).checked_sub(1)?)?;
+        (def.block == Some(block)).then_some(def.item)
+    }
+
+    /// Item by id.
+    #[must_use]
+    pub fn by_name(&self, name: &ResourceLocation) -> Option<Item> {
+        self.names.get(name).copied()
+    }
+
+    /// Every item in number order.
+    pub fn iter(&self) -> impl Iterator<Item = &ItemDef> {
+        self.defs.iter()
+    }
+}
+
+/// Resolves item models of the pack against its model files and texture array.
+#[derive(TypedBuilder)]
+pub(crate) struct ItemBaker<'a> {
+    resolver: ModelResolver<'a>,
+    table: &'a TextureTable,
+    opaque: &'a OpaqueTexels,
+}
+
+impl ItemBaker<'_> {
+    /// Extrudes the `layer0` sprite of `<ns>:item/<name>` with its display poses.
+    ///
+    /// # Errors
+    /// [`ContentError::Item`] naming the item when its model is missing or invalid, or its
+    /// sprite is not a loaded texture.
+    pub(crate) fn model(
+        &self,
+        name: &ResourceLocation,
+    ) -> Result<ItemModel, ContentError> {
+        let id = ResourceLocation::new(
+            name.namespace(),
+            &format!("item/{}", name.path()),
+        )
+        .map_err(|err| ContentError::item(name, err))?;
+        if !self.resolver.models.contains_key(&id) {
+            return Err(ContentError::item(
+                name,
+                format_args!("missing model `{id}`"),
+            ));
+        }
+        let (layer, display) = self
+            .resolver
+            .generated(&id)
+            .map_err(|err| ContentError::item(name, err))?;
+        let sprite = self.table.get(&layer).ok_or_else(|| {
+            ContentError::item(
+                name,
+                format_args!("texture `{layer}` not found"),
+            )
+        })?;
+        Ok(ItemModel::generated(
+            sprite,
+            self.opaque.edge(),
+            |texel| self.opaque.texel(sprite.base_layer, texel),
+            display,
+        ))
+    }
+
+    /// Display poses of block items, from the pack's `block/block` model when it exists.
+    ///
+    /// # Errors
+    /// The model chain errors of [`ModelResolver::display`].
+    pub(crate) fn block_display(&self) -> Result<ItemDisplay, ContentError> {
+        let Some(id) = self.resolver.models.keys().find(|id| {
+            id.namespace() == ResourceLocation::DEFAULT_NAMESPACE
+                && id.path() == "block/block"
+        }) else {
+            return Ok(ItemDisplay::default());
+        };
+        Ok(self.resolver.display(id)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use voxel_block::{
+        BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ItemDataFile,
+        ItemDisplay, ItemModel, ModelFile, ModelResolver, RegistryBuilder,
+        ResourceLocation, TextureRef, TextureTable,
+    };
+    use voxel_inventory::Item;
+
+    use super::*;
+    use crate::{ContentError, OpaqueTexels};
+
+    /// Id from `text`.
+    fn id(text: &str) -> ResourceLocation {
+        text.parse().unwrap()
+    }
+
+    /// Two faceless blocks, `dirt` (index 1) and `stone` (index 2).
+    fn blocks() -> BlockRegistry {
+        let state = r#"{"variants":{"":{"model":"block/empty"}}}"#;
+        let data = r#"{"solid":true,"render_layer":"opaque"}"#;
+        let states: BTreeMap<_, _> = ["dirt", "stone"]
+            .iter()
+            .map(|n| (id(n), BlockStateFile::from_json(state).unwrap()))
+            .collect();
+        let data: BTreeMap<_, _> = ["dirt", "stone"]
+            .iter()
+            .map(|n| (id(n), BlockDataFile::from_json(data).unwrap()))
+            .collect();
+        let models = HashMap::from([(
+            id("block/empty"),
+            ModelFile::from_json(r#"{"elements":[]}"#).unwrap(),
+        )]);
+        RegistryBuilder::builder()
+            .states(&states)
+            .data(&data)
+            .models(&models)
+            .textures(&TextureTable::default())
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap()
+    }
+
+    /// An extruded single-texel item called `name` holding `max` per slot.
+    fn extra(
+        name: &str,
+        max: u8,
+    ) -> (ResourceLocation, ItemDataFile, ItemModel) {
+        let model = ItemModel::generated(
+            TextureRef { base_layer: 0 },
+            16,
+            |t| t.x == 0 && t.y == 0,
+            ItemDisplay::default(),
+        );
+        (
+            id(name),
+            ItemDataFile {
+                max_stack_size: max,
+            },
+            model,
+        )
+    }
+
+    /// Block items keep their block's number and a full stack.
+    #[test]
+    fn block_items_share_block_numbers() {
+        let blocks = blocks();
+        let items =
+            ItemRegistry::build(&blocks, ItemDisplay::default(), []).unwrap();
+        let stone = blocks.block_by_name("stone").unwrap();
+        let item = items.block_item(stone).unwrap();
+        assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
+        assert_eq!(items.get(item).unwrap().block, Some(stone));
+        assert_eq!(items.get(item).unwrap().name, id("stone"));
+        assert_eq!(items.block_item(0), None);
+    }
+
+    /// Packs without display poses fall back to the identity pose everywhere.
+    #[test]
+    fn block_only_registry_has_identity_display() {
+        let items =
+            ItemRegistry::build(&blocks(), ItemDisplay::default(), []).unwrap();
+        assert_eq!(items.iter().count(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|d| d.model.display == ItemDisplay::default())
+        );
+    }
+
+    /// Items without blocks follow every block, ordered by name.
+    #[test]
+    fn generated_items_follow_blocks_in_name_order() {
+        let items = ItemRegistry::build(
+            &blocks(),
+            ItemDisplay::default(),
+            [extra("zeta", 1), extra("alpha", 16)],
+        )
+        .unwrap();
+        let alpha = items.by_name(&id("alpha")).unwrap();
+        let zeta = items.by_name(&id("zeta")).unwrap();
+        assert_eq!((alpha.id(), zeta.id()), (3, 4));
+        assert_eq!((alpha.max_stack_size(), zeta.max_stack_size()), (16, 1));
+        assert_eq!(items.get(zeta).unwrap().block, None);
+    }
+
+    /// An item may not shadow the block item of the same name.
+    #[test]
+    fn item_named_like_a_block_is_an_error() {
+        let err = ItemRegistry::build(
+            &blocks(),
+            ItemDisplay::default(),
+            [extra("stone", 1)],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:stone"),
+            "{err}"
+        );
+    }
+
+    /// Slots hold between 1 and 64 items.
+    #[test]
+    fn stack_size_outside_1_to_64_is_an_error() {
+        for max in [0, 65] {
+            let err = ItemRegistry::build(
+                &blocks(),
+                ItemDisplay::default(),
+                [extra("pick", max)],
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:pick"),
+                "{err}"
+            );
+        }
+    }
+
+    /// Handles from another pack or a corrupted slot do not resolve.
+    #[test]
+    fn unknown_item_ids_resolve_to_none() {
+        let items =
+            ItemRegistry::build(&blocks(), ItemDisplay::default(), []).unwrap();
+        assert!(items.get(Item::new(999, 64)).is_none());
+        assert!(items.get(Item::new(1, 1)).is_none());
+        assert!(items.get(Item::new(0, 64)).is_none());
+    }
+
+    /// Model problems name the item whose model failed.
+    #[test]
+    fn item_model_errors_name_the_item() {
+        let models = HashMap::from([(
+            id("item/y"),
+            ModelFile::from_json(
+                r#"{"parent":"builtin/generated","textures":{"layer0":"item/missing"}}"#,
+            )
+            .unwrap(),
+        )]);
+        let table = TextureTable::default();
+        let opaque = OpaqueTexels::default();
+        let baker = ItemBaker::builder()
+            .resolver(ModelResolver { models: &models })
+            .table(&table)
+            .opaque(&opaque)
+            .build();
+        for (name, needle) in [("x", "horizon:x"), ("y", "horizon:y")] {
+            let err = baker.model(&id(name)).unwrap_err().to_string();
+            assert!(err.contains(needle), "{err}");
+        }
+        assert_eq!(baker.block_display().unwrap(), ItemDisplay::default());
+    }
+}

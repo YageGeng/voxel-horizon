@@ -8,7 +8,9 @@ use crate::inventory::Inventory;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use voxel_assets::Items;
 use voxel_block::{BlockId, BlockState, TagId};
+use voxel_inventory::Item;
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
@@ -142,7 +144,7 @@ impl Target {
             }
             return;
         }
-        let Some(block) = held.block() else {
+        let Some((item, block)) = held.block() else {
             return;
         };
         // Content loads once per run, so the tag lookup is cached on the
@@ -179,7 +181,7 @@ impl Target {
             Ok(old) if world.block(cell) != Some(old) => {
                 let slot = held.selection.index();
                 let removed = held.inventory.slots.take_one(slot);
-                debug_assert_eq!(removed, Some(block));
+                debug_assert_eq!(removed, Some(item));
             }
             Ok(_) => {}
             Err(err) => {
@@ -206,18 +208,19 @@ impl PlacementView<'_, '_> {
     }
 }
 
-/// The block in the selected hotbar slot.
+/// The item in the selected hotbar slot and the block it places.
 #[derive(SystemParam)]
 pub(crate) struct HeldBlock<'w> {
     inventory: ResMut<'w, Inventory>,
     selection: Res<'w, HotbarSelection>,
+    items: Res<'w, Items>,
 }
 
 impl HeldBlock<'_> {
-    /// Block index in the selected slot; `None` for an empty slot.
-    fn block(&self) -> Option<u16> {
-        self.inventory
-            .stack(self.selection.index())
-            .map(|s| s.block)
+    /// Selected item and the block index it places; `None` for an empty slot and for items,
+    /// such as tools, that place nothing.
+    fn block(&self) -> Option<(Item, u16)> {
+        let item = self.inventory.stack(self.selection.index())?.item;
+        Some((item, self.items.0.get(item)?.block?))
     }
 }

@@ -1,6 +1,7 @@
 mod pickup;
 mod transfer;
 
+use crate::Item;
 use crate::stack::ItemStack;
 
 pub use pickup::Pickup;
@@ -43,7 +44,7 @@ impl<const N: usize> Container<N> {
     }
 
     /// Removes one item and returns its kind, clearing the slot when the last item is taken.
-    pub fn take_one(&mut self, slot: usize) -> Option<u16> {
-        self.take(slot, TransferAmount::One).map(|item| item.block)
+    pub fn take_one(&mut self, slot: usize) -> Option<Item> {
+        self.take(slot, TransferAmount::One).map(|stack| stack.item)
     }
 }

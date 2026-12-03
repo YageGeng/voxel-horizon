@@ -16,11 +16,11 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use voxel_assets::WorldSeed;
+use voxel_assets::{Items, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::{
-    HandSwing, Look, OnGround, PhysicsPos, Player, PlayerCamera, PlayerSet,
-    PlayerView, Target, Velocity,
+    HandSwing, Inventory, Look, OnGround, PhysicsPos, Player, PlayerCamera,
+    PlayerSet, PlayerView, Target, Velocity,
 };
 use voxel_render::CameraEnvironment;
 use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
@@ -106,6 +106,8 @@ struct Scene<'w, 's> {
         (&'static mut Window, &'static mut CursorOptions),
         With<PrimaryWindow>,
     >,
+    inventory: ResMut<'w, Inventory>,
+    items: Res<'w, Items>,
 }
 
 /// Frame index is shared by scenario input and end-of-frame readback.
@@ -132,8 +134,24 @@ impl Scene<'_, '_> {
         }
     }
 
+    /// Holds the stone pickaxe in the selected first slot, with blocks in the next three.
+    fn stock_hotbar(&mut self) -> Result<(), String> {
+        for name in ["horizon:stone_pickaxe", "stone", "planks", "glass"] {
+            let item = name
+                .parse()
+                .ok()
+                .and_then(|id| self.items.0.by_name(&id))
+                .ok_or_else(|| format!("missing showcase item {name}"))?;
+            if !self.inventory.collect_one(item) {
+                return Err(format!("no hotbar room for {name}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Creates a narrow strip with a stable mineable wall, preserving the distant landscape.
     fn stage(&mut self, shoulders: bool) -> Result<(), String> {
+        self.stock_hotbar()?;
         let registry = self.terrain.registry();
         let material = |name| {
             registry

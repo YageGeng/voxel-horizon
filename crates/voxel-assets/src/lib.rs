@@ -7,6 +7,7 @@ mod content;
 mod error;
 mod handles;
 mod icons;
+mod items;
 mod loader;
 mod path;
 mod state;
@@ -17,10 +18,11 @@ use bevy::prelude::*;
 use crate::handles::LoadingHandles;
 
 pub use content::{
-    BlockTextures, Blocks, ContentFailure, Generator, Hotbar, WorldSeed,
+    BlockTextures, Blocks, ContentFailure, Generator, Hotbar, Items, WorldSeed,
 };
 pub use error::ContentError;
-pub use icons::BlockIcons;
+pub use icons::ItemIcons;
+pub use items::{ItemDef, ItemRegistry};
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};

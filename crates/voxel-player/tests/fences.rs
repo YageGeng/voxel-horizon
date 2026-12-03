@@ -1,6 +1,7 @@
 //! Exercises the shipped fence content through player input and real chunk streaming.
 
 use std::time::{Duration, Instant};
+use voxel_player::Item;
 
 use bevy::asset::AssetPlugin;
 use bevy::ecs::system::RunSystemOnce;
@@ -111,7 +112,7 @@ impl FenceScene {
         // Leave the final slot empty so gate use can also be exercised empty-handed.
         for block in bar.into_iter().take(8) {
             for _ in 0..4 {
-                assert!(bag.collect_one(block));
+                assert!(bag.collect_one(Item::new(block, 64)));
             }
         }
         scene
@@ -354,13 +355,16 @@ fn place_use_and_reload_connected_fences() {
     // A closing gate must move a dropped stack out of its tall collision shape.
     let drop = voxel_world::DroppedItem::new(
         voxel_player::ItemStack {
-            block: scene
-                .0
-                .world()
-                .resource::<Blocks>()
-                .0
-                .block_by_name("stone")
-                .unwrap(),
+            item: Item::new(
+                scene
+                    .0
+                    .world()
+                    .resource::<Blocks>()
+                    .0
+                    .block_by_name("stone")
+                    .unwrap(),
+                64,
+            ),
             count: 3,
         },
         gate.as_vec3() + Vec3::new(0.5, 1.2, 0.5),

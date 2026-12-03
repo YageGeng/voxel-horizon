@@ -27,7 +27,7 @@ impl TransferAmount {
         let Some(mut stack) = *source else {
             return false;
         };
-        if target.is_some_and(|other| other.block != stack.block) {
+        if target.is_some_and(|other| other.item != stack.item) {
             if self == Self::One {
                 return false;
             }
@@ -37,7 +37,8 @@ impl TransferAmount {
 
         let used = target.map_or(0, |other| other.count);
         let requested = self.portion(stack).count;
-        let moved = requested.min(ItemStack::LIMIT - used);
+        let moved =
+            requested.min(stack.item.max_stack_size().saturating_sub(used));
         if moved == 0 {
             return false;
         }

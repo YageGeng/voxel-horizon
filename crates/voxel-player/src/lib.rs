@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
-pub use avatar::{HandSwing, HidePlayerAvatar, RightHandGrip};
+pub use avatar::{HandSwing, HeldModel, HidePlayerAvatar, RightHandGrip};
 pub use components::{
     CameraMode, Look, MoveIntent, OnGround, PhysicsPos, Player, PlayerCamera,
     PlayerView, ShoulderSide, SpectatorCamera, Velocity,
@@ -30,7 +30,7 @@ pub use interaction::Target;
 use interaction::{MinedBlock, Mining};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
-pub use voxel_inventory::{ItemStack, TransferAmount};
+pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
 /// Ordered player phases.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]

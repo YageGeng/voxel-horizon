@@ -35,7 +35,8 @@ pub use components::{
 };
 pub use config::StreamingConfig;
 pub use drops::{
-    Debris, DropStep, DroppedItem, DroppedItemPlugin, MiningDebris,
+    Debris, DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
+    ItemRenderer, ItemVisual, MiningDebris,
 };
 pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};

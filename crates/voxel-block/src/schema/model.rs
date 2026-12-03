@@ -24,6 +24,60 @@ pub struct ModelFile {
     /// Optional model-level AO override, inherited from the nearest parent.
     #[builder(default)]
     pub ambientocclusion: Option<bool>,
+    /// Item poses per display context; each context overrides the parent's as a whole.
+    #[builder(default)]
+    pub display: Option<DisplayFile>,
+}
+
+/// The `display` contexts this engine draws; other MC contexts such as `gui` are ignored.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub struct DisplayFile {
+    /// Held in the first-person right hand.
+    #[serde(default)]
+    pub firstperson_righthand: Option<TransformFile>,
+    /// Held in the right hand of the visible avatar.
+    #[serde(default)]
+    pub thirdperson_righthand: Option<TransformFile>,
+    /// Lying on the ground as a dropped item.
+    #[serde(default)]
+    pub ground: Option<TransformFile>,
+}
+
+/// One display pose in MC units: degrees, 1/16 block and a scale factor.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct TransformFile {
+    /// Rotation about X, then Y, then Z, in degrees.
+    #[serde(default)]
+    pub rotation: [f32; 3],
+    /// Offset in 1/16 block.
+    #[serde(default)]
+    pub translation: [f32; 3],
+    /// Per-axis scale factor.
+    #[serde(default = "TransformFile::unit_scale")]
+    pub scale: [f32; 3],
+}
+
+impl DisplayFile {
+    /// The contexts this file sets, falling back to `parent` for the others.
+    #[must_use]
+    pub fn or(self, parent: Self) -> Self {
+        Self {
+            firstperson_righthand: self
+                .firstperson_righthand
+                .or(parent.firstperson_righthand),
+            thirdperson_righthand: self
+                .thirdperson_righthand
+                .or(parent.thirdperson_righthand),
+            ground: self.ground.or(parent.ground),
+        }
+    }
+}
+
+impl TransformFile {
+    /// Scale of a pose that leaves the model's size unchanged.
+    fn unit_scale() -> [f32; 3] {
+        [1.; 3]
+    }
 }
 
 /// One box of a model, in 0..16 cell units.

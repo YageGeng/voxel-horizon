@@ -67,6 +67,14 @@ pub enum ContentError {
         /// Up to three animated textures with the most frames.
         largest: String,
     },
+    /// An item definition or its model is invalid.
+    #[error("item `{item}`: {reason}")]
+    Item {
+        /// Item id.
+        item: voxel_block::ResourceLocation,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// An asset failed to load.
     #[error("failed to load `{path}`: {reason}")]
     Load {
@@ -75,4 +83,17 @@ pub enum ContentError {
         /// Loader error text.
         reason: String,
     },
+}
+
+impl ContentError {
+    /// An invalid item definition or item model, naming the item.
+    pub(crate) fn item(
+        item: &voxel_block::ResourceLocation,
+        reason: impl std::fmt::Display,
+    ) -> Self {
+        Self::Item {
+            item: item.clone(),
+            reason: reason.to_string(),
+        }
+    }
 }

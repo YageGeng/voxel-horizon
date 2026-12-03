@@ -10,7 +10,7 @@ use std::sync::Arc;
 use voxel_assets::{Blocks, GameState, Generator};
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_inventory::ItemStack;
+use voxel_inventory::{Container, Item, ItemStack, TransferAmount};
 use voxel_world::{
     ChestId, Chests, ChunkData, ChunkMap, DroppedItem, EditError, VoxelWorld,
 };
@@ -86,7 +86,13 @@ fn chest_edits_preserve_or_release_each_stack_once() {
     let mut storage = app.world_mut().resource_mut::<Chests>();
     let bag = storage.get_mut(id).unwrap();
     for (block, count) in [(2, 17), (3, 64)] {
-        assert_eq!(bag.insert(ItemStack { block, count }), 0);
+        assert_eq!(
+            bag.insert(ItemStack {
+                item: Item::new(block, 64),
+                count
+            }),
+            0
+        );
     }
     set(&mut app, cell, rotated).unwrap();
     assert_eq!(open(&mut app, cell), Some(id));
@@ -103,7 +109,7 @@ fn chest_edits_preserve_or_release_each_stack_once() {
     assert_eq!(
         app.world().resource::<Chests>().get(id).unwrap().stack(1),
         Some(ItemStack {
-            block: 3,
+            item: Item::new(3, 64),
             count: 64
         })
     );
@@ -137,7 +143,7 @@ fn chest_edits_preserve_or_release_each_stack_once() {
     let mut stacks: Vec<_> = world
         .query::<&DroppedItem>()
         .iter(world)
-        .map(|d| (d.stack().block, d.stack().count))
+        .map(|d| (d.stack().item.id(), d.stack().count))
         .collect();
     stacks.sort_unstable();
     assert_eq!(stacks, [(2, 17), (3, 64)]);
@@ -154,7 +160,7 @@ fn deferred_spill_can_escape_across_a_chunk_boundary_only_once() {
     set(&mut app, cell, chest).unwrap();
     let id = open(&mut app, cell).unwrap();
     let stack = ItemStack {
-        block: 2,
+        item: Item::new(2, 64),
         count: 17,
     };
     assert_eq!(
@@ -205,7 +211,7 @@ fn chest_inventory_survives_a_chunk_round_trip() {
             .resource_mut::<Chests>()
             .get_mut(id)
             .unwrap()
-            .collect_one(2)
+            .collect_one(Item::new(2, 64))
     );
     let pos = ChunkPos::from_world(cell).0;
     common::move_anchor(&mut app, eye + Vec3::X * 320.);
@@ -221,11 +227,64 @@ fn chest_inventory_survives_a_chunk_round_trip() {
     );
     assert_eq!(
         app.world().resource::<Chests>().get(id).unwrap().stack(0),
-        Some(ItemStack { block: 2, count: 1 })
+        Some(ItemStack {
+            item: Item::new(2, 64),
+            count: 1
+        })
     );
     app.world_mut()
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Loading);
     app.update();
     assert!(app.world().resource::<Chests>().get(id).is_none());
+}
+
+/// A pickaxe moved into a chest and back stays one whole item beside unrelated stacks.
+#[test]
+fn pickaxe_round_trips_between_inventory_and_chest() {
+    let (mut app, _, chest) = stone_chunks(&[ChunkPos::default()]);
+    let items = {
+        let blocks = &app.world().resource::<Blocks>().0;
+        common::pickaxe_items(blocks, voxel_block::ItemDisplay::default())
+    };
+    let name = |text: &str| items.by_name(&text.parse().unwrap()).unwrap();
+    let (pick, stone) = (name("stone_pickaxe"), name("stone"));
+    let cell = IVec3::splat(5);
+    set(&mut app, cell, chest).unwrap();
+    let id = open(&mut app, cell).unwrap();
+    let mut bag = Container::<36>::default();
+    assert!(bag.collect_one(pick));
+    assert_eq!(
+        bag.insert(ItemStack {
+            item: stone,
+            count: 5
+        }),
+        0
+    );
+    let mut chests = app.world_mut().resource_mut::<Chests>();
+    let storage = chests.get_mut(id).unwrap();
+    assert!(bag.transfer_to(0, storage, 0, TransferAmount::Stack));
+    assert_eq!(
+        storage.stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+    assert!(storage.transfer_to(0, &mut bag, 0, TransferAmount::Stack));
+    assert!((0..27).all(|slot| storage.stack(slot).is_none()));
+    assert_eq!(
+        bag.stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+    assert_eq!(
+        bag.stack(1),
+        Some(ItemStack {
+            item: stone,
+            count: 5
+        })
+    );
 }

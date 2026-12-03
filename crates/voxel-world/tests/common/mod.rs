@@ -7,11 +7,13 @@ use std::time::Duration;
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
-use voxel_assets::{Blocks, GameState, Generator};
+use voxel_assets::{Blocks, GameState, Generator, ItemRegistry, Items};
 use voxel_block::{
-    BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ModelFile,
-    RegistryBuilder, ResourceLocation, TextureRef, TextureTable,
+    BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ItemDataFile,
+    ItemDisplay, ItemModel, ModelFile, RegistryBuilder, ResourceLocation,
+    TextureRef, TextureTable,
 };
+use voxel_inventory::Item;
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::{StreamingAnchor, StreamingConfig, VoxelWorldPlugin};
 
@@ -159,6 +161,10 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     let terrain = voxel_worldgen::TerrainGenerator::new(config, &registry)
         .expect("test terrain");
     app.insert_resource(Generator(Arc::new(terrain)));
+    app.insert_resource(Items(Arc::new(pickaxe_items(
+        &registry,
+        ItemDisplay::default(),
+    ))));
     app.insert_resource(Blocks(Arc::new(registry)));
     app.insert_resource(
         StreamingConfig::builder()
@@ -176,6 +182,36 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
         GlobalTransform::default(),
     ));
     app
+}
+
+/// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per slot.
+pub fn pickaxe_items(
+    registry: &BlockRegistry,
+    display: ItemDisplay,
+) -> ItemRegistry {
+    let model = ItemModel::generated(
+        TextureRef { base_layer: 0 },
+        16,
+        |_| true,
+        display,
+    );
+    let pickaxe = (
+        "stone_pickaxe".parse().expect("item id"),
+        ItemDataFile { max_stack_size: 1 },
+        model,
+    );
+    ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe])
+        .expect("test items")
+}
+
+/// The item called `name`: a block name or `stone_pickaxe`.
+#[allow(dead_code, reason = "only the stack and chest targets name items")]
+pub fn item(app: &App, name: &str) -> Item {
+    app.world()
+        .resource::<Items>()
+        .0
+        .by_name(&name.parse().expect("item id"))
+        .expect("fixture knows the item")
 }
 
 /// Moves the anchor to `pos`.

@@ -7,6 +7,7 @@ use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_block::BlockId;
+use voxel_player::Item;
 use voxel_player::{HotbarSelection, Inventory, Look, Player};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
@@ -57,16 +58,11 @@ fn standing(app: &mut App, feet: Vec3) {
 
 /// Supplies one item of the requested kind for a placement attempt.
 fn equip(app: &mut App, name: &str) {
-    let block = app
-        .world()
-        .resource::<voxel_assets::Blocks>()
-        .0
-        .block_by_name(name)
-        .expect("test registry contains the requested kind");
+    let item = common::item(app, name);
     assert!(
         app.world_mut()
             .resource_mut::<Inventory>()
-            .collect_one(block)
+            .collect_one(item)
     );
 }
 
@@ -111,7 +107,7 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
         app.update();
     }
     let stack = app.world().resource::<Inventory>().stack(0).unwrap();
-    assert_eq!((stack.block, stack.count), (kind, 1));
+    assert_eq!((stack.item.id(), stack.count), (kind, 1));
 }
 
 #[test]
@@ -332,6 +328,33 @@ fn empty_hand_cannot_place() {
     assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
 }
 
+/// A tool places nothing: the targeted cell stays air and the pickaxe stays in hand.
+#[test]
+fn pickaxe_does_not_place_blocks() {
+    let mut app = common::player_app(true);
+    equip(&mut app, "stone_pickaxe");
+    let stone = common::id(&app, "stone");
+    app.world_mut()
+        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+            w.set_block(IVec3::new(2, 1, 0), stone)
+        })
+        .unwrap()
+        .unwrap();
+    standing(&mut app, Vec3::new(4.5, 0., 0.5));
+    look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
+    app.update();
+    click(&mut app, MouseButton::Right);
+    assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
+    let pick = common::item(&app, "stone_pickaxe");
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0),
+        Some(voxel_player::ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+}
+
 /// A full bag leaves the mined item in the world until a slot becomes available.
 #[test]
 fn full_inventory_preserves_the_drop() {
@@ -344,9 +367,9 @@ fn full_inventory_preserves_the_drop() {
         .unwrap();
     let mut inventory = app.world_mut().resource_mut::<Inventory>();
     for _ in 0..(Inventory::SLOTS * 64) {
-        assert!(inventory.collect_one(log));
+        assert!(inventory.collect_one(Item::new(log, 64)));
     }
-    assert!(!inventory.collect_one(log));
+    assert!(!inventory.collect_one(Item::new(log, 64)));
     standing(&mut app, Vec3::new(0.5, 0., 0.5));
     look(&mut app, 0., -1.5);
     app.update();
@@ -383,7 +406,7 @@ fn full_inventory_preserves_the_drop() {
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
         Some(voxel_player::ItemStack {
-            block: stone,
+            item: Item::new(stone, 64),
             count: 1
         })
     );
@@ -435,16 +458,20 @@ fn partially_collected_stack_keeps_the_remainder() {
     let mut inventory = app.world_mut().resource_mut::<Inventory>();
     for _ in 0..Inventory::SLOTS {
         assert_eq!(
-            inventory
-                .slots
-                .insert(voxel_player::ItemStack { block, count: 64 }),
+            inventory.slots.insert(voxel_player::ItemStack {
+                item: Item::new(block, 64),
+                count: 64
+            }),
             0
         );
     }
     inventory.slots.take_one(0);
     standing(&mut app, Vec3::new(2.5, 0., 2.5));
     let drop = voxel_world::DroppedItem::new(
-        voxel_player::ItemStack { block, count: 8 },
+        voxel_player::ItemStack {
+            item: Item::new(block, 64),
+            count: 8,
+        },
         Vec3::new(2.5, 1., 2.5),
         Vec3::ZERO,
     )
@@ -494,7 +521,10 @@ fn distant_and_spectator_drops_wait_for_the_player() {
     standing(&mut app, Vec3::new(2., 0., 2.));
     let distant = Vec3::new(15., 0.8, 15.);
     let id = voxel_world::DroppedItem::new(
-        voxel_player::ItemStack { block, count: 3 },
+        voxel_player::ItemStack {
+            item: Item::new(block, 64),
+            count: 3,
+        },
         distant,
         Vec3::ZERO,
     )

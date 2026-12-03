@@ -15,7 +15,7 @@ use bevy::input::{
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
-use voxel_assets::Blocks;
+use voxel_assets::Items;
 use voxel_game::GamePlugin;
 use voxel_player::{Inventory, InventorySlot, SpectatorCamera, TransferAmount};
 use voxel_world::StreamingStats;
@@ -46,7 +46,7 @@ struct TourInfo<'w, 's> {
     cells: Query<'w, 's, (&'static InventorySlot, &'static UiGlobalTransform)>,
     stats: Option<Res<'w, StreamingStats>>,
     out: Res<'w, OutDir>,
-    blocks: Option<Res<'w, Blocks>>,
+    items: Option<Res<'w, Items>>,
     inventory: ResMut<'w, Inventory>,
     diagnostics: Res<'w, DiagnosticsStore>,
 }
@@ -54,7 +54,7 @@ struct TourInfo<'w, 's> {
 impl TourInfo<'_, '_> {
     /// Stocks only the screenshot scene so both grids demonstrate real stack icons and counts.
     fn stock_inventory(&mut self) {
-        let Some(blocks) = self.blocks.as_deref() else {
+        let Some(items) = self.items.as_deref() else {
             return;
         };
         for (index, (name, count)) in [
@@ -71,10 +71,12 @@ impl TourInfo<'_, '_> {
         .into_iter()
         .enumerate()
         {
-            let block =
-                blocks.0.block_by_name(name).expect("shipped tour block");
+            let item = items
+                .0
+                .by_name(&name.parse().expect("tour item id"))
+                .expect("shipped tour block");
             for _ in 0..count {
-                self.inventory.collect_one(block);
+                self.inventory.collect_one(item);
             }
             if index >= 6 {
                 self.inventory.transfer(

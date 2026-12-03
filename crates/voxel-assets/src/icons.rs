@@ -1,4 +1,5 @@
-//! Isometric inventory images shared by every slot holding the same block kind.
+//! Inventory images shared by every slot holding the same item: sprites as drawn, blocks
+//! rendered isometrically.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -7,43 +8,76 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{BakedFace, BlockRegistry, BlockState};
+use voxel_block::{BakedFace, BlockRegistry, BlockState, TextureRef};
+use voxel_inventory::Item;
 
-use crate::TextureArray;
+use crate::{ItemRegistry, TextureArray};
 
-/// Content-pack inventory images indexed by non-air block kind.
+/// Content-pack inventory images indexed by item number, each beside the item it shows.
 #[derive(Debug, Default, Resource)]
-pub struct BlockIcons(Vec<Handle<Image>>);
+pub struct ItemIcons(Vec<(Item, Option<Handle<Image>>)>);
 
-impl BlockIcons {
-    /// Returns the shared image of this kind, or none for air and unknown kinds.
+impl ItemIcons {
+    /// Returns the shared image of this item, or none for items the pack did not issue.
     #[must_use]
-    pub fn get(&self, block: u16) -> Option<&Handle<Image>> {
-        self.0.get(usize::from(block.checked_sub(1)?))
+    pub fn get(&self, item: Item) -> Option<&Handle<Image>> {
+        let (issued, icon) =
+            self.0.get(usize::from(item.id().checked_sub(1)?))?;
+        (*issued == item).then_some(icon.as_ref()?)
     }
 
-    /// Renders one stable pose per kind while the packed texture array is still on the CPU.
+    /// Shows sprites as they are and renders one stable pose per block item, while the packed
+    /// texture array is still on the CPU.
     pub(crate) fn bake(
-        registry: &BlockRegistry,
+        blocks: &BlockRegistry,
+        items: &ItemRegistry,
         textures: &TextureArray,
         images: &mut Assets<Image>,
     ) -> Self {
-        let count = registry.block_count().saturating_sub(1);
-        let mut handles = Vec::with_capacity(count);
-        for block in (1..=u16::MAX).take(count) {
-            let canvas = IconCanvas::builder()
-                .textures(textures)
-                .registry(registry)
-                .pixels(vec![[0; 4]; IconCanvas::PIXELS])
-                .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
-                .build();
-            handles.push(images.add(canvas.render(registry.item_model(block))));
-        }
+        let icons: Vec<_> = items
+            .iter()
+            .map(|def| {
+                let image = match (def.model.sprite, def.block) {
+                    (Some(sprite), _) => Self::sprite(textures, sprite),
+                    (None, Some(block)) => Some(
+                        IconCanvas::builder()
+                            .textures(textures)
+                            .registry(blocks)
+                            .pixels(vec![[0; 4]; IconCanvas::PIXELS])
+                            .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
+                            .build()
+                            .render(blocks.item_model(block)),
+                    ),
+                    (None, None) => None,
+                };
+                (def.item, image.map(|image| images.add(image)))
+            })
+            .collect();
         tracing::debug!(
-            "baked {} inventory icons from the loaded block models",
-            handles.len()
+            "baked {} inventory icons from the loaded item models",
+            icons.len()
         );
-        Self(handles)
+        Self(icons)
+    }
+
+    /// The sprite's original-resolution texels; the nearest sampler keeps them sharp when the
+    /// HUD enlarges the icon.
+    fn sprite(textures: &TextureArray, sprite: TextureRef) -> Option<Image> {
+        let texels = textures.base_texels(sprite.base_layer)?;
+        let edge = textures.image.width();
+        let mut image = Image::new(
+            Extent3d {
+                width: edge,
+                height: edge,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            texels.to_vec().into_flattened(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::nearest();
+        Some(image)
     }
 }
 

@@ -8,9 +8,11 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
-    BlockIcons, BlockTextures, Blocks, ContentFailure, GameState, Generator,
-    Hotbar, VoxelAssetsPlugin, WorldSeed,
+    BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
+    ItemIcons, Items, VoxelAssetsPlugin, WorldSeed,
 };
+use voxel_block::{DisplayTransform, Layer};
+use voxel_inventory::Item;
 use voxel_worldgen::WorldgenConfig;
 
 const PACK_SETTINGS: &str =
@@ -94,10 +96,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 25 still block PNGs, 10 destroy stages, 3 composites and 32 water frames;
-    // the entity chest atlas is only a composite source.
+    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and one item
+    // sprite; the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 70);
+    assert_eq!(layers, 71);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -293,11 +295,13 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     run_until_settled(&mut app);
     let world = app.world();
     let registry = &world.resource::<Blocks>().0;
-    let icons = world.resource::<BlockIcons>();
+    let items = &world.resource::<Items>().0;
+    let icons = world.resource::<ItemIcons>();
     let images = world.resource::<Assets<Image>>();
     let pixels = |block| {
+        let item = items.block_item(block).expect("block item");
         images
-            .get(icons.get(block).expect("cached block icon"))
+            .get(icons.get(item).expect("cached block icon"))
             .unwrap()
             .data
             .as_deref()
@@ -305,8 +309,12 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
             .as_chunks::<4>()
             .0
     };
-    assert!(icons.get(0).is_none());
-    assert!(icons.get(u16::MAX).is_none());
+    assert!(icons.get(Item::new(0, 64)).is_none());
+    assert!(icons.get(Item::new(u16::MAX, 64)).is_none());
+    // A stale handle whose number exists but whose slot limit differs has no icon, like the
+    // registry, so the HUD never shows another item's image.
+    let stone = registry.block_by_name("stone").unwrap();
+    assert!(icons.get(Item::new(stone, 1)).is_none());
     for block in 1..registry.block_count() {
         assert!(
             pixels(u16::try_from(block).unwrap())
@@ -334,6 +342,31 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     );
     assert_ne!(named("planks"), named("stone"));
     assert!(named("water").iter().all(|p| p[3] <= 64));
+}
+
+/// The shipped stone pickaxe is a single, unplaceable, extruded item with a sprite icon.
+#[test]
+fn stone_pickaxe_loads_as_an_unplaceable_single_item() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let icons = world.resource::<ItemIcons>();
+    let images = world.resource::<Assets<Image>>();
+    let pick = items
+        .by_name(&"horizon:stone_pickaxe".parse().unwrap())
+        .expect("stone pickaxe item");
+    let def = items.get(pick).unwrap();
+    assert_eq!((pick.max_stack_size(), def.block), (1, None));
+    assert_eq!(def.model.layer, Layer::Cutout);
+    assert!(def.model.sprite.is_some() && def.model.faces.len() > 2);
+    assert_ne!(def.model.display.third_person, DisplayTransform::default());
+    let icon = images.get(icons.get(pick).unwrap()).unwrap();
+    assert_eq!(icon.size(), UVec2::splat(16));
+    let stone = blocks.block_by_name("horizon:stone").unwrap();
+    let item = items.block_item(stone).unwrap();
+    assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
 }
 
 /// Pins the shipped world's block names and property values independently of registry IDs.

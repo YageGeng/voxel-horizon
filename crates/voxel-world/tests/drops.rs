@@ -7,10 +7,10 @@ mod common;
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use std::{sync::Arc, time::Duration};
-use voxel_assets::{Blocks, GameState};
-use voxel_block::{BlockId, Face};
+use voxel_assets::{Blocks, GameState, Items};
+use voxel_block::{BlockId, Face, ItemDisplay};
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_inventory::ItemStack;
+use voxel_inventory::{Container, ItemStack};
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkMap, DroppedItem, DroppedItemPlugin,
@@ -50,6 +50,10 @@ fn scene() -> App {
             chunk.set(ChunkPos::from_world(IVec3::new(x, 0, z)).1, slab);
         }
     }
+    app.insert_resource(Items(Arc::new(common::pickaxe_items(
+        &blocks,
+        ItemDisplay::default(),
+    ))));
     app.insert_resource(Blocks(Arc::new(blocks)));
     load(&mut app, ChunkPos::default(), Arc::new(chunk));
     app.update();
@@ -70,14 +74,9 @@ fn load(app: &mut App, pos: ChunkPos, data: Arc<Chunk>) {
 
 /// Spawns a known stack without coupling its launch to player input.
 fn spawn(app: &mut App, kind: &str, count: u8, position: Vec3) -> Entity {
-    let block = app
-        .world()
-        .resource::<Blocks>()
-        .0
-        .block_by_name(kind)
-        .expect("fixture knows the item kind");
+    let item = common::item(app, kind);
     let item =
-        DroppedItem::new(ItemStack { block, count }, position, Vec3::ZERO)
+        DroppedItem::new(ItemStack { item, count }, position, Vec3::ZERO)
             .expect("fixture spawns a valid stack");
     let id = item.spawn(&mut app.world_mut().commands());
     app.world_mut().flush();
@@ -88,14 +87,9 @@ fn spawn(app: &mut App, kind: &str, count: u8, position: Vec3) -> Entity {
 #[test]
 fn mined_item_arcs_and_spins_on_a_slab() {
     let mut app = scene();
-    let block = app
-        .world()
-        .resource::<Blocks>()
-        .0
-        .block_by_name("stone")
-        .unwrap();
+    let stone = common::item(&app, "stone");
     let drop =
-        DroppedItem::mined(block, IVec3::new(2, 1, 2), Face::East).unwrap();
+        DroppedItem::mined(stone, IVec3::new(2, 1, 2), Face::East).unwrap();
     let start = drop.position();
     let id = drop.spawn(&mut app.world_mut().commands());
     for _ in 0..12 {
@@ -291,7 +285,7 @@ fn edits_find_stacks_across_chunk_boundaries() {
     );
     let flying = DroppedItem::new(
         ItemStack {
-            block: kind,
+            item: common::item(&app, "stone"),
             count: 1,
         },
         Vec3::new(seam - 1., 15., 8.5),
@@ -460,7 +454,6 @@ fn loading_air_below_a_sleeping_stack_removes_its_temporary_support() {
 /// A previously full, sleeping stack re-enters the merge index after a partial pickup.
 #[test]
 fn partial_pickup_reopens_a_full_stack_for_neighbor_merges() {
-    use voxel_inventory::Container;
     let mut app = scene();
     let full = spawn(&mut app, "stone", 64, Vec3::new(2.1, 2., 2.));
     spawn(&mut app, "stone", 8, Vec3::new(1.9, 2., 2.));
@@ -471,7 +464,7 @@ fn partial_pickup_reopens_a_full_stack_for_neighbor_merges() {
     let mut bag = Container::<1>::default();
     assert_eq!(
         bag.insert(ItemStack {
-            block: ground.stack().block,
+            item: ground.stack().item,
             count: 60
         }),
         0
@@ -505,7 +498,7 @@ fn a_mutable_stack_replacement_can_be_displaced_in_its_new_chunk() {
     let kind = registry.block_by_name("stone").unwrap();
     let stone = registry.default_state(kind);
     let stack = ItemStack {
-        block: kind,
+        item: common::item(&app, "stone"),
         count: 3,
     };
     let at = |cell: IVec3| {
@@ -612,4 +605,172 @@ fn simultaneous_streaming_parks_the_current_owner_and_leaves_remote_drops_alone(
         .collect();
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].position(), center);
+}
+
+/// Two thrown pickaxes never merge on the ground, and each returns as a whole item.
+#[test]
+fn thrown_pickaxes_stay_separate_and_return_whole() {
+    let mut app = scene();
+    let pick = common::item(&app, "stone_pickaxe");
+    let a = spawn(&mut app, "stone_pickaxe", 1, Vec3::new(2.0, 1.5, 2.));
+    let b = spawn(&mut app, "stone_pickaxe", 1, Vec3::new(2.1, 1.5, 2.));
+    for _ in 0..80 {
+        app.update();
+    }
+    let w = app.world_mut();
+    let stacks: Vec<_> = w
+        .query::<&DroppedItem>()
+        .iter(w)
+        .map(DroppedItem::stack)
+        .collect();
+    assert_eq!(
+        stacks,
+        [ItemStack {
+            item: pick,
+            count: 1
+        }; 2]
+    );
+    let mut bag = Container::<2>::default();
+    for id in [a, b] {
+        let mut ground = app.world_mut().get_mut::<DroppedItem>(id).unwrap();
+        assert_eq!(ground.collect_into(&mut bag), 1);
+    }
+    for slot in 0..2 {
+        assert_eq!(
+            bag.stack(slot),
+            Some(ItemStack {
+                item: pick,
+                count: 1
+            })
+        );
+    }
+}
+
+/// Drops keep their physical size while the pickaxe model follows its ground pose.
+#[test]
+fn dropped_pickaxe_renders_at_its_ground_pose() {
+    let mut app = scene();
+    let display = ItemDisplay {
+        ground: voxel_block::DisplayTransform {
+            scale: Vec3::splat(2.),
+            ..default()
+        },
+        ..default()
+    };
+    let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
+    app.insert_resource(Items(Arc::new(common::pickaxe_items(
+        &blocks, display,
+    ))));
+    let pick = spawn(&mut app, "stone_pickaxe", 1, Vec3::new(2., 1.5, 2.));
+    let stone = spawn(&mut app, "stone", 1, Vec3::new(5., 1.5, 5.));
+    for _ in 0..3 {
+        app.update();
+    }
+    let w = app.world();
+    for (id, scale) in [(pick, 0.30 * 2.), (stone, 0.30)] {
+        assert!(w.get::<Mesh3d>(id).is_some());
+        let actual = w.get::<Transform>(id).unwrap().scale;
+        assert!(actual.abs_diff_eq(Vec3::splat(scale), 1e-6), "{actual}");
+    }
+}
+
+/// A model scaled up for the ground still rests on the floor of its physical box while it bobs.
+#[test]
+fn scaled_ground_models_rest_on_the_drop_floor() {
+    let mut app = scene();
+    let display = ItemDisplay {
+        ground: voxel_block::DisplayTransform {
+            scale: Vec3::splat(2.),
+            ..default()
+        },
+        ..default()
+    };
+    let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
+    app.insert_resource(Items(Arc::new(common::pickaxe_items(
+        &blocks, display,
+    ))));
+    let pick = spawn(&mut app, "stone_pickaxe", 1, Vec3::new(2., 1.5, 2.));
+    for frame in 0..200 {
+        app.update();
+        let w = app.world();
+        let floor =
+            w.get::<DroppedItem>(pick).unwrap().position().y - 0.30 / 2.;
+        let model = w.get::<Transform>(pick).unwrap();
+        // The extruded test sprite fills its square, spanning half its scale below the center.
+        let bottom = model.translation.y - 0.5 * model.scale.y;
+        if frame > 2 {
+            assert!(
+                bottom >= floor - 1e-4,
+                "frame {frame}: {bottom} < {floor}"
+            );
+        }
+    }
+}
+
+/// Items parented to a moving body light from their own world cell, hidden until sampled.
+#[test]
+fn child_items_sample_their_world_cell() {
+    use bevy::{ecs::system::RunSystemOnce, mesh::MeshTag};
+    use voxel_world::{ItemRenderer, VoxelWorld};
+    let cell = IVec3::new(7, 121, 7);
+    let mut app = common::test_app(1);
+    app.add_plugins(bevy::transform::TransformPlugin);
+    common::move_anchor(&mut app, cell.as_vec3());
+    assert!(common::run_until(&mut app, 3000, |a| {
+        let map = a.world().resource::<ChunkMap>();
+        map.0
+            .get(&ChunkPos::from_world(cell).0)
+            .is_some_and(|&id| a.world().get::<ChunkData>(id).is_some())
+    }));
+    let r = &app.world().resource::<Blocks>().0;
+    let stone = r.default_state(r.block_by_name("stone").unwrap());
+    let lamp = r.default_state(r.block_by_name("lamp").unwrap());
+    // A sealed cell lit only by an adjacent lamp has a light word no other cell shares.
+    app.world_mut()
+        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+            for side in Face::ALL {
+                w.set_block(cell + side.normal(), stone).unwrap();
+            }
+            w.set_block(cell + IVec3::X, lamp).unwrap();
+            w.set_block(cell, BlockId::AIR).unwrap();
+        })
+        .unwrap();
+    let item = common::item(&app, "stone_pickaxe");
+    let visual = app
+        .world_mut()
+        .run_system_once(move |mut r: ItemRenderer<'_>| r.visual(item))
+        .unwrap()
+        .expect("pickaxe has a model");
+    let parent = app
+        .world_mut()
+        .spawn((
+            Transform::from_translation(cell.as_vec3() + Vec3::splat(0.5)),
+            Visibility::default(),
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            visual.lit(),
+            Visibility::Hidden,
+            Transform::default(),
+            ChildOf(parent),
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(child),
+        Some(&Visibility::Hidden)
+    );
+    assert!(
+        common::run_until(&mut app, 3000, |a| a
+            .world()
+            .get::<MeshTag>(child)
+            .is_some_and(|tag| tag.value == 0xfe)),
+        "the parent's sealed cell has no sky and level 14 lamp light"
+    );
+    assert_eq!(
+        app.world().get::<Visibility>(child),
+        Some(&Visibility::Inherited)
+    );
 }

@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:builtin/generated",
+  "display": {
+    "ground": { "scale": [2, 2, 2] }
+  }
+}

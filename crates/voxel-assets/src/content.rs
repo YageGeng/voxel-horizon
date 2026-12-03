@@ -10,11 +10,16 @@ use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
 use voxel_worldgen::TerrainGenerator;
 
-use crate::{BlockIcons, ContentError, OpaqueTexels};
+use crate::items::ItemRegistry;
+use crate::{ContentError, ItemIcons, OpaqueTexels};
 
 /// The shared block registry.
 #[derive(Clone, Debug, Resource)]
 pub struct Blocks(pub Arc<BlockRegistry>);
+
+/// The shared item registry of the same content pack as [`Blocks`].
+#[derive(Clone, Debug, Resource)]
+pub struct Items(pub Arc<ItemRegistry>);
 
 /// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
@@ -83,6 +88,7 @@ pub(crate) struct ContentStats {
     /// Namespaces found, comma separated.
     namespaces: String,
     block_files: usize,
+    item_files: usize,
     model_files: usize,
     textures: usize,
     animated: usize,
@@ -96,10 +102,11 @@ impl std::fmt::Display for ContentStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "namespaces [{}]: {} blocks ({} states), {} models, {} textures ({} animated) in {} array layers, {} tags",
+            "namespaces [{}]: {} blocks ({} states), {} other items, {} models, {} textures ({} animated) in {} array layers, {} tags",
             self.namespaces,
             self.block_files,
             self.states,
+            self.item_files,
             self.model_files,
             self.textures,
             self.animated,
@@ -113,8 +120,9 @@ impl std::fmt::Display for ContentStats {
 #[derive(TypedBuilder)]
 pub(crate) struct Content {
     pub(crate) blocks: Blocks,
+    pub(crate) items: Items,
     pub(crate) textures: BlockTextures,
-    pub(crate) icons: BlockIcons,
+    pub(crate) icons: ItemIcons,
     pub(crate) worldgen: Generator,
     pub(crate) hotbar: Hotbar,
     /// Counts for the load log.

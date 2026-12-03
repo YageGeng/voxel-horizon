@@ -1,5 +1,6 @@
 //! Rigid pixel avatar and first-person hand. Neither representation participates in physics.
 
+mod held;
 mod material;
 mod motion;
 mod pose;
@@ -12,6 +13,7 @@ use bevy::{
     mesh::MeshTag,
     prelude::*,
 };
+pub use held::HeldModel;
 use material::{AimCutout, BodyMaterial};
 pub use motion::HandSwing;
 use pose::{Joint, PoseInput};
@@ -21,10 +23,15 @@ use skin::SkinPart;
 #[derive(Resource)]
 pub struct HidePlayerAvatar;
 
-/// Joint-local attachment for a held item, shared by the two right-hand representations.
-#[derive(Component)]
+/// Joint-local attachment for a held item; the variant names the hand it belongs to.
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 #[require(Transform = Transform::from_xyz(0., -10. * SkinPart::PIXEL, 0.), Visibility)]
-pub struct RightHandGrip;
+pub enum RightHandGrip {
+    /// The view arm drawn in front of the first-person lens.
+    FirstPerson,
+    /// The avatar's right arm, seen from the rear and shoulder cameras.
+    ThirdPerson,
+}
 
 /// Installs presentation only for render-capable apps; gameplay can run headlessly.
 pub(crate) struct AvatarPlugin;
@@ -32,7 +39,24 @@ pub(crate) struct AvatarPlugin;
 impl Plugin for AvatarPlugin {
     /// Registers one swing clock even in headless gameplay tests.
     fn build(&self, app: &mut App) {
-        app.init_resource::<HandSwing>();
+        app.init_resource::<HandSwing>().add_systems(
+            Update,
+            HeldModel::follow
+                .after(crate::PlayerSet::Interact)
+                .run_if(in_state(voxel_assets::GameState::InGame))
+                .run_if(resource_exists::<voxel_render::VoxelMaterials>)
+                .run_if(resource_exists::<Assets<Mesh>>)
+                .run_if(resource_exists::<voxel_assets::Items>)
+                // Rebuilding is rare; skipping idle frames also frees the mesh assets it borrows.
+                .run_if(
+                    resource_changed::<crate::Inventory>
+                        .or_eager(resource_changed::<crate::HotbarSelection>)
+                        .or_eager(
+                            resource_exists_and_changed::<voxel_assets::Items>,
+                        )
+                        .or_eager(any_match_filter::<Added<RightHandGrip>>),
+                ),
+        );
         if app.world().contains_resource::<Assets<StandardMaterial>>() {
             let setup = |mut commands: Commands<'_, '_>| {
                 commands.init_resource::<AvatarAssets>()
@@ -141,7 +165,7 @@ impl AvatarAssets {
                 ChildOf(root),
             ));
             if joint == Joint::ArmRight {
-                part.with_child(RightHandGrip);
+                part.with_child(RightHandGrip::ThirdPerson);
             }
         }
         commands
@@ -153,7 +177,7 @@ impl AvatarAssets {
                 Transform::from_scale(Vec3::splat(0.23)),
                 ChildOf(*camera),
             ))
-            .with_child(RightHandGrip);
+            .with_child(RightHandGrip::FirstPerson);
         tracing::info!("attached avatar rig to player {}", *player);
     }
 }

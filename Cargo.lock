@@ -5831,6 +5831,7 @@ dependencies = [
  "typed-builder",
  "voxel-block",
  "voxel-chunk",
+ "voxel-inventory",
  "voxel-worldgen",
 ]
 

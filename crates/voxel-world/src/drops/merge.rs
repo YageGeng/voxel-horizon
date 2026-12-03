@@ -1,7 +1,7 @@
 //! Incremental spatial index of stationary, non-full item stacks.
 use bevy::prelude::*;
 use std::collections::{HashMap, hash_map::Entry};
-use voxel_inventory::ItemStack;
+use voxel_inventory::Item;
 
 use super::DroppedItem;
 
@@ -10,7 +10,7 @@ use super::DroppedItem;
 #[component(immutable)]
 pub(crate) struct MergeSlot {
     cell: IVec3,
-    block: u16,
+    item: Item,
 }
 
 impl MergeSlot {
@@ -18,12 +18,10 @@ impl MergeSlot {
 
     /// Full or flying stacks do not need a merge lookup.
     pub(super) fn for_item(item: &DroppedItem) -> Option<Self> {
-        (item.motion.at_rest()
-            && item.stack.count > 0
-            && item.stack.count < ItemStack::LIMIT)
+        (item.motion.at_rest() && item.stack.count > 0 && !item.stack.is_full())
             .then(|| Self {
                 cell: item.position().floor().as_ivec3(),
-                block: item.stack.block,
+                item: item.stack.item,
             })
     }
 
@@ -88,7 +86,7 @@ impl GroundStacks {
                         let Ok(mut receiver) = drops.get_mut(id) else {
                             continue;
                         };
-                        if receiver.stack.count == ItemStack::LIMIT
+                        if receiver.stack.is_full()
                             || center.distance_squared(receiver.position())
                                 > MergeSlot::RADIUS.powi(2)
                         {
@@ -97,7 +95,7 @@ impl GroundStacks {
                         receiver.stack.merge(&mut remaining);
                         receiver.pickup_delay =
                             receiver.pickup_delay.max(delay);
-                        if receiver.stack.count == ItemStack::LIMIT {
+                        if receiver.stack.is_full() {
                             commands.entity(id).remove::<MergeSlot>();
                         }
                         if remaining.count == 0 {

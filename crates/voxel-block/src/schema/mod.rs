@@ -7,6 +7,7 @@
 mod block_data;
 mod blockstate;
 mod composite;
+mod item_data;
 mod mcmeta;
 mod model;
 mod tag;
@@ -16,8 +17,11 @@ use serde::de::DeserializeOwned;
 pub use block_data::{BlockDataFile, Layer, ViewMedium};
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
 pub use composite::{CompositeLayer, CompositeTextureFile};
+pub use item_data::ItemDataFile;
 pub use mcmeta::{AnimationMeta, McMeta};
-pub use model::{ElementFile, FaceFile, ModelFile, RotationFile};
+pub use model::{
+    DisplayFile, ElementFile, FaceFile, ModelFile, RotationFile, TransformFile,
+};
 pub use tag::{TagEntry, TagFile};
 
 /// Parsing for every JSON content format.

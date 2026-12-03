@@ -246,7 +246,7 @@ impl DropIndex {
 mod tests {
     use super::*;
     use voxel_chunk::Chunk;
-    use voxel_inventory::ItemStack;
+    use voxel_inventory::{Item, ItemStack};
 
     /// Streaming includes corner contacts across negative coordinates while excluding interior bins in the neighbor.
     #[test]
@@ -258,7 +258,10 @@ mod tests {
             world
                 .spawn(
                     DroppedItem::new(
-                        ItemStack { block: 1, count: 1 },
+                        ItemStack {
+                            item: Item::new(1, 64),
+                            count: 1,
+                        },
                         center,
                         Vec3::ZERO,
                     )
@@ -286,7 +289,10 @@ mod tests {
         let mut world = World::new();
         let item_at = |x| {
             DroppedItem::new(
-                ItemStack { block: 1, count: 1 },
+                ItemStack {
+                    item: Item::new(1, 64),
+                    count: 1,
+                },
                 Vec3::X * x,
                 Vec3::ZERO,
             )

@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
 };
+use voxel_player::Item;
 use voxel_player::{
     HotbarSelection, Inventory, InventorySlot, Look, MoveIntent, Player,
 };
@@ -211,7 +212,9 @@ fn inventory_clicks_transfer_items_without_changing_the_world() {
         .block_by_name("log")
         .unwrap();
     for _ in 0..3 {
-        app.world_mut().resource_mut::<Inventory>().collect_one(log);
+        app.world_mut()
+            .resource_mut::<Inventory>()
+            .collect_one(Item::new(log, 64));
     }
     common::place_player(&mut app, Vec3::new(0.5, 0., 0.5));
     let world = app.world_mut();

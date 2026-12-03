@@ -5,7 +5,7 @@ use crate::{
 };
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
-use voxel_assets::BlockIcons;
+use voxel_assets::ItemIcons;
 
 /// References to a cell's retained icon and quantity label.
 struct Widgets {
@@ -187,10 +187,10 @@ impl InventorySlot {
                 continue;
             }
             if displayed.is_added()
-                || displayed.0.map(|s| s.block) != stack.map(|s| s.block)
+                || displayed.0.map(|s| s.item) != stack.map(|s| s.item)
             {
                 let handle =
-                    stack.and_then(|s| content.icons.as_ref()?.get(s.block));
+                    stack.and_then(|s| content.icons.as_ref()?.get(s.item));
                 if let Ok((mut image, mut visible)) =
                     content.images.get_mut(slot.widgets.icon)
                 {
@@ -242,7 +242,7 @@ impl InventorySlot {
 /// Child components updated together from the shared inventory.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SlotContents<'w, 's> {
-    icons: Option<Res<'w, BlockIcons>>,
+    icons: Option<Res<'w, ItemIcons>>,
     images: Query<'w, 's, (&'static mut ImageNode, &'static mut Visibility)>,
     labels: Query<'w, 's, &'static mut Text>,
 }

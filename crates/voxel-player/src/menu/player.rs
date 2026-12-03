@@ -64,9 +64,9 @@ impl InventoryPlayer<'_, '_> {
         let removed = storage.take(slot, amount);
         debug_assert_eq!(removed, Some(item.stack()));
         tracing::debug!(
-            "threw {} of block {} from slot {:?}",
+            "threw {} of item {} from slot {:?}",
             item.stack().count,
-            source.block,
+            source.item.id(),
             slot
         );
         item.spawn(&mut self.commands);

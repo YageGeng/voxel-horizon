@@ -430,10 +430,20 @@ impl OpaqueTexels {
 
     /// Whether `layer`'s texel under `uv` is opaque; coordinates wrap like the array's sampler.
     fn contains(&self, layer: u16, uv: Vec2) -> bool {
-        let edge = self.edge as usize;
         let texel = (uv.rem_euclid(Vec2::ONE) * self.edge as f32)
             .as_uvec2()
             .min(UVec2::splat(self.edge.saturating_sub(1)));
+        self.texel(layer, texel)
+    }
+
+    /// Whether `layer`'s texel at `texel` (from the top-left corner) is opaque; texels outside
+    /// the layer are not.
+    #[must_use]
+    pub fn texel(&self, layer: u16, texel: UVec2) -> bool {
+        let edge = self.edge as usize;
+        if texel.x >= self.edge || texel.y >= self.edge {
+            return false;
+        }
         let bit = usize::from(layer) * edge * edge
             + texel.y as usize * edge
             + texel.x as usize;

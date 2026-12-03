@@ -2,7 +2,7 @@
 use crate::ItemStack;
 use crate::menu::{InventoryMenu, InventoryPointer};
 use bevy::prelude::*;
-use voxel_assets::BlockIcons;
+use voxel_assets::ItemIcons;
 
 #[derive(Component)]
 pub(crate) struct DragPreview {
@@ -53,7 +53,7 @@ impl DragPreview {
         menu: Res<'_, InventoryMenu>,
         pointer: Res<'_, InventoryPointer>,
         scale: Option<Res<'_, UiScale>>,
-        icons: Option<Res<'_, BlockIcons>>,
+        icons: Option<Res<'_, ItemIcons>>,
         widgets: Single<'_, '_, PreviewWidgets<'_>>,
         mut labels: Query<'_, '_, &mut Text>,
     ) {
@@ -75,7 +75,7 @@ impl DragPreview {
             return;
         }
         if let Some(handle) =
-            icons.as_deref().and_then(|icons| icons.get(stack.block))
+            icons.as_deref().and_then(|icons| icons.get(stack.item))
         {
             image.image = handle.clone();
             image.color = Color::WHITE;

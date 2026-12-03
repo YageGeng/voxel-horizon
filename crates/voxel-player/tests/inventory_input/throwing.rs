@@ -5,7 +5,7 @@ use bevy::input::ButtonState::{Pressed, Released};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_player::{
-    CameraMode, Inventory, ItemStack, Look, Player, TransferAmount,
+    CameraMode, Inventory, Item, ItemStack, Look, Player, TransferAmount,
 };
 use voxel_world::{DroppedItem, VoxelWorld};
 
@@ -22,8 +22,14 @@ fn scene() -> App {
     ));
     common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
     let mut bag = app.world_mut().resource_mut::<Inventory>();
-    bag.slots.insert(ItemStack { block: 1, count: 1 });
-    bag.slots.insert(ItemStack { block: 2, count: 8 });
+    bag.slots.insert(ItemStack {
+        item: Item::new(1, 64),
+        count: 1,
+    });
+    bag.slots.insert(ItemStack {
+        item: Item::new(2, 64),
+        count: 8,
+    });
     app
 }
 
@@ -71,7 +77,13 @@ fn throws_one_then_the_selected_stack() {
         );
         let first = drops(&mut app);
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].stack(), ItemStack { block: 2, count: 1 });
+        assert_eq!(
+            first[0].stack(),
+            ItemStack {
+                item: Item::new(2, 64),
+                count: 1
+            }
+        );
         let origin = first[0].position();
         app.update();
         let next = drops(&mut app);
@@ -146,7 +158,13 @@ fn inventory_throws_from_hover_with_another_slot_selected() {
         app.world().resource::<Inventory>().stack(10).unwrap().count,
         7
     );
-    assert_eq!(drops(&mut app)[0].stack(), ItemStack { block: 2, count: 1 });
+    assert_eq!(
+        drops(&mut app)[0].stack(),
+        ItemStack {
+            item: Item::new(2, 64),
+            count: 1
+        }
+    );
 }
 
 /// Empty space, empty cells, dragging and closing the panel cannot throw from the hotbar.
@@ -193,7 +211,7 @@ fn wall_throw_round_trips_a_full_inventory() {
         .unwrap();
     common::place_player(&mut app, Vec3::new(4.5, 0., 6.301));
     let mut bag = app.world_mut().resource_mut::<Inventory>();
-    while bag.collect_one(2) {}
+    while bag.collect_one(Item::new(2, 64)) {}
     assert_eq!(bag.stack(1).unwrap().count, 64);
     key(&mut app, KeyCode::Digit2, Pressed);
     key(&mut app, KeyCode::ControlLeft, Pressed);
@@ -205,7 +223,7 @@ fn wall_throw_round_trips_a_full_inventory() {
         assert_eq!(
             items[0].stack(),
             ItemStack {
-                block: 2,
+                item: Item::new(2, 64),
                 count: 64
             }
         );
@@ -224,7 +242,7 @@ fn wall_throw_round_trips_a_full_inventory() {
     assert_eq!(
         app.world().resource::<Inventory>().stack(1),
         Some(ItemStack {
-            block: 2,
+            item: Item::new(2, 64),
             count: 64
         })
     );
@@ -299,12 +317,18 @@ fn throw_modifiers_do_not_survive_the_world() {
     app.world_mut()
         .resource_mut::<Inventory>()
         .slots
-        .insert(ItemStack { block: 2, count: 3 });
+        .insert(ItemStack {
+            item: Item::new(2, 64),
+            count: 3,
+        });
     key(&mut app, KeyCode::KeyQ, Pressed);
     app.update();
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(ItemStack { block: 2, count: 2 })
+        Some(ItemStack {
+            item: Item::new(2, 64),
+            count: 2
+        })
     );
 }
 
@@ -344,9 +368,21 @@ fn throws_follow_hotbar_selection_order() {
             app.update();
             let stacks = drops(&mut app);
             let (slot, item) = if select_first {
-                (1, ItemStack { block: 2, count: 8 })
+                (
+                    1,
+                    ItemStack {
+                        item: Item::new(2, 64),
+                        count: 8,
+                    },
+                )
             } else {
-                (0, ItemStack { block: 1, count: 1 })
+                (
+                    0,
+                    ItemStack {
+                        item: Item::new(1, 64),
+                        count: 1,
+                    },
+                )
             };
             assert_eq!(stacks.len(), 1);
             assert_eq!(
@@ -432,7 +468,10 @@ fn ctrl_held_during_loading_applies_to_the_first_throw() {
         app.world_mut()
             .resource_mut::<Inventory>()
             .slots
-            .insert(ItemStack { block: 2, count: 8 });
+            .insert(ItemStack {
+                item: Item::new(2, 64),
+                count: 8,
+            });
         key(&mut app, KeyCode::KeyQ, Pressed);
         app.update();
         let stacks = drops(&mut app);
@@ -470,5 +509,11 @@ fn capturing_click_does_not_mine_the_target() {
     assert_eq!(app.world_mut().run_system_once(move |world: VoxelReader<'_, '_>| world.block(cell)).unwrap(), Some(stone));
     let items = drops(&mut app);
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].stack(), ItemStack { block: 1, count: 1 });
+    assert_eq!(
+        items[0].stack(),
+        ItemStack {
+            item: Item::new(1, 64),
+            count: 1
+        }
+    );
 }

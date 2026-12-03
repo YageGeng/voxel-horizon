@@ -24,6 +24,12 @@ pub enum RegistryError {
         /// Model whose chain is too long.
         model: String,
     },
+    /// An item model must derive from `builtin/generated` to be extruded from its sprite.
+    #[error("item model `{model}` does not derive from builtin/generated")]
+    NotGenerated {
+        /// Model being resolved.
+        model: String,
+    },
     /// A `#variable` is bound nowhere in the model's chain.
     #[error("model `{model}`: texture variable `#{variable}` is not defined")]
     UnresolvedTexture {

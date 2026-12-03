@@ -6,8 +6,8 @@ use glam::Vec3;
 use typed_builder::TypedBuilder;
 
 use crate::error::CycleChain;
-use crate::schema::{ModelFile, RotationFile};
-use crate::{Face, Quarter, RegistryError, ResourceLocation};
+use crate::schema::{DisplayFile, ModelFile, RotationFile};
+use crate::{Face, ItemDisplay, Quarter, RegistryError, ResourceLocation};
 
 /// A model with its parent chain applied: concrete elements and textures.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +92,62 @@ pub struct ModelResolver<'a> {
 impl ModelResolver<'_> {
     /// Most models one parent chain may hold.
     pub const MAX_CHAIN: usize = 32;
+
+    /// Path of the builtin parent, in the default namespace, whose models are extruded from
+    /// their `layer0` sprite. It ends a parent chain without a model file of its own.
+    pub const GENERATED: &str = "builtin/generated";
+
+    /// Whether `parent` names the builtin generated model.
+    fn is_generated(parent: &ResourceLocation) -> bool {
+        parent.namespace() == ResourceLocation::DEFAULT_NAMESPACE
+            && parent.path() == Self::GENERATED
+    }
+
+    /// Display poses along `id`'s chain; a model's context replaces its parents' as a whole.
+    ///
+    /// # Errors
+    /// Missing or cyclic parents and chains over [`Self::MAX_CHAIN`].
+    pub fn display(
+        &self,
+        id: &ResourceLocation,
+    ) -> Result<ItemDisplay, RegistryError> {
+        Ok(Self::merged_display(&self.chain(id)?))
+    }
+
+    /// The `layer0` sprite and display poses of an item model deriving from
+    /// [`Self::GENERATED`], from one walk of its parent chain.
+    ///
+    /// # Errors
+    /// [`RegistryError::NotGenerated`] for other models, an unbound `layer0`, and the chain
+    /// errors of [`Self::display`].
+    pub fn generated(
+        &self,
+        id: &ResourceLocation,
+    ) -> Result<(ResourceLocation, ItemDisplay), RegistryError> {
+        let chain = self.chain(id)?;
+        let generated = chain
+            .last()
+            .and_then(|(_, root)| root.parent.as_ref())
+            .is_some_and(Self::is_generated);
+        if !generated {
+            return Err(RegistryError::NotGenerated {
+                model: id.to_string(),
+            });
+        }
+        let layer = TextureBinding::new(id, &chain).resolve("#layer0")?;
+        Ok((layer, Self::merged_display(&chain)))
+    }
+
+    /// Folds a leaf-first chain's display files, each child overriding its parents per context.
+    fn merged_display(
+        chain: &[(&ResourceLocation, &ModelFile)],
+    ) -> ItemDisplay {
+        chain
+            .iter()
+            .filter_map(|(_, model)| model.display)
+            .fold(DisplayFile::default(), DisplayFile::or)
+            .into()
+    }
 
     /// Flattens `id`'s parent chain into elements with concrete textures
     /// and texture rectangles.
@@ -204,8 +260,9 @@ impl ModelResolver<'_> {
             })?;
             chain.push((current, model));
             match &model.parent {
-                Some(parent) => current = parent,
-                None => return Ok(chain),
+                Some(parent) if !Self::is_generated(parent) => current = parent,
+                // The builtin generated parent has no file; it only marks extruded sprites.
+                _ => return Ok(chain),
             }
         }
     }
@@ -461,6 +518,65 @@ mod tests {
                 variable: "top".to_owned(),
             }
         );
+    }
+
+    /// Extruded item models: a handheld chain over the builtin generated parent.
+    fn item_models() -> HashMap<ResourceLocation, ModelFile> {
+        models(&[
+            (
+                "item/generated",
+                r#"{"parent":"builtin/generated",
+                    "display":{"ground":{"scale":[2,2,2]}}}"#,
+            ),
+            (
+                "item/handheld",
+                r#"{"parent":"item/generated","display":{"thirdperson_righthand":
+                    {"rotation":[0,0,90],"translation":[16,0,0]}}}"#,
+            ),
+            (
+                "item/pick",
+                r#"{"parent":"item/handheld","textures":{"layer0":"item/pick"}}"#,
+            ),
+            ("block/cube", CUBE),
+        ])
+    }
+
+    /// Each display context is replaced as a whole by the nearest model that sets it.
+    #[test]
+    fn child_display_overrides_parent_per_context() {
+        let table = item_models();
+        let resolver = ModelResolver { models: &table };
+        let d = resolver.display(&"item/pick".parse().unwrap()).unwrap();
+        assert_eq!(d.ground.scale, Vec3::splat(2.));
+        assert_eq!(d.third_person.translation, Vec3::X);
+        assert!(d.third_person.rotation.abs_diff_eq(
+            glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            1e-6
+        ));
+        assert_eq!(d.first_person, crate::DisplayTransform::default());
+    }
+
+    /// The builtin parent ends a chain without a model file and names the sprite layer.
+    #[test]
+    fn builtin_generated_parent_needs_no_file() {
+        let table = item_models();
+        let resolver = ModelResolver { models: &table };
+        let pick = "item/pick".parse().unwrap();
+        assert!(resolver.resolve(&pick).unwrap().elements.is_empty());
+        let (layer, display) = resolver.generated(&pick).unwrap();
+        assert_eq!(layer.to_string(), "horizon:item/pick");
+        assert_eq!(display, resolver.display(&pick).unwrap());
+    }
+
+    /// Element models are not extruded sprites.
+    #[test]
+    fn generated_requires_the_builtin_parent() {
+        let table = item_models();
+        let resolver = ModelResolver { models: &table };
+        assert!(matches!(
+            resolver.generated(&"block/cube".parse().unwrap()),
+            Err(RegistryError::NotGenerated { .. })
+        ));
     }
 
     /// Auto-UV follows MC's table for every side of an uneven box.

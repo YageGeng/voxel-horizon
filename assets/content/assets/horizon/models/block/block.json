@@ -1,1 +1,14 @@
-{}
+{
+  "display": {
+    "firstperson_righthand": {
+      "rotation": [0, 45, 0],
+      "translation": [0, -1.5, -1.5],
+      "scale": [0.18, 0.18, 0.18]
+    },
+    "thirdperson_righthand": {
+      "rotation": [0, 45, 0],
+      "translation": [0, -1, -3],
+      "scale": [0.375, 0.375, 0.375]
+    }
+  }
+}

@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 use voxel_block::BlockId;
+use voxel_player::Item;
 use voxel_player::Target;
 use voxel_render::MiningCracks;
 use voxel_world::{Debris, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld};
@@ -293,7 +294,7 @@ fn a_new_occluder_on_the_deadline_protects_the_old_target() {
             .0
             .world_mut()
             .resource_mut::<voxel_player::Inventory>()
-            .collect_one(log)
+            .collect_one(Item::new(log, 64))
     );
     scene.press();
     scene.frames(95);

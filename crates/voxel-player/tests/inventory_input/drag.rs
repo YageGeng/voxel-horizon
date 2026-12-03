@@ -8,6 +8,7 @@ use bevy::window::{
     CursorLeft, CursorOptions, PrimaryWindow, WindowEvent, WindowFocused,
     WindowResized,
 };
+use voxel_player::Item;
 use voxel_player::{Inventory, TransferAmount};
 
 /// A focused native window with the inventory open, two kinds, and a stack in storage.
@@ -20,10 +21,10 @@ fn drag_scene() -> App {
     ));
     let mut inventory = app.world_mut().resource_mut::<Inventory>();
     for _ in 0..8 {
-        inventory.collect_one(1);
+        inventory.collect_one(Item::new(1, 64));
     }
     inventory.transfer(0, 9, TransferAmount::Stack);
-    inventory.collect_one(2);
+    inventory.collect_one(Item::new(2, 64));
     key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
     app.update();
     key(&mut app, KeyCode::KeyE, ButtonState::Released);
@@ -53,7 +54,7 @@ fn drag_between_storage_and_hotbar_in_one_frame() {
     drag(&mut app, 8, 10);
     let bag = app.world().resource::<Inventory>();
     assert_eq!(bag.stack(0).unwrap().count, 8);
-    assert_eq!(bag.stack(10).unwrap().block, 2);
+    assert_eq!(bag.stack(10).unwrap().item.id(), 2);
     assert!(bag.stack(8).is_none());
 }
 
@@ -97,7 +98,7 @@ fn drag_merges_only_the_available_capacity() {
     let mut app = drag_scene();
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     for _ in 0..60 {
-        bag.collect_one(1);
+        bag.collect_one(Item::new(1, 64));
     }
     // The storage stack was filled to 64 first; the other four now occupy hotbar slot two.
     assert_eq!(bag.stack(9).unwrap().count, 64);
@@ -158,7 +159,9 @@ fn interrupted_drags_conserve_items_and_clear_the_hand() {
             }
             "close" => key(&mut app, KeyCode::Escape, ButtonState::Pressed),
             _ => {
-                app.world_mut().resource_mut::<Inventory>().collect_one(1);
+                app.world_mut()
+                    .resource_mut::<Inventory>()
+                    .collect_one(Item::new(1, 64));
             }
         }
         button(&mut app, MouseButton::Left, ButtonState::Released);
@@ -192,7 +195,7 @@ fn drag_overrides_an_old_selection_without_moving_it() {
     app.update();
     click_slot(&mut app, 10, MouseButton::Left);
     let bag = app.world().resource::<Inventory>();
-    assert_eq!(bag.stack(0).unwrap().block, 2);
+    assert_eq!(bag.stack(0).unwrap().item.id(), 2);
     assert_eq!(bag.stack(8).unwrap().count, 8);
     assert!(bag.stack(9).is_none() && bag.stack(10).is_none());
 }
@@ -236,7 +239,7 @@ fn drop_uses_the_current_destination() {
     button(&mut app, MouseButton::Left, ButtonState::Released);
     app.update();
     let bag = app.world().resource::<Inventory>();
-    assert_eq!(bag.stack(9).unwrap().block, 2);
+    assert_eq!(bag.stack(9).unwrap().item.id(), 2);
     assert_eq!(bag.stack(8).unwrap().count, 8);
 }
 

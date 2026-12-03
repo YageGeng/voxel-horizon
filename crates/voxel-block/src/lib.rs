@@ -8,6 +8,7 @@ mod error;
 mod face;
 mod hardness;
 mod id;
+mod item;
 mod location;
 mod paint;
 mod registry;
@@ -24,14 +25,16 @@ pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
 pub use hardness::Hardness;
 pub use id::BlockId;
+pub use item::{DisplayTransform, ItemDisplay, ItemModel};
 pub use location::{LocationError, ResourceLocation};
 pub use paint::{FacePaint, Paint, PaintPalette};
 pub use registry::{BlockDef, BlockRegistry, EmissionTable};
+pub use resolve::ModelResolver;
 pub use schema::{
     AnimationMeta, BadVariant, BlockDataFile, BlockStateFile, CompositeLayer,
-    CompositeTextureFile, ElementFile, FaceFile, FromJson, Layer, McMeta,
-    ModelFile, RotationFile, TagEntry, TagFile, VariantModel, VariantValue,
-    ViewMedium,
+    CompositeTextureFile, DisplayFile, ElementFile, FaceFile, FromJson,
+    ItemDataFile, Layer, McMeta, ModelFile, RotationFile, TagEntry, TagFile,
+    TransformFile, VariantModel, VariantValue, ViewMedium,
 };
 pub use state::{BakedFace, BlockState, TileKey};
 pub use tags::TagId;

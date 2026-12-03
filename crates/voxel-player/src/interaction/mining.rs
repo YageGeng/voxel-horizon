@@ -3,6 +3,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use typed_builder::TypedBuilder;
+use voxel_assets::Items;
 use voxel_block::{BlockId, Hardness};
 use voxel_render::{CrackTarget, MiningCracks};
 use voxel_world::{
@@ -54,6 +55,7 @@ impl MinedBlock {
     pub(crate) fn commit(
         event: On<'_, '_, Self>,
         aim: CurrentAim<'_, '_>,
+        items: Res<'_, Items>,
         mut world: VoxelWorld<'_, '_>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -73,8 +75,9 @@ impl MinedBlock {
                     registry.block(kind).name,
                     hit.cell
                 );
-                if let Some(drop) = DroppedItem::mined(kind, hit.cell, hit.face)
-                {
+                if let Some(drop) = items.0.block_item(kind).and_then(|item| {
+                    DroppedItem::mined(item, hit.cell, hit.face)
+                }) {
                     drop.spawn(&mut commands);
                 }
                 commands.trigger(MiningDebris::Break {

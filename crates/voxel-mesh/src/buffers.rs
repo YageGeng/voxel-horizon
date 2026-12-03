@@ -257,6 +257,17 @@ impl From<&voxel_block::BlockState> for MeshBuffers {
     }
 }
 
+impl From<&voxel_block::ItemModel> for MeshBuffers {
+    /// Builds a dropped or held item centered on the origin, lit by its instance tag.
+    fn from(model: &voxel_block::ItemModel) -> Self {
+        let mut mesh = Self::default();
+        for face in &model.faces {
+            mesh.push_item_face(face, face.uvs);
+        }
+        mesh
+    }
+}
+
 impl MeshBuffers {
     /// Builds an isolated model centered on its block whose faces show only the `[min, max]`
     /// fraction of their authored UV rectangles, as small fragments of the block do.
@@ -271,23 +282,32 @@ impl MeshBuffers {
             .map(|p| min + p * (max - min));
         state.for_each_face_group(glam::IVec3::ZERO, |group| {
             for face in group {
-                let mut surface = PackedVertex::surface(
-                    face.normal,
-                    face.texture.base_layer,
-                    face.paint,
-                    false,
-                );
-                // Item models take their cell light from the per-instance mesh tag instead.
-                surface.item_light = true;
-                mesh.push_quad(
-                    face.corners.map(|c| c - Vec3::splat(0.5)),
-                    window.map(|p| face.uv_at(p)),
-                    surface,
-                    [0; 4],
-                );
+                mesh.push_item_face(face, window.map(|p| face.uv_at(p)));
             }
         });
         mesh
+    }
+
+    /// Adds one face of an isolated model centered on the origin with the given corner UVs.
+    fn push_item_face(
+        &mut self,
+        face: &voxel_block::BakedFace,
+        uvs: [Vec2; 4],
+    ) {
+        let mut surface = PackedVertex::surface(
+            face.normal,
+            face.texture.base_layer,
+            face.paint,
+            false,
+        );
+        // Item models take their cell light from the per-instance mesh tag instead.
+        surface.item_light = true;
+        self.push_quad(
+            face.corners.map(|c| c - Vec3::splat(0.5)),
+            uvs,
+            surface,
+            [0; 4],
+        );
     }
 }
 
@@ -348,6 +368,47 @@ mod tests {
         let a = PackedVertex::decode_position(mesh.vertices()[0]);
         let b = PackedVertex::decode_position(mesh.vertices()[1]);
         assert_eq!(mesh.bounds(), Some((a.min(b), a.max(b))));
+    }
+
+    /// Item models mesh every face once and take their light from the instance tag.
+    #[test]
+    fn item_model_mesh_has_one_quad_per_face() {
+        let model = voxel_block::ItemModel::generated(
+            TextureRef { base_layer: 7 },
+            16,
+            |t| t.y == 4 && (3..=4).contains(&t.x),
+            voxel_block::ItemDisplay::default(),
+        );
+        let mesh = MeshBuffers::from(&model);
+        assert_eq!(mesh.quad_count(), 8);
+        assert!(decoded(&mesh).iter().all(|v| v.item_light));
+    }
+
+    /// Every extruded triangle winds counter-clockwise around its face normal, so the visible
+    /// side of each face is the one its lighting normal points to.
+    #[test]
+    fn item_model_triangles_wind_around_their_normals() {
+        let model = voxel_block::ItemModel::generated(
+            TextureRef { base_layer: 7 },
+            16,
+            |t| (3..=5).contains(&t.x) && (2..=4).contains(&t.y),
+            voxel_block::ItemDisplay::default(),
+        );
+        let mesh = MeshBuffers::from(&model);
+        let vertices = decoded(&mesh);
+        // Each face appends four corners and two triangles, in face order.
+        let (quads, _) = mesh.indices.as_chunks::<6>();
+        for (quad, face) in quads.iter().zip(&model.faces) {
+            for triangle in quad.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|i| vertices[i as usize].position);
+                let winding = (b - a).cross(c - a).normalize();
+                assert!(
+                    winding.abs_diff_eq(face.normal, 1e-3),
+                    "{winding} vs {}",
+                    face.normal
+                );
+            }
+        }
     }
 
     /// Merged quads stretch positions and tile UVs by their extent.

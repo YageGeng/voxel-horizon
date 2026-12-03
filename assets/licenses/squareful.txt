@@ -5,6 +5,7 @@ resource pack by XeKr (https://modrinth.com/resourcepack/xekrsquarepattern, vers
 licensed under CC BY-NC-ND 4.0 (https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 The files are unmodified copies; some are renamed to this project's block names.
+Item textures under `item/` (such as `item/stone_pickaxe.png`) are unmodified copies too.
 The `*.json` files next to them are this project's own: they tell the engine how to
 combine pack textures in memory at load time (the grass block side and the chest
 faces). No combined image is stored or distributed.

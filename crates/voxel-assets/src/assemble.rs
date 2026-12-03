@@ -12,16 +12,18 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile, McMeta,
-    ModelFile, RegistryBuilder, ResourceLocation, TagFile,
+    AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile,
+    ItemDataFile, McMeta, ModelFile, ModelResolver, RegistryBuilder,
+    ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
+use crate::items::{ItemBaker, ItemRegistry};
 use crate::path::ContentKind;
 use crate::{
-    BlockIcons, BlockTextures, Blocks, ContentError, Generator, Hotbar,
+    BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
     OpaqueTexels, TextAsset, TextureArrayBuilder, WorldSeed,
 };
 
@@ -42,6 +44,9 @@ struct ContentFiles {
     states: BTreeMap<ResourceLocation, BlockStateFile>,
     #[builder(default)]
     data: BTreeMap<ResourceLocation, BlockDataFile>,
+    /// Items that are not blocks, by id.
+    #[builder(default)]
+    items: BTreeMap<ResourceLocation, ItemDataFile>,
     #[builder(default)]
     models: HashMap<ResourceLocation, ModelFile>,
     #[builder(default)]
@@ -80,6 +85,9 @@ impl ContentFiles {
             }
             ContentKind::BlockData => {
                 self.data.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::ItemData => {
+                self.items.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::Model => {
                 self.models.insert(id, serde_json::from_str(text)?);
@@ -215,9 +223,12 @@ impl ContentAssets<'_> {
 
         let mut array = TextureArrayBuilder::default();
         let mut animated = 0;
-        // Only block textures become layers; others, such as entity atlases, are composite sources.
+        // Only block and item textures become layers; others, such as entity atlases, are
+        // composite sources.
         for (id, handle) in &files.textures {
-            if !id.path().starts_with("block/") {
+            if !(id.path().starts_with("block/")
+                || id.path().starts_with("item/"))
+            {
                 continue;
             }
             let image =
@@ -282,11 +293,29 @@ impl ContentAssets<'_> {
             &registry,
         )?;
 
+        // Read before the array's pixels move into the image asset.
+        let opaque = OpaqueTexels::from(&built);
+        let baker = ItemBaker::builder()
+            .resolver(ModelResolver {
+                models: &files.models,
+            })
+            .table(&built.table)
+            .opaque(&opaque)
+            .build();
+        let generated = files
+            .items
+            .iter()
+            .map(|(name, data)| Ok((name.clone(), *data, baker.model(name)?)))
+            .collect::<Result<Vec<_>, ContentError>>()?;
+        let items =
+            ItemRegistry::build(&registry, baker.block_display()?, generated)?;
+
         let namespaces: Vec<&str> =
             files.namespaces.iter().map(String::as_str).collect();
         let stats = ContentStats::builder()
             .namespaces(namespaces.join(", "))
             .block_files(files.data.len())
+            .item_files(files.items.len())
             .model_files(files.models.len())
             .textures(files.textures.len())
             .animated(animated)
@@ -294,8 +323,6 @@ impl ContentAssets<'_> {
             .states(registry.state_count())
             .layers(layers as usize)
             .build();
-        // Read before the array's pixels move into the image asset.
-        let opaque = OpaqueTexels::from(&built);
         // Collected before the registry moves into its shared handle.
         let paints: Vec<u32> = registry
             .paints()
@@ -303,7 +330,8 @@ impl ContentAssets<'_> {
             .map(|paint| paint.packed())
             .collect();
         Ok(Content::builder()
-            .icons(BlockIcons::bake(&registry, &built, &mut self.images))
+            .icons(ItemIcons::bake(&registry, &items, &built, &mut self.images))
+            .items(Items(Arc::new(items)))
             .blocks(Blocks(Arc::new(registry)))
             .textures(
                 BlockTextures::builder()

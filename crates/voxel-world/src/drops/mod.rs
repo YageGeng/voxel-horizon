@@ -19,13 +19,13 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_block::Face;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_inventory::{Container, ItemStack};
+use voxel_inventory::{Container, Item, ItemStack};
 use voxel_physics::SolidQuery;
 use voxel_render::VoxelMaterials;
 
 use crate::StreamingSet;
 use motion::DropMotion;
-use render::DropModels;
+pub use render::{ItemModels, ItemPose, ItemRenderer, ItemVisual};
 use streaming::DormantDrops;
 
 /// One collectible stack. Its simulation position is independent of visual rotation and bobbing.
@@ -54,14 +54,14 @@ impl DroppedItem {
     }
 
     /// Ejects one item toward the exposed face, with a reproducible sideways impulse.
-    pub fn mined(block: u16, cell: IVec3, face: Face) -> Option<Self> {
+    pub fn mined(item: Item, cell: IVec3, face: Face) -> Option<Self> {
         let normal = face.normal().as_vec3();
         let seed = cell.x.cast_unsigned().wrapping_mul(73_856_093)
             ^ cell.y.cast_unsigned().wrapping_mul(19_349_663)
             ^ cell.z.cast_unsigned().wrapping_mul(83_492_791);
         let (x, z) = ((seed % 360) as f32).to_radians().sin_cos();
         Self::new(
-            ItemStack { block, count: 1 },
+            ItemStack { item, count: 1 },
             cell.as_vec3() + Vec3::splat(0.5) + normal * 0.22,
             Vec3::new(x * 0.8 + normal.x, 3.6, z * 0.8 + normal.z),
         )
@@ -166,12 +166,12 @@ impl Plugin for DroppedItemPlugin {
             .add_observer(GroundStacks::unregister)
             .init_resource::<DormantDrops>()
             .add_observer(DormantDrops::departed)
-            .init_resource::<DropModels>()
+            .init_resource::<ItemModels>()
             .init_resource::<DebrisModels>()
             .add_observer(MiningDebris::scatter)
             .add_systems(
                 OnExit(GameState::InGame),
-                (DormantDrops::clear, DropModels::clear, DebrisModels::clear),
+                (DormantDrops::clear, ItemModels::clear, DebrisModels::clear),
             )
             .add_systems(
                 FixedUpdate,
@@ -187,7 +187,7 @@ impl Plugin for DroppedItemPlugin {
                     Debris::step.run_if(any_with_component::<Debris>),
                     ItemLight::sample
                         .after(StreamingSet::Apply)
-                        .after(DropModels::attach),
+                        .after(ItemModels::attach),
                 )
                     .chain()
                     .run_if(in_state(GameState::InGame)),
@@ -198,9 +198,10 @@ impl Plugin for DroppedItemPlugin {
                     // Publish externally replaced positions during the ordinary animation pass.
                     // The pipe keeps streaming and this snapshot in the same system invocation.
                     DroppedItem::animate.pipe(DormantDrops::stream),
-                    DropModels::attach
+                    ItemModels::attach
                         .run_if(resource_exists::<VoxelMaterials>)
-                        .run_if(resource_exists::<Assets<Mesh>>),
+                        .run_if(resource_exists::<Assets<Mesh>>)
+                        .run_if(resource_exists::<voxel_assets::Items>),
                 )
                     .chain()
                     .after(StreamingSet::Collect)

@@ -1,4 +1,5 @@
 //! Fixed-step swept collision and interpolation of a small spinning block.
+use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use voxel_block::Aabb;
 use voxel_chunk::{Chunk, ChunkPos};
@@ -75,6 +76,17 @@ impl DropMotion {
             .with_rotation(Quat::from_rotation_y(time * 1.8))
             .with_scale(Vec3::splat(Self::SIZE))
     }
+}
+
+/// A drop whose render transform follows its interpolated physics state.
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub(super) struct AnimatedDrop {
+    id: Entity,
+    item: Ref<'static, DroppedItem>,
+    transform: &'static mut Transform,
+    /// Model offset inside the physical box, present once the model is attached.
+    pose: Option<&'static super::render::GroundPose>,
 }
 
 impl DroppedItem {
@@ -154,22 +166,19 @@ impl DroppedItem {
         time: Res<'_, Time>,
         fixed: Res<'_, Time<Fixed>>,
         mut index: ResMut<'_, DropIndex>,
-        mut drops: Query<
-            '_,
-            '_,
-            (Entity, Ref<'_, Self>, Option<&mut Transform>),
-        >,
+        mut drops: Query<'_, '_, AnimatedDrop>,
     ) {
-        for (id, item, transform) in &mut drops {
+        for mut drop in &mut drops {
             // Public ECS callers may replace a mutable stack without triggering an insert hook.
-            if item.is_changed() {
-                index.track(id, item.position());
+            if drop.item.is_changed() {
+                index.track(drop.id, drop.item.position());
             }
-            if let Some(mut transform) = transform {
-                *transform = item
-                    .motion
-                    .transform(fixed.overstep_fraction(), time.elapsed_secs());
-            }
+            let body = drop
+                .item
+                .motion
+                .transform(fixed.overstep_fraction(), time.elapsed_secs());
+            // The model's ground pose is relative to the spinning, bobbing physical box.
+            *drop.transform = drop.pose.map_or(body, |pose| body * pose.0);
         }
     }
 }

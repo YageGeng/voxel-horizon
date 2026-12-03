@@ -57,6 +57,7 @@ impl LoadingHandles {
                     handles.started.elapsed().as_millis()
                 );
                 commands.insert_resource(content.blocks);
+                commands.insert_resource(content.items);
                 commands.insert_resource(content.textures);
                 commands.insert_resource(content.icons);
                 commands.insert_resource(content.worldgen);

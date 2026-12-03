@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use voxel_world::DroppedItem;
 
 use crate::{CameraMode, PhysicsPos, Player};
-use voxel_inventory::{Container, ItemStack, TransferAmount};
+use voxel_inventory::{Container, Item, ItemStack, TransferAmount};
 
 /// The first nine cells form the hotbar and precede main storage in pickup order.
 #[derive(Resource, Debug, Default)]
@@ -22,8 +22,8 @@ impl Inventory {
     }
 
     /// Fills existing stacks first, preferring hotbar cells within each pickup pass.
-    pub fn collect_one(&mut self, block: u16) -> bool {
-        self.slots.collect_one(block)
+    pub fn collect_one(&mut self, item: Item) -> bool {
+        self.slots.collect_one(item)
     }
 
     /// Transfers nearby ground stacks after both player and item physics have advanced.

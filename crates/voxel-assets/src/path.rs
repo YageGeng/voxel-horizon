@@ -25,6 +25,8 @@ pub(crate) enum ContentKind {
     Worldgen,
     /// `data/<ns>/hotbar.json`.
     Hotbar,
+    /// `data/<ns>/item/<item>.json`, for items that are not blocks.
+    ItemData,
 }
 
 impl ContentKind {
@@ -105,6 +107,12 @@ impl ContentKind {
                 name.strip_suffix(".json")?.to_owned(),
             ));
         }
+        if let Some(name) = rest.strip_prefix("item/") {
+            return Some((
+                ContentKind::ItemData,
+                name.strip_suffix(".json")?.to_owned(),
+            ));
+        }
         let name = rest.strip_prefix("tags/block/")?;
         Some((ContentKind::Tag, name.strip_suffix(".json")?.to_owned()))
     }
@@ -171,6 +179,11 @@ mod tests {
                 "content/data/horizon/hotbar.json",
                 ContentKind::Hotbar,
                 "horizon:hotbar",
+            ),
+            (
+                "content/data/horizon/item/stone_pickaxe.json",
+                ContentKind::ItemData,
+                "horizon:stone_pickaxe",
             ),
         ];
         for (path, kind, id) in cases {
