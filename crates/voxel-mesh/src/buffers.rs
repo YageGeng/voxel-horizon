@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use glam::{Vec2, Vec3};
+use glam::{UVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{BakedFace, TileKey, ViewMedium};
 
@@ -22,13 +22,16 @@ pub struct MeshBuffers {
     pub quad_centers: Vec<Vec3>,
     /// Minimum and maximum of every pushed position.
     #[builder(default, setter(skip))]
-    bounds: Option<(Vec3, Vec3)>,
+    bounds: Option<(UVec3, UVec3)>,
     /// Vertices with a field outside the packed range, saturated on encoding.
     #[builder(default, setter(skip))]
     clamped: usize,
 }
 
 impl MeshBuffers {
+    /// Matches the four ambient occlusion levels in the voxel vertex shader.
+    pub const AO_BRIGHTNESS: [f32; 4] = [0.45, 0.6, 0.8, 1.0];
+
     /// Empty buffers with room for `quads` quads.
     #[must_use]
     pub fn with_quad_capacity(quads: usize) -> Self {
@@ -48,7 +51,12 @@ impl MeshBuffers {
     /// Minimum and maximum of every pushed position, or `None` when empty.
     #[must_use]
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.bounds
+        self.bounds.map(|(min, max)| {
+            (
+                PackedVertex::grid_position(min),
+                PackedVertex::grid_position(max),
+            )
+        })
     }
 
     /// Number of vertices with a field saturated on encoding.
@@ -65,10 +73,9 @@ impl MeshBuffers {
 
     /// Encodes one vertex, growing the bounds and counting saturated fields.
     pub fn push(&mut self, vertex: PackedVertex) {
-        let (words, clamped) = vertex.encode();
+        let (words, clamped, p) = vertex.encode_with_position();
         self.vertices.push(words);
         self.clamped += usize::from(clamped);
-        let p = vertex.position;
         self.bounds = Some(
             self.bounds
                 .map_or((p, p), |(min, max)| (min.min(p), max.max(p))),
@@ -329,6 +336,18 @@ mod tests {
         TileKey::new(Face::Up, &corners.map(Vec3::from), layer)
     }
 
+    /// Bounds enclose exactly the coordinates reconstructed by the vertex shader.
+    #[test]
+    fn bounds_match_quantized_and_saturated_positions() {
+        let mut mesh = MeshBuffers::default();
+        for position in [Vec3::splat(0.00004), Vec3::new(70., -10., 0.00004)] {
+            mesh.push(PackedVertex::builder().position(position).build());
+        }
+        let a = PackedVertex::decode_position(mesh.vertices()[0]);
+        let b = PackedVertex::decode_position(mesh.vertices()[1]);
+        assert_eq!(mesh.bounds(), Some((a.min(b), a.max(b))));
+    }
+
     /// Merged quads stretch positions and tile UVs by their extent.
     #[test]
     fn push_tile_scales_positions_and_uvs() {
@@ -348,7 +367,7 @@ mod tests {
         let up = PackedVertex::face_code(Vec3::Y);
         assert!(v.iter().all(|v| (v.layer, v.light, v.face) == (7, 3, up)));
         assert_eq!(
-            b.bounds,
+            b.bounds(),
             Some((Vec3::new(4., 1., 4.), Vec3::new(7., 1., 6.)))
         );
         assert_eq!(b.indices, vec![0, 1, 2, 0, 2, 3]);

@@ -115,7 +115,7 @@ struct Layout<'w, 's> {
 }
 
 impl Layout<'_, '_> {
-    /// Switches only occupied solid chunks; both layouts settle before warmup or readback begins.
+    /// Switches chunks with directional geometry; both layouts settle before warmup or readback begins.
     fn ready(&mut self, cull: bool, commands: &mut Commands<'_, '_>) -> bool {
         let requested = if cull {
             FaceCulling::Enabled
@@ -127,7 +127,7 @@ impl Layout<'_, '_> {
         }
         *self.facing = requested;
         for (id, meshes) in &self.built {
-            if meshes.solid.is_some() {
+            if meshes.solid.is_some() || meshes.cutout.is_some() {
                 commands.entity(id).insert(NeedsMesh);
             }
         }

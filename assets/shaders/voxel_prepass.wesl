@@ -1,6 +1,8 @@
 // Only alpha-tested draws need a texture sample to determine shadow coverage.
 // Cutout shadows use the first animation frame.
 
+@if(NORMAL_PREPASS)
+import super::voxel_normal::surface_normal;
 import bevy_pbr::prepass::io::{FragmentOutput, VertexOutput};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -21,12 +23,14 @@ fn discard_transparent(in: VertexOutput) {
 @if(PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    @if(NORMAL_PREPASS)
+    let normal = surface_normal(in.world_normal, in.world_position.xyz, is_front);
     discard_transparent(in);
     var out: FragmentOutput;
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.frag_depth = in.unclipped_depth;
     @if(NORMAL_PREPASS)
-    out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+    out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
     return out;
 }
 @else

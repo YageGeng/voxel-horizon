@@ -1,6 +1,8 @@
 //! Conversion of mesher output into packed Bevy meshes.
 
+mod editable;
 mod facing;
+pub use editable::{IntoEditableMesh, MissingPaint};
 pub use facing::{FaceDirections, FaceRanges, IndexRuns, TerrainFaces};
 
 use bevy::asset::RenderAssetUsages;
@@ -12,7 +14,7 @@ use bevy::mesh::{
 use bevy::shape::Aabb3d;
 use voxel_mesh::MeshBuffers;
 
-/// The only vertex attribute of every voxel mesh: one 16-byte [`voxel_mesh::PackedVertex`],
+/// The only vertex attribute of streamed voxel meshes: one 16-byte [`voxel_mesh::PackedVertex`],
 /// decoded by the voxel vertex shaders.
 pub const PACKED_VERTEX: MeshVertexAttribute = MeshVertexAttribute::new(
     "Voxel_Vertex",
@@ -151,6 +153,63 @@ mod tests {
             push_quad(&mut buffers, SQUARE, [0, 1, 2, 0, 2, 3], vertex);
         }
         buffers
+    }
+
+    /// Explicit editing consumes the packed mesh and exposes only ordinary mutable attributes.
+    #[test]
+    fn editing_expands_the_current_geometry_once() {
+        let mut source = quads(1);
+        let vertex = PackedVertex::builder()
+            .layer(4)
+            .paint(1)
+            .water(true)
+            .light(6)
+            .face(PackedVertex::TILTED)
+            .build();
+        push_quad(&mut source, SQUARE, [0, 1, 3, 1, 2, 3], vertex);
+        let tint = voxel_block::Paint {
+            tint: [20, 30, 40],
+            shade: false,
+        };
+        let mesh = source
+            .into_editable_mesh(&[voxel_block::Paint::default(), tint])
+            .unwrap();
+        assert!(!mesh.contains_attribute(PACKED_VERTEX));
+        assert_eq!(mesh.count_vertices(), 8);
+        assert_eq!(
+            mesh.indices().unwrap().iter().collect::<Vec<_>>(),
+            [0, 1, 2, 0, 2, 3, 4, 5, 7, 5, 6, 7]
+        );
+        let Some(VertexAttributeValues::Unorm8x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing editable paint")
+        };
+        assert_eq!(&colors[..4], &[[255; 4]; 4]);
+        assert_eq!(&colors[4..], &[tint.vertex(); 4]);
+        let Some(VertexAttributeValues::Float32x2(light)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("missing editable light")
+        };
+        assert_eq!(light[0], [3., 1.]);
+        assert_eq!(light[4], [4., -2.8]);
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing editable normals")
+        };
+        assert_eq!(normals[0], Vec3::Z.to_array());
+        assert_eq!(normals[4], Vec3::ZERO.to_array());
+    }
+
+    /// A missing palette entry must be reported before an incorrectly colored mesh is uploaded.
+    #[test]
+    fn editing_rejects_missing_paint() {
+        assert_eq!(
+            quads(1).into_editable_mesh(&[]).unwrap_err(),
+            MissingPaint { index: 0, len: 0 }
+        );
     }
 
     /// Directional draws preserve the exact packed vertex words, paint, and both triangle diagonals.

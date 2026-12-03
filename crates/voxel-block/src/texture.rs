@@ -15,6 +15,10 @@ pub struct TextureRef {
 impl TextureRef {
     /// Array layers addressable by the 12-bit layer field of a packed voxel vertex.
     pub const MAX_LAYERS: u32 = 4096;
+    /// Packed UV precision in steps per texture repeat.
+    pub const UV_SCALE: f32 = 256.;
+    /// Highest representable UV after rounding to a packed step.
+    pub const MAX_UV_STEP: u32 = (1 << 14) - 1;
 }
 
 /// Texture name to array location, produced when the array is built.

@@ -372,18 +372,8 @@ impl<'a> ElementShape<'a> {
         let quad = FaceQuad::new(face.side, &self.cell);
         let corners = quad.corners.map(|c| self.place(c));
         let texture = baker.texture(&face.texture)?;
-        let [u1, v1, u2, v2] = face.uv.map(|v| v / 16.0);
-        let mut uvs = [
-            Vec2::new(u1, v2),
-            Vec2::new(u2, v2),
-            Vec2::new(u2, v1),
-            Vec2::new(u1, v1),
-        ];
         let turned = face.side.rotated(self.pose.rotate_x, self.pose.rotate_y);
-        uvs.rotate_left(usize::from(face.rotation.steps()));
-        if self.pose.uvlock {
-            self.pose.lock_uvs(face.side, turned, &mut uvs);
-        }
+        let uvs = self.pose.texture_coordinates(face, turned, baker.id)?;
         let tint = face
             .tint
             .and_then(|index| baker.data.tints.get(index))
@@ -466,6 +456,54 @@ struct Pose {
 }
 
 impl Pose {
+    /// Rotate the authored rectangle, preserving the repeat phase within the packed UV range.
+    fn texture_coordinates(
+        self,
+        face: &ResolvedFace,
+        turned: Face,
+        block: &ResourceLocation,
+    ) -> Result<[Vec2; 4], RegistryError> {
+        let [u1, v1, u2, v2] = face.uv.map(|v| v / 16.0);
+        let mut uvs = [
+            Vec2::new(u1, v2),
+            Vec2::new(u2, v2),
+            Vec2::new(u2, v1),
+            Vec2::new(u1, v1),
+        ];
+        uvs.rotate_left(usize::from(face.rotation.steps()));
+        if self.uvlock {
+            self.lock_uvs(face.side, turned, &mut uvs);
+        }
+        // A common whole-tile shift preserves interpolation, including reversed and rotated UVs.
+        // Leave representable coordinates untouched so existing authored UVs remain observable.
+        let min = uvs.into_iter().fold(Vec2::splat(f32::INFINITY), Vec2::min);
+        let max = uvs
+            .into_iter()
+            .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+        let limit = crate::TextureRef::MAX_UV_STEP as f32;
+        let scale = crate::TextureRef::UV_SCALE;
+        let shift = Vec2::select(
+            min.cmplt(Vec2::ZERO)
+                | (max * scale).round().cmpgt(Vec2::splat(limit)),
+            min.floor(),
+            Vec2::ZERO,
+        );
+        if !min.is_finite()
+            || !max.is_finite()
+            || ((max - shift) * scale).round().max_element() > limit
+        {
+            return Err(RegistryError::UvRange {
+                block: block.to_string(),
+                side: face.side,
+                uv: format!("{:?}", face.uv),
+            });
+        }
+        for uv in &mut uvs {
+            *uv -= shift;
+        }
+        Ok(uvs)
+    }
+
     /// Keeps UVs in the destination face basis when the blockstate rotates.
     fn lock_uvs(self, source: Face, dest: Face, uvs: &mut [Vec2; 4]) {
         // The transformed unit bottom-left corner identifies the in-plane
@@ -931,6 +969,28 @@ mod tests {
         assert_ne!(paint.index(), 0);
         assert_eq!(r.paint(paint).tint, [128, 64, 32]);
         assert_eq!(r.paints()[0], crate::Paint::default());
+    }
+
+    /// A shared integer translation preserves the repeat phase and gradient of every corner.
+    #[test]
+    fn repeated_uvs_fit_as_one_rectangle_or_fail_during_baking() {
+        let bake = |uv: &str| {
+            Fixture::new()
+                .model("block/span", &format!(r#"{{"elements":[{{"from":[0,0,0],"to":[16,16,16],
+                    "faces":{{"up":{{"texture":"block/stone","uv":{uv},"rotation":90}}}}}}]}}"#))
+                .simple("panel","block/span","{}",r#"{"solid":true,"render_layer":"opaque"}"#)
+                .build()
+        };
+        let registry = bake("[-4,1032,12,1048]").unwrap();
+        let face = &state(&registry, "panel").single_face_group()[0];
+        assert_eq!(
+            face.uvs.map(|uv| uv.to_array()),
+            [[1.75, 1.5], [1.75, 0.5], [0.75, 0.5], [0.75, 1.5]]
+        );
+        assert!(matches!(
+            bake("[0,0,1024,16]"),
+            Err(RegistryError::UvRange { .. })
+        ));
     }
 
     /// Even a small authored crop must keep its rotated sampling rectangle on a full face.

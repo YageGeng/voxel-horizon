@@ -14,7 +14,7 @@ use voxel_chunk::ChunkPos;
 use crate::ChunkCoord;
 pub use camera::{FaceCulling, SectionCensus, SectionCulling};
 pub(crate) use portals::SectionPortals;
-pub(crate) use slice::{SolidFaces, TerrainSlice};
+pub(crate) use slice::{DirectionalFaces, TerrainSlice};
 
 /// Accepted connectivity for loaded sections. An absent result transmits sight until its worker finishes.
 #[derive(Default, Resource)]

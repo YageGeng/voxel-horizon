@@ -17,7 +17,7 @@ use voxel_chunk::{Chunk, ChunkPos};
 use super::{SectionGraph, ViewReach};
 use crate::{ReadVoxels, StreamingAnchor, VoxelReader};
 
-/// Selects whether the streaming camera removes proven back-facing solid terrain groups.
+/// Selects whether the streaming camera removes back-facing opaque and cutout terrain groups.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FaceCulling {
     /// Keep every direction that survived section visibility.
@@ -185,7 +185,7 @@ impl TerrainVisibility<'_, '_> {
                             runs.iter().map(|r| r.len() / 3).sum()
                         });
                 }
-                if slice.solid.is_some()
+                if slice.directional.is_some()
                     && let Some(draws) = draws.as_deref_mut()
                     && let Some(mesh) = mesh
                 {
@@ -212,7 +212,7 @@ impl TerrainVisibility<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visibility::SolidFaces;
+    use crate::visibility::DirectionalFaces;
     use crate::{
         ChunkCoord, ChunkData, ChunkMap, NeedsMesh, VoxelWorld,
         visibility::SectionPortals,
@@ -495,7 +495,7 @@ mod tests {
                 TerrainSlice::builder()
                     .pos(ChunkPos::default())
                     .triangles(6)
-                    .solid(Some(SolidFaces::default()))
+                    .directional(Some(DirectionalFaces::default()))
                     .build(),
                 Aabb::from_min_max(Vec3::ZERO, Vec3::ONE),
                 Mesh3d(first.clone()),
@@ -567,7 +567,7 @@ mod tests {
         }
         .build();
         let terrain = TerrainFaces::new(data.solid, FaceDirections::default());
-        let faces = SolidFaces::from(&terrain);
+        let faces = DirectionalFaces::from(&terrain);
         let mut meshes = Assets::<Mesh>::default();
         let triangles = terrain.primary.indices().unwrap().len() / 3;
         let mesh = meshes.add(terrain.primary);
@@ -579,7 +579,7 @@ mod tests {
                 TerrainSlice::builder()
                     .pos(ChunkPos::default())
                     .triangles(triangles)
-                    .solid(Some(faces))
+                    .directional(Some(faces))
                     .build(),
             ))
             .id();
@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    /// Both layers count towards section visibility; only solid meshes enter the opaque draw plan.
+    /// Both layers count towards section visibility; blended meshes stay outside the directional draw plan.
     #[test]
     fn blended_layers_stay_visible_without_entering_the_draw_plan() {
         let (mut app, _, _) = scene();
@@ -642,16 +642,17 @@ mod tests {
         let assets = Assets::<Mesh>::default();
         let solid = assets.reserve_handle();
         let blended = assets.reserve_handle();
-        for (mesh, faces) in
-            [(&solid, Some(SolidFaces::default())), (&blended, None)]
-        {
+        for (mesh, faces) in [
+            (&solid, Some(DirectionalFaces::default())),
+            (&blended, None),
+        ] {
             let id = world
                 .spawn((
                     Mesh3d(mesh.clone()),
                     TerrainSlice::builder()
                         .pos(ChunkPos::default())
                         .triangles(2)
-                        .solid(faces)
+                        .directional(faces)
                         .build(),
                 ))
                 .id();
@@ -726,7 +727,7 @@ mod tests {
                 TerrainSlice::builder()
                     .pos(ChunkPos::default())
                     .triangles(2)
-                    .solid(Some(SolidFaces {
+                    .directional(Some(DirectionalFaces {
                         directions: Some(voxel_block::Face::East.into()),
                         ..default()
                     }))

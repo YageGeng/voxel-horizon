@@ -1,6 +1,6 @@
 // Forward vertex entry for packed voxel meshes; outputs Bevy's standard forward VertexOutput.
 
-import super::voxel_packed::{PackedInput, unpack};
+import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_functions,
@@ -9,9 +9,9 @@ import bevy_pbr::render::{
 
 // Decodes one packed vertex into world, clip and shading inputs for the forward pass.
 @vertex
-fn vertex(vertex: PackedInput) -> VertexOutput {
+fn vertex(vertex: VoxelInput) -> VertexOutput {
     var out: VertexOutput;
-    let v = unpack(vertex.packed);
+    let v = unpack(vertex);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);

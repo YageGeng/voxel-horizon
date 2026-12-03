@@ -328,6 +328,28 @@ mod tests {
         )
     }
 
+    /// The public palette handle alone must survive the greedy fast path.
+    #[test]
+    fn palette_handle_is_the_complete_paint_key() {
+        let mut palette = voxel_block::PaintPalette::default();
+        let paint: FacePaint = palette
+            .intern(voxel_block::Paint {
+                tint: [1, 2, 3],
+                shade: false,
+            })
+            .unwrap();
+        let mut tile = up_tile();
+        tile.paint = paint;
+        let cell = MaskCell::new(tile, 3, false);
+        let mut paints = PaintedTiles::default();
+        let encoded = paints.encode(cell);
+        assert_ne!(paint.index(), 0);
+        assert_eq!(
+            paints.decode(encoded).tile(tile.side).paint.index(),
+            paint.index()
+        );
+    }
+
     /// Matching paint merges; a lighting or tint boundary starts a separate quad.
     #[test]
     fn greedy_merge_keeps_paint_boundaries_and_palette_indices() {

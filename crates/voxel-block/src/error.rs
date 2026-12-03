@@ -122,6 +122,15 @@ pub enum RegistryError {
         field: &'static str,
         value: i32,
     },
+    /// Even a whole-tile translation cannot fit this face into the packed UV range.
+    #[error(
+        "block `{block}`: {side:?} texture coordinates {uv} exceed the packed repeat range"
+    )]
+    UvRange {
+        block: String,
+        side: crate::Face,
+        uv: String,
+    },
     /// A behavior references a missing property, tag or incompatible collision shape.
     #[error("block `{block}`: invalid behavior: {reason}")]
     BadBehavior { block: String, reason: String },

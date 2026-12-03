@@ -1,6 +1,5 @@
 //! Bevy's standard voxel material bindings with a view-specific indexed draw at the end.
 use bevy::{
-    core_pipeline::core_3d::Opaque3d,
     ecs::{
         query::ROQueryItem,
         system::{SystemParamItem, lifetimeless::SRes},
@@ -21,7 +20,7 @@ use bevy::{
 
 use super::ViewTerrain;
 
-/// Only the main opaque phase uses partial geometry. All material and lighting bindings are standard.
+/// Both main terrain phases can use partial geometry. All material and lighting bindings are standard.
 pub(super) type DrawTerrain = (
     SetItemPipeline,
     SetMeshViewBindGroup<0>,
@@ -33,29 +32,31 @@ pub(super) type DrawTerrain = (
 
 pub(super) struct DrawIndexRanges;
 
-impl RenderCommand<Opaque3d> for DrawIndexRanges {
-    type Param = (
-        SRes<ViewTerrain>,
-        <DrawMesh as RenderCommand<Opaque3d>>::Param,
-    );
+impl<P: PhaseItem> RenderCommand<P> for DrawIndexRanges {
+    type Param = (SRes<ViewTerrain>, <DrawMesh as RenderCommand<P>>::Param);
     type ViewQuery = (
         &'static ExtractedView,
-        <DrawMesh as RenderCommand<Opaque3d>>::ViewQuery,
+        <DrawMesh as RenderCommand<P>>::ViewQuery,
     );
     type ItemQuery = ();
 
     /// Draws selected index runs with the original vertex allocation, base instance and shader decode metadata.
     fn render<'w>(
-        item: &Opaque3d,
+        item: &P,
         (view, prepared): ROQueryItem<'_, '_, Self::ViewQuery>,
         _: Option<()>,
         (terrain, standard): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
+        let (_, instances, ..) = &standard;
+        let Some(id) = instances.mesh_asset_id(item.main_entity()) else {
+            return RenderCommandResult::Skip;
+        };
+
         let ranges = terrain
             .views
             .get(&view.retained_view_entity.main_entity.id())
-            .and_then(|draws| draws.meshes.get(&item.bin_key.asset_id))
+            .and_then(|draws| draws.meshes.get(&id.untyped()))
             .and_then(|draw| draw.indices.as_ref());
         let Some(ranges) = ranges.filter(|_| {
             item.batch_range().len() == 1
@@ -66,7 +67,7 @@ impl RenderCommand<Opaque3d> for DrawIndexRanges {
         }) else {
             return DrawMesh::render(item, prepared, Some(()), standard, pass);
         };
-        let (meshes, instances, _, cache, allocator, preprocess, _) = standard;
+        let (meshes, _, _, cache, allocator, preprocess, _) = standard;
         if let Some(pipelines) = preprocess
             && (!prepared
                 || pipelines
@@ -77,9 +78,6 @@ impl RenderCommand<Opaque3d> for DrawIndexRanges {
         {
             return RenderCommandResult::Skip;
         }
-        let Some(id) = instances.mesh_asset_id(item.main_entity()) else {
-            return RenderCommandResult::Skip;
-        };
         let Some(mesh) = meshes.into_inner().get(id) else {
             return RenderCommandResult::Skip;
         };

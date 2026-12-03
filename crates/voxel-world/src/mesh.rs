@@ -24,7 +24,7 @@ use crate::translucent::{
     CheckTranslucentOrder, SortTask, SortWorkspace, TranslucentQuads,
 };
 use crate::visibility::{
-    FaceCulling, SectionGraph, SectionPortals, SolidFaces, TerrainSlice,
+    DirectionalFaces, FaceCulling, SectionGraph, SectionPortals, TerrainSlice,
 };
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, NeedsMesh, Retries,
@@ -57,7 +57,10 @@ pub struct BuiltMeshes {
     pub cutout: Option<Mesh>,
     /// Directional metadata for the exposed solid mesh, carried intact to its terrain slice.
     #[builder(default, setter(skip))]
-    solid_faces: SolidFaces,
+    solid_faces: DirectionalFaces,
+    /// Cutout ranges belong to their own index buffer.
+    #[builder(default, setter(skip))]
+    cutout_faces: DirectionalFaces,
     /// Blended mesh; `None` when the chunk shows none.
     #[builder(default)]
     pub translucent: Option<Mesh>,
@@ -71,7 +74,7 @@ pub struct BuiltMeshes {
 }
 
 impl BuiltMeshes {
-    /// Builds both layers' meshes. Solid meshes live in the render world
+    /// Builds all render layers. Solid meshes live in the render world
     /// only. Translucent meshes of `resortable` chunks also keep a
     /// main-world copy and their quads, so their indices can be re-sorted
     /// in place as the camera moves; farther ones need neither.
@@ -102,43 +105,46 @@ impl BuiltMeshes {
                 None,
             )
         };
+        let (solid, solid_faces) = Self::directional_layer(solid, group_faces);
+        let (cutout, cutout_faces) =
+            Self::directional_layer(cutout, group_faces);
         let mut built = Self::builder()
             .portals(portals)
             .lights(lights)
             .translucent(translucent)
-            .cutout(
-                (!cutout.is_empty())
-                    .then(|| cutout.into_mesh(RenderAssetUsages::RENDER_WORLD)),
-            )
+            .solid(solid)
+            .cutout(cutout)
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
             .build();
-        if !solid.is_empty() {
-            let faces = match group_faces {
-                Some(preferred) => TerrainFaces::new(solid, preferred),
-                None => TerrainFaces::from(
-                    solid.into_mesh(RenderAssetUsages::RENDER_WORLD),
-                ),
-            };
-            built.solid_faces = SolidFaces::from(&faces);
-            built.solid = Some(faces.primary);
-        }
+        built.solid_faces = solid_faces;
+        built.cutout_faces = cutout_faces;
         built
     }
 
-    /// Transfers the public mesh together with its worker-generated metadata to the solid draw.
-    fn take_solid(&mut self) -> Option<LayerMesh> {
-        Some(LayerMesh::Solid(
-            self.solid.take()?,
-            std::mem::take(&mut self.solid_faces),
-        ))
+    /// Both depth-writing layers share range construction, while shadows retain the full mesh.
+    fn directional_layer(
+        buffers: MeshBuffers,
+        preferred: Option<FaceDirections>,
+    ) -> (Option<Mesh>, DirectionalFaces) {
+        if buffers.is_empty() {
+            return (None, DirectionalFaces::default());
+        }
+        let faces = match preferred {
+            Some(preferred) => TerrainFaces::new(buffers, preferred),
+            None => TerrainFaces::from(
+                buffers.into_mesh(RenderAssetUsages::RENDER_WORLD),
+            ),
+        };
+        let directions = DirectionalFaces::from(&faces);
+        (Some(faces.primary), directions)
     }
 }
 
-/// One installable render layer. Only solid geometry carries directional culling data.
+/// Keeps the material and its directional metadata together during replacement.
 enum LayerMesh {
-    Solid(Mesh, SolidFaces),
-    Cutout(Mesh),
+    Opaque(Mesh, DirectionalFaces),
+    Cutout(Mesh, DirectionalFaces),
     Translucent(Mesh),
 }
 
@@ -334,24 +340,33 @@ impl MeshAssets<'_, '_> {
         swaps_mesh
     }
 
-    /// Swaps both layers' meshes into the chunk's children and refreshes
+    /// Swaps all layer meshes into the chunk's children and refreshes
     /// the translucent sort data.
     fn install(
         &mut self,
         entity: Entity,
         pos: ChunkPos,
         old: ChunkMeshes,
-        mut built: BuiltMeshes,
+        built: BuiltMeshes,
     ) {
         if let (Some(graph), Some(portals)) = (&mut self.graph, built.portals) {
             graph.set(pos, portals);
         }
         let tracked = self.graph.as_ref().map(|_| pos);
-        let solid = self.swap(entity, old.solid, built.take_solid(), tracked);
+        let solid = self.swap(
+            entity,
+            old.solid,
+            built
+                .solid
+                .map(|mesh| LayerMesh::Opaque(mesh, built.solid_faces)),
+            tracked,
+        );
         let cutout = self.swap(
             entity,
             old.cutout,
-            built.cutout.take().map(LayerMesh::Cutout),
+            built
+                .cutout
+                .map(|mesh| LayerMesh::Cutout(mesh, built.cutout_faces)),
             tracked,
         );
         let translucent = self.swap(
@@ -405,11 +420,13 @@ impl MeshAssets<'_, '_> {
             }
             return None;
         };
-        let (mesh, solid, material) = match draw {
-            LayerMesh::Solid(mesh, faces) => {
+        let (mesh, directional, material) = match draw {
+            LayerMesh::Opaque(mesh, faces) => {
                 (mesh, Some(faces), &self.materials.solid)
             }
-            LayerMesh::Cutout(mesh) => (mesh, None, &self.materials.cutout),
+            LayerMesh::Cutout(mesh, faces) => {
+                (mesh, Some(faces), &self.materials.cutout)
+            }
             LayerMesh::Translucent(mesh) => {
                 (mesh, None, &self.materials.translucent)
             }
@@ -417,7 +434,7 @@ impl MeshAssets<'_, '_> {
         let slice = tracked.map(|pos| {
             TerrainSlice::builder()
                 .pos(pos)
-                .solid(solid)
+                .directional(directional)
                 .triangles(
                     mesh.indices().map_or(0, |indices| indices.len() / 3),
                 )
@@ -531,6 +548,44 @@ mod tests {
     use crate::StreamingAnchor;
     use bevy::{ecs::system::RunSystemOnce, mesh::Indices};
     use std::time::{Duration, Instant};
+
+    /// A leaf-only chunk must retain the same directional ranges as opaque geometry.
+    #[test]
+    fn cutout_only_mesh_keeps_directional_ranges() {
+        use voxel_mesh::PackedVertex;
+        let mut leaves = MeshBuffers::default();
+        const QUADS_PER_SIDE: usize = 256;
+        for i in 0..QUADS_PER_SIDE * 2 {
+            let start = leaves.vertices().len() as u32;
+            for mut position in
+                [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y]
+            {
+                if i % 2 == 1 {
+                    position.x = -position.x;
+                }
+                leaves.push(PackedVertex::builder().position(position).build());
+            }
+            leaves.indices.extend([0, 1, 2, 0, 2, 3].map(|v| start + v));
+        }
+        let data = ChunkMeshData::builder().cutout(leaves).build();
+        let result = BuiltMeshes::new(
+            data,
+            false,
+            None,
+            None,
+            Some(FaceDirections::default()),
+        );
+        let ranges = result.cutout_faces.ranges.unwrap();
+        let hidden = FaceDirections::behind(Vec3::Z, Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(
+            ranges
+                .visible(hidden)
+                .iter()
+                .map(|r| r.len())
+                .sum::<usize>(),
+            6 * QUADS_PER_SIDE
+        );
+    }
 
     /// Builds two drawable faces in the order seen from x=10, with the requested index width boundary.
     fn translucent_data(vertices: usize) -> ChunkMeshData {

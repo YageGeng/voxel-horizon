@@ -5914,6 +5914,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "indexmap",
+ "thiserror 2.0.21",
  "tracing",
  "typed-builder",
  "voxel-assets",

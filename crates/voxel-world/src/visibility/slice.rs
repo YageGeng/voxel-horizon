@@ -10,19 +10,19 @@ use super::{SectionGraph, ViewReach};
 pub(crate) struct TerrainSlice {
     pub(crate) pos: ChunkPos,
     pub(crate) triangles: usize,
-    /// Present on the opaque layer, including small full-draw meshes. Cutout and blended layers draw in full.
+    /// Present on opaque and cutout meshes. Blended layers always draw in full.
     #[builder(default)]
-    pub(crate) solid: Option<SolidFaces>,
+    pub(crate) directional: Option<DirectionalFaces>,
 }
 
-/// Optional directional metadata belonging to one opaque mesh.
+/// Optional directional metadata belonging to one opaque or cutout mesh.
 #[derive(Debug, Default)]
-pub(crate) struct SolidFaces {
+pub(crate) struct DirectionalFaces {
     pub(super) directions: Option<FaceDirections>,
-    pub(super) ranges: Option<FaceRanges>,
+    pub(crate) ranges: Option<FaceRanges>,
 }
 
-impl From<&TerrainFaces> for SolidFaces {
+impl From<&TerrainFaces> for DirectionalFaces {
     /// Keeps whole-mesh and per-range rejection data from the same worker mesh.
     fn from(terrain: &TerrainFaces) -> Self {
         Self {
@@ -53,7 +53,7 @@ pub(super) enum SliceDraw {
 }
 
 impl TerrainSlice {
-    /// Selects the visible geometry using section connectivity first, then solid face directions.
+    /// Selects the visible geometry using section connectivity first, then face directions.
     pub(super) fn draw(
         &self,
         bounds: Option<&Aabb>,
@@ -74,7 +74,8 @@ impl TerrainSlice {
         {
             return SliceDraw::Hidden;
         }
-        let (Some(faces), Some(eye)) = (&self.solid, view.face_eye) else {
+        let (Some(faces), Some(eye)) = (&self.directional, view.face_eye)
+        else {
             return SliceDraw::Full;
         };
         let ranges = faces.ranges.as_ref().filter(|_| view.partial);

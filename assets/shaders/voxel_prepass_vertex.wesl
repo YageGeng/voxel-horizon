@@ -1,6 +1,6 @@
 // Prepass and shadow vertex entry for packed voxel meshes; outputs Bevy's prepass VertexOutput.
 
-import super::voxel_packed::{PackedInput, unpack};
+import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::{
     prepass::io::VertexOutput,
     render::{mesh_functions, view_transformations::position_world_to_clip},
@@ -8,9 +8,9 @@ import bevy_pbr::{
 
 // Decodes one packed vertex into the depth, shadow and optional prepass outputs.
 @vertex
-fn vertex(vertex: PackedInput) -> VertexOutput {
+fn vertex(vertex: VoxelInput) -> VertexOutput {
     var out: VertexOutput;
-    let v = unpack(vertex.packed);
+    let v = unpack(vertex);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);

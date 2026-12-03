@@ -1,6 +1,6 @@
 //! The 128-bit packed voxel vertex, bit-for-bit the layout `voxel_packed.wesl` decodes.
 
-use glam::{Vec2, Vec3};
+use glam::{UVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{FacePaint, PaintPalette, TextureRef};
 
@@ -87,6 +87,7 @@ const PAINT: Field = Field {
 };
 
 // Content loading caps layers and paints at what these fields can address.
+const _: () = assert!(U.max() == TextureRef::MAX_UV_STEP && V.max() == U.max());
 const _: () = assert!(LAYER.max() + 1 == TextureRef::MAX_LAYERS);
 const _: () = assert!(PAINT.max() as usize + 1 == PaintPalette::MAX);
 
@@ -136,7 +137,7 @@ impl PackedVertex {
     const POSITION_ORIGIN: f32 = 8.0;
     const POSITION_SCALE: f32 = 16384.0;
     /// UVs are stored as `uv * 256`, covering `[0, 64)` texture repeats.
-    const UV_SCALE: f32 = 256.0;
+    const UV_SCALE: f32 = TextureRef::UV_SCALE;
 
     /// Face code of a normal: 0-5 for +X, -X, +Y, -Y, +Z, -Z, and [`Self::TILTED`] otherwise.
     #[must_use]
@@ -145,6 +146,35 @@ impl PackedVertex {
             .zip(normal.to_array())
             .find(|(_, v)| v.abs() >= 1.0 - 1e-4)
             .map_or(Self::TILTED, |(axis, v)| axis * 2 + u8::from(v < 0.0))
+    }
+
+    /// Decodes the axis normal. Zero tells the shader to derive a tilted normal from geometry.
+    #[must_use]
+    pub fn normal(&self) -> Vec3 {
+        match self.face {
+            0 => Vec3::X,
+            1 => Vec3::NEG_X,
+            2 => Vec3::Y,
+            3 => Vec3::NEG_Y,
+            4 => Vec3::Z,
+            5 => Vec3::NEG_Z,
+            _ => Vec3::ZERO,
+        }
+    }
+
+    /// Reconstructs the shader's second UV light channel, including water and per-instance items.
+    #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the two AO bits index exactly four levels"
+    )]
+    pub fn signed_light(&self) -> f32 {
+        if self.item_light {
+            return 0.;
+        }
+        let ao = crate::MeshBuffers::AO_BRIGHTNESS[usize::from(self.light & 3)];
+        let light = 2. * f32::from(self.light >> 2) + ao;
+        if self.water { -light } else { light }
     }
 
     /// Shared fields of every corner of one face; callers fill in position, UV and light.
@@ -165,15 +195,20 @@ impl PackedVertex {
     /// The four GPU words, and whether any field had to saturate.
     #[must_use]
     pub fn encode(&self) -> ([u32; 4], bool) {
-        let mut bits = 0u128;
-        let mut clamped = false;
-        for (field, p) in [X, Y, Z].into_iter().zip(self.position.to_array()) {
-            clamped |= field.quantize(
-                &mut bits,
-                p + Self::POSITION_ORIGIN,
-                Self::POSITION_SCALE,
-            );
-        }
+        let (words, clamped, _) = self.encode_with_position();
+        (words, clamped)
+    }
+
+    /// Returns the stored grid position alongside the words so bounds need no decoding pass.
+    pub(crate) fn encode_with_position(&self) -> ([u32; 4], bool, UVec3) {
+        let grid = ((self.position + Self::POSITION_ORIGIN)
+            * Self::POSITION_SCALE)
+            .round();
+        let position = grid.as_uvec3().min(UVec3::splat(X.max()));
+        let mut clamped = position.as_vec3() != grid;
+        let mut bits = u128::from(position.x) << X.offset
+            | u128::from(position.y) << Y.offset
+            | u128::from(position.z) << Z.offset;
         for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
             clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
         }
@@ -189,16 +224,19 @@ impl PackedVertex {
         }
         // Truncation splits the 128 bits into little-endian words.
         let words = [0, 32, 64, 96].map(|shift| (bits >> shift) as u32);
-        (words, clamped)
+        (words, clamped, position)
+    }
+
+    /// Applies the same grid transform as the vertex shader, once per bound.
+    pub(crate) fn grid_position(position: UVec3) -> Vec3 {
+        position.as_vec3() / Self::POSITION_SCALE - Self::POSITION_ORIGIN
     }
 
     /// Only the position of packed `words`, for callers that need no other field.
     #[must_use]
     pub fn decode_position(words: [u32; 4]) -> Vec3 {
         let bits = bits(words);
-        Vec3::new(X.get(bits) as f32, Y.get(bits) as f32, Z.get(bits) as f32)
-            / Self::POSITION_SCALE
-            - Self::POSITION_ORIGIN
+        Self::grid_position(UVec3::new(X.get(bits), Y.get(bits), Z.get(bits)))
     }
 }
 
@@ -225,6 +263,34 @@ impl From<[u32; 4]> for PackedVertex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Editors expose the same face, light and medium signals as the packed vertex shader.
+    #[test]
+    fn editable_channels_follow_packed_semantics() {
+        for normal in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ] {
+            let face = PackedVertex::face_code(normal);
+            assert_eq!(
+                PackedVertex::builder().face(face).build().normal(),
+                normal
+            );
+        }
+        for (ao, brightness) in [0.45, 0.6, 0.8, 1.].into_iter().enumerate() {
+            let mut vertex =
+                PackedVertex::builder().light((37 << 2) | ao as u16).build();
+            assert_eq!(vertex.signed_light(), 74. + brightness);
+            vertex.water = true;
+            assert_eq!(vertex.signed_light(), -(74. + brightness));
+            vertex.item_light = true;
+            assert_eq!(vertex.signed_light(), 0.);
+        }
+    }
 
     /// Encodes and decodes one vertex.
     fn round_trip(vertex: PackedVertex) -> PackedVertex {

@@ -23,13 +23,13 @@ pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
 pub use id::BlockId;
 pub use location::{LocationError, ResourceLocation};
-pub use paint::{Paint, PaintPalette};
+pub use paint::{FacePaint, Paint, PaintPalette};
 pub use registry::{BlockDef, BlockRegistry, EmissionTable};
 pub use schema::{
     AnimationMeta, BadVariant, BlockDataFile, BlockStateFile, ElementFile,
     FaceFile, FromJson, Layer, McMeta, ModelFile, RotationFile, TagEntry,
     TagFile, VariantModel, VariantValue, ViewMedium,
 };
-pub use state::{BakedFace, BlockState, FacePaint, TileKey};
+pub use state::{BakedFace, BlockState, TileKey};
 pub use tags::TagId;
 pub use texture::{TextureRef, TextureTable};

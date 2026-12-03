@@ -3,6 +3,8 @@
 
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
+import super::voxel_normal::surface_normal;
+@if(VOXEL_BLEND)
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
@@ -22,21 +24,8 @@ var<storage, read> animations: array<vec2<u32>>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    // Tilted model faces carry a zero packed normal. Screen-space derivatives must run in
-    // uniform control flow, before any discard; only tilted faces pay for the rest.
-    let edge = cross(dpdx(in.world_position.xyz), dpdy(in.world_position.xyz));
     var vertex = in;
-    if dot(in.world_normal, in.world_normal) < 0.25 {
-        var derived = normalize(edge);
-        if dot(derived, view.world_position.xyz - in.world_position.xyz) < 0.0 {
-            derived = -derived;
-        }
-        // Bevy flips double-sided back faces again; pre-flip so the lit side faces the camera.
-        if !is_front {
-            derived = -derived;
-        }
-        vertex.world_normal = derived;
-    }
+    vertex.world_normal = surface_normal(in.world_normal, in.world_position.xyz, is_front);
     // The sign of AO marks water without another vertex attribute or translucent draw.
     // Only blended pipelines see back faces; keeping `discard` out of opaque pipelines
     // preserves early depth rejection.

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{FacePaint, RegistryError};
+use crate::RegistryError;
 
 /// Per-face color and lighting; RGB channels use the source texture's sRGB encoding.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -24,11 +24,33 @@ impl Default for Paint {
 }
 
 impl Paint {
+    /// Editable vertex color, with the shade flag in the fourth channel.
+    #[must_use]
+    pub fn vertex(self) -> [u8; 4] {
+        let [r, g, b] = self.tint;
+        [r, g, b, if self.shade { 255 } else { 0 }]
+    }
+
     /// Packs the palette entry uploaded for shaders: RGB in bytes 0-2, the shade switch in bit 24.
     #[must_use]
     pub fn packed(self) -> u32 {
         let [r, g, b] = self.tint.map(u32::from);
         r | g << 8 | b << 16 | u32::from(self.shade) << 24
+    }
+}
+
+/// Index of a face's [`Paint`](crate::Paint) in the registry palette; zero is the default paint.
+///
+/// Only [`PaintPalette::intern`](crate::PaintPalette::intern) creates indices, so every
+/// index names exactly one palette entry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct FacePaint(u16);
+
+impl FacePaint {
+    /// Position in [`BlockRegistry::paints`](crate::BlockRegistry::paints).
+    #[must_use]
+    pub fn index(self) -> u16 {
+        self.0
     }
 }
 

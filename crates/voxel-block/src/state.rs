@@ -5,22 +5,7 @@ use std::sync::Arc;
 use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
-use crate::{Aabb, Face, Layer, TextureRef};
-
-/// Index of a face's [`Paint`](crate::Paint) in the registry palette; zero is the default paint.
-///
-/// Only [`PaintPalette::intern`](crate::PaintPalette::intern) creates indices, so every
-/// index names exactly one palette entry.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct FacePaint(pub(crate) u16);
-
-impl FacePaint {
-    /// Position in [`BlockRegistry::paints`](crate::BlockRegistry::paints).
-    #[must_use]
-    pub fn index(self) -> u16 {
-        self.0
-    }
-}
+use crate::{Aabb, Face, FacePaint, Layer, TextureRef};
 
 /// One quad of a block model, already rotated into its final pose.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]

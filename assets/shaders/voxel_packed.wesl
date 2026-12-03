@@ -9,10 +9,21 @@ import bevy_render::color_operations::srgb_to_linear;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
 var<storage, read> paints: array<u32>;
 
-// The single vertex attribute of every voxel mesh.
-struct PackedInput {
+// Streamed meshes use one attribute. Editable meshes retain their public Bevy attributes.
+struct VoxelInput {
     @builtin(instance_index) instance_index: u32,
+    @if(!EDITABLE_VOXEL)
     @location(0) packed: vec4<u32>,
+    @if(EDITABLE_VOXEL)
+    @location(0) position: vec3<f32>,
+    @if(EDITABLE_VOXEL)
+    @location(1) normal: vec3<f32>,
+    @if(EDITABLE_VOXEL)
+    @location(2) uv: vec2<f32>,
+    @if(EDITABLE_VOXEL)
+    @location(3) uv_b: vec2<f32>,
+    @if(EDITABLE_PAINT)
+    @location(4) color: vec4<f32>,
 }
 
 // Fields in the shape Bevy's standard vertex outputs expect.
@@ -45,7 +56,20 @@ fn face_normal(code: u32) -> vec3<f32> {
 }
 
 // Restores position, normal, UVs, signed light and paint exactly as the mesher encoded them.
-fn unpack(w: vec4<u32>) -> Unpacked {
+fn unpack(vertex: VoxelInput) -> Unpacked {
+    @if(EDITABLE_VOXEL) {
+        var color = vec4<f32>(1.0);
+        @if(EDITABLE_PAINT)
+        color = vec4<f32>(srgb_to_linear(vertex.color.rgb), vertex.color.a);
+        return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color);
+    }
+    @else {
+        return decode_words(vertex.packed);
+    }
+}
+
+// Extracts the integer fields of a streamed vertex.
+fn decode_words(w: vec4<u32>) -> Unpacked {
     var out: Unpacked;
     out.position = vec3<f32>(
         f32(bits(w, 0u, 20u)),

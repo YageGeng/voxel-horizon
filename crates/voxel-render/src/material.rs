@@ -109,7 +109,6 @@ impl VoxelExt {
         layout: &MeshVertexBufferLayoutRef,
         prepass: bool,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // Fails with a missing-attribute error for any mesh that was not packed.
         descriptor.vertex.buffers = vec![
             layout
                 .0
@@ -164,7 +163,23 @@ impl MaterialExtension for VoxelExt {
             .vertex
             .shader_defs
             .contains(&"PREPASS_PIPELINE".into());
-        Self::use_packed_layout(descriptor, layout, prepass)?;
+        if layout.0.contains(PACKED_VERTEX) {
+            Self::use_packed_layout(descriptor, layout, prepass)?;
+        } else {
+            // The editable API exposes standard Bevy streams, including optional per-vertex paint.
+            let mut attributes = vec![
+                Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+                Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+                Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+                Mesh::ATTRIBUTE_UV_1.at_shader_location(3),
+            ];
+            if layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+                attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(4));
+                descriptor.vertex.shader_defs.push("EDITABLE_PAINT".into());
+            }
+            descriptor.vertex.shader_defs.push("EDITABLE_VOXEL".into());
+            descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+        }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
         }
