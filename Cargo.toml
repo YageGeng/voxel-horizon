@@ -96,6 +96,11 @@ criterion = "0.8"
 
 [profile.dev]
 opt-level = 1
+# Line tables keep file and line numbers in backtraces while every test binary stays small;
+# full debug info made each Bevy-linked test about 2 GB and dominated link time.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+# Dependencies carry no debug info; step into them with a temporary local override.
+debug = false
