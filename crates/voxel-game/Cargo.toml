@@ -6,7 +6,29 @@ version.workspace = true
 [lints]
 workspace = true
 
+[[example]]
+name = "avatar"
+test = true
+
+[[example]]
+name = "bay"
+test = true
+
+[[example]]
+name = "meadow"
+test = true
+
+[[example]]
+name = "shoreline"
+test = true
+
+[[example]]
+name = "spawn"
+test = true
+
 [features]
+# Use --no-default-features to build without the Bevy shared library for distribution.
+default = ["dev"]
 dev = ["bevy/dynamic_linking"]
 trace = ["bevy/trace_tracy"]
 
@@ -30,23 +52,3 @@ voxel-worldgen = { workspace = true }
 
 # Engine
 wgpu-types = { workspace = true }
-
-[[example]]
-name = "avatar"
-test = true
-
-[[example]]
-name = "bay"
-test = true
-
-[[example]]
-name = "meadow"
-test = true
-
-[[example]]
-name = "shoreline"
-test = true
-
-[[example]]
-name = "spawn"
-test = true
