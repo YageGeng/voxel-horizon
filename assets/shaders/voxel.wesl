@@ -1,8 +1,9 @@
 // Voxel forward fragment shader: samples the block texture array (with
-// per-layer frame animation) and hands the result to Bevy's PBR lighting.
+// per-layer frame animation), hands the result to Bevy's PBR lighting and fogs it.
 
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
+import super::voxel_fog::apply_fog;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
 @if(VOXEL_BLEND)
@@ -92,5 +93,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(VOXEL_BLEND)
     out.color = surface_color(view, in.world_position.xyz, out.color);
+    // Last, so water seen through the air fades with the terrain around it.
+    out.color = apply_fog(out.color, in.world_position.xyz, sky_light);
     return out;
 }

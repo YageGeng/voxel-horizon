@@ -18,7 +18,7 @@ use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
 use crate::water::scene::WaterScene;
-use crate::{BiomeMap, PACKED_VERTEX};
+use crate::{BiomeMap, PACKED_VERTEX, TerrainFog};
 
 /// Debug rendering of voxel triangles, cycled with F6.
 #[repr(u8)]
@@ -88,6 +88,10 @@ pub struct VoxelExt {
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub biome: Handle<Image>,
+    /// Haze and border fog applied after lighting.
+    #[uniform(107)]
+    #[builder(default)]
+    pub fog: TerrainFog,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -284,6 +288,15 @@ impl VoxelMaterials {
             cutout,
             translucent,
         });
+    }
+
+    /// Gives all three voxel materials `fog`, rebuilding their bind groups.
+    pub fn set_fog(&self, assets: &mut Assets<VoxelMaterial>, fog: TerrainFog) {
+        for handle in [&self.solid, &self.cutout, &self.translucent] {
+            if let Some(mut material) = assets.get_mut(handle) {
+                material.extension.fog = fog;
+            }
+        }
     }
 
     /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.

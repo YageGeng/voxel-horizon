@@ -1,5 +1,6 @@
 //! Sun, atmosphere and fog.
 
+mod fog;
 mod probe;
 mod quality;
 
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 
+pub use fog::TerrainFog;
 pub(crate) use probe::SkyProbePlugin;
 use probe::{InactiveSkyView, SkyProbeLuts};
 pub use quality::TerrainQuality;
@@ -27,15 +29,21 @@ pub struct CameraEnvironment {
 }
 
 impl CameraEnvironment {
+    /// Planet ground the atmosphere draws below the horizon, beyond the loaded terrain. Earth's
+    /// grey 0.3 shows there as a flat beige band; this pale blue makes the band nearly match
+    /// the horizon sky, so terrain fading into it reads as distant haze.
+    const GROUND_ALBEDO: Vec3 = Vec3::new(0.40, 0.47, 0.55);
+
     /// Spawns the sun and the planet atmosphere.
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,
         quality: Option<Res<'_, TerrainQuality>>,
     ) {
-        commands.spawn(Atmosphere::earth(
-            media.add(ScatteringMedium::earth(256, 256)),
-        ));
+        commands.spawn(Atmosphere {
+            ground_albedo: Self::GROUND_ALBEDO,
+            ..Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256)))
+        });
         commands.spawn((
             DirectionalLight {
                 shadow_maps_enabled: true,

@@ -41,7 +41,7 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
-    const VIEWS: [Self; 3] = [
+    const VIEWS: [Self; 4] = [
         Self {
             name: "plains-desert",
             focus: IVec2::new(-17, 103),
@@ -56,6 +56,13 @@ impl View {
             name: "overview",
             focus: IVec2::new(-60, 40),
             offset: Vec3::new(140., 120., 140.),
+        },
+        // Eye level ten blocks over the shore at (0, -60), looking west past the edge of the
+        // loaded terrain, where distance fog meets the sky.
+        Self {
+            name: "horizon",
+            focus: IVec2::new(-240, -60),
+            offset: Vec3::new(240., 14., 0.),
         },
     ];
 

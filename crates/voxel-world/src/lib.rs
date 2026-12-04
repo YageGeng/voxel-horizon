@@ -105,6 +105,7 @@ impl Plugin for VoxelWorldPlugin {
                         .after(ChunkPlanner::plan)
                         .in_set(StreamingSet::Plan)
                         .run_if(resource_exists::<voxel_render::BiomeMap>),
+                    StreamingConfig::fade_border,
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.
                     (GenTask::collect, GenTask::dispatch)

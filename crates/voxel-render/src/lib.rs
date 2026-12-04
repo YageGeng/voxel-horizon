@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
-pub use environment::{CameraEnvironment, TerrainQuality};
+pub use environment::{CameraEnvironment, TerrainFog, TerrainQuality};
 pub use material::{DebugView, VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
