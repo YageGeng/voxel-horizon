@@ -170,6 +170,7 @@ mod tests {
         let tint = voxel_block::Paint {
             tint: [20, 30, 40],
             shade: false,
+            biome: None,
         };
         let mesh = source
             .into_editable_mesh(&[voxel_block::Paint::default(), tint])

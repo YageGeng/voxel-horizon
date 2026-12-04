@@ -25,6 +25,12 @@
     "fern": "horizon:fern",
     "reed": "horizon:reed"
   },
+  "biome_colors": {
+    "plains": { "grass": [145, 189, 89], "foliage": [119, 171, 47], "water": [63, 118, 228] },
+    "forest": { "grass": [121, 192, 90], "foliage": [89, 174, 48], "water": [56, 112, 214] },
+    "desert": { "grass": [191, 183, 85], "foliage": [174, 164, 42], "water": [50, 165, 200] },
+    "snowy": { "grass": [128, 180, 151], "foliage": [96, 161, 123], "water": [61, 87, 214] }
+  },
   "blocks": {
     "grass": "horizon:grass",
     "snowy_grass": "horizon:snowy_grass",

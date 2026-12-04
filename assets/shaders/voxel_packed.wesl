@@ -5,7 +5,8 @@
 
 import bevy_render::color_operations::srgb_to_linear;
 
-// Packed `Paint` entries: sRGB RGB in bytes 0-2, the shade switch in bit 24.
+// Packed `Paint` entries: sRGB RGB in bytes 0-2, the shade switch in bit 24 and the
+// `BiomeTint` code (zero for none) in bits 25-26.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
 var<storage, read> paints: array<u32>;
 
@@ -33,6 +34,8 @@ struct Unpacked {
     uv: vec2<f32>,
     uv_b: vec2<f32>,
     color: vec4<f32>,
+    // `BiomeTint` code of the paint; zero keeps `color`.
+    biome: u32,
 }
 
 // Reads `count` bits starting at bit `offset` of the 128-bit stream; fields may straddle two words.
@@ -61,7 +64,7 @@ fn unpack(vertex: VoxelInput) -> Unpacked {
         var color = vec4<f32>(1.0);
         @if(EDITABLE_PAINT)
         color = vec4<f32>(srgb_to_linear(vertex.color.rgb), vertex.color.a);
-        return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color);
+        return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color, 0u);
     }
     @else {
         return decode_words(vertex.packed);
@@ -98,5 +101,6 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
         srgb_to_linear(vec3<f32>(f32(paint & 0xFFu), f32((paint >> 8u) & 0xFFu), f32((paint >> 16u) & 0xFFu)) / 255.0),
         f32((paint >> 24u) & 1u),
     );
+    out.biome = (paint >> 25u) & 3u;
     return out;
 }

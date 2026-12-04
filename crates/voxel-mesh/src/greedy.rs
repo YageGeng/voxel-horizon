@@ -336,6 +336,7 @@ mod tests {
             .intern(voxel_block::Paint {
                 tint: [1, 2, 3],
                 shade: false,
+                biome: None,
             })
             .unwrap();
         let mut tile = up_tile();
@@ -357,6 +358,7 @@ mod tests {
         let tint = voxel_block::Paint {
             tint: [90, 180, 24],
             shade: true,
+            biome: None,
         };
         let mut mask = FaceMask::default();
         let mut tile = up_tile();

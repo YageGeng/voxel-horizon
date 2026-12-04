@@ -11,6 +11,8 @@ pub struct Paint {
     pub tint: [u8; 3],
     /// Whether the surface participates in directional lighting.
     pub shade: bool,
+    /// Biome color replacing `tint` on terrain; items keep `tint`.
+    pub biome: Option<crate::BiomeTint>,
 }
 
 impl Default for Paint {
@@ -19,6 +21,7 @@ impl Default for Paint {
         Self {
             tint: [255; 3],
             shade: true,
+            biome: None,
         }
     }
 }
@@ -31,11 +34,13 @@ impl Paint {
         [r, g, b, if self.shade { 255 } else { 0 }]
     }
 
-    /// Packs the palette entry uploaded for shaders: RGB in bytes 0-2, the shade switch in bit 24.
+    /// Packs the palette entry uploaded for shaders: RGB in bytes 0-2, the shade switch in
+    /// bit 24 and the [`BiomeTint`](crate::BiomeTint) code (zero for none) in bits 25-26.
     #[must_use]
     pub fn packed(self) -> u32 {
         let [r, g, b] = self.tint.map(u32::from);
-        r | g << 8 | b << 16 | u32::from(self.shade) << 24
+        let biome = self.biome.map_or(0, |biome| biome as u32);
+        r | g << 8 | b << 16 | u32::from(self.shade) << 24 | biome << 25
     }
 }
 
@@ -113,6 +118,7 @@ mod tests {
         let fence = Paint {
             tint: [224, 211, 190],
             shade: true,
+            biome: None,
         };
         let index = p.intern(fence).unwrap();
         assert_eq!(index.index(), 1);
@@ -122,7 +128,13 @@ mod tests {
             ..fence
         };
         assert_eq!(p.intern(flat).unwrap().index(), 2);
-        assert_eq!(Vec::from(p), [Paint::default(), fence, flat]);
+        let grass = Paint {
+            biome: Some(crate::BiomeTint::Water),
+            ..fence
+        };
+        assert_eq!(p.intern(grass).unwrap().index(), 3);
+        assert_eq!(grass.packed() >> 24, 1 | 3 << 1);
+        assert_eq!(Vec::from(p), [Paint::default(), fence, flat, grass]);
     }
 
     /// The 4097th distinct paint cannot be addressed by a 12-bit index.
@@ -134,6 +146,7 @@ mod tests {
             p.intern(Paint {
                 tint: [(i & 255) as u8, (i >> 8) as u8, 7],
                 shade: true,
+                biome: None,
             })
             .unwrap();
         }
@@ -141,6 +154,7 @@ mod tests {
             .intern(Paint {
                 tint: [0, 0, 9],
                 shade: true,
+                biome: None,
             })
             .unwrap_err();
         assert!(matches!(err, RegistryError::TooManyPaints { count: 4097 }));
@@ -153,6 +167,7 @@ mod tests {
         let paint = Paint {
             tint: [1, 2, 3],
             shade: true,
+            biome: None,
         };
         assert_eq!(paint.packed(), 0x0103_0201);
     }

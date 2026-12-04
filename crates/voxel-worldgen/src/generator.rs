@@ -5,6 +5,7 @@ use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::caves::CaveField;
+use crate::climate::Climate;
 use crate::hydrology::Hydrology;
 use crate::ids::WorldgenIds;
 use crate::noise::TerrainNoise;
@@ -81,6 +82,9 @@ impl TerrainGenerator {
     /// Maximum density returned by the grassland climate, used to reject cold border roots.
     pub(crate) const MAX_TREE_DENSITY: f32 = 3.0;
 
+    /// Blocks the snow line moves up or down with edge noise.
+    const SNOW_LINE_JITTER: i32 = 4;
+
     /// Compiles all terrain rules against the supplied registry for this world.
     ///
     /// # Errors
@@ -122,26 +126,49 @@ impl TerrainGenerator {
         self.vegetation(x, z).0
     }
 
+    /// Grass, foliage and water colors of column (`x`, `z`), blended across biome edges;
+    /// `None` when the pack configures no biome colors.
+    #[must_use]
+    pub fn biome_colors(&self, x: i32, z: i32) -> Option<crate::BiomeColors> {
+        let palette = self.config.biome_colors.as_ref()?;
+        Some(palette.blend(self.climate(x, z)))
+    }
+
+    /// Temperature and humidity of column (`x`, `z`).
+    fn climate(&self, x: i32, z: i32) -> Climate {
+        let (fx, fz) = (x as f32, z as f32);
+        Climate {
+            temperature: self.noise.temperature(fx, fz),
+            humidity: self.noise.humidity(fx, fz),
+        }
+    }
+
     /// Uses one climate sample for the biome and a continuous forest-edge tree density.
+    /// Edge noise shifts the climate before the biome thresholds, so biomes interleave
+    /// along their edges, while tree density follows the unshifted humidity.
     pub(crate) fn vegetation(&self, x: i32, z: i32) -> (Biome, f32) {
-        let t = self.noise.temperature(x as f32, z as f32);
-        let m = self.noise.humidity(x as f32, z as f32);
-        if t < -0.3 {
-            return (Biome::Snowy, 0.);
+        let climate = self.climate(x, z);
+        let biome = climate.jittered(self.noise.edge(x, z)).biome();
+        let density = if matches!(biome, Biome::Snowy | Biome::Desert) {
+            0.
+        } else {
+            climate.tree_density()
+        };
+        (biome, density)
+    }
+
+    /// Whether a surface at `height` in column (`x`, `z`) lies above the snow line, which
+    /// edge noise moves up to [`Self::SNOW_LINE_JITTER`] blocks either way.
+    pub(crate) fn above_snow_line(&self, x: i32, z: i32, height: i32) -> bool {
+        // Saturates for extreme lines such as `i32::MAX`, which `unsigned_abs` still handles.
+        let margin = height.saturating_sub(self.config.snow_line);
+        // Only surfaces near the line pay for the noise sample.
+        if margin.unsigned_abs() > Self::SNOW_LINE_JITTER.unsigned_abs() {
+            return margin > 0;
         }
-        if t > 0.35 && m < 0. {
-            return (Biome::Desert, 0.);
-        }
-        let edge = ((m - 0.07) / 0.26).clamp(0., 1.);
-        let cover = edge * edge * (3. - 2. * edge);
-        (
-            if m > 0.20 {
-                Biome::Forest
-            } else {
-                Biome::Plains
-            },
-            0.24 + (Self::MAX_TREE_DENSITY - 0.24) * cover,
-        )
+        let shift = (self.noise.edge(x, z) * Self::SNOW_LINE_JITTER as f32)
+            .round() as i32;
+        margin >= shift
     }
 
     /// Generates every block of chunk `pos`.
@@ -263,5 +290,51 @@ impl TerrainGenerator {
                 self.ore_at(origin + l).unwrap_or(self.ids.stone)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TerrainGenerator;
+    use fixture::{REFERENCE_SEED, registry, settings};
+
+    /// The integration tests' registry and settings, for crate-private rules.
+    mod fixture {
+        #![allow(
+            dead_code,
+            reason = "the shared fixture also serves other tests"
+        )]
+        use crate as voxel_worldgen;
+        include!("../tests/worldgen/common.rs");
+    }
+
+    /// The snow line moves at most four blocks with edge noise, both ways along a row, and
+    /// lines at the integer limits put every surface on one side without overflowing.
+    #[test]
+    fn snow_line_jitters_within_four_blocks() {
+        let generator = |line: i32| {
+            let mut config = settings(REFERENCE_SEED);
+            config.snow_line = line;
+            TerrainGenerator::new(config, &registry()).expect("generator")
+        };
+        let g = generator(100);
+        let mut sides = [false; 2];
+        for x in 0..256 {
+            assert!(
+                g.above_snow_line(x, 0, 105) && !g.above_snow_line(x, 0, 95)
+            );
+            sides[usize::from(g.above_snow_line(x, 0, 100))] = true;
+        }
+        assert_eq!(sides, [true; 2], "the line never moved at its own height");
+        for (line, above) in [(i32::MIN, true), (i32::MAX, false)] {
+            let g = generator(line);
+            for height in [-120, -2, 0, 249] {
+                assert_eq!(
+                    g.above_snow_line(0, 0, height),
+                    above,
+                    "{line} at {height}"
+                );
+            }
+        }
     }
 }

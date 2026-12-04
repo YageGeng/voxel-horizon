@@ -59,6 +59,9 @@ pub struct WorldgenConfig {
     /// Grassland, woodland and freshwater bank vegetation; omission leaves the terrain bare.
     #[builder(default, setter(strip_option))]
     pub habitats: Option<HabitatBlocks>,
+    /// Grass, foliage and water colors per biome; omission keeps every block's fixed tints.
+    #[builder(default, setter(strip_option))]
+    pub biome_colors: Option<crate::BiomePalette>,
 }
 
 impl WorldgenConfig {

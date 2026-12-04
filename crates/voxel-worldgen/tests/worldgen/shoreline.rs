@@ -106,17 +106,19 @@ fn shoreline_surface_follows_water_cover() {
     config.tree_chance = 0.;
     let g = TerrainGenerator::new(config, &registry).unwrap();
     let mut w = World::from(&g);
+    // Every column lies at least 32 blocks inside its biome, clear of the band where edge
+    // noise interleaves biomes, so retuning that noise keeps these samples valid.
     for (biome, wet, dry, bed, top) in [
-        (Biome::Plains, (-1158, -300), (0, 0), "dirt", "grass"),
-        (Biome::Forest, (-1152, -318), (-60, -66), "dirt", "grass"),
+        (Biome::Plains, (-1440, -584), (0, 0), "dirt", "grass"),
+        (Biome::Forest, (-1156, -342), (-166, -174), "dirt", "grass"),
         (
             Biome::Snowy,
-            (-1182, -246),
-            (0, -102),
+            (-1234, -196),
+            (-22, -152),
             "dirt",
             "snowy_grass",
         ),
-        (Biome::Desert, (-414, 1278), (-18, 102), "sand", "sand"),
+        (Biome::Desert, (-422, 1326), (-654, 930), "sand", "sand"),
     ] {
         for ((x, z), cover, above) in [(wet, bed, "water"), (dry, top, "air")] {
             assert_eq!(g.biome(x, z), biome);

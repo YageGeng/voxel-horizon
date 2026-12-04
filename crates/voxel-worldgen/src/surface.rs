@@ -148,7 +148,7 @@ impl TerrainGenerator {
         let ids = &self.ids;
         let exposed_water = land.water.filter(|_| land.cave.is_none());
         if biome == Biome::Desert {
-            return if land.height >= self.config.snow_line
+            return if self.above_snow_line(x, z, land.height)
                 && exposed_water.is_none()
             {
                 (ids.snow, ids.sand, false)
@@ -173,7 +173,7 @@ impl TerrainGenerator {
                     });
             return (material, material, false);
         }
-        if land.height >= self.config.snow_line {
+        if self.above_snow_line(x, z, land.height) {
             return (ids.snow, ids.dirt, false);
         }
         if land.shore

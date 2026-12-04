@@ -101,6 +101,10 @@ impl Plugin for VoxelWorldPlugin {
                     (ChunkPlanner::plan, ChunkMap::unload)
                         .chain()
                         .in_set(StreamingSet::Plan),
+                    ChunkPlanner::paint_biomes
+                        .after(ChunkPlanner::plan)
+                        .in_set(StreamingSet::Plan)
+                        .run_if(resource_exists::<voxel_render::BiomeMap>),
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.
                     (GenTask::collect, GenTask::dispatch)

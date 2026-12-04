@@ -1,6 +1,7 @@
 //! Seeded procedural terrain: heights, biomes, caves, ores and trees.
 
 mod caves;
+mod climate;
 mod config;
 mod error;
 mod generator;
@@ -13,6 +14,7 @@ mod ores;
 mod surface;
 mod trees;
 
+pub use climate::{BiomeColors, BiomePalette};
 pub use config::{
     GeneratorVersion, HabitatBlocks, OreConfig, WorldgenBlocks, WorldgenConfig,
 };

@@ -1,5 +1,6 @@
 //! Voxel rendering: array-texture material, mesh conversion and the sky.
 
+mod biome_map;
 mod environment;
 mod material;
 mod mesh;
@@ -10,6 +11,7 @@ use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
+pub use biome_map::BiomeMap;
 pub use environment::{CameraEnvironment, TerrainQuality};
 pub use material::{DebugView, VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::{

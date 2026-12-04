@@ -11,7 +11,7 @@ use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
     ItemIcons, Items, Translations, VoxelAssetsPlugin, WorldSeed,
 };
-use voxel_block::{DisplayTransform, Layer};
+use voxel_block::{BiomeTint, DisplayTransform, Layer};
 use voxel_inventory::Item;
 use voxel_worldgen::WorldgenConfig;
 
@@ -172,6 +172,47 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
     let water =
         registry.default_state(registry.block_by_name("water").unwrap());
     assert!(!registry.has_tag(water, cover));
+}
+
+/// Grass, its plants, leaves and water take biome colors on their tinted faces, and the
+/// shipped worldgen gives every biome its colors.
+#[test]
+fn shipped_vegetation_and_water_follow_biome_colors() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    for (name, biome) in [
+        ("grass", BiomeTint::Grass),
+        ("short_grass", BiomeTint::Grass),
+        ("tall_grass", BiomeTint::Grass),
+        ("fern", BiomeTint::Grass),
+        ("reed", BiomeTint::Grass),
+        ("leaves", BiomeTint::Foliage),
+        ("water", BiomeTint::Water),
+    ] {
+        let state = registry.state(
+            registry.default_state(registry.block_by_name(name).unwrap()),
+        );
+        let mut biomes = std::collections::BTreeSet::new();
+        state.for_each_face_group(IVec3::ZERO, |faces| {
+            biomes.extend(
+                faces.iter().map(|face| {
+                    registry.paint(face.paint).biome.map(|b| b as u8)
+                }),
+            );
+        });
+        assert!(biomes.contains(&Some(biome as u8)), "{name}: {biomes:?}");
+    }
+    let palette = app
+        .world()
+        .resource::<Generator>()
+        .0
+        .config()
+        .biome_colors
+        .clone();
+    assert!(
+        palette.is_some_and(|p| p.plains != p.desert && p.forest != p.snowy)
+    );
 }
 
 /// Shipped stone and ore drop only for the stone pickaxe, whose tag holds exactly them.

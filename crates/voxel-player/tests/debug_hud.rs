@@ -68,7 +68,7 @@ fn f3_shows_player_chunk_and_refreshes_live_queues() {
 /// A biome boundary can cross two adjacent columns inside the same negative-coordinate chunk.
 #[test]
 fn f3_tracks_the_biome_within_a_chunk() {
-    // At this seed and frequency, (-96, 0) is forest and (-95, 0) is plains.
+    // At this seed and frequency, (-101, 0) is forest and (-100, 0) is plains.
     let mut app =
         common::player_app_with_settings(true, common::registry(), |config| {
             config.seed = 20_261_128;
@@ -77,12 +77,12 @@ fn f3_tracks_the_biome_within_a_chunk() {
     app.init_resource::<ChunkPlanner>()
         .init_resource::<StreamingConfig>()
         .init_resource::<StreamingStats>();
-    common::place_player(&mut app, Vec3::new(-95.5, 5.0, 0.5));
+    common::place_player(&mut app, Vec3::new(-100.5, 5.0, 0.5));
     press(&mut app, KeyCode::F3, Key::F3);
     let first = overlay(&mut app).expect("visible F3 panel");
     assert!(first.lines().any(|line| line == "Biome  Forest"), "{first}");
 
-    common::place_player(&mut app, Vec3::new(-94.5, 5.0, 0.5));
+    common::place_player(&mut app, Vec3::new(-99.5, 5.0, 0.5));
     for _ in 0..16 {
         app.update();
     }

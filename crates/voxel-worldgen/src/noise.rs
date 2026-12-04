@@ -16,6 +16,7 @@ pub(crate) struct TerrainNoise {
     humidity: FastNoiseLite,
     sediment: FastNoiseLite,
     meadow: FastNoiseLite,
+    edge: FastNoiseLite,
     pub(crate) cave_a: FastNoiseLite,
     pub(crate) cave_b: FastNoiseLite,
 }
@@ -27,6 +28,8 @@ impl TerrainNoise {
     pub(super) const MOUNTAIN_OCTAVES: i32 = 4;
     pub(super) const BIOME_OCTAVES: i32 = 2;
     pub(super) const DETAIL_WARP_DISTANCE: f32 = 20.0;
+    /// Biome-edge noise: patches of a dozen or so blocks, well inside the lattice limit.
+    const EDGE_FREQUENCY: f32 = 0.06;
 
     /// Creates an OpenSimplex2 fractal noise.
     fn fractal(
@@ -103,6 +106,7 @@ impl TerrainNoise {
             .cave_b(field(7, config.cave_frequency, FractalType::None, 1))
             .sediment(field(8, 0.045, FractalType::None, 1))
             .meadow(field(9, 0.035, FractalType::None, 1))
+            .edge(field(10, Self::EDGE_FREQUENCY, FractalType::FBm, 2))
             .build()
     }
 
@@ -130,6 +134,11 @@ impl TerrainNoise {
     /// Humidity in about `-1..=1`.
     pub(crate) fn humidity(&self, x: f32, z: f32) -> f32 {
         self.humidity.get_noise_2d(x, z)
+    }
+
+    /// Biome-edge noise in `-1..=1`, interleaving surfaces where biomes meet.
+    pub(crate) fn edge(&self, x: i32, z: i32) -> f32 {
+        self.edge.get_noise_2d(x as f32, z as f32).clamp(-1., 1.)
     }
 
     /// Varies ground vegetation over several neighboring columns with a seed independent of trees.

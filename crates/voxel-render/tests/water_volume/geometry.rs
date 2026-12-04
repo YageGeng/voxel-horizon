@@ -146,6 +146,7 @@ fn editable_attributes_reach_the_voxel_material() {
         voxel_block::Paint {
             tint: [128, 255, 255],
             shade: false,
+            biome: None,
         }
         .vertex(),
     );

@@ -386,6 +386,8 @@ impl<'a> ElementShape<'a> {
         let paint = baker.paints.intern(crate::Paint {
             tint,
             shade: face.shade,
+            // Only faces that take a tint follow the biome, like the grass block's overlay.
+            biome: face.tint.and(baker.data.biome_tint),
         })?;
         let cull = face
             .cullface
@@ -938,6 +940,23 @@ mod tests {
         assert_eq!(face.ao_face, Some(Face::Up));
         assert_eq!(r.paint(face.paint).tint, [255; 3]);
         assert!(!r.paint(face.paint).shade);
+    }
+
+    /// A block's biome tint reaches only its tinted faces, which keep the fixed tint for items.
+    #[test]
+    fn biome_tint_follows_tinted_faces_only() {
+        let r = Fixture::new().model("block/turf_base", r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],
+            "faces":{"up":{"texture":"block/stone","tintindex":0},"down":{"texture":"block/stone"}}}]}"#)
+            .simple("turf", "block/turf_base", "{}", r#"{"solid":true,"render_layer":"opaque","tints":[[9,8,7]],"biome_tint":"grass"}"#)
+            .build().unwrap();
+        let paints: Vec<_> = state(&r, "turf")
+            .single_face_group()
+            .iter()
+            .map(|face| r.paint(face.paint))
+            .map(|paint| (paint.tint, paint.biome))
+            .collect();
+        assert!(paints.contains(&([9, 8, 7], Some(crate::BiomeTint::Grass))));
+        assert!(paints.contains(&([255; 3], None)));
     }
 
     /// A rotated, tinted face keeps identical UVs and paint after greedy merging.

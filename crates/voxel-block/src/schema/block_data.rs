@@ -6,6 +6,20 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
+/// Biome color that replaces a block's fixed tint on terrain, like Java Edition's grass,
+/// foliage and water colors. The discriminant is its code in packed paint entries.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum BiomeTint {
+    /// Grass, ferns and reeds.
+    Grass = 1,
+    /// Tree leaves.
+    Foliage = 2,
+    /// Water surfaces.
+    Water = 3,
+}
+
 /// Render layer of a block.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +70,11 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub tints: Vec<[u8; 3]>,
+    /// Biome color that tinted faces take on terrain; `tints` stays the color of the
+    /// block's item.
+    #[serde(default)]
+    #[builder(default)]
+    pub biome_tint: Option<BiomeTint>,
     /// State transitions and movement shapes enabled for this block.
     #[builder(default)]
     pub behaviors: Option<crate::BehaviorFile>,
@@ -117,12 +136,13 @@ mod tests {
         )
         .unwrap();
         assert!(ok.selectable && !ok.cull_same && !ok.requires_tool);
-        assert_eq!(ok.drop, None);
+        assert_eq!((ok.drop, ok.biome_tint), (None, None));
         let ore = BlockDataFile::from_json(
-            r#"{"solid":true,"render_layer":"opaque","drop":"coal"}"#,
+            r#"{"solid":true,"render_layer":"opaque","drop":"coal","biome_tint":"foliage"}"#,
         )
         .unwrap();
         assert_eq!(ore.drop.unwrap().to_string(), "horizon:coal");
+        assert_eq!(ore.biome_tint, Some(BiomeTint::Foliage));
         assert_eq!(ok.render_layer, crate::Layer::Cutout);
     }
 }

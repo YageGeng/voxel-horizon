@@ -17,8 +17,8 @@ use bevy::shader::ShaderRef;
 use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
-use crate::PACKED_VERTEX;
 use crate::water::scene::WaterScene;
+use crate::{BiomeMap, PACKED_VERTEX};
 
 /// Debug rendering of voxel triangles, cycled with F6.
 #[repr(u8)]
@@ -84,6 +84,10 @@ pub struct VoxelExt {
     /// Packed `FacePaint` entries indexed by each vertex's palette field; read in the vertex stage.
     #[storage(104, read_only)]
     pub paints: Handle<ShaderBuffer>,
+    /// [`BiomeMap`] colors that biome-tinted terrain samples in the vertex stage.
+    #[texture(105, dimension = "2d_array")]
+    #[sampler(106)]
+    pub biome: Handle<Image>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -244,9 +248,11 @@ impl VoxelMaterials {
         mut commands: Commands<'_, '_>,
         textures: Res<'_, BlockTextures>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        mut images: ResMut<'_, Assets<Image>>,
         mut materials: ResMut<'_, Assets<VoxelMaterial>>,
     ) {
         let water = WaterScene::new(&mut buffers);
+        let biome = BiomeMap::new(&mut images);
         let mut make = |alpha_mode| {
             materials.add(VoxelMaterial {
                 base: StandardMaterial {
@@ -264,6 +270,7 @@ impl VoxelMaterials {
                     .animations(textures.animations.clone())
                     .water(water.0.clone())
                     .paints(textures.paints.clone())
+                    .biome(biome.image.clone())
                     .build(),
             })
         };
@@ -271,6 +278,7 @@ impl VoxelMaterials {
         let cutout = make(AlphaMode::Mask(0.5));
         let translucent = make(AlphaMode::Blend);
         commands.insert_resource(water);
+        commands.insert_resource(biome);
         commands.insert_resource(VoxelMaterials {
             solid,
             cutout,
@@ -320,6 +328,7 @@ mod tests {
         let extension = VoxelExt::builder()
             .array(Handle::default())
             .animations(Handle::default())
+            .biome(Handle::default())
             .water(Handle::default())
             .paints(Handle::default())
             .build();
