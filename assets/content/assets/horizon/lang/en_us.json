@@ -44,6 +44,8 @@
   "settings.quality.auto": "Auto",
   "settings.quality.high": "High",
   "settings.quality.performance": "Performance",
+  "settings.render_distance": "Render distance",
+  "settings.render_distance.unit": "chunks",
   "settings.section.interface": "Interface",
   "settings.section.video": "Video",
   "settings.title": "Settings",

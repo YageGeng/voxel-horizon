@@ -50,8 +50,8 @@ impl InventorySlot {
         if self.panel { Some(self.slot) } else { None }
     }
 
-    /// Spawns a square cell with independent overlays for the key and amount: a rounded,
-    /// outlined well in the panel, a bevelled inset on the HUD.
+    /// Spawns a rounded, outlined square well with independent overlays for the key and
+    /// amount; the HUD and the panel draw cells alike.
     pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
         slot: Slot,
@@ -89,18 +89,14 @@ impl InventorySlot {
                     height: Val::VMin(9.),
                     max_width: px(42),
                     max_height: px(42),
-                    border: UiRect::all(px(if panel { 1. } else { 2. })),
-                    border_radius: if panel {
-                        BorderRadius::all(px(3))
-                    } else {
-                        BorderRadius::ZERO
-                    },
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(3)),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                Self::background(panel, false),
-                Self::edge(panel, false),
+                Self::face(false),
+                Self::edge(false),
             ))
             .id();
         commands.entity(cell).add_child(icon);
@@ -109,11 +105,7 @@ impl InventorySlot {
                 .spawn((
                     Text::new((index + 1).to_string()),
                     TextFont::from_font_size(11.),
-                    TextColor(if panel {
-                        TEXT_DIM
-                    } else {
-                        Color::srgba(1., 1., 1., 0.88)
-                    }),
+                    TextColor(TEXT_DIM),
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(2),
@@ -122,43 +114,21 @@ impl InventorySlot {
                     },
                 ))
                 .id();
-            // Only the HUD digit needs a shadow to read against the world.
-            if !panel {
-                commands.entity(digit).insert(TextShadow::default());
-            }
             commands.entity(cell).add_child(digit);
         }
         commands.entity(cell).add_child(count);
         cell
     }
 
-    /// Outline of a cell; `marked` is the panel's gesture source or the HUD's selected slot.
-    /// HUD cells keep a top-left shadow and bottom-right highlight for their inset edge.
-    fn edge(panel: bool, marked: bool) -> BorderColor {
-        match (panel, marked) {
-            (true, true) => BorderColor::all(ACCENT),
-            (true, false) => BorderColor::all(EDGE),
-            (false, true) => BorderColor::all(Color::WHITE),
-            (false, false) => {
-                let shadow = Color::srgba(0.1, 0.1, 0.1, 0.90);
-                let light = Color::srgba(0.85, 0.85, 0.85, 0.76);
-                BorderColor {
-                    left: shadow,
-                    top: shadow,
-                    right: light,
-                    bottom: light,
-                }
-            }
-        }
+    /// Outline of a cell, in accent when it is the panel's gesture source or the selected
+    /// hotbar slot.
+    fn edge(marked: bool) -> BorderColor {
+        BorderColor::all(if marked { ACCENT } else { EDGE })
     }
 
-    /// The panel lights the cell under the pointer without repainting other cells.
-    fn background(panel: bool, hovered: bool) -> BackgroundColor {
-        BackgroundColor(match (panel, hovered) {
-            (true, true) => FIELD_HOVER,
-            (true, false) => FIELD,
-            (false, _) => Color::srgba(0.24, 0.24, 0.24, 0.70),
-        })
+    /// Face of a cell, lit under the pointer in the panel or when selected on the HUD.
+    fn face(lit: bool) -> BackgroundColor {
+        BackgroundColor(if lit { FIELD_HOVER } else { FIELD })
     }
 
     /// Synchronizes slots when inventory or selection changes. Unchanged stacks do no text or image work.
@@ -167,7 +137,16 @@ impl InventorySlot {
         chests: Res<'_, voxel_world::Chests>,
         selected: Res<'_, HotbarSelection>,
         menu: Res<'_, InventoryMenu>,
-        mut slots: Query<'_, '_, (&Self, &mut Displayed, &mut BorderColor)>,
+        mut slots: Query<
+            '_,
+            '_,
+            (
+                &Self,
+                &mut Displayed,
+                &mut BorderColor,
+                &mut BackgroundColor,
+            ),
+        >,
         mut content: SlotContents<'_, '_>,
     ) {
         if !(inventory.is_changed()
@@ -179,13 +158,17 @@ impl InventorySlot {
         }
         let dragging = menu.dragged().map(|(index, _)| index);
         let chest = menu.chest().and_then(|id| chests.get(id));
-        for (slot, mut displayed, mut edge) in &mut slots {
+        for (slot, mut displayed, mut edge, mut face) in &mut slots {
             let marked = if slot.panel {
                 menu.source() == Some(slot.slot)
             } else {
                 slot.slot == Slot::Player(selected.index())
             };
-            edge.set_if_neq(Self::edge(slot.panel, marked));
+            edge.set_if_neq(Self::edge(marked));
+            // The pointer lights panel cells; the selection lights the HUD's.
+            if !slot.panel {
+                face.set_if_neq(Self::face(marked));
+            }
             // The preview draws the source once while its actual stack stays in the bag.
             let stack = slot
                 .slot
@@ -229,7 +212,7 @@ impl InventorySlot {
             && let Ok((slot, mut background)) = cells.get_mut(event.entity)
             && slot.panel
         {
-            background.set_if_neq(Self::background(true, true));
+            background.set_if_neq(Self::face(true));
         }
     }
 
@@ -242,7 +225,7 @@ impl InventorySlot {
             && let Ok((slot, mut background)) = cells.get_mut(event.entity)
             && slot.panel
         {
-            background.set_if_neq(Self::background(true, false));
+            background.set_if_neq(Self::face(false));
         }
     }
 }

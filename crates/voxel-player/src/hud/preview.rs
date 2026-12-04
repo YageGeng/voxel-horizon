@@ -1,6 +1,6 @@
 //! Pointer decorations above the open inventory: the dragged stack and the hovered item's name.
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
-use crate::theme::{ACCENT_SOFT, GLOW, POPUP, TEXT_BRIGHT};
+use crate::theme::popup;
 use crate::{GameSettings, Inventory, ItemStack};
 use bevy::prelude::*;
 use voxel_assets::{ItemIcons, Items, Translations};
@@ -107,7 +107,6 @@ impl ItemTooltip {
             Self,
             Text::default(),
             TextFont::from_font_size(15.),
-            TextColor(TEXT_BRIGHT),
             Pickable::IGNORE,
             Visibility::Hidden,
             ZIndex(2),
@@ -120,9 +119,7 @@ impl ItemTooltip {
                 border_radius: BorderRadius::all(px(3)),
                 ..default()
             },
-            BackgroundColor(POPUP),
-            BorderColor::all(ACCENT_SOFT),
-            BoxShadow::new(GLOW, px(0), px(0), px(0), px(10)),
+            popup(),
             ChildOf(panel),
         ));
     }

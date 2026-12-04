@@ -8,7 +8,7 @@ use crate::Inventory;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, Slot};
 use crate::settings::LocalizedText;
-use crate::theme::GlassScreen;
+use crate::theme::{ACCENT, GlassScreen, TEXT_BRIGHT, glass, popup};
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
@@ -59,11 +59,13 @@ impl InventoryHud {
         let bar = commands
             .spawn((
                 Node {
-                    border: UiRect::all(px(2)),
+                    padding: UiRect::all(px(4)),
+                    column_gap: px(3),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
-                BorderColor::all(Color::srgb_u8(20, 20, 20)),
-                BackgroundColor(Color::srgba(0.08, 0.08, 0.08, 0.76)),
+                glass(12.),
             ))
             .id();
         commands.entity(root).add_child(bar);
@@ -84,37 +86,58 @@ impl InventoryHud {
                 },
             ))
             .id();
-        for (w, h) in [(2., 16.), (16., 2.)] {
-            let line = commands
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(-w / 2.),
-                        top: px(-h / 2.),
-                        width: px(w),
-                        height: px(h),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(1., 1., 1., 0.85)),
-                ))
-                .id();
-            commands.entity(crosshair).add_child(line);
+        // Four ticks around an open center and a cyan dot, outlined dark so they read on snow
+        // and sky alike: left, top, width and height from the screen center.
+        for (left, top, width, height, color) in [
+            (-9., -1., 6., 2., TEXT_BRIGHT),
+            (3., -1., 6., 2., TEXT_BRIGHT),
+            (-1., -9., 2., 6., TEXT_BRIGHT),
+            (-1., 3., 2., 6., TEXT_BRIGHT),
+            (-1., -1., 2., 2., ACCENT),
+        ] {
+            commands.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(left),
+                    top: px(top),
+                    width: px(width),
+                    height: px(height),
+                    ..default()
+                },
+                BackgroundColor(color),
+                BoxShadow::new(
+                    Color::srgba(0., 0., 0., 0.5),
+                    px(0),
+                    px(0),
+                    px(1),
+                    px(0),
+                ),
+                ChildOf(crosshair),
+            ));
         }
         commands.spawn((
-            FullNotice::default(),
             DespawnOnExit(GameState::InGame),
-            Visibility::Hidden,
+            Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                bottom: px(56),
+                bottom: px(68),
                 width: percent(100),
                 justify_content: JustifyContent::Center,
                 ..default()
             },
             children![(
+                FullNotice::default(),
+                Visibility::Hidden,
+                Pickable::IGNORE,
                 LocalizedText("hud.inventory_full"),
-                TextFont::from_font_size(17.),
-                TextShadow::default()
+                TextFont::from_font_size(15.),
+                Node {
+                    padding: UiRect::axes(px(10), px(4)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(4)),
+                    ..default()
+                },
+                popup(),
             )],
         ));
     }

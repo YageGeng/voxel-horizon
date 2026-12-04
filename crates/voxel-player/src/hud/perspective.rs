@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 use crate::settings::LocalizedText;
+use crate::theme::popup;
 use crate::{CameraMode, PlayerSet, PlayerView, menu::InventoryMenu};
 
 /// Shows which camera took over after the gameplay camera is resolved.
@@ -59,13 +60,14 @@ impl ViewNotice {
                 Visibility::Hidden,
                 Pickable::IGNORE,
                 Self::label(*mode, *view),
-                TextFont::from_font_size(17.),
-                TextShadow::default(),
+                TextFont::from_font_size(15.),
                 Node {
                     padding: UiRect::axes(px(10), px(4)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(4)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.06, 0.07, 0.08, 0.78)),
+                popup(),
             )],
         ));
     }

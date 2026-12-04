@@ -55,6 +55,11 @@ impl SettingsView<'_> {
         let settings = &*self.settings;
         match control {
             SettingControl::Fov => format!("{:.0}°", settings.fov),
+            SettingControl::RenderDistance => format!(
+                "{} {}",
+                settings.render_distance,
+                self.text("settings.render_distance.unit")
+            ),
             SettingControl::FrameLimit if settings.max_fps == 0 => {
                 self.text("settings.frame_limit.unlimited")
             }
@@ -206,6 +211,7 @@ impl SettingsPanel {
             }
             SettingControl::Done => lists.commands.trigger(CloseInventory),
             SettingControl::Fov
+            | SettingControl::RenderDistance
             | SettingControl::FrameLimit
             | SettingControl::Quality => {}
         }
@@ -219,14 +225,18 @@ impl SettingsPanel {
     ) {
         match controls.get(event.source) {
             Ok(SettingControl::Fov) => settings.fov = event.value,
+            Ok(SettingControl::RenderDistance) => {
+                settings.render_distance = event.value.round() as i32;
+            }
             Ok(SettingControl::FrameLimit) => {
                 settings.max_fps = SettingControl::frame_cap(event.value);
             }
             _ => return,
         }
         tracing::debug!(
-            "settings: field of view {}, frame cap {}",
+            "settings: field of view {}, render distance {}, frame cap {}",
             settings.fov,
+            settings.render_distance,
             settings.max_fps
         );
     }

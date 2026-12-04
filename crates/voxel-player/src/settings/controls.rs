@@ -23,6 +23,7 @@ pub(super) const KNOB: (f32, f32) = (2., 24.);
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SettingControl {
     Fov,
+    RenderDistance,
     Vsync,
     FrameLimit,
     Quality,
@@ -36,7 +37,13 @@ impl SettingControl {
     pub(super) const SECTIONS: [(&'static str, &'static [Self]); 2] = [
         (
             "settings.section.video",
-            &[Self::Fov, Self::Quality, Self::Vsync, Self::FrameLimit],
+            &[
+                Self::Fov,
+                Self::RenderDistance,
+                Self::Quality,
+                Self::Vsync,
+                Self::FrameLimit,
+            ],
         ),
         ("settings.section.interface", &[Self::Language, Self::Font]),
     ];
@@ -45,6 +52,7 @@ impl SettingControl {
     pub(super) const fn key(self) -> &'static str {
         match self {
             Self::Fov => "settings.fov",
+            Self::RenderDistance => "settings.render_distance",
             Self::Vsync => "settings.vsync",
             Self::FrameLimit => "settings.frame_limit",
             Self::Quality => "settings.quality",
@@ -54,13 +62,17 @@ impl SettingControl {
         }
     }
 
-    /// Start, end and step of the two numeric preferences; the frame cap's last step is
+    /// Start, end and step of the numeric preferences; the frame cap's last step is
     /// "unlimited".
     pub(super) fn range(self) -> Option<(f32, f32, f32)> {
         let fps = &GameSettings::MAX_FPS;
+        let chunks = &GameSettings::RENDER_DISTANCE;
         match self {
             Self::Fov => {
                 Some((*GameSettings::FOV.start(), *GameSettings::FOV.end(), 1.))
+            }
+            Self::RenderDistance => {
+                Some((*chunks.start() as f32, *chunks.end() as f32, 1.))
             }
             Self::FrameLimit => {
                 Some((*fps.start() as f32, (*fps.end() + 10) as f32, 10.))
@@ -73,8 +85,18 @@ impl SettingControl {
     pub(super) fn slider_value(self, settings: &GameSettings) -> f32 {
         match (self, self.range()) {
             (Self::Fov, _) => settings.fov,
+            (Self::RenderDistance, _) => settings.render_distance as f32,
             (_, Some((_, unlimited, _))) if settings.max_fps == 0 => unlimited,
             _ => settings.max_fps as f32,
+        }
+    }
+
+    /// The value a drop-down holds: the language or font, empty when it follows the system.
+    pub(super) fn chosen(self, settings: &GameSettings) -> &str {
+        if self == Self::Language {
+            &settings.language
+        } else {
+            &settings.font
         }
     }
 

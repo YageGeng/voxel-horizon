@@ -84,6 +84,9 @@ pub struct GameSettings {
     /// Frame rate cap; zero means unlimited.
     #[builder(default)]
     pub max_fps: u32,
+    /// Horizontal radius of streamed terrain, in chunks.
+    #[builder(default = 12)]
+    pub render_distance: i32,
     /// Rendering budget.
     #[builder(default)]
     pub graphics: Graphics,
@@ -96,7 +99,8 @@ pub struct GameSettings {
 }
 
 impl Default for GameSettings {
-    /// A 45° lens, vsync, no frame cap, automatic quality, the system language and font.
+    /// A 45° lens, vsync, no frame cap, a 12-chunk view, automatic quality, the system
+    /// language and font.
     fn default() -> Self {
         Self::builder().build()
     }
@@ -107,6 +111,8 @@ impl GameSettings {
     pub const FOV: RangeInclusive<f32> = 30.0..=110.0;
     /// Frame caps offered by the menu besides unlimited.
     pub const MAX_FPS: RangeInclusive<u32> = 30..=250;
+    /// Render distances in chunks offered by the menu.
+    pub const RENDER_DISTANCE: RangeInclusive<i32> = 4..=16;
 
     /// Brings hand-edited values back into the ranges the menu offers.
     pub fn repair(&mut self) {
@@ -133,6 +139,18 @@ impl GameSettings {
                 cap
             );
             self.max_fps = cap;
+        }
+        if !Self::RENDER_DISTANCE.contains(&self.render_distance) {
+            let chunks = self.render_distance.clamp(
+                *Self::RENDER_DISTANCE.start(),
+                *Self::RENDER_DISTANCE.end(),
+            );
+            tracing::warn!(
+                "settings: render distance {} is out of range, using {}",
+                self.render_distance,
+                chunks
+            );
+            self.render_distance = chunks;
         }
     }
 
@@ -284,7 +302,7 @@ impl Plugin for SettingsUi {
                         resource_changed::<GameSettings>
                             .or_eager(any_match_filter::<Added<PlayerCamera>>),
                     ),
-                    skin::Skin::paint
+                    (skin::Skin::paint, options::OptionList::bind)
                         .run_if(any_with_component::<SettingsPanel>),
                 ),
             )
@@ -308,15 +326,24 @@ mod tests {
     /// Hand-edited values outside the menu's ranges come back to the nearest offered value.
     #[test]
     fn repair_clamps_hand_edited_values() {
-        let mut settings =
-            GameSettings::builder().fov(f32::NAN).max_fps(1000).build();
+        let mut settings = GameSettings::builder()
+            .fov(f32::NAN)
+            .max_fps(1000)
+            .render_distance(64)
+            .build();
         settings.repair();
         assert_eq!(settings.fov.to_bits(), 45f32.to_bits());
         assert_eq!(settings.max_fps, 250);
-        let mut settings = GameSettings::builder().fov(5.).max_fps(0).build();
+        assert_eq!(settings.render_distance, 16);
+        let mut settings = GameSettings::builder()
+            .fov(5.)
+            .max_fps(0)
+            .render_distance(0)
+            .build();
         settings.repair();
         assert_eq!(settings.fov.to_bits(), 30f32.to_bits());
         assert_eq!(settings.frame_budget(), None);
+        assert_eq!(settings.render_distance, 4);
     }
 
     /// A language the pack does not offer follows the system instead.

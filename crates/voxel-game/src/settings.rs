@@ -9,9 +9,11 @@ use bevy::settings::{SaveSettingsDeferred, SaveSettingsSync, SettingsPlugin};
 use bevy::window::{PresentMode, PrimaryWindow};
 use voxel_player::GameSettings;
 use voxel_render::TerrainQuality;
+use voxel_world::StreamingConfig;
 
 /// Loads [`GameSettings`] from `voxel-horizon/settings.toml` in the user's config directory
-/// (`~/.config` on Linux) and keeps the window, frame cap and render quality in step with them.
+/// (`~/.config` on Linux) and keeps the window, frame cap, render quality and terrain streaming
+/// radius in step with them.
 ///
 /// Only the game executable adds this, so examples and tests never touch the player's file.
 pub struct SavedSettings;
@@ -23,7 +25,12 @@ impl Plugin for SavedSettings {
         app.world_mut().resource_mut::<GameSettings>().repair();
         app.add_systems(
             Update,
-            (Self::apply_vsync, Self::apply_quality, Self::save_later)
+            (
+                Self::apply_vsync,
+                Self::apply_quality,
+                Self::apply_render_distance,
+                Self::save_later,
+            )
                 .run_if(resource_changed::<GameSettings>),
         )
         .add_systems(Last, (Self::save_on_exit, FrameLimiter::wait).chain());
@@ -64,6 +71,22 @@ impl SavedSettings {
                 .tier()
                 .unwrap_or_else(|| adapter.device_type.into()),
         );
+    }
+
+    /// Streams terrain out to the chosen distance; other preference changes leave the
+    /// streaming plan alone.
+    fn apply_render_distance(
+        settings: Res<'_, GameSettings>,
+        mut streaming: ResMut<'_, StreamingConfig>,
+    ) {
+        if streaming.radius != settings.render_distance {
+            tracing::info!(
+                "render distance {} -> {} chunks",
+                streaming.radius,
+                settings.render_distance
+            );
+            streaming.radius = settings.render_distance;
+        }
     }
 
     /// Writes changes a second after the last one, so a dragged slider saves once.

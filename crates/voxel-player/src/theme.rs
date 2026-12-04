@@ -42,6 +42,29 @@ pub(crate) const FIELD_HOVER: Color = Color::srgba(0.36, 0.86, 1.0, 0.14);
 /// Row face under the pointer.
 pub(crate) const ROW_HOVER: Color = Color::srgba(0.36, 0.86, 1.0, 0.05);
 
+/// Face of a glass panel or bar: the panel gradient, a faint cyan edge and a halo `glow`
+/// pixels wide.
+pub(crate) fn glass(glow: f32) -> impl Bundle {
+    (
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+            ColorStop::new(GLASS_HIGH, percent(0)),
+            ColorStop::new(GLASS_LOW, percent(100)),
+        ])),
+        BorderColor::all(EDGE),
+        BoxShadow::new(GLOW, px(0), px(0), px(0), px(glow)),
+    )
+}
+
+/// Colors of a small floating label such as a hint or an item name.
+pub(crate) fn popup() -> impl Bundle {
+    (
+        BackgroundColor(POPUP),
+        BorderColor::all(ACCENT_SOFT),
+        BoxShadow::new(GLOW, px(0), px(0), px(0), px(10)),
+        TextColor(TEXT_BRIGHT),
+    )
+}
+
 /// A full-window screen: a dimmed backdrop holding one titled glass panel.
 pub(crate) struct GlassScreen {
     /// The backdrop; despawning it closes the screen.
@@ -85,12 +108,7 @@ impl GlassScreen {
                     border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
-                BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                    ColorStop::new(GLASS_HIGH, percent(0)),
-                    ColorStop::new(GLASS_LOW, percent(100)),
-                ])),
-                BorderColor::all(EDGE),
-                BoxShadow::new(GLOW, px(0), px(0), px(0), px(32)),
+                glass(32.),
                 ChildOf(overlay),
             ))
             .id();

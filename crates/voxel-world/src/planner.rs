@@ -83,7 +83,7 @@ impl ChunkPlanner {
         self.anchor = Some(anchor);
     }
 
-    /// Rebuilds the load queue whenever the anchor enters another chunk.
+    /// Rebuilds the load queue whenever the anchor enters another chunk or the radius changes.
     pub(crate) fn plan(
         anchor: AnchorEye<'_, '_>,
         map: Res<'_, ChunkMap>,
@@ -94,7 +94,7 @@ impl ChunkPlanner {
         let Some(anchor) = anchor.chunk() else {
             return;
         };
-        if planner.anchor == Some(anchor) {
+        if planner.anchor == Some(anchor) && !config.is_changed() {
             return;
         }
         planner.replan(anchor, config.radius, &map);

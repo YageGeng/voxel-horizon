@@ -44,6 +44,8 @@
   "settings.quality.auto": "自动",
   "settings.quality.high": "高",
   "settings.quality.performance": "性能",
+  "settings.render_distance": "渲染距离",
+  "settings.render_distance.unit": "区块",
   "settings.section.interface": "界面",
   "settings.section.video": "画面",
   "settings.title": "设置",
