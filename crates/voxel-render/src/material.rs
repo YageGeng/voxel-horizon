@@ -187,6 +187,14 @@ impl MaterialExtension for VoxelExt {
         }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
+            // shortcut: every cutout block is a plant today, so the whole cutout layer lets
+            // sunlight through like leaves; give blocks their own flag once a cutout block
+            // that is not a plant arrives.
+            if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+                && let Some(fragment) = &mut descriptor.fragment
+            {
+                fragment.shader_defs.push("VOXEL_FOLIAGE".into());
+            }
         }
         if key
             .mesh_key

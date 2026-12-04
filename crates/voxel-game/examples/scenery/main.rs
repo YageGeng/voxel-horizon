@@ -2,7 +2,9 @@
 //! screenshot at each, so look changes (biome colors, fog, lighting, water) can be compared
 //! from the same poses.
 //!
-//! `cargo run -p voxel-game --release --example scenery -- <out-dir>`
+//! `cargo run -p voxel-game --release --example scenery -- <out-dir> [high|performance]`
+//!
+//! Without a tier the adapter picks one, as in the game.
 
 use std::path::PathBuf;
 
@@ -12,6 +14,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
+use voxel_render::TerrainQuality;
 use voxel_world::{Generator, StreamingStats};
 
 /// Output directory for screenshots.
@@ -30,9 +33,9 @@ struct Capture<'w> {
 struct View {
     /// Screenshot file stem.
     name: &'static str,
-    /// Column the camera looks at, on its surface.
-    focus: IVec2,
-    /// Camera position relative to the focused surface.
+    /// Point the camera looks at: x and z pick the column, y is the height above its surface.
+    focus: Vec3,
+    /// Camera position relative to that point.
     offset: Vec3,
 }
 
@@ -41,36 +44,51 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
-    const VIEWS: [Self; 4] = [
+    const VIEWS: [Self; 6] = [
         Self {
             name: "plains-desert",
-            focus: IVec2::new(-17, 103),
+            focus: Vec3::new(-17., 0., 103.),
             offset: Vec3::new(-36., 30., -36.),
         },
         Self {
             name: "forest-snowy",
-            focus: IVec2::new(-150, 0),
+            focus: Vec3::new(-150., 0., 0.),
             offset: Vec3::new(40., 28., 24.),
         },
         Self {
             name: "overview",
-            focus: IVec2::new(-60, 40),
+            focus: Vec3::new(-60., 0., 40.),
             offset: Vec3::new(140., 120., 140.),
         },
         // Eye level ten blocks over the shore at (0, -60), looking west past the edge of the
         // loaded terrain, where distance fog meets the sky.
         Self {
             name: "horizon",
-            focus: IVec2::new(-240, -60),
+            focus: Vec3::new(-240., 0., -60.),
             offset: Vec3::new(240., 14., 0.),
+        },
+        // Two blocks over open ground at (-152, -16), looking up at the forest edge toward the
+        // sun, where crowns are lit from behind.
+        Self {
+            name: "canopy",
+            focus: Vec3::new(-139., 8., -6.),
+            offset: Vec3::new(-13., -7., -10.),
+        },
+        // At eye height under a lone tree at (-16, -34), looking out toward the sun through the
+        // underside of its crown.
+        Self {
+            name: "shade",
+            focus: Vec3::new(0., 9.6, -22.),
+            offset: Vec3::new(-15.5, -2., -11.5),
         },
     ];
 
-    /// Spectator transform at this view, looking at the focused surface.
+    /// Spectator transform at this view, looking at the focus point.
     fn transform(&self, terrain: &Generator) -> Transform {
-        let ground =
-            terrain.0.surface_height(self.focus.x, self.focus.y) as f32;
-        let focus = Vec3::new(self.focus.x as f32, ground, self.focus.y as f32);
+        let ground = terrain
+            .0
+            .surface_height(self.focus.x as i32, self.focus.z as i32);
+        let focus = self.focus + Vec3::Y * ground as f32;
         Transform::from_translation(focus + self.offset)
             .looking_at(focus, Vec3::Y)
     }
@@ -123,11 +141,28 @@ impl View {
 
 /// Runs the game on the reference seed without the player's avatar in view.
 fn main() -> AppExit {
-    let out = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let out = args
+        .next()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    App::new()
-        .add_plugins(GamePlugin)
+    let mut app = App::new();
+    match args.next().as_deref() {
+        None => {}
+        Some("high") => {
+            app.insert_resource(TerrainQuality::High);
+        }
+        Some("performance") => {
+            app.insert_resource(TerrainQuality::Performance);
+        }
+        // A mistyped tier must not fall back to the adapter's pick and mislabel the shots.
+        Some(other) => {
+            eprintln!(
+                "unknown quality tier {other}, expected high or performance"
+            );
+            return AppExit::error();
+        }
+    }
+    app.add_plugins(GamePlugin)
         .insert_resource(WorldSeed(View::SEED))
         .insert_resource(HidePlayerAvatar)
         .insert_resource(OutDir(out))

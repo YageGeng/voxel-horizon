@@ -4,6 +4,8 @@
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
 import super::voxel_fog::apply_fog;
+@if(VOXEL_FOLIAGE)
+import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
 @if(VOXEL_BLEND)
@@ -82,6 +84,10 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     out.color = pbr_input.material.base_color;
     if shaded {
         out.color = apply_pbr_lighting(pbr_input);
+        @if(VOXEL_FOLIAGE) {
+            let backlight = foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
+            out.color = vec4(out.color.rgb + backlight, out.color.a);
+        }
     }
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
     let block_light = level / 15.0;
