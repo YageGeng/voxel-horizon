@@ -1,5 +1,6 @@
 //! Offscreen readback of opaque walls and production voxel glass through streamed water.
 
+mod above;
 mod geometry;
 mod mining;
 mod sampling;

@@ -1,6 +1,6 @@
 // Both water passes integrate the same disjoint, illuminated intervals up to the visible surface.
 import bevy_render::view::View;
-import super::water_optics::{WATER_COLOR, ray_origin, transmission};
+import super::water_optics::{ray_origin, transmission, water_scatter, water_tint};
 
 struct Node {
     low: vec3<f32>,
@@ -18,11 +18,9 @@ struct WaterScene {
 var<storage, read> scene: WaterScene;
 
 // Leaf codes store the two incident light channels plus one.
-fn scatter_color(code: u32) -> vec3<f32> {
+fn scatter_color(code: u32, tint: vec3<f32>) -> vec3<f32> {
     let bits = code - 1u;
-    let sky = f32(15u - (bits >> 4u)) / 15.0;
-    let lamp = f32(bits & 15u) / 15.0;
-    return WATER_COLOR * (sky * sky + vec3(1.0, 0.73, 0.40) * lamp * lamp);
+    return water_scatter(tint, f32(15u - (bits >> 4u)) / 15.0, f32(bits & 15u) / 15.0);
 }
 
 // Uniform nodes use escape links. In mixed scenes a branch packs its right child and split axis.
@@ -57,7 +55,7 @@ fn interval_length(ray: WaterRay, node: Node) -> f32 {
 }
 
 // A uniform scattering color commutes; accumulate optical depth with compact escape links.
-fn uniform_overlay(ray: WaterRay, distance: f32) -> vec4<f32> {
+fn uniform_overlay(ray: WaterRay, distance: f32, tint: vec3<f32>) -> vec4<f32> {
     var wet = 0.0;
     var i = 0u;
     while i < scene.count {
@@ -73,11 +71,12 @@ fn uniform_overlay(ray: WaterRay, distance: f32) -> vec4<f32> {
         i++;
     }
     let alpha = 1.0 - transmission(distance * wet);
-    return vec4(alpha * scatter_color(scene.uniform_light), alpha);
+    return vec4(alpha * scatter_color(scene.uniform_light, tint), alpha);
 }
 
 // Spatial splits guarantee the near subtree finishes before the far one starts.
 // Follow parent links on return, so a ray of any depth never restarts at the root.
+// All water along the ray takes the tint of the biome around the eye.
 fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
     if scene.count == 0u {
         return vec4(0.0);
@@ -85,8 +84,9 @@ fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
     let parallel = segment == vec3(0.0);
     let ray = WaterRay(eye, 1.0 / select(segment, vec3(1.0), parallel), parallel);
     let distance = length(segment);
+    let tint = water_tint(eye.xz);
     if scene.uniform_light != 0u {
-        return uniform_overlay(ray, distance);
+        return uniform_overlay(ray, distance, tint);
     }
     let negative = segment < vec3(0.0);
     var scatter = vec3(0.0);
@@ -102,7 +102,7 @@ fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
                 continue;
             }
             let t = transmission(distance * span);
-            scatter += through * (1.0 - t) * scatter_color(node.tag);
+            scatter += through * (1.0 - t) * scatter_color(node.tag, tint);
             through *= t;
             if through < 0.0001 {
                 break;

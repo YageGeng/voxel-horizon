@@ -8,11 +8,19 @@ mod tree;
 
 use std::sync::Arc;
 
+use bevy::core_pipeline::{
+    Core3dSystems,
+    core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
+    prepass::ViewPrepassTextures,
+    schedule::Core3d,
+};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::TextureUsages;
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::view::ViewDepthStencilTexture;
 use pipeline::WaterPipeline;
 pub use pipeline::WaterPixelEstimates;
 use scene::WaterScene;
@@ -63,6 +71,28 @@ impl WaterPlugin {
             }
         }
     }
+
+    /// Copies the opaque scene's depth into the view's depth prepass texture, where water
+    /// surfaces drawn in the transparent pass find the bed behind them. Terrain stays out of
+    /// the prepass itself, so this is the copy Bevy makes after it, moved past the terrain.
+    fn copy_bed_depth(
+        view: ViewQuery<
+            '_,
+            '_,
+            (&ViewDepthStencilTexture, &ViewPrepassTextures),
+        >,
+        mut ctx: RenderContext<'_, '_>,
+    ) {
+        let (depth, prepass) = view.into_inner();
+        let Some(bed) = &prepass.depth else {
+            return;
+        };
+        ctx.command_encoder().copy_texture_to_texture(
+            depth.texture().as_image_copy(),
+            bed.texture.texture.as_image_copy(),
+            prepass.size,
+        );
+    }
 }
 
 impl Plugin for WaterPlugin {
@@ -70,6 +100,7 @@ impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             ExtractResourcePlugin::<WaterScene>::default(),
+            ExtractResourcePlugin::<crate::BiomeMap>::default(),
             ExtractComponentPlugin::<CameraEnvironment>::default(),
         ))
         .add_systems(PostUpdate, Self::enable_depth)
@@ -80,6 +111,13 @@ impl Plugin for WaterPlugin {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             WaterPipeline::register(render);
             transparency::WaterPassOrder::register(render);
+            render.add_systems(
+                Core3d,
+                Self::copy_bed_depth
+                    .after(main_opaque_pass_3d)
+                    .before(main_transparent_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
+            );
         }
     }
 }

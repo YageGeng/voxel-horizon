@@ -167,7 +167,8 @@ fn editable_attributes_reach_the_voxel_material() {
     });
 }
 
-/// Single-sample PBR reads the normal attachment when enabled. Both paths must light the same slope.
+/// Single-sample PBR reads the normal attachment when enabled, which terrain never draws into.
+/// A camera with a normal prepass must still light the slope from the terrain's own normal.
 #[test]
 #[ignore = "requires a GPU adapter for offscreen readback"]
 fn tilted_cutout_lighting_matches_the_normal_prepass() {

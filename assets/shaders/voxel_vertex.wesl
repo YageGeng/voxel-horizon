@@ -1,19 +1,9 @@
 // Shared vertex entry for forward rendering, depth prepasses and shadows.
 
+import super::voxel_biome::biome_color;
 import super::voxel_io::VoxelOutput;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
-
-// Grass, foliage and water colors around the streaming anchor (`BiomeMap`), one texel every
-// BIOME_SPACING blocks on a wrapping BIOME_SIZE grid. Unwritten texels are transparent.
-@group(constants::MATERIAL_BIND_GROUP) @binding(105)
-var biome_map: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(106)
-var biome_sampler: sampler;
-
-// Must match `BiomeMap::SPACING` and `BiomeMap::SIZE`.
-const BIOME_SPACING: f32 = 4.0;
-const BIOME_SIZE: f32 = 256.0;
 
 // Both packed and editable meshes use the same clip positions and texture coordinates.
 @vertex
@@ -32,7 +22,7 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
         out.position.z = min(out.position.z, 1.0);
     }
     // Zero normals (tilted faces) stay zero and are derived in the fragment stage.
-    @if(!PREPASS_PIPELINE || NORMAL_PREPASS) {
+    @if(!PREPASS_PIPELINE) {
         out.world_position = world_position;
         out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex.instance_index);
     }
@@ -50,8 +40,7 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
         // Terrain takes the biome color where the map has one; item models (zero light)
         // keep their fixed tint wherever they are drawn.
         if v.biome != 0u && v.uv_b.y != 0.0 {
-            let uv = (world_position.xz / BIOME_SPACING + 0.5) / BIOME_SIZE;
-            let biome = textureSampleLevel(biome_map, biome_sampler, uv, i32(v.biome - 1u), 0.0);
+            let biome = biome_color(world_position.xz, v.biome);
             out.color = vec4<f32>(mix(v.color.rgb, biome.rgb, biome.a), v.color.a);
         }
     }

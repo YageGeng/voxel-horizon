@@ -3,6 +3,8 @@
 
 @if(VOXEL_BLEND)
 import super::water_surface::surface_color;
+@if(VOXEL_BLEND)
+import super::water_above::water_above;
 import super::voxel_fog::apply_fog;
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
@@ -97,8 +99,13 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
             out.color.a,
         );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    @if(VOXEL_BLEND)
-    out.color = surface_color(view, in.world_position.xyz, out.color);
+    @if(VOXEL_BLEND) {
+        out.color = surface_color(view, in.world_position.xyz, out.color);
+        // Water faces carry negative AO; their front side faces the air.
+        if is_front && in.uv_b.y < 0.0 {
+            out.color = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light);
+        }
+    }
     // Last, so water seen through the air fades with the terrain around it.
     out.color = apply_fog(out.color, in.world_position.xyz, sky_light);
     return out;

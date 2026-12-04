@@ -7,13 +7,14 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     binding_types::{
-        storage_buffer_read_only_sized, texture_2d, texture_depth_2d,
-        texture_depth_2d_multisampled, uniform_buffer,
+        sampler, storage_buffer_read_only_sized, texture_2d, texture_2d_array,
+        texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
     },
     *,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::view::{
     ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniforms,
 };
@@ -21,6 +22,7 @@ use bevy::render::{Render, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use super::{CameraEnvironment, scene::WaterScene};
+use crate::BiomeMap;
 
 /// Color format and depth sample count select the pipeline independently of submersion.
 #[derive(Resource)]
@@ -44,6 +46,7 @@ impl WaterPipeline {
     }
 
     /// Builds both depth binding layouts; actual view formats are specialized on demand.
+    /// The biome map takes the slots terrain materials give it, so both share its shader module.
     fn initialize(
         mut commands: Commands<'_, '_>,
         assets: Res<'_, AssetServer>,
@@ -51,12 +54,19 @@ impl WaterPipeline {
         let layout = |depth| {
             BindGroupLayoutDescriptor::new(
                 "water volume view",
-                &BindGroupLayoutEntries::sequential(
+                &BindGroupLayoutEntries::with_indices(
                     ShaderStages::VERTEX_FRAGMENT,
                     (
-                        uniform_buffer::<ViewUniform>(true),
-                        depth,
-                        storage_buffer_read_only_sized(false, None),
+                        (0, uniform_buffer::<ViewUniform>(true)),
+                        (1, depth),
+                        (2, storage_buffer_read_only_sized(false, None)),
+                        (
+                            105,
+                            texture_2d_array(TextureSampleType::Float {
+                                filterable: true,
+                            }),
+                        ),
+                        (106, sampler(SamplerBindingType::Filtering)),
                     ),
                 ),
             )
@@ -206,7 +216,7 @@ pub(super) struct WaterPipelines {
 /// Caches a view's GPU bindings across frames and across waterline crossings.
 #[derive(Component)]
 pub(super) struct WaterBindings {
-    sources: (TextureViewId, BufferId, BufferId),
+    sources: (TextureViewId, BufferId, BufferId, TextureViewId),
     pub(super) pipelines: WaterPipelines,
     pub(super) group: BindGroup,
 }
@@ -221,6 +231,8 @@ struct WaterResources<'w> {
     pipeline: Res<'w, WaterPipeline>,
     scene: Option<Res<'w, WaterScene>>,
     buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
+    biome: Option<Res<'w, BiomeMap>>,
+    images: Res<'w, RenderAssets<GpuImage>>,
 }
 
 type ViewInputs<'a> = (
@@ -260,6 +272,12 @@ impl WaterBindings {
             return;
         };
         let scene = scene.buffer.clone();
+        // Water takes the tint of the biome around the eye.
+        let Some(biome) =
+            gpu.biome.as_deref().and_then(|b| gpu.images.get(&b.image))
+        else {
+            return;
+        };
         for (entity, target, depth, msaa, environment, previous, estimates) in
             &views
         {
@@ -281,7 +299,8 @@ impl WaterBindings {
             else {
                 continue;
             };
-            let sources = (depth.id(), buffer, scene.id());
+            let sources =
+                (depth.id(), buffer, scene.id(), biome.texture_view.id());
             let stage = if *msaa == Msaa::Sample4 {
                 WaterStage::Resolve
             } else {
@@ -300,10 +319,12 @@ impl WaterBindings {
             let group = gpu.device.create_bind_group(
                 "water volume view",
                 &gpu.cache.get_bind_group_layout(gpu.pipeline.layout(*msaa)),
-                &BindGroupEntries::sequential((
-                    &gpu.uniforms.uniforms,
-                    depth,
-                    scene.as_entire_binding(),
+                &BindGroupEntries::with_indices((
+                    (0, &gpu.uniforms.uniforms),
+                    (1, depth),
+                    (2, scene.as_entire_binding()),
+                    (105, &biome.texture_view),
+                    (106, &biome.sampler),
                 )),
             );
             let estimate = (*msaa == Msaa::Sample4).then(|| {

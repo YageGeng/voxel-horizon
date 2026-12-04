@@ -1,9 +1,9 @@
 // Forward, depth and shadow passes must sample the same side of a cutout edge.
 struct VoxelOutput {
     @builtin(position) position: vec4<f32>,
-    @if(!PREPASS_PIPELINE || NORMAL_PREPASS)
+    @if(!PREPASS_PIPELINE)
     @location(0) world_position: vec4<f32>,
-    @if(!PREPASS_PIPELINE || NORMAL_PREPASS)
+    @if(!PREPASS_PIPELINE)
     @location(1) world_normal: vec3<f32>,
     // At an MSAA edge the pixel center can lie outside the triangle. Centroid
     // keeps tiled UVs inside its coverage without shading each sample separately.

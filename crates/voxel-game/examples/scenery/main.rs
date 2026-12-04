@@ -44,7 +44,7 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
-    const VIEWS: [Self; 6] = [
+    const VIEWS: [Self; 10] = [
         Self {
             name: "plains-desert",
             focus: Vec3::new(-17., 0., 103.),
@@ -80,6 +80,35 @@ impl View {
             name: "shade",
             focus: Vec3::new(0., 9.6, -22.),
             offset: Vec3::new(-15.5, -2., -11.5),
+        },
+        // Six blocks over a shallow bay at (-660, -1084), looking south at a grazing angle across
+        // the sea, which deepens from three blocks near the eye to over twenty.
+        Self {
+            name: "sea",
+            focus: Vec3::new(-640., 27., -1180.),
+            offset: Vec3::new(-20., 6., 96.),
+        },
+        // High over the bay at (-614, -1131), looking down sixty degrees toward the sun, so still
+        // water would mirror it at the center, across a bed that falls from four blocks deep
+        // near the shore to sixteen.
+        Self {
+            name: "shallows",
+            focus: Vec3::new(-600., 10., -1120.),
+            offset: Vec3::new(-14., 35., -10.5),
+        },
+        // Seven blocks under the sea at (-608, -1148), looking north up the rising bed toward
+        // the shore, with the surface overhead.
+        Self {
+            name: "underwater",
+            focus: Vec3::new(-600., 3., -1120.),
+            offset: Vec3::new(-8., 0., -28.),
+        },
+        // Over the shore of a clear snowy lake at (16, -424), eight blocks deep at the center,
+        // looking down away from the sun at a bed tinted the snowy biome's deeper blue.
+        Self {
+            name: "snowy-lake",
+            focus: Vec3::new(16., 8., -424.),
+            offset: Vec3::new(14., 26., 14.),
         },
     ];
 

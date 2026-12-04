@@ -5,6 +5,7 @@ mod probe;
 mod quality;
 
 use bevy::camera::Exposure;
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::light_consts::lux;
@@ -20,7 +21,11 @@ use probe::{InactiveSkyView, SkyProbeLuts};
 pub use quality::TerrainQuality;
 
 /// Components a world camera needs for sky, exposure and distance fog.
+///
+/// Water seen from the air reads the depth of the bed behind it from the depth prepass
+/// texture, which the water plugin fills once the opaque pass has drawn the terrain.
 #[derive(Component, Clone, Copy, Default, ExtractComponent)]
+#[require(DepthPrepass)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, InactiveSkyView, SkyProbeLuts))]
 pub struct CameraEnvironment {

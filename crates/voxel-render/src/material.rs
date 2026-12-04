@@ -84,7 +84,8 @@ pub struct VoxelExt {
     /// Packed `FacePaint` entries indexed by each vertex's palette field; read in the vertex stage.
     #[storage(104, read_only)]
     pub paints: Handle<ShaderBuffer>,
-    /// [`BiomeMap`] colors that biome-tinted terrain samples in the vertex stage.
+    /// [`BiomeMap`] colors that biome-tinted terrain samples in the vertex stage, and water in
+    /// the fragment stage.
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub biome: Handle<Image>,
@@ -187,6 +188,12 @@ impl MaterialExtension for VoxelExt {
         }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
+            // Terrain skips the prepass, so a normal prepass holds no terrain normals.
+            if let Some(fragment) = &mut descriptor.fragment {
+                fragment
+                    .shader_defs
+                    .retain(|def| *def != "LOAD_PREPASS_NORMALS".into());
+            }
             // shortcut: every cutout block is a plant today, so the whole cutout layer lets
             // sunlight through like leaves; give blocks their own flag once a cutout block
             // that is not a plant arrives.
@@ -227,6 +234,13 @@ impl MaterialExtension for VoxelExt {
 
     fn prepass_fragment_shader() -> ShaderRef {
         VoxelExt::PREPASS_SHADER.into()
+    }
+
+    /// Keeps terrain out of the camera prepass. Water reads terrain depth copied after the
+    /// opaque pass instead, which on integrated GPUs costs far less than drawing all terrain
+    /// twice; shadows still use the prepass shaders.
+    fn enable_prepass() -> bool {
+        false
     }
 }
 

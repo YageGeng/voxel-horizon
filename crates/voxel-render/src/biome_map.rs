@@ -5,6 +5,7 @@ use bevy::image::{
     ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
 };
 use bevy::prelude::*;
+use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
@@ -14,7 +15,8 @@ use bevy::render::render_resource::{
 /// rewrites only the cells that enter it, and the repeating linear sampler blends across
 /// the wrap seam. Texels not yet written are transparent, which shaders read as "keep the
 /// block's fixed tint".
-#[derive(Debug, Resource)]
+#[derive(Clone, Debug, ExtractResource, Resource)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct BiomeMap {
     /// Grass, foliage and water layers, in [`voxel_block::BiomeTint`] code order.
     pub image: Handle<Image>,
@@ -23,9 +25,9 @@ pub struct BiomeMap {
 }
 
 impl BiomeMap {
-    /// Texels per side. Must match `BIOME_SIZE` in `voxel_vertex.wesl`, which a test checks.
+    /// Texels per side. Must match `BIOME_SIZE` in `voxel_biome.wesl`, which a test checks.
     pub const SIZE: u32 = 256;
-    /// Blocks between neighboring texels. Must match `BIOME_SPACING` in `voxel_vertex.wesl`,
+    /// Blocks between neighboring texels. Must match `BIOME_SPACING` in `voxel_biome.wesl`,
     /// which a test checks.
     pub const SPACING: i32 = 4;
     /// Grass, foliage and water.
@@ -172,16 +174,16 @@ mod tests {
         assert_eq!(texel(0, east), [x, z, 1, 255]);
     }
 
-    /// The vertex shader addresses the map on the same grid as [`BiomeMap::follow`] writes.
+    /// Shaders address the map on the same grid as [`BiomeMap::follow`] writes.
     #[test]
     fn shader_samples_the_map_grid() {
-        let shader = include_str!("../../../assets/shaders/voxel_vertex.wesl");
+        let shader = include_str!("../../../assets/shaders/voxel_biome.wesl");
         for (name, value) in [
             ("BIOME_SPACING", BiomeMap::SPACING as f32),
             ("BIOME_SIZE", BiomeMap::SIZE as f32),
         ] {
             let line = format!("const {name}: f32 = {value:.1};");
-            assert!(shader.contains(&line), "voxel_vertex.wesl lacks `{line}`");
+            assert!(shader.contains(&line), "voxel_biome.wesl lacks `{line}`");
         }
     }
 }

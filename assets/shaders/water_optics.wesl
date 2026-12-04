@@ -1,7 +1,28 @@
-// Linear-light equivalents of the water color sRGB(0.10, 0.42, 0.51).
 import bevy_render::view::View;
+import super::voxel_biome::biome_color;
 
+// Linear-light equivalents of the water color sRGB(0.10, 0.42, 0.51), the scattering of water
+// with the plains tint.
 const WATER_COLOR = vec3(0.01002, 0.14732, 0.22341);
+// Tint at which water scatters `WATER_COLOR`: the linear plains water tint sRGB(63, 118, 228)
+// the color was tuned with. Any other tint, including a later edit of the plains tint,
+// scales the scattering by its ratio to this one. Also stands in where the biome map has no
+// tint yet.
+const WATER_TINT = vec3(0.04970, 0.18116, 0.77584);
+
+// Linear water tint of the biome at block column `xz`.
+fn water_tint(xz: vec2<f32>) -> vec3<f32> {
+    // `BiomeTint::Water`.
+    let biome = biome_color(xz, 3u);
+    return mix(WATER_TINT, biome.rgb, biome.a);
+}
+
+// Light that water of linear biome tint `tint`, lit by sky and block light levels `sky` and
+// `lamp` (0..1), scatters toward the eye, per unit of its opacity. Scattering follows the
+// tint, so each biome's water keeps the hue of its surface.
+fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
+    return WATER_COLOR / WATER_TINT * tint * (sky * sky + vec3(1.0, 0.73, 0.40) * lamp * lamp);
+}
 
 // Beer-Lambert transmission through a distance measured in block units.
 fn transmission(path: f32) -> f32 {
