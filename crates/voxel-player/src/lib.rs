@@ -20,7 +20,7 @@ use voxel_world::{DropStep, DroppedItem, Generator};
 pub use avatar::{HandSwing, HeldModel, HidePlayerAvatar, RightHandGrip};
 pub use components::{
     CameraMode, Look, MoveIntent, OnGround, PhysicsPos, Player, PlayerCamera,
-    PlayerView, ShoulderSide, SpectatorCamera, Velocity,
+    PlayerView, SpectatorCamera, Velocity,
 };
 use debug_hud::DebugHud;
 use hud::{DragPreview, FullNotice, InventoryHud};
@@ -53,18 +53,9 @@ impl Plugin for VoxelPlayerPlugin {
         let in_game = in_state(GameState::InGame);
         app.init_resource::<CameraMode>()
             .init_resource::<PlayerView>()
-            .init_resource::<ShoulderSide>()
             .init_resource::<Target>()
-            .init_resource::<camera::AimProjection>()
             .init_resource::<Mining>()
             .add_plugins((avatar::AvatarPlugin, hud::PerspectiveHud))
-            .add_systems(
-                PostUpdate,
-                camera::AimProjection::update
-                    .after(bevy::camera::CameraUpdateSystems)
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .run_if(in_game.clone()),
-            )
             .add_observer(MinedBlock::commit)
             .init_resource::<voxel_render::MiningCracks>()
             .init_resource::<Inventory>()
@@ -131,10 +122,7 @@ impl Plugin for VoxelPlayerPlugin {
                         MoveIntent::read.run_if(InventoryMenu::gameplay),
                         // A simultaneous F4 owns the mode transition and preserves the chosen lens.
                         PlayerView::toggle
-                            .run_if(
-                                input_just_pressed(KeyCode::F5)
-                                    .or_else(input_just_pressed(KeyCode::KeyU)),
-                            )
+                            .run_if(input_just_pressed(KeyCode::F5))
                             .run_if(not(input_just_pressed(KeyCode::F4)))
                             .run_if(InventoryMenu::gameplay),
                         CameraMode::toggle

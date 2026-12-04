@@ -1,14 +1,11 @@
 //! Capture a real first-person strike and third-person walking strike on a fixed-seed test platform.
 //! Run with an existing output directory. Add `--frames` for 23 more PNGs at 20 Hz.
-//! Use `--shoulders` to exercise both shoulders, foreground and avatar occlusion, and a half-turn against a wall.
 //! Success requires all expected PNGs from this run. The showcase times out after 120 seconds.
 mod output;
-mod shoulders;
 
 use std::{ffi::OsStr, io, path::PathBuf, time::Duration};
 
 use output::{CaptureMode, Output};
-use shoulders::ShoulderTour;
 
 use bevy::{
     ecs::system::SystemParam,
@@ -34,17 +31,12 @@ fn main() -> AppExit {
         Some(flag) if flag == OsStr::new("--frames") => {
             Some(CaptureMode::Frames)
         }
-        Some(flag) if flag == OsStr::new("--shoulders") => {
-            Some(CaptureMode::Shoulders)
-        }
         _ => None,
     };
     let (Some(out), Some(mode), None) =
         (out.filter(|p| p.is_dir()), mode, args.next())
     else {
-        eprintln!(
-            "Usage: avatar <existing output directory> [--frames | --shoulders]"
-        );
+        eprintln!("Usage: avatar <existing output directory> [--frames]");
         return AppExit::error();
     };
     let mut app = App::new();
@@ -66,27 +58,15 @@ fn main() -> AppExit {
                 .before(PlayerSet::Input),
         )
         .add_systems(Last, Output::finish.after(bevy::window::ExitSystems));
-    if mode == CaptureMode::Shoulders {
-        app.init_resource::<ShoulderTour>()
-            .add_systems(
-                Update,
-                ShoulderTour::drive
-                    .after(Frame::advance)
-                    .before(PlayerSet::Input)
-                    .run_if(resource_exists::<Frame>),
-            )
-            .add_systems(Last, ShoulderTour::observe.before(Output::finish));
-    } else {
-        app.add_systems(
-            Update,
-            Scene::wet_lens
-                .run_if(|frame: Option<Res<'_, Frame>>| {
-                    frame.is_some_and(|frame| frame.0 == 92)
-                })
-                .after(PlayerSet::Camera),
-        )
-        .add_systems(Last, Capture::observe.before(Output::finish));
-    }
+    app.add_systems(
+        Update,
+        Scene::wet_lens
+            .run_if(|frame: Option<Res<'_, Frame>>| {
+                frame.is_some_and(|frame| frame.0 == 92)
+            })
+            .after(PlayerSet::Camera),
+    )
+    .add_systems(Last, Capture::observe.before(Output::finish));
     app.run()
 }
 
@@ -150,7 +130,7 @@ impl Scene<'_, '_> {
     }
 
     /// Creates a narrow strip with a stable mineable wall, preserving the distant landscape.
-    fn stage(&mut self, shoulders: bool) -> Result<(), String> {
+    fn stage(&mut self) -> Result<(), String> {
         self.stock_hotbar()?;
         let registry = self.terrain.registry();
         let material = |name| {
@@ -180,14 +160,7 @@ impl Scene<'_, '_> {
                 set(&mut self.terrain, at + IVec3::new(x, y, 2), wall)?;
             }
         }
-        if shoulders {
-            // The right camera sees the far wall from mid-block, but loses sight behind this post at its edge.
-            for y in 0..2 {
-                set(&mut self.terrain, at + IVec3::new(-1, y, 0), floor)?;
-            }
-        }
-        pos.curr = at.as_vec3()
-            + Vec3::new(0.5, 0., if shoulders { -0.5 } else { 1.69 });
+        pos.curr = at.as_vec3() + Vec3::new(0.5, 0., 1.69);
         pos.prev = pos.curr;
         look.yaw = std::f32::consts::PI;
         look.pitch = -0.22;
@@ -201,15 +174,14 @@ impl Scene<'_, '_> {
     fn prepare(
         mut scene: Scene<'_, '_>,
         stats: Res<'_, StreamingStats>,
-        shoulders: Option<Res<'_, ShoulderTour>>,
         mut commands: Commands<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         if !stats.initial_done {
             return;
         }
-        // Back up from the wall for a clear side-by-side view; the strike scenario starts against it.
-        match scene.stage(shoulders.is_some()) {
+        // The strike scenario starts against the wall.
+        match scene.stage() {
             Ok(()) => commands.init_resource::<Frame>(),
             Err(err) => {
                 tracing::error!("avatar showcase setup failed: {err}");
@@ -223,7 +195,7 @@ impl Frame {
 
     const REAR_STRIKE: u16 = 76;
 
-    /// The fixed rear pose must show the wall inside the reticle and the head just outside it.
+    /// The fixed rear pose must put the avatar's head over the reticle, against the wall behind.
     fn validate(&self, image: &Image) -> io::Result<()> {
         if self.0 != Self::REAR_STRIKE {
             return Ok(());
@@ -247,12 +219,10 @@ impl Frame {
             }
             Ok(sum * 0.25)
         };
-        let wall = patch(70.)?;
-        let center = patch(8.)?.distance(wall);
-        let hair = patch(26.)?.distance(wall);
-        if hair < 0.20 || center > hair * 0.40 {
+        let center = patch(8.)?.distance(patch(70.)?);
+        if center < 0.20 {
             return Err(io::Error::other(format!(
-                "rear reticle obscured or avatar absent (color distance from wall: center {center:.3}, hair {hair:.3})"
+                "avatar absent from the rear reticle (color distance from wall {center:.3})"
             )));
         }
         Ok(())
@@ -263,13 +233,8 @@ impl Frame {
         mut frame: ResMut<'_, Frame>,
         mut keys: ResMut<'_, ButtonInput<KeyCode>>,
         mut mouse: ResMut<'_, ButtonInput<MouseButton>>,
-        shoulders: Option<Res<'_, ShoulderTour>>,
     ) {
         // Hold the last frame while late GPU readbacks arrive.
-        if shoulders.is_some() {
-            frame.0 = (frame.0 + 1).min(ShoulderTour::END);
-            return;
-        }
         frame.0 = (frame.0 + 1).min(Self::END);
         match frame.0 {
             50 => mouse.press(MouseButton::Left),
@@ -281,11 +246,11 @@ impl Frame {
             }
             69 => keys.release(KeyCode::F5),
             // The stroke from frame 68 lasts through the rear strike; releasing first clears the
-            // crack, which starts at the face center and would cover the reticle being checked.
+            // crack, which would darken the wall reference sampled beside the reticle.
             70 => mouse.release(MouseButton::Left),
             83 => keys.release(KeyCode::KeyA),
-            97 | 99 => keys.press(KeyCode::F5),
-            98 | 100 => keys.release(KeyCode::F5),
+            97 => keys.press(KeyCode::F5),
+            98 => keys.release(KeyCode::F5),
             _ => {}
         }
     }
@@ -344,7 +309,7 @@ impl Capture<'_, '_> {
             55 => PlayerView::First,
             Frame::REAR_STRIKE => PlayerView::Rear,
             _ => {
-                out.request(&mut commands, frame.0, None);
+                out.request(&mut commands, frame.0);
                 return;
             }
         };
@@ -376,34 +341,6 @@ impl Capture<'_, '_> {
             expected,
             phase
         );
-        out.request(&mut commands, frame.0, None);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Returning from the wet rear lens must advance through the shoulder and back to the eyes.
-    #[test]
-    fn wet_rear_returns_to_first_via_two_distinct_presses() {
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .insert_resource(Frame(96))
-            .add_systems(Update, Frame::advance);
-        let mut presses = 0;
-        for _ in 0..4 {
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .clear();
-            app.update();
-            presses += usize::from(
-                app.world()
-                    .resource::<ButtonInput<KeyCode>>()
-                    .just_pressed(KeyCode::F5),
-            );
-        }
-        assert_eq!(presses, 2);
+        out.request(&mut commands, frame.0);
     }
 }

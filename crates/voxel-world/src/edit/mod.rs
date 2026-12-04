@@ -9,11 +9,9 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
-use voxel_block::{
-    Aabb, BlockId, BlockRegistry, BlockState, Layer, ViewMedium,
-};
+use voxel_block::{Aabb, BlockId, BlockRegistry, BlockState, ViewMedium};
 use voxel_chunk::{ChunkPos, LocalPos};
-use voxel_physics::{Ray, RayHit, SolidQuery};
+use voxel_physics::SolidQuery;
 
 use crate::{ChunkData, ChunkMap, Edited, NeedsMesh};
 use propagation::{BlockChange, BlockChanges, ConnectionUpdate};
@@ -60,20 +58,6 @@ impl WorldView<'_, '_> {
     /// Returns only mapped chunks with currently installed terrain data.
     pub(crate) fn chunk(&self, pos: ChunkPos) -> Option<&ChunkData> {
         self.chunks.get(*self.map.0.get(&pos)?).ok()
-    }
-
-    /// Whether another visible block stands between this lens and the selected block.
-    /// Translucent materials allow the view through. Cutout blocks use their selection shape.
-    #[must_use]
-    pub fn obscures_target(&self, origin: Vec3, target: RayHit) -> bool {
-        let dir = target.point - origin;
-        Ray { origin, dir }
-            .cast_boxes(dir.length(), |cell| {
-                self.state(cell)
-                    .filter(|state| state.layer != Layer::Translucent)
-                    .map_or(&[], |state| state.selection.as_slice())
-            })
-            .is_some_and(|front| front.cell != target.cell)
     }
 
     /// Samples the optical medium at a point, including the gap above exposed water.

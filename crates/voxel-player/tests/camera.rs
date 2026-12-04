@@ -116,8 +116,6 @@ fn rear_perspective_is_retained_across_spectator_and_ignored_by_menus() {
     assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);
     key(&mut app, KeyCode::KeyE, Key::Character("e".into()));
     key(&mut app, KeyCode::F5, Key::F5);
-    assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Shoulder);
-    key(&mut app, KeyCode::F5, Key::F5);
     assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::First);
 }
 
@@ -129,72 +127,6 @@ fn lens_offset(app: &mut App) -> Vec3 {
         .single(w)
         .expect("single player lens");
     lens.rotation.inverse() * (lens.translation - Vec3::Y * Player::EYE_HEIGHT)
-}
-
-/// Only the over-the-shoulder view accepts U. Switching away and spectator input preserve the side.
-#[test]
-fn shoulder_hotkeys_are_scoped_and_remember_the_selected_side() {
-    let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(8.5, 0., 8.5));
-    let u = (KeyCode::KeyU, Key::Character("u".into()));
-    let f5 = (KeyCode::F5, Key::F5);
-    keys(&mut app, std::slice::from_ref(&u));
-    keys(&mut app, std::slice::from_ref(&f5));
-    keys(&mut app, &[f5.clone(), u.clone()]);
-    assert!(lens_offset(&mut app).abs_diff_eq(Vec3::new(0.75, 0., 4.), 0.001));
-    key(&mut app, KeyCode::KeyE, Key::Character("e".into()));
-    keys(&mut app, std::slice::from_ref(&u));
-    key(&mut app, KeyCode::KeyE, Key::Character("e".into()));
-    assert!((lens_offset(&mut app).x - 0.75).abs() < 0.001);
-    keys(&mut app, std::slice::from_ref(&u));
-    assert!((-0.75..0.75).contains(&lens_offset(&mut app).x));
-    for _ in 0..16 {
-        app.update();
-    }
-    assert!(lens_offset(&mut app).abs_diff_eq(Vec3::new(-0.75, 0., 4.), 0.001));
-    key(&mut app, KeyCode::F4, Key::F4);
-    keys(&mut app, std::slice::from_ref(&u));
-    keys(&mut app, &[(KeyCode::F4, Key::F4), u]);
-    assert!((lens_offset(&mut app).x + 0.75).abs() < 0.001);
-    for z in [0., 4.5, 4.] {
-        keys(&mut app, std::slice::from_ref(&f5));
-        assert!((lens_offset(&mut app).z - z).abs() < 0.001);
-    }
-    // Turning and pitching the player must not turn a left shoulder into a world-space offset.
-    let world = app.world_mut();
-    *world
-        .query_filtered::<&mut Look, With<Player>>()
-        .single_mut(world)
-        .unwrap() = Look {
-        yaw: std::f32::consts::FRAC_PI_2,
-        pitch: -0.25,
-    };
-    app.update();
-    assert!(lens_offset(&mut app).abs_diff_eq(Vec3::new(-0.75, 0., 4.), 0.001));
-}
-
-/// A wall on only the shoulder side retracts the whole lens immediately, then releases it smoothly.
-#[test]
-fn shoulder_camera_sweeps_the_diagonal_and_recovers_without_popping() {
-    let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(18.5, 0., 8.5));
-    for _ in 0..2 {
-        key(&mut app, KeyCode::F5, Key::F5);
-    }
-    assert!((lens_offset(&mut app).x - 0.75).abs() < 0.001);
-    common::place_player(&mut app, Vec3::new(31.5, 0., 8.5));
-    app.update();
-    let clipped = lens_offset(&mut app);
-    assert!((0.20..0.50).contains(&clipped.x), "{clipped}");
-    assert!((clipped.x / clipped.z - 0.75 / 4.).abs() < 0.001);
-    common::place_player(&mut app, Vec3::new(18.5, 0., 8.5));
-    app.update();
-    let released = lens_offset(&mut app);
-    assert!(released.z > clipped.z && released.z < 4.);
-    for _ in 0..48 {
-        app.update();
-    }
-    assert!((lens_offset(&mut app).z - 4.).abs() < 0.001);
 }
 
 /// An unloaded cell blocks the back lens without moving the feet or rotating the body collider.
@@ -299,7 +231,7 @@ fn idle_feet_and_camera_keep_their_change_ticks() {
 
 /// A parked camera immediately reacts to terrain and lens edits, then eases out while the path is stable.
 #[test]
-fn idle_shoulder_rechecks_edited_blocks_and_projection() {
+fn idle_rear_lens_rechecks_edited_blocks_and_projection() {
     use bevy::ecs::system::RunSystemOnce;
     use voxel_block::BlockId;
     use voxel_player::PlayerCamera;
@@ -307,9 +239,7 @@ fn idle_shoulder_rechecks_edited_blocks_and_projection() {
 
     let mut app = common::player_app(true);
     common::place_player(&mut app, Vec3::new(8.5, 0., 8.5));
-    for _ in 0..2 {
-        key(&mut app, KeyCode::F5, Key::F5);
-    }
+    key(&mut app, KeyCode::F5, Key::F5);
     for _ in 0..4 {
         app.update();
     }
@@ -342,9 +272,9 @@ fn idle_shoulder_rechecks_edited_blocks_and_projection() {
     wall(&mut app, BlockId::AIR);
     app.update();
     let released = lens_offset(&mut app).z;
-    assert!(released > wider && released < 4.);
+    assert!(released > wider && released < 4.5);
     for _ in 0..48 {
         app.update();
     }
-    assert!((lens_offset(&mut app).z - 4.).abs() < 0.001);
+    assert!((lens_offset(&mut app).z - 4.5).abs() < 0.001);
 }

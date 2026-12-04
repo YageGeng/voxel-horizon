@@ -14,17 +14,13 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 
-use super::{
-    Frame,
-    shoulders::{ProjectedReticle, ShoulderTour},
-};
+use super::Frame;
 
 /// Mutually exclusive showcase scripts and their expected outputs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CaptureMode {
     Strikes,
     Frames,
-    Shoulders,
 }
 
 /// The requested files and the distinct frames written during this run.
@@ -38,16 +34,10 @@ pub(super) struct Output {
 impl Output {
     /// Names every framebuffer required by the selected input script.
     pub(super) fn new(dir: &Path, mode: CaptureMode) -> Self {
-        let mut files = match mode {
-            CaptureMode::Shoulders => ShoulderTour::SHOTS
-                .into_iter()
-                .map(|(f, name)| (f, dir.join(name)))
-                .collect(),
-            CaptureMode::Strikes | CaptureMode::Frames => BTreeMap::from([
-                (55, dir.join("first-strike.png")),
-                (Frame::REAR_STRIKE, dir.join("walking-strike.png")),
-            ]),
-        };
+        let mut files = BTreeMap::from([
+            (55, dir.join("first-strike.png")),
+            (Frame::REAR_STRIKE, dir.join("walking-strike.png")),
+        ]);
         if mode == CaptureMode::Frames {
             files.extend((24..=90).step_by(3).enumerate().map(
                 |(index, frame)| {
@@ -63,12 +53,7 @@ impl Output {
     }
 
     /// Registers one GPU readback for a scheduled frame and reports any conversion or I/O error.
-    pub(super) fn request(
-        &self,
-        commands: &mut Commands<'_, '_>,
-        frame: u16,
-        reticle: Option<ProjectedReticle>,
-    ) {
+    pub(super) fn request(&self, commands: &mut Commands<'_, '_>, frame: u16) {
         let Some(path) = self.files.get(&frame).cloned() else {
             return;
         };
@@ -78,11 +63,10 @@ impl Output {
                   mut exit: MessageWriter<'_, AppExit>| {
                 // This screenshot entity has one consumer. Move its pixels into the encoder.
                 let image = std::mem::take(&mut event.image);
-                let validation = match reticle {
-                    Some(reticle) => reticle.validate(&image),
-                    None => Frame(frame).validate(&image),
-                };
-                match validation.and_then(|()| Self::write(&path, image)) {
+                match Frame(frame)
+                    .validate(&image)
+                    .and_then(|()| Self::write(&path, image))
+                {
                     Ok(()) => {
                         output.saved.insert(frame);
                         tracing::info!(
@@ -216,7 +200,7 @@ mod tests {
             Self { app, directory }
         }
 
-        /// A dark head against a light wall with a clear central sight window.
+        /// A dark head over the reticle against a light wall.
         fn rear_image() -> Image {
             let mut image = Image::default();
             image.resize(bevy::render::render_resource::Extent3d {
@@ -226,7 +210,7 @@ mod tests {
             });
             for y in 96..=104 {
                 for x in 70u32..=130 {
-                    let color = if (7..=12).contains(&x.abs_diff(100)) {
+                    let color = if x.abs_diff(100) <= 12 {
                         Color::BLACK
                     } else {
                         Color::WHITE
@@ -241,7 +225,7 @@ mod tests {
         fn deliver(&mut self, frame: u16) {
             let world = self.app.world_mut();
             world.resource_scope(|world, output: Mut<'_, Output>| {
-                output.request(&mut world.commands(), frame, None);
+                output.request(&mut world.commands(), frame);
             });
             world.flush();
             let entity = world
@@ -342,19 +326,17 @@ mod tests {
         assert_eq!(probe.app.should_exit(), Some(AppExit::error()));
     }
 
-    /// Neither an opaque head nor a missing model can pass the fixed rear-camera capture.
+    /// A rear capture showing the wall at the reticle means the avatar is missing.
     #[test]
-    fn rear_keyframe_requires_both_visible_wall_and_surrounding_skin() {
-        for color in [Color::BLACK, Color::WHITE] {
-            let mut image = Probe::rear_image();
-            Frame(Frame::REAR_STRIKE).validate(&image).unwrap();
-            for y in 96..=104 {
-                for x in 88..=112 {
-                    image.set_color_at(x, y, color).unwrap();
-                }
+    fn rear_keyframe_requires_the_avatar_over_the_reticle() {
+        let mut image = Probe::rear_image();
+        Frame(Frame::REAR_STRIKE).validate(&image).unwrap();
+        for y in 96..=104 {
+            for x in 88..=112 {
+                image.set_color_at(x, y, Color::WHITE).unwrap();
             }
-            assert!(Frame(Frame::REAR_STRIKE).validate(&image).is_err());
         }
+        assert!(Frame(Frame::REAR_STRIKE).validate(&image).is_err());
     }
 
     /// A missing GPU event is bounded by wall time even when simulated gameplay has finished.

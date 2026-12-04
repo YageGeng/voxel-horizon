@@ -1,9 +1,7 @@
 //! Rendered transforms, camera orientation and spectator switching.
 
-mod aim;
 mod follow;
 
-pub(crate) use aim::AimProjection;
 pub(crate) use follow::FollowCamera;
 
 use bevy::camera_controller::free_camera::FreeCameraState;
@@ -12,7 +10,7 @@ use voxel_world::StreamingAnchor;
 
 use crate::{
     CameraMode, Look, PhysicsPos, Player, PlayerCamera, PlayerView,
-    ShoulderSide, SpectatorCamera,
+    SpectatorCamera,
 };
 
 /// Cameras toggled by F4.
@@ -59,31 +57,19 @@ impl PhysicsPos {
 }
 
 impl PlayerView {
-    /// F5 cycles perspectives; U changes the remembered side only while the shoulder camera is active.
+    /// F5 switches between first person and the rear view while the player camera is active.
     pub(crate) fn toggle(
         mut view: ResMut<'_, Self>,
-        mut side: ResMut<'_, ShoulderSide>,
-        keys: Res<'_, ButtonInput<KeyCode>>,
         mode: Res<'_, CameraMode>,
     ) {
         if *mode != CameraMode::Player {
             return;
         }
-        // Process at most one transition for a chord, independent of the order of key events.
-        if keys.just_pressed(KeyCode::F5) {
-            *view = match *view {
-                Self::First => Self::Rear,
-                Self::Rear => Self::Shoulder,
-                Self::Shoulder => Self::First,
-            };
-            tracing::info!("player perspective changed to {:?}", *view);
-        } else if *view == Self::Shoulder && keys.just_pressed(KeyCode::KeyU) {
-            *side = match *side {
-                ShoulderSide::Right => ShoulderSide::Left,
-                ShoulderSide::Left => ShoulderSide::Right,
-            };
-            tracing::info!("shoulder camera switched to {:?}", *side);
-        }
+        *view = match *view {
+            Self::First => Self::Rear,
+            Self::Rear => Self::First,
+        };
+        tracing::info!("player perspective changed to {:?}", *view);
     }
 }
 

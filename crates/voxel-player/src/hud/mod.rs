@@ -93,7 +93,7 @@ impl InventoryHud {
                         height: px(h),
                         ..default()
                     },
-                    BackgroundColor(Self::CROSSHAIR_COLOR),
+                    BackgroundColor(Color::srgba(1., 1., 1., 0.85)),
                 ))
                 .id();
             commands.entity(crosshair).add_child(line);

@@ -1,20 +1,16 @@
-//! Camera switching feedback and the shoulder view's eye-ray crosshair.
+//! Camera switching feedback.
 use std::time::Duration;
 
-use bevy::{prelude::*, ui::UiSystems};
+use bevy::prelude::*;
 use voxel_assets::GameState;
 
-use super::InventoryHud;
-use crate::{
-    CameraMode, PlayerSet, PlayerView, ShoulderSide, camera::AimProjection,
-    menu::InventoryMenu,
-};
+use crate::{CameraMode, PlayerSet, PlayerView, menu::InventoryMenu};
 
-/// Updates the world HUD after the gameplay camera and selection are resolved.
+/// Shows which camera took over after the gameplay camera is resolved.
 pub(crate) struct PerspectiveHud;
 
 impl Plugin for PerspectiveHud {
-    /// Projects the current frame's selected point before the UI consumes its transform.
+    /// Spawns the hidden label on entry and refreshes it after gameplay input.
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(GameState::InGame), ViewNotice::spawn)
             .add_systems(
@@ -22,55 +18,7 @@ impl Plugin for PerspectiveHud {
                 ViewNotice::update
                     .after(PlayerSet::Interact)
                     .run_if(in_state(GameState::InGame)),
-            )
-            .add_systems(
-                PostUpdate,
-                InventoryHud::project_crosshair
-                    .after(AimProjection::update)
-                    .before(UiSystems::Layout)
-                    .run_if(in_state(GameState::InGame)),
             );
-    }
-}
-
-impl InventoryHud {
-    pub(super) const CROSSHAIR_COLOR: Color = Color::srgba(1., 1., 1., 0.85);
-
-    /// Shows an amber diagonal cross only when another block obscures the selected target.
-    fn project_crosshair(
-        aim: Res<'_, AimProjection>,
-        reticle: Single<'_, '_, (&mut UiTransform, &Children), With<Self>>,
-        mut strokes: Query<'_, '_, &mut BackgroundColor>,
-    ) {
-        let (mut transform, children) = reticle.into_inner();
-        if !aim.is_changed() && !transform.is_added() {
-            return;
-        }
-        let (point, rotation) = match *aim {
-            AimProjection::Obstructed(point) => (point, Rot2::FRAC_PI_4),
-            AimProjection::Visible(point) => (point, Rot2::IDENTITY),
-            _ => (Vec2::ZERO, Rot2::IDENTITY),
-        };
-        if rotation != transform.rotation {
-            let color = if rotation == Rot2::IDENTITY {
-                Self::CROSSHAIR_COLOR
-            } else {
-                Color::srgb_u8(255, 155, 45)
-            };
-            for child in children {
-                if let Ok(mut stroke) = strokes.get_mut(*child) {
-                    stroke.set_if_neq(BackgroundColor(color));
-                }
-            }
-        }
-        // Viewport-relative units preserve the projection under DPI and UI scale changes.
-        transform.set_if_neq(UiTransform {
-            rotation,
-            ..UiTransform::from_xy(
-                Val::Vw(50. * point.x),
-                Val::Vh(-50. * point.y),
-            )
-        });
     }
 }
 
@@ -80,21 +28,11 @@ struct ViewNotice(Option<Duration>);
 
 impl ViewNotice {
     /// Resolves the visible camera so changing a remembered, inactive mode does not show a hint.
-    fn label(
-        mode: CameraMode,
-        view: PlayerView,
-        side: ShoulderSide,
-    ) -> &'static str {
-        match (mode, view, side) {
-            (CameraMode::Spectator, _, _) => "Spectator",
-            (_, PlayerView::First, _) => "First person",
-            (_, PlayerView::Rear, _) => "Rear view",
-            (_, PlayerView::Shoulder, ShoulderSide::Right) => {
-                "Right shoulder  |  U to swap"
-            }
-            (_, PlayerView::Shoulder, ShoulderSide::Left) => {
-                "Left shoulder  |  U to swap"
-            }
+    fn label(mode: CameraMode, view: PlayerView) -> &'static str {
+        match (mode, view) {
+            (CameraMode::Spectator, _) => "Spectator",
+            (_, PlayerView::First) => "First person",
+            (_, PlayerView::Rear) => "Rear view",
         }
     }
 
@@ -103,7 +41,6 @@ impl ViewNotice {
         mut commands: Commands<'_, '_>,
         mode: Res<'_, CameraMode>,
         view: Res<'_, PlayerView>,
-        side: Res<'_, ShoulderSide>,
     ) {
         commands.spawn((
             DespawnOnExit(GameState::InGame),
@@ -120,7 +57,7 @@ impl ViewNotice {
                 Name::new("Camera perspective"),
                 Visibility::Hidden,
                 Pickable::IGNORE,
-                Text::new(Self::label(*mode, *view, *side)),
+                Text::new(Self::label(*mode, *view)),
                 TextFont::from_font_size(17.),
                 TextShadow::default(),
                 Node {
@@ -136,14 +73,13 @@ impl ViewNotice {
     fn update(
         mode: Res<'_, CameraMode>,
         view: Res<'_, PlayerView>,
-        side: Res<'_, ShoulderSide>,
         menu: Res<'_, InventoryMenu>,
         time: Res<'_, Time<Virtual>>,
         notice: Single<'_, '_, (&mut Self, &mut Text, &mut Visibility)>,
     ) {
         let (mut notice, mut text, mut visibility) = notice.into_inner();
-        if mode.is_changed() || view.is_changed() || side.is_changed() {
-            let label = Self::label(*mode, *view, *side);
+        if mode.is_changed() || view.is_changed() {
+            let label = Self::label(*mode, *view);
             if text.as_str() != label {
                 label.clone_into(&mut text.0);
                 if !menu.is_open() {
