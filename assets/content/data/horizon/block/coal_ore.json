@@ -1,6 +1,7 @@
 {
   "hardness": 3,
   "requires_tool": true,
+  "drop": "horizon:coal",
   "solid": true,
   "render_layer": "opaque"
 }

@@ -96,10 +96,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and one item
-    // sprite; the entity chest atlas is only a composite source.
+    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and three item
+    // sprites; the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 71);
+    assert_eq!(layers, 73);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -176,7 +176,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
 
 /// Shipped stone and ore drop only for the stone pickaxe, whose tag holds exactly them.
 /// Java hardness gives a bare hand the slow no-drop time and the pickaxe a quarter of the
-/// harvesting time.
+/// harvesting time. Ores yield stackable coal and raw iron; stone drops itself.
 #[test]
 fn shipped_stone_and_ore_need_the_pickaxe_and_mine_like_java() {
     let mut app = app_for("../../assets");
@@ -203,14 +203,18 @@ fn shipped_stone_and_ore_need_the_pickaxe_and_mine_like_java() {
     }
     needed.sort_unstable();
     assert_eq!(needed, ["coal_ore", "iron_ore", "stone", "stone_slab"]);
-    for (name, bare, picked) in [
-        ("stone", 7.5, 0.5625),
-        ("stone_slab", 10.0, 0.75),
-        ("coal_ore", 15.0, 1.125),
-        ("iron_ore", 15.0, 1.125),
+    for (name, bare, picked, drop) in [
+        ("stone", 7.5, 0.5625, "stone"),
+        ("stone_slab", 10.0, 0.75, "stone_slab"),
+        ("coal_ore", 15.0, 1.125, "coal"),
+        ("iron_ore", 15.0, 1.125, "raw_iron"),
     ] {
-        let hardness =
-            blocks.block(blocks.block_by_name(name).unwrap()).hardness;
+        let kind = blocks.block_by_name(name).unwrap();
+        let item = items.block_drop(kind).unwrap();
+        let def = items.get(item).unwrap();
+        assert_eq!(def.name.path(), drop, "{name}");
+        assert_eq!((item.max_stack_size(), def.tool), (64, None), "{name}");
+        let hardness = blocks.block(kind).hardness;
         let seconds = [
             hardness.duration(1.0, false),
             hardness.duration(tool.speed, true),

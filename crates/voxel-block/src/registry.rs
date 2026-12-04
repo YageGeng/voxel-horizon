@@ -21,6 +21,9 @@ pub struct BlockDef {
     /// Whether the block drops only when mined with a tool made for it.
     #[builder(default)]
     pub requires_tool: bool,
+    /// Item that mining the block yields when harvested; `None` yields its own item.
+    #[builder(default)]
+    pub drop: Option<ResourceLocation>,
     /// Block id, e.g. `horizon:stone`.
     pub name: ResourceLocation,
     /// First state id of the block (its default state).
@@ -350,6 +353,7 @@ static AIR_STATE: BlockState = BlockState {
 static AIR_DEF: BlockDef = BlockDef {
     hardness: crate::Hardness::ZERO,
     requires_tool: false,
+    drop: None,
     name: ResourceLocation::EMPTY,
     first_state: BlockId::AIR,
     state_count: 1,

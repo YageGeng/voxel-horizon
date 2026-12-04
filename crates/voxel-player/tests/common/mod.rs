@@ -247,19 +247,21 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         .expect("registry builds")
 }
 
-/// State id of `name`.
 /// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per
-/// slot that mines `mineable/pickaxe` at the shipped speed.
+/// slot that mines `mineable/pickaxe` at the shipped speed, and the `horizon:raw_iron` the
+/// shipped ore drops.
 pub fn pickaxe_items(
     registry: &BlockRegistry,
     display: ItemDisplay,
 ) -> ItemRegistry {
-    let model = ItemModel::generated(
-        TextureRef { base_layer: 0 },
-        16,
-        |_| true,
-        display,
-    );
+    let model = || {
+        ItemModel::generated(
+            TextureRef { base_layer: 0 },
+            16,
+            |_| true,
+            display,
+        )
+    };
     let pickaxe = (
         "stone_pickaxe".parse().expect("item id"),
         ItemDataFile {
@@ -269,13 +271,21 @@ pub fn pickaxe_items(
                 speed: 4.0,
             }),
         },
-        model,
+        model(),
     );
-    ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe])
+    let raw_iron = (
+        "raw_iron".parse().expect("item id"),
+        ItemDataFile {
+            max_stack_size: ItemDataFile::FULL_STACK,
+            tool: None,
+        },
+        model(),
+    );
+    ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe, raw_iron])
         .expect("test items")
 }
 
-/// The item called `name`: a block name or `stone_pickaxe`.
+/// The item called `name`: a block name, `stone_pickaxe` or `raw_iron`.
 pub fn item(app: &App, name: &str) -> Item {
     app.world()
         .resource::<Items>()
@@ -284,6 +294,7 @@ pub fn item(app: &App, name: &str) -> Item {
         .expect("fixture knows the item")
 }
 
+/// State id of `name`.
 pub fn id(app: &App, name: &str) -> BlockId {
     let r = &app.world().resource::<Blocks>().0;
     r.default_state(r.block_by_name(name).expect("known block"))

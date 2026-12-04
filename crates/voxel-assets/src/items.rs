@@ -78,6 +78,8 @@ pub struct ItemRegistry {
     defs: Vec<ItemDef>,
     /// Item by id.
     names: HashMap<ResourceLocation, Item>,
+    /// Item mined from a block, by block index, for blocks that do not drop themselves.
+    drops: HashMap<u16, Item>,
 }
 
 impl ItemRegistry {
@@ -85,7 +87,8 @@ impl ItemRegistry {
     ///
     /// # Errors
     /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a tool
-    /// with an unknown tag or a bad speed, or more items than a `u16` numbers.
+    /// with an unknown tag or a bad speed, a block dropping an unknown item, or more items
+    /// than a `u16` numbers.
     pub fn build(
         blocks: &BlockRegistry,
         block_display: ItemDisplay,
@@ -123,6 +126,20 @@ impl ItemRegistry {
                 .map(|file| Tool::resolve(blocks, &name, file))
                 .transpose()?;
             registry.push(name, data.max_stack_size, None, tool, model)?;
+        }
+        // Drops resolve last, since a block may drop an item registered after it.
+        for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
+        {
+            let def = blocks.block(block);
+            if let Some(name) = &def.drop {
+                let item = registry.by_name(name).ok_or_else(|| {
+                    ContentError::item(
+                        &def.name,
+                        format_args!("block data drops unknown item {name}"),
+                    )
+                })?;
+                registry.drops.insert(block, item);
+            }
         }
         Ok(registry)
     }
@@ -173,6 +190,16 @@ impl ItemRegistry {
     pub fn get(&self, item: Item) -> Option<&ItemDef> {
         let def = self.defs.get(usize::from(item.id()).checked_sub(1)?)?;
         (def.item == item).then_some(def)
+    }
+
+    /// The item that mining `block` yields: its data's drop, otherwise its block item; `None`
+    /// for air and unknown blocks.
+    #[must_use]
+    pub fn block_drop(&self, block: u16) -> Option<Item> {
+        self.drops
+            .get(&block)
+            .copied()
+            .or_else(|| self.block_item(block))
     }
 
     /// The item that places `block`; `None` for air and unknown blocks.
@@ -276,17 +303,25 @@ mod tests {
     }
 
     /// Two faceless blocks, `dirt` (index 1) and `stone` (index 2), with stone tagged
-    /// `mineable/pickaxe`.
-    fn blocks() -> BlockRegistry {
+    /// `mineable/pickaxe` and dropping `stone_drop` if given.
+    fn blocks(stone_drop: Option<&str>) -> BlockRegistry {
         let state = r#"{"variants":{"":{"model":"block/empty"}}}"#;
-        let data = r#"{"solid":true,"render_layer":"opaque"}"#;
         let states: BTreeMap<_, _> = ["dirt", "stone"]
             .iter()
             .map(|n| (id(n), BlockStateFile::from_json(state).unwrap()))
             .collect();
         let data: BTreeMap<_, _> = ["dirt", "stone"]
             .iter()
-            .map(|n| (id(n), BlockDataFile::from_json(data).unwrap()))
+            .map(|n| {
+                let mut data = BlockDataFile::from_json(
+                    r#"{"solid":true,"render_layer":"opaque"}"#,
+                )
+                .unwrap();
+                if *n == "stone" {
+                    data.drop = stone_drop.map(id);
+                }
+                (id(n), data)
+            })
             .collect();
         let models = HashMap::from([(
             id("block/empty"),
@@ -330,7 +365,7 @@ mod tests {
     /// Block items keep their block's number and a full stack.
     #[test]
     fn block_items_share_block_numbers() {
-        let blocks = blocks();
+        let blocks = blocks(None);
         let items =
             ItemRegistry::build(&blocks, ItemDisplay::default(), []).unwrap();
         let stone = blocks.block_by_name("stone").unwrap();
@@ -345,7 +380,8 @@ mod tests {
     #[test]
     fn block_only_registry_has_identity_display() {
         let items =
-            ItemRegistry::build(&blocks(), ItemDisplay::default(), []).unwrap();
+            ItemRegistry::build(&blocks(None), ItemDisplay::default(), [])
+                .unwrap();
         assert_eq!(items.iter().count(), 2);
         assert!(
             items
@@ -358,7 +394,7 @@ mod tests {
     #[test]
     fn generated_items_follow_blocks_in_name_order() {
         let items = ItemRegistry::build(
-            &blocks(),
+            &blocks(None),
             ItemDisplay::default(),
             [extra("zeta", 1), extra("alpha", 16)],
         )
@@ -373,7 +409,7 @@ mod tests {
     /// A tool resolves its tag; an unknown tag or a speed that is not positive fails the load.
     #[test]
     fn tools_resolve_their_tag_and_reject_bad_data() {
-        let blocks = blocks();
+        let blocks = blocks(None);
         let tool = |mineable: &str, speed: f64| {
             let mut pick = extra("pick", 1);
             pick.1.tool = Some(ToolFile {
@@ -409,11 +445,39 @@ mod tests {
         assert_eq!(items.get(block).unwrap().tool, None);
     }
 
+    /// A block's drop resolves to an item registered after it; other blocks drop their own
+    /// item and an unknown drop fails the load.
+    #[test]
+    fn block_drops_resolve_to_items() {
+        let blocks = blocks(Some("pebble"));
+        let items = ItemRegistry::build(
+            &blocks,
+            ItemDisplay::default(),
+            [extra("pebble", 64)],
+        )
+        .unwrap();
+        let [dirt, stone] =
+            ["dirt", "stone"].map(|name| blocks.block_by_name(name).unwrap());
+        assert_eq!(items.block_drop(stone), items.by_name(&id("pebble")));
+        assert_ne!(items.block_drop(stone), items.block_item(stone));
+        assert_eq!(items.block_drop(dirt), items.block_item(dirt));
+        assert_eq!(items.block_drop(0), None);
+        let err = ItemRegistry::build(&blocks, ItemDisplay::default(), [])
+            .unwrap_err();
+        assert!(
+            matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:stone")
+                && err
+                    .to_string()
+                    .contains("block data drops unknown item horizon:pebble"),
+            "{err}"
+        );
+    }
+
     /// An item may not shadow the block item of the same name.
     #[test]
     fn item_named_like_a_block_is_an_error() {
         let err = ItemRegistry::build(
-            &blocks(),
+            &blocks(None),
             ItemDisplay::default(),
             [extra("stone", 1)],
         )
@@ -429,7 +493,7 @@ mod tests {
     fn stack_size_outside_1_to_64_is_an_error() {
         for max in [0, 65] {
             let err = ItemRegistry::build(
-                &blocks(),
+                &blocks(None),
                 ItemDisplay::default(),
                 [extra("pick", max)],
             )
@@ -445,7 +509,8 @@ mod tests {
     #[test]
     fn unknown_item_ids_resolve_to_none() {
         let items =
-            ItemRegistry::build(&blocks(), ItemDisplay::default(), []).unwrap();
+            ItemRegistry::build(&blocks(None), ItemDisplay::default(), [])
+                .unwrap();
         assert!(items.get(Item::new(999, 64)).is_none());
         assert!(items.get(Item::new(1, 1)).is_none());
         assert!(items.get(Item::new(0, 64)).is_none());

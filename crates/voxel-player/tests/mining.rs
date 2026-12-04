@@ -83,10 +83,14 @@ impl Scene {
             .insert_resource(HotbarSelection::new(slot).expect("hotbar slot"));
     }
 
-    /// Dropped items in the world.
-    fn drops(&mut self) -> usize {
+    /// Items of the dropped stacks in the world.
+    fn drops(&mut self) -> Vec<Item> {
         let world = self.0.world_mut();
-        world.query::<&DroppedItem>().iter(world).count()
+        world
+            .query::<&DroppedItem>()
+            .iter(world)
+            .map(|drop| drop.stack().item)
+            .collect()
     }
 
     /// Advances an exact number of display frames.
@@ -159,14 +163,14 @@ fn held_mining_uses_game_time_and_each_new_targets_hardness() {
 
 /// Ore drops only for the pickaxe: a bare hand takes Java's slow no-drop time (3 x 5 s) and
 /// leaves nothing; the pickaxe breaks it in a quarter of the harvesting time (3 x 1.5 / 4 s)
-/// and drops it. On dirt, which its tag does not hold, the pickaxe is only a hand.
+/// and drops raw iron. On dirt, which its tag does not hold, the pickaxe is only a hand.
 #[test]
 fn ore_drops_only_for_the_pickaxe_and_breaks_at_its_speed() {
     let hz = 16;
-    for (slot, kind, frames, drops) in [
-        (1, "iron_ore", hz * 15, 0),
-        (0, "iron_ore", hz * 9 / 8, 1),
-        (0, "dirt", hz * 3 / 4, 1),
+    for (slot, kind, frames, drop) in [
+        (1, "iron_ore", hz * 15, None),
+        (0, "iron_ore", hz * 9 / 8, Some("raw_iron")),
+        (0, "dirt", hz * 3 / 4, Some("dirt")),
     ] {
         let mut scene = Scene::new(hz);
         scene.hold(slot);
@@ -176,7 +180,11 @@ fn ore_drops_only_for_the_pickaxe_and_breaks_at_its_speed() {
         assert_eq!(scene.block(FRONT), original, "{kind} in slot {slot}");
         scene.frames(1);
         assert_eq!(scene.block(FRONT), BlockId::AIR, "{kind} in slot {slot}");
-        assert_eq!(scene.drops(), drops, "{kind} in slot {slot}");
+        let expected: Vec<Item> = drop
+            .map(|name| common::item(&scene.0, name))
+            .into_iter()
+            .collect();
+        assert_eq!(scene.drops(), expected, "{kind} in slot {slot}");
     }
 }
 
@@ -197,7 +205,7 @@ fn switching_items_restarts_the_attempt() {
     assert_eq!(scene.block(FRONT), ore);
     scene.frames(1);
     assert_eq!(scene.block(FRONT), BlockId::AIR);
-    assert_eq!(scene.drops(), 1);
+    assert_eq!(scene.drops(), [common::item(&scene.0, "raw_iron")]);
 }
 
 /// Holding throws a round of chips every 0.2 s of game time; releasing stops new rounds and old chips expire.

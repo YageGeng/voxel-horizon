@@ -1,6 +1,16 @@
 {
   "parent": "horizon:builtin/generated",
   "display": {
+    "thirdperson_righthand": {
+      "rotation": [0, 70, 0],
+      "translation": [0, 3, -3],
+      "scale": [0.55, 0.55, 0.55]
+    },
+    "firstperson_righthand": {
+      "rotation": [90, 0, 180],
+      "translation": [-1.9, 0, -1.9],
+      "scale": [0.22, 0.22, 0.22]
+    },
     "ground": { "scale": [2, 2, 2] }
   }
 }

@@ -130,6 +130,7 @@ impl RegistryBuilder<'_> {
             let def = BlockDef::builder()
                 .hardness(data.hardness)
                 .requires_tool(data.requires_tool)
+                .drop(data.drop.clone())
                 .light_emission(data.light_emission)
                 .name(id.clone())
                 .first_state(first_state)

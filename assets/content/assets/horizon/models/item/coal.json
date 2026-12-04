@@ -1,0 +1,4 @@
+{
+  "parent": "horizon:item/generated",
+  "textures": { "layer0": "horizon:item/coal" }
+}

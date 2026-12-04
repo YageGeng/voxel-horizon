@@ -103,7 +103,7 @@ impl MinedBlock {
                 );
                 if event.drops
                     && let Some(drop) =
-                        items.0.block_item(kind).and_then(|item| {
+                        items.0.block_drop(kind).and_then(|item| {
                             DroppedItem::mined(item, hit.cell, hit.face)
                         })
                 {

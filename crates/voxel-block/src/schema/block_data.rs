@@ -43,6 +43,11 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub requires_tool: bool,
+    /// Item that mining the block yields when harvested, like coal from coal ore; `None`
+    /// yields the block's own item.
+    #[serde(default)]
+    #[builder(default)]
+    pub drop: Option<crate::ResourceLocation>,
     /// Property name to allowed values; the first value is the default.
     #[serde(default)]
     #[builder(default)]
@@ -99,7 +104,7 @@ mod tests {
     use super::*;
     use crate::FromJson;
 
-    /// Block data rejects typos.
+    /// Block data rejects typos; a drop names an item.
     #[test]
     fn block_data_rejects_unknown_fields() {
         let e = BlockDataFile::from_json(
@@ -112,6 +117,12 @@ mod tests {
         )
         .unwrap();
         assert!(ok.selectable && !ok.cull_same && !ok.requires_tool);
+        assert_eq!(ok.drop, None);
+        let ore = BlockDataFile::from_json(
+            r#"{"solid":true,"render_layer":"opaque","drop":"coal"}"#,
+        )
+        .unwrap();
+        assert_eq!(ore.drop.unwrap().to_string(), "horizon:coal");
         assert_eq!(ok.render_layer, crate::Layer::Cutout);
     }
 }
