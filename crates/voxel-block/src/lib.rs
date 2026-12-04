@@ -34,7 +34,7 @@ pub use schema::{
     AnimationMeta, BadVariant, BlockDataFile, BlockStateFile, CompositeLayer,
     CompositeTextureFile, DisplayFile, ElementFile, FaceFile, FromJson,
     ItemDataFile, Layer, McMeta, ModelFile, RotationFile, TagEntry, TagFile,
-    TransformFile, VariantModel, VariantValue, ViewMedium,
+    ToolFile, TransformFile, VariantModel, VariantValue, ViewMedium,
 };
 pub use state::{BakedFace, BlockState, TileKey};
 pub use tags::TagId;

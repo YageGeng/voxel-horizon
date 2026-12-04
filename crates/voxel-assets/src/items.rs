@@ -6,7 +6,7 @@ use bevy::math::IVec3;
 use typed_builder::TypedBuilder;
 use voxel_block::{
     BlockRegistry, ItemDataFile, ItemDisplay, ItemModel, ModelResolver,
-    ResourceLocation, TextureTable,
+    ResourceLocation, TagId, TextureTable, ToolFile,
 };
 use voxel_inventory::Item;
 
@@ -24,6 +24,51 @@ pub struct ItemDef {
     pub block: Option<u16>,
     /// Dropped and held geometry with its display poses.
     pub model: ItemModel,
+    /// The blocks this item mines faster and harvests; `None` for items that are not tools.
+    #[builder(default)]
+    pub tool: Option<Tool>,
+}
+
+/// A tool's blocks and speed, resolved against the block registry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tool {
+    /// Tag of the blocks the tool mines faster and always harvests.
+    pub blocks: TagId,
+    /// How many times faster than a bare hand it mines them.
+    pub speed: f64,
+}
+
+impl Tool {
+    /// Resolves item `name`'s `file` to a registered tag and checks its speed.
+    ///
+    /// # Errors
+    /// [`ContentError::Item`] for a tag the pack does not define or a speed that is not
+    /// finite and positive.
+    fn resolve(
+        blocks: &BlockRegistry,
+        name: &ResourceLocation,
+        file: &ToolFile,
+    ) -> Result<Self, ContentError> {
+        if !(file.speed.is_finite() && file.speed > 0.0) {
+            return Err(ContentError::item(
+                name,
+                format_args!(
+                    "tool speed {} is not a finite positive number",
+                    file.speed
+                ),
+            ));
+        }
+        let blocks = blocks.tag(&file.mineable).ok_or_else(|| {
+            ContentError::item(
+                name,
+                format_args!("tool names unknown block tag {}", file.mineable),
+            )
+        })?;
+        Ok(Self {
+            blocks,
+            speed: file.speed,
+        })
+    }
 }
 
 /// Every item of the loaded pack, numbered from 1 with block items first.
@@ -39,8 +84,8 @@ impl ItemRegistry {
     /// Registers a block item for every non-air block, then `generated` items by name.
     ///
     /// # Errors
-    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, or more
-    /// items than a `u16` numbers.
+    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a tool
+    /// with an unknown tag or a bad speed, or more items than a `u16` numbers.
     pub fn build(
         blocks: &BlockRegistry,
         block_display: ItemDisplay,
@@ -65,13 +110,19 @@ impl ItemRegistry {
                 blocks.block(block).name.clone(),
                 ItemDataFile::FULL_STACK,
                 Some(block),
+                None,
                 model,
             )?;
         }
         let mut generated: Vec<_> = generated.into_iter().collect();
         generated.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, data, model) in generated {
-            registry.push(name, data.max_stack_size, None, model)?;
+            let tool = data
+                .tool
+                .as_ref()
+                .map(|file| Tool::resolve(blocks, &name, file))
+                .transpose()?;
+            registry.push(name, data.max_stack_size, None, tool, model)?;
         }
         Ok(registry)
     }
@@ -82,6 +133,7 @@ impl ItemRegistry {
         name: ResourceLocation,
         max_stack_size: u8,
         block: Option<u16>,
+        tool: Option<Tool>,
         model: ItemModel,
     ) -> Result<(), ContentError> {
         if self.names.contains_key(&name) {
@@ -110,6 +162,7 @@ impl ItemRegistry {
                 .item(item)
                 .block(block)
                 .model(model)
+                .tool(tool)
                 .build(),
         );
         Ok(())
@@ -210,7 +263,7 @@ mod tests {
     use voxel_block::{
         BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ItemDataFile,
         ItemDisplay, ItemModel, ModelFile, ModelResolver, RegistryBuilder,
-        ResourceLocation, TextureRef, TextureTable,
+        ResourceLocation, TagFile, TextureRef, TextureTable, ToolFile,
     };
     use voxel_inventory::Item;
 
@@ -222,7 +275,8 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// Two faceless blocks, `dirt` (index 1) and `stone` (index 2).
+    /// Two faceless blocks, `dirt` (index 1) and `stone` (index 2), with stone tagged
+    /// `mineable/pickaxe`.
     fn blocks() -> BlockRegistry {
         let state = r#"{"variants":{"":{"model":"block/empty"}}}"#;
         let data = r#"{"solid":true,"render_layer":"opaque"}"#;
@@ -243,7 +297,10 @@ mod tests {
             .data(&data)
             .models(&models)
             .textures(&TextureTable::default())
-            .tags(&BTreeMap::new())
+            .tags(&BTreeMap::from([(
+                id("mineable/pickaxe"),
+                TagFile::from_json(r#"{"values":["horizon:stone"]}"#).unwrap(),
+            )]))
             .build()
             .build()
             .unwrap()
@@ -264,6 +321,7 @@ mod tests {
             id(name),
             ItemDataFile {
                 max_stack_size: max,
+                tool: None,
             },
             model,
         )
@@ -310,6 +368,45 @@ mod tests {
         assert_eq!((alpha.id(), zeta.id()), (3, 4));
         assert_eq!((alpha.max_stack_size(), zeta.max_stack_size()), (16, 1));
         assert_eq!(items.get(zeta).unwrap().block, None);
+    }
+
+    /// A tool resolves its tag; an unknown tag or a speed that is not positive fails the load.
+    #[test]
+    fn tools_resolve_their_tag_and_reject_bad_data() {
+        let blocks = blocks();
+        let tool = |mineable: &str, speed: f64| {
+            let mut pick = extra("pick", 1);
+            pick.1.tool = Some(ToolFile {
+                mineable: id(mineable),
+                speed,
+            });
+            ItemRegistry::build(&blocks, ItemDisplay::default(), [pick])
+        };
+        let items = tool("mineable/pickaxe", 4.0).unwrap();
+        let pick = items.by_name(&id("pick")).unwrap();
+        let def = items.get(pick).unwrap().tool.unwrap();
+        assert_eq!(Some(def.blocks), blocks.tag(&id("mineable/pickaxe")));
+        assert!((def.speed - 4.0).abs() < f64::EPSILON);
+        let stone = blocks.block_by_name("stone").unwrap();
+        assert!(blocks.has_tag(blocks.default_state(stone), def.blocks));
+        for (mineable, speed, reason) in [
+            (
+                "mineable/axe",
+                4.0,
+                "unknown block tag horizon:mineable/axe",
+            ),
+            ("mineable/pickaxe", 0.0, "tool speed 0"),
+            ("mineable/pickaxe", -1.0, "tool speed -1"),
+        ] {
+            let err = tool(mineable, speed).unwrap_err();
+            assert!(
+                matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:pick")
+                    && err.to_string().contains(reason),
+                "{err}"
+            );
+        }
+        let block = items.block_item(stone).unwrap();
+        assert_eq!(items.get(block).unwrap().tool, None);
     }
 
     /// An item may not shadow the block item of the same name.

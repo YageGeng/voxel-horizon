@@ -1,4 +1,4 @@
-//! End-to-end timing, target identity, and continuous bare-hand mining.
+//! End-to-end timing, target identity, tools, and continuous mining.
 
 mod common;
 
@@ -8,10 +8,11 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 use voxel_block::BlockId;
-use voxel_player::Item;
-use voxel_player::Target;
+use voxel_player::{HotbarSelection, Inventory, Item, Target};
 use voxel_render::MiningCracks;
-use voxel_world::{Debris, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld};
+use voxel_world::{
+    Debris, DroppedItem, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld,
+};
 
 const FRONT: IVec3 = IVec3::new(2, 1, 2);
 
@@ -69,6 +70,23 @@ impl Scene {
             })
             .expect("reader system runs")
             .expect("cell remains loaded")
+    }
+
+    /// Puts the pickaxe in the first hotbar slot and holds hotbar slot `slot`.
+    fn hold(&mut self, slot: usize) {
+        let pickaxe = common::item(&self.0, "stone_pickaxe");
+        let mut inventory = self.0.world_mut().resource_mut::<Inventory>();
+        if inventory.stack(0).is_none() {
+            assert!(inventory.collect_one(pickaxe));
+        }
+        self.0
+            .insert_resource(HotbarSelection::new(slot).expect("hotbar slot"));
+    }
+
+    /// Dropped items in the world.
+    fn drops(&mut self) -> usize {
+        let world = self.0.world_mut();
+        world.query::<&DroppedItem>().iter(world).count()
     }
 
     /// Advances an exact number of display frames.
@@ -137,6 +155,49 @@ fn held_mining_uses_game_time_and_each_new_targets_hardness() {
         scene.frames(1);
         assert_eq!(scene.block(FRONT - 2 * IVec3::Z), BlockId::AIR);
     }
+}
+
+/// Ore drops only for the pickaxe: a bare hand takes Java's slow no-drop time (3 x 5 s) and
+/// leaves nothing; the pickaxe breaks it in a quarter of the harvesting time (3 x 1.5 / 4 s)
+/// and drops it. On dirt, which its tag does not hold, the pickaxe is only a hand.
+#[test]
+fn ore_drops_only_for_the_pickaxe_and_breaks_at_its_speed() {
+    let hz = 16;
+    for (slot, kind, frames, drops) in [
+        (1, "iron_ore", hz * 15, 0),
+        (0, "iron_ore", hz * 9 / 8, 1),
+        (0, "dirt", hz * 3 / 4, 1),
+    ] {
+        let mut scene = Scene::new(hz);
+        scene.hold(slot);
+        let original = scene.place(FRONT, kind);
+        scene.press();
+        scene.frames(frames - 1);
+        assert_eq!(scene.block(FRONT), original, "{kind} in slot {slot}");
+        scene.frames(1);
+        assert_eq!(scene.block(FRONT), BlockId::AIR, "{kind} in slot {slot}");
+        assert_eq!(scene.drops(), drops, "{kind} in slot {slot}");
+    }
+}
+
+/// Switching tools mid-way restarts the clock, even when switching straight back.
+#[test]
+fn switching_items_restarts_the_attempt() {
+    let hz = 16;
+    let mut scene = Scene::new(hz);
+    scene.hold(0);
+    let ore = scene.place(FRONT, "iron_ore");
+    scene.press();
+    scene.frames(10);
+    scene.hold(1);
+    scene.frames(1);
+    scene.hold(0);
+    // The pickaxe's 18 frames count again from this frame, 30 frames after the press.
+    scene.frames(18);
+    assert_eq!(scene.block(FRONT), ore);
+    scene.frames(1);
+    assert_eq!(scene.block(FRONT), BlockId::AIR);
+    assert_eq!(scene.drops(), 1);
 }
 
 /// Holding throws a round of chips every 0.2 s of game time; releasing stops new rounds and old chips expire.

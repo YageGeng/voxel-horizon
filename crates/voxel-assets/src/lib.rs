@@ -23,7 +23,7 @@ pub use content::{
 };
 pub use error::ContentError;
 pub use icons::ItemIcons;
-pub use items::{ItemDef, ItemRegistry};
+pub use items::{ItemDef, ItemRegistry, Tool};
 pub use lang::Translations;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;

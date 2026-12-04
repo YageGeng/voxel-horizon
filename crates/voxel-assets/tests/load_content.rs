@@ -146,7 +146,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
             state.collision.is_empty() && !state.selection.is_empty(),
             "{name}"
         );
-        assert_eq!(registry.block(kind).hardness.bare_hand_seconds(), 0.);
+        assert_eq!(registry.block(kind).hardness, voxel_block::Hardness::ZERO);
         let top = state
             .selection
             .iter()
@@ -174,23 +174,52 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
     assert!(!registry.has_tag(water, cover));
 }
 
-/// Shipped stone and ore use Java hardness values with the project's continuous bare-hand timing.
+/// Shipped stone and ore drop only for the stone pickaxe, whose tag holds exactly them.
+/// Java hardness gives a bare hand the slow no-drop time and the pickaxe a quarter of the
+/// harvesting time.
 #[test]
-fn shipped_stone_and_ore_mining_durations() {
+fn shipped_stone_and_ore_need_the_pickaxe_and_mine_like_java() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
-    let blocks = app.world().resource::<Blocks>();
-    for (name, seconds) in [
-        ("stone", 2.25),
-        ("stone_slab", 3.0),
-        ("coal_ore", 4.5),
-        ("iron_ore", 4.5),
+    let blocks = &app.world().resource::<Blocks>().0;
+    let items = &app.world().resource::<Items>().0;
+    let pick = items
+        .by_name(&"horizon:stone_pickaxe".parse().unwrap())
+        .unwrap();
+    let tool = items
+        .get(pick)
+        .unwrap()
+        .tool
+        .expect("the pickaxe is a tool");
+    assert!((tool.speed - 4.0).abs() < f64::EPSILON);
+    let mut needed = Vec::new();
+    for kind in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1)) {
+        let def = blocks.block(kind);
+        let tagged = blocks.has_tag(blocks.default_state(kind), tool.blocks);
+        assert_eq!(def.requires_tool, tagged, "{}", def.name);
+        if tagged {
+            needed.push(def.name.path());
+        }
+    }
+    needed.sort_unstable();
+    assert_eq!(needed, ["coal_ore", "iron_ore", "stone", "stone_slab"]);
+    for (name, bare, picked) in [
+        ("stone", 7.5, 0.5625),
+        ("stone_slab", 10.0, 0.75),
+        ("coal_ore", 15.0, 1.125),
+        ("iron_ore", 15.0, 1.125),
     ] {
-        let kind = blocks.0.block_by_name(name).expect("shipped block");
-        let actual = blocks.0.block(kind).hardness.bare_hand_seconds();
+        let hardness =
+            blocks.block(blocks.block_by_name(name).unwrap()).hardness;
+        let seconds = [
+            hardness.duration(1.0, false),
+            hardness.duration(tool.speed, true),
+        ]
+        .map(|duration| duration.as_secs_f64());
         assert!(
-            (actual - seconds).abs() < f64::EPSILON,
-            "{name}: expected {seconds}s, got {actual}s"
+            (seconds[0] - bare).abs() < f64::EPSILON
+                && (seconds[1] - picked).abs() < f64::EPSILON,
+            "{name}: expected {bare}s by hand and {picked}s with the pickaxe, got {seconds:?}"
         );
     }
 }

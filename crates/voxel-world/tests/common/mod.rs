@@ -197,7 +197,10 @@ pub fn pickaxe_items(
     );
     let pickaxe = (
         "stone_pickaxe".parse().expect("item id"),
-        ItemDataFile { max_stack_size: 1 },
+        ItemDataFile {
+            max_stack_size: 1,
+            tool: None,
+        },
         model,
     );
     ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe])

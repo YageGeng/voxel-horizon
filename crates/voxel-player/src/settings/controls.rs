@@ -317,10 +317,22 @@ impl SettingControl {
                         TextLayout::no_wrap(),
                         Pickable::IGNORE,
                     ),
+                    // A drawn chevron, not a "▾" glyph: system UI fonts lack it, and the
+                    // first search for a fallback font stalled the first opening for ~50 ms.
                     (
-                        Text::new("▾"),
-                        TextFont::from_font_size(14.),
-                        TextColor(ACCENT),
+                        Node {
+                            width: px(6),
+                            height: px(6),
+                            margin: UiRect::bottom(px(3)),
+                            border: UiRect {
+                                right: px(1.5),
+                                bottom: px(1.5),
+                                ..default()
+                            },
+                            ..default()
+                        },
+                        BorderColor::all(ACCENT),
+                        UiTransform::from_rotation(Rot2::degrees(45.)),
                         Pickable::IGNORE,
                     ),
                 ],

@@ -1,5 +1,6 @@
 {
   "hardness": 2,
+  "requires_tool": true,
   "properties": {
     "half": [
       "bottom",

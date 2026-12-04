@@ -15,9 +15,12 @@ use crate::{
 /// One block kind and its contiguous range of state ids.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct BlockDef {
-    /// Resistance to bare-hand mining, shared by every state.
+    /// Resistance to mining, shared by every state.
     #[builder(default)]
     pub hardness: crate::Hardness,
+    /// Whether the block drops only when mined with a tool made for it.
+    #[builder(default)]
+    pub requires_tool: bool,
     /// Block id, e.g. `horizon:stone`.
     pub name: ResourceLocation,
     /// First state id of the block (its default state).
@@ -346,6 +349,7 @@ static AIR_STATE: BlockState = BlockState {
 /// Fallback air block for an (impossible) empty registry.
 static AIR_DEF: BlockDef = BlockDef {
     hardness: crate::Hardness::ZERO,
+    requires_tool: false,
     name: ResourceLocation::EMPTY,
     first_state: BlockId::AIR,
     state_count: 1,

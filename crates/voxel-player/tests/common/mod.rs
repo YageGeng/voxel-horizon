@@ -15,7 +15,7 @@ use voxel_assets::{
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
     ItemDataFile, ItemDisplay, ItemModel, ModelFile, RegistryBuilder,
-    ResourceLocation, TagFile, TextureRef, TextureTable,
+    ResourceLocation, TagFile, TextureRef, TextureTable, ToolFile,
 };
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_player::Item;
@@ -106,6 +106,13 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             "dirt",
             include_str!(
                 "../../../../assets/content/data/horizon/block/dirt.json"
+            ),
+        ),
+        // Shipped ore needs the pickaxe to drop.
+        (
+            "iron_ore",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/iron_ore.json"
             ),
         ),
     ].into_iter().chain(
@@ -208,6 +215,12 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             TagFile::from_json(r#"{"values":["horizon:stone"]}"#)
                 .expect("support tag parses"),
         ),
+        // Only the shipped ore, so the legacy stone's timing ignores the pickaxe.
+        (
+            id("mineable/pickaxe"),
+            TagFile::from_json(r#"{"values":["horizon:iron_ore"]}"#)
+                .expect("pickaxe tag parses"),
+        ),
     ]);
     let models = HashMap::from([
         (
@@ -235,7 +248,8 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
 }
 
 /// State id of `name`.
-/// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per slot.
+/// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per
+/// slot that mines `mineable/pickaxe` at the shipped speed.
 pub fn pickaxe_items(
     registry: &BlockRegistry,
     display: ItemDisplay,
@@ -248,7 +262,13 @@ pub fn pickaxe_items(
     );
     let pickaxe = (
         "stone_pickaxe".parse().expect("item id"),
-        ItemDataFile { max_stack_size: 1 },
+        ItemDataFile {
+            max_stack_size: 1,
+            tool: Some(ToolFile {
+                mineable: "mineable/pickaxe".parse().expect("tag id"),
+                speed: 4.0,
+            }),
+        },
         model,
     );
     ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe])

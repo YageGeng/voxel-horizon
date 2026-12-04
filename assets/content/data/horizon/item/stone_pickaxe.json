@@ -1,3 +1,7 @@
 {
-  "max_stack_size": 1
+  "max_stack_size": 1,
+  "tool": {
+    "mineable": "horizon:mineable/pickaxe",
+    "speed": 4.0
+  }
 }

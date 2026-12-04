@@ -311,7 +311,9 @@ impl ContentAssets<'_> {
         let generated = files
             .items
             .iter()
-            .map(|(name, data)| Ok((name.clone(), *data, baker.model(name)?)))
+            .map(|(name, data)| {
+                Ok((name.clone(), data.clone(), baker.model(name)?))
+            })
             .collect::<Result<Vec<_>, ContentError>>()?;
         let items =
             ItemRegistry::build(&registry, baker.block_display()?, generated)?;

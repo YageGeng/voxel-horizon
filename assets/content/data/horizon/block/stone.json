@@ -1,5 +1,6 @@
 {
   "hardness": 1.5,
+  "requires_tool": true,
   "solid": true,
   "render_layer": "opaque"
 }

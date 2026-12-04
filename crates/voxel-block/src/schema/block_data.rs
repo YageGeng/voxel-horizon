@@ -34,10 +34,15 @@ pub enum ViewMedium {
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct BlockDataFile {
-    /// Resistance to bare-hand mining, shared by every state.
+    /// Resistance to mining, shared by every state.
     #[serde(default)]
     #[builder(default)]
     pub hardness: crate::Hardness,
+    /// Whether the block drops only when mined with a tool made for it, like Java Edition's
+    /// `requiresCorrectToolForDrops`.
+    #[serde(default)]
+    #[builder(default)]
+    pub requires_tool: bool,
     /// Property name to allowed values; the first value is the default.
     #[serde(default)]
     #[builder(default)]
@@ -106,7 +111,7 @@ mod tests {
             r#"{"solid":false,"render_layer":"cutout"}"#,
         )
         .unwrap();
-        assert!(ok.selectable && !ok.cull_same);
+        assert!(ok.selectable && !ok.cull_same && !ok.requires_tool);
         assert_eq!(ok.render_layer, crate::Layer::Cutout);
     }
 }
