@@ -1,0 +1,332 @@
+//! Player preferences and the interface text they shape: language, font and field of view.
+
+mod controls;
+mod options;
+mod panel;
+mod skin;
+
+use std::ops::RangeInclusive;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use bevy::prelude::*;
+use bevy::settings::{ReflectSettingsGroup, SettingsGroup};
+use bevy::text::{FontSource, GenericFontFamily};
+use typed_builder::TypedBuilder;
+use voxel_assets::Translations;
+use voxel_render::TerrainQuality;
+
+pub(crate) use panel::SettingsPanel;
+
+use crate::{PlayerCamera, SpectatorCamera};
+
+/// Cameras that look at the world and follow the field-of-view setting.
+type WorldLens = Or<(With<PlayerCamera>, With<SpectatorCamera>)>;
+
+/// Rendering budget chosen in the settings.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect)]
+#[reflect(Default)]
+pub enum Graphics {
+    /// The tier the GPU type suggests.
+    #[default]
+    Auto,
+    /// Always [`TerrainQuality::Performance`].
+    Performance,
+    /// Always [`TerrainQuality::High`].
+    High,
+}
+
+impl Graphics {
+    /// The fixed tier, or `None` when the GPU decides.
+    #[must_use]
+    pub const fn tier(self) -> Option<TerrainQuality> {
+        match self {
+            Self::Auto => None,
+            Self::Performance => Some(TerrainQuality::Performance),
+            Self::High => Some(TerrainQuality::High),
+        }
+    }
+
+    /// Translation key of this choice's name.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "settings.quality.auto",
+            Self::Performance => "settings.quality.performance",
+            Self::High => "settings.quality.high",
+        }
+    }
+}
+
+impl From<TerrainQuality> for Graphics {
+    /// The fixed choice that always renders at `tier`.
+    fn from(tier: TerrainQuality) -> Self {
+        match tier {
+            TerrainQuality::Performance => Self::Performance,
+            TerrainQuality::High => Self::High,
+        }
+    }
+}
+
+/// Player preferences. The game executable loads and saves them in `settings.toml`;
+/// examples and tests keep the defaults in memory.
+#[derive(
+    Clone, Debug, PartialEq, Reflect, Resource, SettingsGroup, TypedBuilder,
+)]
+#[reflect(Resource, SettingsGroup, Default)]
+#[settings_group(group = "game")]
+pub struct GameSettings {
+    /// Vertical field of view in degrees.
+    #[builder(default = 45.)]
+    pub fov: f32,
+    /// Waits for the display refresh before presenting a frame.
+    #[builder(default = true)]
+    pub vsync: bool,
+    /// Frame rate cap; zero means unlimited.
+    #[builder(default)]
+    pub max_fps: u32,
+    /// Rendering budget.
+    #[builder(default)]
+    pub graphics: Graphics,
+    /// Locale code such as `zh_cn`; a code the content pack does not offer follows the system.
+    #[builder(default)]
+    pub language: String,
+    /// Installed font family for interface text; empty uses the system UI font.
+    #[builder(default)]
+    pub font: String,
+}
+
+impl Default for GameSettings {
+    /// A 45° lens, vsync, no frame cap, automatic quality, the system language and font.
+    fn default() -> Self {
+        Self::builder().build()
+    }
+}
+
+impl GameSettings {
+    /// Field-of-view range in degrees offered by the menu.
+    pub const FOV: RangeInclusive<f32> = 30.0..=110.0;
+    /// Frame caps offered by the menu besides unlimited.
+    pub const MAX_FPS: RangeInclusive<u32> = 30..=250;
+
+    /// Brings hand-edited values back into the ranges the menu offers.
+    pub fn repair(&mut self) {
+        if !Self::FOV.contains(&self.fov) {
+            let fov = if self.fov.is_nan() {
+                Self::default().fov
+            } else {
+                self.fov.clamp(*Self::FOV.start(), *Self::FOV.end())
+            };
+            tracing::warn!(
+                "settings: field of view {} is out of range, using {}",
+                self.fov,
+                fov
+            );
+            self.fov = fov;
+        }
+        if self.max_fps != 0 && !Self::MAX_FPS.contains(&self.max_fps) {
+            let cap = self
+                .max_fps
+                .clamp(*Self::MAX_FPS.start(), *Self::MAX_FPS.end());
+            tracing::warn!(
+                "settings: frame cap {} is out of range, using {}",
+                self.max_fps,
+                cap
+            );
+            self.max_fps = cap;
+        }
+    }
+
+    /// Shortest time between frames, or `None` without a cap.
+    #[must_use]
+    pub fn frame_budget(&self) -> Option<Duration> {
+        (self.max_fps > 0)
+            .then(|| Duration::from_secs_f64(1. / f64::from(self.max_fps)))
+    }
+
+    /// Locale of displayed text: the chosen language when the pack offers it, else the
+    /// offered one closest to the system's.
+    #[must_use]
+    pub fn locale<'a>(&'a self, translations: &'a Translations) -> &'a str {
+        if translations.offers(&self.language) {
+            &self.language
+        } else {
+            translations.closest(Self::system_locale())
+        }
+    }
+
+    /// Locale code the desktop asks for, such as `ja_jp` for `ja_JP.UTF-8`, read once.
+    ///
+    /// shortcut: reads only the POSIX `LC_ALL`, `LC_MESSAGES` and `LANG` variables, so
+    /// Windows and macOS start in English until the player picks a language; query the
+    /// platform locale APIs once those builds ship.
+    fn system_locale() -> &'static str {
+        static LOCALE: LazyLock<String> = LazyLock::new(|| {
+            let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(
+                |name| std::env::var(name).ok().filter(|v| !v.is_empty()),
+            );
+            // Drop the encoding and modifier: `zh_CN.UTF-8@pinyin` asks for `zh_cn`.
+            let locale = lang
+                .as_deref()
+                .and_then(|l| l.split(['.', '@']).next())
+                .unwrap_or(Translations::FALLBACK)
+                .to_ascii_lowercase();
+            tracing::info!(
+                "system language {:?} asks for locale {}",
+                lang,
+                locale
+            );
+            locale
+        });
+        LOCALE.as_str()
+    }
+
+    /// Font for interface text: the chosen family, with the system UI font for missing glyphs.
+    #[must_use]
+    pub fn font_source(&self) -> FontSource {
+        let system = FontSource::Generic(GenericFontFamily::SystemUi);
+        if self.font.is_empty() {
+            system
+        } else {
+            FontSource::list([FontSource::family(self.font.as_str()), system])
+        }
+    }
+
+    /// Points the player and spectator lenses at the chosen field of view.
+    fn apply_fov(
+        settings: Res<'_, Self>,
+        mut lenses: Query<'_, '_, &mut Projection, WorldLens>,
+    ) {
+        let fov = settings.fov.to_radians();
+        for mut projection in &mut lenses {
+            if let Projection::Perspective(lens) =
+                projection.bypass_change_detection()
+                && (lens.fov - fov).abs() > f32::EPSILON
+            {
+                lens.fov = fov;
+                projection.set_changed();
+            }
+        }
+    }
+
+    /// Gives newly inserted text the chosen font.
+    fn adopt_font(
+        insert: On<'_, '_, Insert<TextFont>>,
+        settings: Res<'_, Self>,
+        mut fonts: Query<'_, '_, &mut TextFont>,
+    ) {
+        if let Ok(mut font) = fonts.get_mut(insert.entity) {
+            font.font = settings.font_source();
+        }
+    }
+
+    /// Moves all text to a newly chosen font; other preference changes write nothing.
+    fn apply_font(
+        settings: Res<'_, Self>,
+        mut fonts: Query<'_, '_, &mut TextFont>,
+    ) {
+        let source = settings.font_source();
+        let mut moved = 0;
+        for mut font in &mut fonts {
+            if font.font != source {
+                font.font = source.clone();
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            tracing::info!("moved {} text blocks to font {:?}", moved, source);
+        }
+    }
+}
+
+/// Interface text looked up by key in the current language.
+#[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
+#[require(Text)]
+pub struct LocalizedText(pub &'static str);
+
+impl LocalizedText {
+    /// Rewrites labels whose key, language or translations changed; idle frames write nothing.
+    fn refresh(
+        settings: Res<'_, GameSettings>,
+        translations: Res<'_, Translations>,
+        mut labels: Query<'_, '_, (Ref<'_, Self>, &mut Text)>,
+    ) {
+        let relabel = settings.is_changed() || translations.is_changed();
+        let locale = settings.locale(&translations);
+        for (label, mut text) in &mut labels {
+            if relabel || label.is_changed() {
+                let shown = translations.text(locale, label.0);
+                if text.0 != shown {
+                    shown.clone_into(&mut text.0);
+                }
+            }
+        }
+    }
+}
+
+/// Preferences, the settings screen and the text they shape.
+pub(crate) struct SettingsUi;
+
+impl Plugin for SettingsUi {
+    fn build(&self, app: &mut App) {
+        // Empty until the content pack loads and replaces it, which relabels every text.
+        app.register_type::<GameSettings>()
+            .init_resource::<GameSettings>()
+            .init_resource::<Translations>()
+            .add_observer(GameSettings::adopt_font)
+            .add_observer(SettingsPanel::activate)
+            .add_observer(SettingsPanel::slide)
+            .add_systems(
+                Update,
+                (
+                    GameSettings::apply_font
+                        .run_if(resource_changed::<GameSettings>),
+                    GameSettings::apply_fov.run_if(
+                        resource_changed::<GameSettings>
+                            .or_eager(any_match_filter::<Added<PlayerCamera>>),
+                    ),
+                    skin::Skin::paint
+                        .run_if(any_with_component::<SettingsPanel>),
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    SettingsPanel::sync
+                        .run_if(any_with_component::<SettingsPanel>),
+                    LocalizedText::refresh,
+                )
+                    .chain()
+                    .before(bevy::ui::UiSystems::Prepare),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hand-edited values outside the menu's ranges come back to the nearest offered value.
+    #[test]
+    fn repair_clamps_hand_edited_values() {
+        let mut settings =
+            GameSettings::builder().fov(f32::NAN).max_fps(1000).build();
+        settings.repair();
+        assert_eq!(settings.fov.to_bits(), 45f32.to_bits());
+        assert_eq!(settings.max_fps, 250);
+        let mut settings = GameSettings::builder().fov(5.).max_fps(0).build();
+        settings.repair();
+        assert_eq!(settings.fov.to_bits(), 30f32.to_bits());
+        assert_eq!(settings.frame_budget(), None);
+    }
+
+    /// A language the pack does not offer follows the system instead.
+    #[test]
+    fn unknown_languages_follow_the_system() {
+        let translations = Translations::default();
+        let settings = GameSettings::builder().language("xx_yy".into()).build();
+        assert_eq!(
+            settings.locale(&translations),
+            translations.closest(GameSettings::system_locale())
+        );
+    }
+}

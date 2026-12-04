@@ -55,8 +55,17 @@ impl InventoryPanel<'_, '_> {
     }
 
     /// The chest whose identity was captured by the panel when opened.
-    pub(super) fn chest(&self) -> Option<ChestId> {
+    pub(crate) fn chest(&self) -> Option<ChestId> {
         self.menu.chest()
+    }
+
+    /// The panel slot under the pointer with the pointer position, unless a stack is dragged.
+    pub(crate) fn pointed_slot(&self) -> Option<(Slot, Vec2)> {
+        let point = self.pointer.position?;
+        if self.menu.dragged().is_some() {
+            return None;
+        }
+        Some((self.hit(point)?, point))
     }
 
     /// Snapshots input ownership and seeds the position when the window or menu changes focus.

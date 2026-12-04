@@ -7,13 +7,14 @@ mod pointer;
 mod storage;
 
 use crate::hud::InventoryHud;
+use crate::settings::SettingsPanel;
 use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use gesture::Gesture;
 pub(crate) use input::InventoryInput;
-pub(crate) use pointer::InventoryPointer;
+pub(crate) use pointer::{InventoryPanel, InventoryPointer};
 pub(crate) use storage::{MenuStorage, Slot};
 use voxel_world::ChestId;
 
@@ -32,11 +33,19 @@ pub(crate) struct MenuControls<'w, 's> {
     players: Query<'w, 's, &'static mut MoveIntent>,
 }
 
-/// State used only while the inventory is visible.
+/// A screen that takes the pointer away from the world.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Screen {
+    /// The player inventory, beside the chest it was opened from.
+    Inventory(Option<ChestId>),
+    /// Player preferences.
+    Settings,
+}
+
+/// State used only while a menu screen is visible.
 #[derive(typed_builder::TypedBuilder)]
 struct OpenInventory {
-    #[builder(default)]
-    chest: Option<ChestId>,
+    screen: Screen,
     panel: Entity,
     #[builder(default)]
     cursor: Option<(CursorGrabMode, bool)>,
@@ -82,7 +91,10 @@ impl InventoryMenu {
 
     /// Returns the world instance this menu currently owns.
     pub(crate) fn chest(&self) -> Option<ChestId> {
-        self.open.as_ref()?.chest
+        match self.open.as_ref()?.screen {
+            Screen::Inventory(chest) => chest,
+            Screen::Settings => None,
+        }
     }
 
     /// A player can leave a chest by switching to the spectator camera.
@@ -91,11 +103,7 @@ impl InventoryMenu {
     }
 
     /// Opens a panel and takes ownership of the pointer exactly once.
-    fn open(
-        &mut self,
-        controls: &mut MenuControls<'_, '_>,
-        chest: Option<ChestId>,
-    ) {
+    fn open(&mut self, controls: &mut MenuControls<'_, '_>, screen: Screen) {
         if self.open.is_some() {
             return;
         }
@@ -108,27 +116,30 @@ impl InventoryMenu {
         for mut intent in &mut controls.players {
             *intent = MoveIntent::default();
         }
+        let panel = match screen {
+            Screen::Inventory(chest) => {
+                InventoryHud::panel(&mut controls.commands, chest.is_some())
+            }
+            Screen::Settings => SettingsPanel::spawn(&mut controls.commands),
+        };
         self.open = Some(
             OpenInventory::builder()
-                .panel(InventoryHud::panel(
-                    &mut controls.commands,
-                    chest.is_some(),
-                ))
-                .chest(chest)
+                .panel(panel)
+                .screen(screen)
                 .cursor(cursor)
                 .build(),
         );
         self.switched = true;
-        tracing::debug!("opened inventory, chest {:?}", chest);
+        tracing::debug!("opened {:?}", screen);
     }
 
     /// Releases the pointer and discards the uncommitted gesture with its panel.
-    fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
+    pub(crate) fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
         if let Some(open) = self.open.take() {
             open.restore(&mut controls.cursor);
             controls.commands.entity(open.panel).despawn();
             self.switched = true;
-            tracing::debug!("closed inventory, chest {:?}", open.chest);
+            tracing::debug!("closed {:?}", open.screen);
         }
     }
 
@@ -138,7 +149,7 @@ impl InventoryMenu {
         mut menu: ResMut<'_, Self>,
         mut controls: MenuControls<'_, '_>,
     ) {
-        menu.open(&mut controls, Some(event.0));
+        menu.open(&mut controls, Screen::Inventory(Some(event.0)));
     }
 
     /// Invalidated world sessions consume the rest of the frame just like an explicit close.
@@ -150,7 +161,8 @@ impl InventoryMenu {
         menu.close(&mut controls);
     }
 
-    /// E toggles the panel and Escape closes it before fixed-step player movement runs.
+    /// E toggles the inventory and Escape the settings; either key closes the inventory.
+    /// Runs before fixed-step player movement.
     pub(crate) fn toggle(
         keys: Res<'_, ButtonInput<KeyCode>>,
         mode: Res<'_, CameraMode>,
@@ -160,15 +172,21 @@ impl InventoryMenu {
         if menu.switched {
             menu.switched = false;
         }
-        if *mode == CameraMode::Player {
-            if menu.is_open()
-                && (keys.just_pressed(KeyCode::KeyE)
-                    || keys.just_pressed(KeyCode::Escape))
-            {
+        if *mode != CameraMode::Player {
+            return;
+        }
+        let escape = keys.just_pressed(KeyCode::Escape);
+        let inventory = keys.just_pressed(KeyCode::KeyE);
+        match menu.open.as_ref().map(|open| open.screen) {
+            Some(Screen::Settings) if escape => menu.close(&mut controls),
+            Some(Screen::Inventory(_)) if escape || inventory => {
                 menu.close(&mut controls);
-            } else if keys.just_pressed(KeyCode::KeyE) {
-                menu.open(&mut controls, None);
             }
+            None if inventory => {
+                menu.open(&mut controls, Screen::Inventory(None))
+            }
+            None if escape => menu.open(&mut controls, Screen::Settings),
+            _ => {}
         }
     }
 

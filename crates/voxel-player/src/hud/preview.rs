@@ -1,8 +1,10 @@
-//! Read-only image of the held stack, drawn above the open inventory.
-use crate::ItemStack;
-use crate::menu::{InventoryMenu, InventoryPointer};
+//! Pointer decorations above the open inventory: the dragged stack and the hovered item's name.
+use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
+use crate::theme::{ACCENT_SOFT, GLOW, POPUP, TEXT_BRIGHT};
+use crate::{GameSettings, Inventory, ItemStack};
 use bevy::prelude::*;
-use voxel_assets::ItemIcons;
+use voxel_assets::{ItemIcons, Items, Translations};
+use voxel_world::Chests;
 
 #[derive(Component)]
 pub(crate) struct DragPreview {
@@ -90,5 +92,81 @@ impl DragPreview {
             }));
         }
         preview.displayed = Some(stack);
+    }
+}
+
+/// Translated name of the stack under the pointer.
+#[derive(Component)]
+pub(crate) struct ItemTooltip;
+
+impl ItemTooltip {
+    /// Allocates one hidden label for this panel's lifetime.
+    pub(super) fn spawn(commands: &mut Commands<'_, '_>, panel: Entity) {
+        commands.spawn((
+            Name::new("Item name"),
+            Self,
+            Text::default(),
+            TextFont::from_font_size(15.),
+            TextColor(TEXT_BRIGHT),
+            Pickable::IGNORE,
+            Visibility::Hidden,
+            ZIndex(2),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                padding: UiRect::axes(px(8), px(4)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(3)),
+                ..default()
+            },
+            BackgroundColor(POPUP),
+            BorderColor::all(ACCENT_SOFT),
+            BoxShadow::new(GLOW, px(0), px(0), px(0), px(10)),
+            ChildOf(panel),
+        ));
+    }
+
+    /// Names the hovered stack beside the pointer; hidden over empty slots and while dragging.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one read-only view per source of the name"
+    )]
+    pub(crate) fn refresh(
+        panel: InventoryPanel<'_, '_>,
+        inventory: Res<'_, Inventory>,
+        chests: Res<'_, Chests>,
+        items: Option<Res<'_, Items>>,
+        translations: Res<'_, Translations>,
+        settings: Res<'_, GameSettings>,
+        scale: Option<Res<'_, UiScale>>,
+        tooltip: Single<
+            '_,
+            '_,
+            (&mut Text, &mut UiTransform, &mut Visibility),
+            With<Self>,
+        >,
+    ) {
+        let (mut text, mut transform, mut visibility) = tooltip.into_inner();
+        let chest = panel.chest().and_then(|id| chests.get(id));
+        let hovered = panel.pointed_slot().and_then(|(slot, point)| {
+            let stack = slot.stack(&inventory, chest)?;
+            Some((items.as_deref()?.0.get(stack.item)?, point))
+        });
+        let Some((def, point)) = hovered else {
+            visibility.set_if_neq(Visibility::Hidden);
+            return;
+        };
+        let name = translations.item_name(settings.locale(&translations), def);
+        if text.0 != name {
+            text.0 = name;
+        }
+        // Up and to the right of the cursor, like the dragged stack is below it.
+        let point =
+            point / scale.as_deref().map_or(1., |s| s.0) + Vec2::new(12., -26.);
+        transform.set_if_neq(UiTransform::from_translation(Val2::px(
+            point.x, point.y,
+        )));
+        visibility.set_if_neq(Visibility::Inherited);
     }
 }

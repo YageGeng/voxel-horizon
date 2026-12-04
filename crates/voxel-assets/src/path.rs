@@ -27,6 +27,8 @@ pub(crate) enum ContentKind {
     Hotbar,
     /// `data/<ns>/item/<item>.json`, for items that are not blocks.
     ItemData,
+    /// `assets/<ns>/lang/<locale>.json`, display strings by key.
+    Lang,
 }
 
 impl ContentKind {
@@ -75,6 +77,12 @@ impl ContentKind {
             return Some((
                 ContentKind::Model,
                 name.strip_suffix(".json")?.to_owned(),
+            ));
+        }
+        if let Some(locale) = rest.strip_prefix("lang/") {
+            return Some((
+                ContentKind::Lang,
+                locale.strip_suffix(".json")?.to_owned(),
             ));
         }
         let name = rest.strip_prefix("textures/")?;
@@ -184,6 +192,11 @@ mod tests {
                 "content/data/horizon/item/stone_pickaxe.json",
                 ContentKind::ItemData,
                 "horizon:stone_pickaxe",
+            ),
+            (
+                "content/assets/horizon/lang/zh_cn.json",
+                ContentKind::Lang,
+                "horizon:zh_cn",
             ),
         ];
         for (path, kind, id) in cases {

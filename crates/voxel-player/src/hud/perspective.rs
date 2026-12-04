@@ -4,6 +4,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
+use crate::settings::LocalizedText;
 use crate::{CameraMode, PlayerSet, PlayerView, menu::InventoryMenu};
 
 /// Shows which camera took over after the gameplay camera is resolved.
@@ -28,12 +29,12 @@ struct ViewNotice(Option<Duration>);
 
 impl ViewNotice {
     /// Resolves the visible camera so changing a remembered, inactive mode does not show a hint.
-    fn label(mode: CameraMode, view: PlayerView) -> &'static str {
-        match (mode, view) {
-            (CameraMode::Spectator, _) => "Spectator",
-            (_, PlayerView::First) => "First person",
-            (_, PlayerView::Rear) => "Rear view",
-        }
+    fn label(mode: CameraMode, view: PlayerView) -> LocalizedText {
+        LocalizedText(match (mode, view) {
+            (CameraMode::Spectator, _) => "view.spectator",
+            (_, PlayerView::First) => "view.first_person",
+            (_, PlayerView::Rear) => "view.rear",
+        })
     }
 
     /// Allocates a single unobtrusive notice above the playfield, initially hidden.
@@ -57,7 +58,7 @@ impl ViewNotice {
                 Name::new("Camera perspective"),
                 Visibility::Hidden,
                 Pickable::IGNORE,
-                Text::new(Self::label(*mode, *view)),
+                Self::label(*mode, *view),
                 TextFont::from_font_size(17.),
                 TextShadow::default(),
                 Node {
@@ -75,13 +76,17 @@ impl ViewNotice {
         view: Res<'_, PlayerView>,
         menu: Res<'_, InventoryMenu>,
         time: Res<'_, Time<Virtual>>,
-        notice: Single<'_, '_, (&mut Self, &mut Text, &mut Visibility)>,
+        notice: Single<
+            '_,
+            '_,
+            (&mut Self, &mut LocalizedText, &mut Visibility),
+        >,
     ) {
         let (mut notice, mut text, mut visibility) = notice.into_inner();
         if mode.is_changed() || view.is_changed() {
             let label = Self::label(*mode, *view);
-            if text.as_str() != label {
-                label.clone_into(&mut text.0);
+            if *text != label {
+                *text = label;
                 if !menu.is_open() {
                     notice.0 =
                         Some(time.elapsed() + Duration::from_millis(1600));

@@ -11,7 +11,7 @@ use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
 use voxel_worldgen::TerrainGenerator;
 
 use crate::items::ItemRegistry;
-use crate::{ContentError, ItemIcons, OpaqueTexels};
+use crate::{ContentError, ItemIcons, OpaqueTexels, Translations};
 
 /// The shared block registry.
 #[derive(Clone, Debug, Resource)]
@@ -125,6 +125,7 @@ pub(crate) struct Content {
     pub(crate) icons: ItemIcons,
     pub(crate) worldgen: Generator,
     pub(crate) hotbar: Hotbar,
+    pub(crate) translations: Translations,
     /// Counts for the load log.
     pub(crate) stats: ContentStats,
 }

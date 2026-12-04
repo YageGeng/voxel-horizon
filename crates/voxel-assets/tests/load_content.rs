@@ -9,7 +9,7 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    ItemIcons, Items, VoxelAssetsPlugin, WorldSeed,
+    ItemIcons, Items, Translations, VoxelAssetsPlugin, WorldSeed,
 };
 use voxel_block::{DisplayTransform, Layer};
 use voxel_inventory::Item;
@@ -367,6 +367,34 @@ fn stone_pickaxe_loads_as_an_unplaceable_single_item() {
     let stone = blocks.block_by_name("horizon:stone").unwrap();
     let item = items.block_item(stone).unwrap();
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
+}
+
+/// Both shipped languages translate the same keys, including every item, and are selectable.
+#[test]
+fn shipped_languages_name_every_item_in_english_and_chinese() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let lang = world.resource::<Translations>();
+    let parse = |text: &str| -> std::collections::BTreeMap<String, String> {
+        serde_json::from_str(text).unwrap()
+    };
+    let english = parse(include_str!(
+        "../../../assets/content/assets/horizon/lang/en_us.json"
+    ));
+    let chinese = parse(include_str!(
+        "../../../assets/content/assets/horizon/lang/zh_cn.json"
+    ));
+    assert!(english.keys().eq(chinese.keys()));
+    for def in world.resource::<Items>().0.iter() {
+        let name = lang.item_name("zh_cn", def);
+        assert!(chinese.values().any(|text| *text == name), "{}", def.name);
+        assert_ne!(lang.item_name("en_us", def), name, "{}", def.name);
+    }
+    assert_eq!(
+        lang.languages().collect::<Vec<_>>(),
+        [("en_us", "English"), ("zh_cn", "简体中文")]
+    );
 }
 
 /// Pins the shipped world's block names and property values independently of registry IDs.

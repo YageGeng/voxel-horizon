@@ -1,4 +1,5 @@
 //! Shared inventory slot rendering for the hotbar and open panel.
+use crate::theme::{ACCENT, EDGE, FIELD, FIELD_HOVER, TEXT_DIM};
 use crate::{
     HotbarSelection, Inventory, ItemStack,
     menu::{InventoryMenu, Slot},
@@ -49,7 +50,8 @@ impl InventorySlot {
         if self.panel { Some(self.slot) } else { None }
     }
 
-    /// Spawns a square recessed cell with independent overlays for the key and amount.
+    /// Spawns a square cell with independent overlays for the key and amount: a rounded,
+    /// outlined well in the panel, a bevelled inset on the HUD.
     pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
         slot: Slot,
@@ -87,13 +89,18 @@ impl InventorySlot {
                     height: Val::VMin(9.),
                     max_width: px(42),
                     max_height: px(42),
-                    border: UiRect::all(px(2)),
+                    border: UiRect::all(px(if panel { 1. } else { 2. })),
+                    border_radius: if panel {
+                        BorderRadius::all(px(3))
+                    } else {
+                        BorderRadius::ZERO
+                    },
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
                 Self::background(panel, false),
-                Self::edge(panel),
+                Self::edge(panel, false),
             ))
             .id();
         commands.entity(cell).add_child(icon);
@@ -102,8 +109,11 @@ impl InventorySlot {
                 .spawn((
                     Text::new((index + 1).to_string()),
                     TextFont::from_font_size(11.),
-                    TextColor(Color::srgba(1., 1., 1., 0.88)),
-                    TextShadow::default(),
+                    TextColor(if panel {
+                        TEXT_DIM
+                    } else {
+                        Color::srgba(1., 1., 1., 0.88)
+                    }),
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(2),
@@ -112,40 +122,42 @@ impl InventorySlot {
                     },
                 ))
                 .id();
+            // Only the HUD digit needs a shadow to read against the world.
+            if !panel {
+                commands.entity(digit).insert(TextShadow::default());
+            }
             commands.entity(cell).add_child(digit);
         }
         commands.entity(cell).add_child(count);
         cell
     }
 
-    /// Top-left shadow and bottom-right highlight give the inventory wells their inset edge.
-    fn edge(panel: bool) -> BorderColor {
-        let (shadow, light) = if panel {
-            (Color::srgb_u8(59, 59, 59), Color::WHITE)
-        } else {
-            (
-                Color::srgba(0.1, 0.1, 0.1, 0.90),
-                Color::srgba(0.85, 0.85, 0.85, 0.76),
-            )
-        };
-        BorderColor {
-            left: shadow,
-            top: shadow,
-            right: light,
-            bottom: light,
+    /// Outline of a cell; `marked` is the panel's gesture source or the HUD's selected slot.
+    /// HUD cells keep a top-left shadow and bottom-right highlight for their inset edge.
+    fn edge(panel: bool, marked: bool) -> BorderColor {
+        match (panel, marked) {
+            (true, true) => BorderColor::all(ACCENT),
+            (true, false) => BorderColor::all(EDGE),
+            (false, true) => BorderColor::all(Color::WHITE),
+            (false, false) => {
+                let shadow = Color::srgba(0.1, 0.1, 0.1, 0.90);
+                let light = Color::srgba(0.85, 0.85, 0.85, 0.76);
+                BorderColor {
+                    left: shadow,
+                    top: shadow,
+                    right: light,
+                    bottom: light,
+                }
+            }
         }
     }
 
-    /// The panel highlights the cell under the pointer without repainting other cells.
+    /// The panel lights the cell under the pointer without repainting other cells.
     fn background(panel: bool, hovered: bool) -> BackgroundColor {
-        BackgroundColor(if panel {
-            if hovered {
-                Color::srgb_u8(178, 178, 178)
-            } else {
-                Color::srgb_u8(139, 139, 139)
-            }
-        } else {
-            Color::srgba(0.24, 0.24, 0.24, 0.70)
+        BackgroundColor(match (panel, hovered) {
+            (true, true) => FIELD_HOVER,
+            (true, false) => FIELD,
+            (false, _) => Color::srgba(0.24, 0.24, 0.24, 0.70),
         })
     }
 
@@ -173,11 +185,7 @@ impl InventorySlot {
             } else {
                 slot.slot == Slot::Player(selected.index())
             };
-            edge.set_if_neq(if marked {
-                BorderColor::all(Color::WHITE)
-            } else {
-                Self::edge(slot.panel)
-            });
+            edge.set_if_neq(Self::edge(slot.panel, marked));
             // The preview draws the source once while its actual stack stays in the bag.
             let stack = slot
                 .slot

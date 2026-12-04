@@ -10,7 +10,9 @@ mod interaction;
 mod inventory;
 mod menu;
 mod physics;
+mod settings;
 mod spawn;
+mod theme;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
@@ -23,13 +25,14 @@ pub use components::{
     PlayerView, SpectatorCamera, Velocity,
 };
 use debug_hud::DebugHud;
-use hud::{DragPreview, FullNotice, InventoryHud};
+use hud::{DragPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 pub use interaction::Target;
 use interaction::{MinedBlock, Mining};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
+pub use settings::{GameSettings, Graphics, LocalizedText};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
 /// Ordered player phases.
@@ -55,7 +58,11 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<PlayerView>()
             .init_resource::<Target>()
             .init_resource::<Mining>()
-            .add_plugins((avatar::AvatarPlugin, hud::PerspectiveHud))
+            .add_plugins((
+                avatar::AvatarPlugin,
+                hud::PerspectiveHud,
+                settings::SettingsUi,
+            ))
             .add_observer(MinedBlock::commit)
             .init_resource::<voxel_render::MiningCracks>()
             .init_resource::<Inventory>()
@@ -177,6 +184,7 @@ impl Plugin for VoxelPlayerPlugin {
                         .run_if(resource_changed::<InventoryMenu>),
                     InventorySlot::refresh,
                     DragPreview::refresh,
+                    ItemTooltip::refresh,
                     FullNotice::update,
                 )
                     .after(PlayerSet::Interact)

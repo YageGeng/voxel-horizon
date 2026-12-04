@@ -3,6 +3,7 @@ mod chest;
 #[path = "../common/mod.rs"]
 mod common;
 mod drag;
+mod settings;
 mod throwing;
 
 use bevy::ecs::system::RunSystemOnce;

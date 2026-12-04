@@ -24,7 +24,7 @@ use crate::items::{ItemBaker, ItemRegistry};
 use crate::path::ContentKind;
 use crate::{
     BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
-    OpaqueTexels, TextAsset, TextureArrayBuilder, WorldSeed,
+    OpaqueTexels, TextAsset, TextureArrayBuilder, Translations, WorldSeed,
 };
 
 /// Progress of the content load.
@@ -66,6 +66,9 @@ struct ContentFiles {
     hotbar: Option<Vec<ResourceLocation>>,
     #[builder(default)]
     namespaces: BTreeSet<String>,
+    /// Display strings by `<ns>:<locale>`, merged in this order so later namespaces win.
+    #[builder(default)]
+    lang: BTreeMap<ResourceLocation, BTreeMap<String, String>>,
 }
 
 impl ContentFiles {
@@ -100,6 +103,9 @@ impl ContentFiles {
             }
             ContentKind::CompositeTexture => {
                 self.composites.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Lang => {
+                self.lang.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::Worldgen if default_ns => {
                 self.worldgen = Some(serde_json::from_str(text)?);
@@ -310,6 +316,10 @@ impl ContentAssets<'_> {
         let items =
             ItemRegistry::build(&registry, baker.block_display()?, generated)?;
 
+        let mut translations = Translations::default();
+        for (file, entries) in std::mem::take(&mut files.lang) {
+            translations.merge(&file, entries);
+        }
         let namespaces: Vec<&str> =
             files.namespaces.iter().map(String::as_str).collect();
         let stats = ContentStats::builder()
@@ -350,7 +360,26 @@ impl ContentAssets<'_> {
             )
             .worldgen(Generator(Arc::new(generator)))
             .hotbar(hotbar)
+            .translations(translations)
             .stats(stats)
             .build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Language files hold only strings; anything else fails the pack like other content.
+    #[test]
+    fn language_values_must_be_strings() {
+        let mut files = ContentFiles::builder().build();
+        let id: ResourceLocation = "horizon:en_us".parse().unwrap();
+        files
+            .parse(ContentKind::Lang, id.clone(), r#"{"a": "A"}"#)
+            .expect("string values parse");
+        files
+            .parse(ContentKind::Lang, id, r#"{"a": 1}"#)
+            .expect_err("a number is not display text");
     }
 }

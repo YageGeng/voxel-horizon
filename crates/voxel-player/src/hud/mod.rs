@@ -7,13 +7,15 @@ mod slot;
 use crate::Inventory;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, Slot};
+use crate::settings::LocalizedText;
+use crate::theme::GlassScreen;
 use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
 pub(crate) use perspective::PerspectiveHud;
-pub(crate) use preview::DragPreview;
+pub(crate) use preview::{DragPreview, ItemTooltip};
 pub use slot::InventorySlot;
 
 /// Marks the crosshair that disappears while the inventory has focus.
@@ -110,115 +112,68 @@ impl InventoryHud {
                 ..default()
             },
             children![(
-                Text::new("Inventory full"),
+                LocalizedText("hud.inventory_full"),
                 TextFont::from_font_size(17.),
                 TextShadow::default()
             )],
         ));
     }
 
-    /// Builds the modal grid on demand, with storage above the same nine hotbar slots.
+    /// Builds the modal grid on demand on the shared glass screen: storage above the same nine
+    /// hotbar slots.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
         chest: bool,
     ) -> Entity {
-        let overlay = commands
-            .spawn((
-                Name::new(if chest {
-                    "Chest screen"
-                } else {
-                    "Inventory screen"
-                }),
-                DespawnOnExit(GameState::InGame),
-                GlobalZIndex(10),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.02, 0.015, 0.025, 0.58)),
-            ))
-            .id();
-        let frame = commands
-            .spawn((
-                Node {
-                    border: UiRect::all(px(2)),
-                    ..default()
-                },
-                BorderColor::all(Color::srgb_u8(21, 21, 21)),
-            ))
-            .id();
-        commands.entity(overlay).add_child(frame);
-        let panel = commands
-            .spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(px(12)),
-                    border: UiRect::all(px(3)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(198, 198, 198)),
-                BorderColor {
-                    left: Color::WHITE,
-                    top: Color::WHITE,
-                    right: Color::srgb_u8(85, 85, 85),
-                    bottom: Color::srgb_u8(85, 85, 85),
-                },
-            ))
-            .id();
-        commands.entity(frame).add_child(panel);
+        let (name, title) = if chest {
+            ("Chest screen", "menu.chest")
+        } else {
+            ("Inventory screen", "menu.inventory")
+        };
+        let screen = GlassScreen::spawn(commands, name, title, Val::Auto);
         if chest {
-            Self::section(commands, panel, "Chest", &[0, 9, 18], Slot::Chest);
+            Self::grid(commands, screen.panel, &[0, 9, 18], Slot::Chest);
+            screen.heading(commands, "menu.inventory");
         }
-        Self::section(
-            commands,
-            panel,
-            "Inventory",
-            &[9, 18, 27, 0],
-            Slot::Player,
-        );
-        DragPreview::spawn(commands, overlay);
-        overlay
+        Self::grid(commands, screen.panel, &[9, 18, 27], Slot::Player);
+        screen.heading(commands, "menu.hotbar");
+        Self::grid(commands, screen.panel, &[0], Slot::Player);
+        DragPreview::spawn(commands, screen.overlay);
+        ItemTooltip::spawn(commands, screen.overlay);
+        screen.overlay
     }
 
-    /// Appends one labeled set of nine-wide rows, preserving the storage owner's local indices.
-    fn section(
+    /// Appends nine-wide rows of cells beginning at each of `starts`, preserving the storage
+    /// owner's local indices.
+    fn grid(
         commands: &mut Commands<'_, '_>,
         panel: Entity,
-        label: &'static str,
         starts: &[usize],
         slot: fn(usize) -> Slot,
     ) {
-        let title = commands
+        let grid = commands
             .spawn((
-                Text::new(label),
-                TextFont::from_font_size(19.),
-                TextColor(Color::srgb_u8(60, 60, 60)),
                 Node {
-                    margin: UiRect::bottom(px(7)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(3),
                     ..default()
                 },
+                ChildOf(panel),
             ))
             .id();
-        commands.entity(panel).add_child(title);
         for &start in starts {
             let row = commands
-                .spawn(Node {
-                    margin: match slot(start) {
-                        Slot::Chest(18) => UiRect::bottom(px(7)),
-                        Slot::Player(0) => UiRect::top(px(10)),
-                        _ => UiRect::default(),
+                .spawn((
+                    Node {
+                        column_gap: px(3),
+                        ..default()
                     },
-                    ..default()
-                })
+                    ChildOf(grid),
+                ))
                 .id();
-            commands.entity(panel).add_child(row);
             for index in start..start + Inventory::HOTBAR {
-                let slot = InventorySlot::spawn(commands, slot(index), true);
-                commands.entity(row).add_child(slot);
+                let cell = InventorySlot::spawn(commands, slot(index), true);
+                commands.entity(row).add_child(cell);
             }
         }
     }

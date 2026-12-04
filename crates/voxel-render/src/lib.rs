@@ -42,6 +42,11 @@ impl Plugin for VoxelRenderPlugin {
             OnEnter(GameState::InGame),
             (VoxelMaterials::create, CameraEnvironment::spawn_sky)
                 .in_set(RenderSet::Materials),
+        )
+        .add_systems(
+            Update,
+            TerrainQuality::apply
+                .run_if(resource_exists_and_changed::<TerrainQuality>),
         );
     }
 }

@@ -9,7 +9,9 @@ use bevy::input::InputPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState, Hotbar, ItemRegistry, Items};
+use voxel_assets::{
+    Blocks, GameState, Hotbar, ItemRegistry, Items, Translations,
+};
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
     ItemDataFile, ItemDisplay, ItemModel, ModelFile, RegistryBuilder,
@@ -269,6 +271,31 @@ pub fn id(app: &App, name: &str) -> BlockId {
 
 /// Headless app with the player plugin; `with_floor` loads chunk
 /// (0,-1,0) as stone and (0,0,0) as air.
+/// The shipped English and Chinese text, as the content pack would load it.
+pub fn translations() -> Translations {
+    let mut translations = Translations::default();
+    for (file, text) in [
+        (
+            "horizon:en_us",
+            include_str!(
+                "../../../../assets/content/assets/horizon/lang/en_us.json"
+            ),
+        ),
+        (
+            "horizon:zh_cn",
+            include_str!(
+                "../../../../assets/content/assets/horizon/lang/zh_cn.json"
+            ),
+        ),
+    ] {
+        translations.merge(
+            &file.parse().expect("language file id"),
+            serde_json::from_str(text).expect("shipped language file"),
+        );
+    }
+    translations
+}
+
 pub fn player_app(with_floor: bool) -> App {
     player_app_with_registry(with_floor, registry())
 }
@@ -315,6 +342,7 @@ pub fn player_app_with_settings(
         ItemDisplay::default(),
     ))));
     app.insert_resource(Blocks(Arc::clone(&registry)));
+    app.insert_resource(translations());
     app.init_resource::<ChunkMap>();
     app.add_plugins((voxel_world::DroppedItemPlugin, VoxelPlayerPlugin));
     app.insert_state(GameState::InGame);

@@ -401,7 +401,8 @@ fn throws_follow_hotbar_selection_order() {
     }
 }
 
-/// Capturing or releasing the cursor changes the eligibility of subsequent Q presses only.
+/// Capturing the cursor enables only later Q presses; Escape opens the settings, which take
+/// the whole frame's input like the inventory key does.
 #[test]
 fn throws_follow_cursor_capture_order() {
     for capture in [true, false] {
@@ -429,7 +430,7 @@ fn throws_follow_cursor_capture_order() {
                 change(&mut app);
             }
             app.update();
-            let expected = capture == change_first;
+            let expected = capture && change_first;
             assert_eq!(
                 drops(&mut app).len(),
                 usize::from(expected),

@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use voxel_assets::{GameState, Items};
-use voxel_game::{GamePlugin, LaunchOptions};
+use voxel_game::{GamePlugin, LaunchOptions, SavedSettings};
 use voxel_player::Inventory;
 
 /// Validates launch options before initializing the window or GPU.
@@ -17,6 +17,7 @@ fn main() -> AppExit {
     };
     options
         .into_app(GamePlugin)
+        .add_plugins(SavedSettings)
         .add_systems(OnEnter(GameState::InGame), hand_starter_pickaxe)
         .run()
 }

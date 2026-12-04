@@ -8,6 +8,7 @@ mod error;
 mod handles;
 mod icons;
 mod items;
+mod lang;
 mod loader;
 mod path;
 mod state;
@@ -23,6 +24,7 @@ pub use content::{
 pub use error::ContentError;
 pub use icons::ItemIcons;
 pub use items::{ItemDef, ItemRegistry};
+pub use lang::Translations;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use state::GameState;
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};

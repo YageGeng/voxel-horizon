@@ -62,6 +62,7 @@ impl LoadingHandles {
                 commands.insert_resource(content.icons);
                 commands.insert_resource(content.worldgen);
                 commands.insert_resource(content.hotbar);
+                commands.insert_resource(content.translations);
                 next.set(GameState::InGame);
             }
             Err(err) => {

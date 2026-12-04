@@ -71,7 +71,13 @@ voxel-world = { path = "crates/voxel-world" }
 voxel-worldgen = { path = "crates/voxel-worldgen" }
 
 # Engine
-bevy = { version = "0.20.1", features = ["free_camera"] }
+# UI widgets, the settings file and system fonts back the in-game settings menu and CJK text.
+bevy = { version = "0.20.1", features = [
+    "bevy_settings",
+    "bevy_ui_widgets",
+    "free_camera",
+    "system_font_discovery",
+] }
 wgpu-types = "30"
 
 # Math
