@@ -18,26 +18,30 @@ fn main() -> AppExit {
     options
         .into_app(GamePlugin)
         .add_plugins(SavedSettings)
-        .add_systems(OnEnter(GameState::InGame), hand_starter_pickaxe)
+        .add_systems(OnEnter(GameState::InGame), hand_starter_tools)
         .run()
 }
 
-/// Puts a stone pickaxe in the first, selected hotbar slot of every new world.
-/// Lives in the executable so examples and tests keep their own starting inventories.
-fn hand_starter_pickaxe(
+/// Puts a stone pickaxe, axe and shovel in the first three hotbar slots of every new world,
+/// with the pickaxe's slot selected. Lives in the executable so examples and tests keep
+/// their own starting inventories.
+fn hand_starter_tools(
     items: Res<'_, Items>,
     mut inventory: ResMut<'_, Inventory>,
 ) {
-    const PICKAXE: &str = "horizon:stone_pickaxe";
-    let Some(item) = PICKAXE.parse().ok().and_then(|id| items.0.by_name(&id))
-    else {
-        tracing::warn!(
-            "content pack has no {}, starting empty-handed",
-            PICKAXE
-        );
-        return;
-    };
-    if inventory.collect_one(item) {
-        tracing::info!("starting the world holding {}", PICKAXE);
+    const TOOLS: [&str; 3] = [
+        "horizon:stone_pickaxe",
+        "horizon:stone_axe",
+        "horizon:stone_shovel",
+    ];
+    for name in TOOLS {
+        let Some(item) = name.parse().ok().and_then(|id| items.0.by_name(&id))
+        else {
+            tracing::warn!("content pack has no {}, starting without it", name);
+            continue;
+        };
+        if inventory.collect_one(item) {
+            tracing::info!("starting the world holding {}", name);
+        }
     }
 }

@@ -96,10 +96,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and three item
+    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and five item
     // sprites; the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 73);
+    assert_eq!(layers, 75);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -215,56 +215,108 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
     );
 }
 
-/// Shipped stone and ore drop only for the stone pickaxe, whose tag holds exactly them.
-/// Java hardness gives a bare hand the slow no-drop time and the pickaxe a quarter of the
-/// harvesting time. Ores yield stackable coal and raw iron; stone drops itself.
+/// The shipped stone pickaxe, axe and shovel cover Java's blocks of their kind at stone
+/// speed. Only stone, ore and snow need a tool to drop: Java hardness gives a bare hand the
+/// slow no-drop time on them, the usual time elsewhere, and the right tool a quarter of the
+/// harvesting time. Ores yield stackable coal and raw iron; other blocks drop themselves.
 #[test]
-fn shipped_stone_and_ore_need_the_pickaxe_and_mine_like_java() {
+fn shipped_tools_cover_their_blocks_and_mine_like_java() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let blocks = &app.world().resource::<Blocks>().0;
     let items = &app.world().resource::<Items>().0;
-    let pick = items
-        .by_name(&"horizon:stone_pickaxe".parse().unwrap())
-        .unwrap();
-    let tool = items
-        .get(pick)
-        .unwrap()
-        .tool
-        .expect("the pickaxe is a tool");
-    assert!((tool.speed - 4.0).abs() < f64::EPSILON);
-    let mut needed = Vec::new();
-    for kind in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1)) {
-        let def = blocks.block(kind);
-        let tagged = blocks.has_tag(blocks.default_state(kind), tool.blocks);
-        assert_eq!(def.requires_tool, tagged, "{}", def.name);
-        if tagged {
-            needed.push(def.name.path());
-        }
-    }
+    let tools = ["pickaxe", "axe", "shovel"].map(|tool_kind| {
+        let item = items
+            .by_name(&format!("horizon:stone_{tool_kind}").parse().unwrap())
+            .unwrap();
+        let tool = items
+            .get(item)
+            .unwrap()
+            .tool
+            .expect("stone tools are tools");
+        assert!((tool.speed - 4.0).abs() < f64::EPSILON, "{tool_kind}");
+        (tool_kind, tool)
+    });
+    // Every block kind of the pack; kind 0 is air.
+    let kinds = || (1..=u16::MAX).take(blocks.block_count().saturating_sub(1));
+    let covered = tools.map(|(tool_kind, tool)| {
+        let mut names: Vec<_> = kinds()
+            .filter(|&kind| {
+                blocks.has_tag(blocks.default_state(kind), tool.blocks)
+            })
+            .map(|kind| blocks.block(kind).name.path())
+            .collect();
+        names.sort_unstable();
+        (tool_kind, names)
+    });
+    assert_eq!(
+        covered,
+        [
+            (
+                "pickaxe",
+                vec!["coal_ore", "iron_ore", "stone", "stone_slab"]
+            ),
+            (
+                "axe",
+                vec![
+                    "carved_log",
+                    "chest",
+                    "fence",
+                    "fence_gate",
+                    "log",
+                    "planks"
+                ]
+            ),
+            (
+                "shovel",
+                vec!["dirt", "grass", "gravel", "sand", "snow", "snowy_grass"]
+            ),
+        ]
+    );
+    let mut needed: Vec<_> = kinds()
+        .map(|kind| blocks.block(kind))
+        .filter(|def| def.requires_tool)
+        .map(|def| def.name.path())
+        .collect();
     needed.sort_unstable();
-    assert_eq!(needed, ["coal_ore", "iron_ore", "stone", "stone_slab"]);
-    for (name, bare, picked, drop) in [
+    assert_eq!(
+        needed,
+        ["coal_ore", "iron_ore", "snow", "stone", "stone_slab"]
+    );
+    for (name, bare, tooled, drop) in [
         ("stone", 7.5, 0.5625, "stone"),
         ("stone_slab", 10.0, 0.75, "stone_slab"),
         ("coal_ore", 15.0, 1.125, "coal"),
         ("iron_ore", 15.0, 1.125, "raw_iron"),
+        ("log", 3.0, 0.75, "log"),
+        ("chest", 3.75, 0.9375, "chest"),
+        ("dirt", 0.75, 0.1875, "dirt"),
+        ("gravel", 0.9, 0.225, "gravel"),
+        ("snow", 1.0, 0.075, "snow"),
     ] {
         let kind = blocks.block_by_name(name).unwrap();
         let item = items.block_drop(kind).unwrap();
         let def = items.get(item).unwrap();
         assert_eq!(def.name.path(), drop, "{name}");
         assert_eq!((item.max_stack_size(), def.tool), (64, None), "{name}");
-        let hardness = blocks.block(kind).hardness;
+        // The tool whose tag holds the block, as mining picks it.
+        let (tool_kind, tool) = tools
+            .iter()
+            .find(|(_, tool)| {
+                blocks.has_tag(blocks.default_state(kind), tool.blocks)
+            })
+            .expect("every timed block has a tool");
+        let block = blocks.block(kind);
         let seconds = [
-            hardness.duration(1.0, false),
-            hardness.duration(tool.speed, true),
+            block.hardness.duration(1.0, !block.requires_tool),
+            block.hardness.duration(tool.speed, true),
         ]
         .map(|duration| duration.as_secs_f64());
+        // Hardness is stored as f32, so 0.6 and 0.2 land a few nanoseconds off.
         assert!(
-            (seconds[0] - bare).abs() < f64::EPSILON
-                && (seconds[1] - picked).abs() < f64::EPSILON,
-            "{name}: expected {bare}s by hand and {picked}s with the pickaxe, got {seconds:?}"
+            (seconds[0] - bare).abs() < 1e-6
+                && (seconds[1] - tooled).abs() < 1e-6,
+            "{name}: expected {bare}s by hand and {tooled}s with the {tool_kind}, got {seconds:?}"
         );
     }
 }
@@ -418,9 +470,10 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     assert!(named("water").iter().all(|p| p[3] <= 64));
 }
 
-/// The shipped stone pickaxe is a single, unplaceable, extruded item with a sprite icon.
+/// The shipped stone pickaxe, axe and shovel are single, unplaceable, extruded items with
+/// sprite icons, all held like the pickaxe.
 #[test]
-fn stone_pickaxe_loads_as_an_unplaceable_single_item() {
+fn stone_tools_load_as_unplaceable_single_items() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -428,16 +481,28 @@ fn stone_pickaxe_loads_as_an_unplaceable_single_item() {
     let items = &world.resource::<Items>().0;
     let icons = world.resource::<ItemIcons>();
     let images = world.resource::<Assets<Image>>();
-    let pick = items
-        .by_name(&"horizon:stone_pickaxe".parse().unwrap())
-        .expect("stone pickaxe item");
-    let def = items.get(pick).unwrap();
-    assert_eq!((pick.max_stack_size(), def.block), (1, None));
-    assert_eq!(def.model.layer, Layer::Cutout);
-    assert!(def.model.sprite.is_some() && def.model.faces.len() > 2);
-    assert_ne!(def.model.display.third_person, DisplayTransform::default());
-    let icon = images.get(icons.get(pick).unwrap()).unwrap();
-    assert_eq!(icon.size(), UVec2::splat(16));
+    let mut held = Vec::new();
+    for name in ["stone_pickaxe", "stone_axe", "stone_shovel"] {
+        let tool = items
+            .by_name(&format!("horizon:{name}").parse().unwrap())
+            .expect("shipped stone tool");
+        let def = items.get(tool).unwrap();
+        assert_eq!((tool.max_stack_size(), def.block), (1, None), "{name}");
+        assert_eq!(def.model.layer, Layer::Cutout, "{name}");
+        assert!(
+            def.model.sprite.is_some() && def.model.faces.len() > 2,
+            "{name}"
+        );
+        assert_ne!(
+            def.model.display.third_person,
+            DisplayTransform::default(),
+            "{name}"
+        );
+        held.push(def.model.display);
+        let icon = images.get(icons.get(tool).unwrap()).unwrap();
+        assert_eq!(icon.size(), UVec2::splat(16), "{name}");
+    }
+    assert!(held.windows(2).all(|pair| pair[0] == pair[1]));
     let stone = blocks.block_by_name("horizon:stone").unwrap();
     let item = items.block_item(stone).unwrap();
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));

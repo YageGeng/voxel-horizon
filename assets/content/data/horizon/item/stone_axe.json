@@ -1,0 +1,7 @@
+{
+  "max_stack_size": 1,
+  "tool": {
+    "mineable": "horizon:mineable/axe",
+    "speed": 4.0
+  }
+}

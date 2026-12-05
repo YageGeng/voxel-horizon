@@ -1,0 +1,10 @@
+{
+  "values": [
+    "horizon:log",
+    "horizon:carved_log",
+    "horizon:planks",
+    "horizon:fence",
+    "horizon:fence_gate",
+    "horizon:chest"
+  ]
+}
