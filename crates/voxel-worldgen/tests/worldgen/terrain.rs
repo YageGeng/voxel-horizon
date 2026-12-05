@@ -201,17 +201,20 @@ fn trees_match_across_chunk_border() {
     );
 }
 
-/// Both grassland biomes grow trees and the forest has distinctly denser cover.
+/// Both grassland biomes grow trees and the forest has distinctly denser cover. About one
+/// forest tree in five is a birch with Java's longer trunk; plains grow none.
 #[test]
-fn forest_has_more_tree_roots_than_plains() {
+fn forest_has_denser_cover_and_mixes_in_birches() {
     let (g, r) = generator_with_seed(5);
     let mut world = World::from(&g);
     let mut grass = [0_u32; 2];
     let mut roots = [0_u32; 2];
+    let mut birches = [0_u32; 2];
     for x in -256..256 {
         for z in -64..64 {
             let p = IVec3::new(x, g.surface_height(x, z), z);
-            let tree = name_of(&r, world.block(p + IVec3::Y)) == "log";
+            let trunk = name_of(&r, world.block(p + IVec3::Y));
+            let tree = matches!(trunk, "log" | "birch_log");
             let eligible = name_of(&r, world.block(p)) == "grass";
             if tree {
                 assert!(
@@ -221,11 +224,22 @@ fn forest_has_more_tree_roots_than_plains() {
                             Biome::Plains | Biome::Forest
                         )
                 );
+                let length = (1..)
+                    .take_while(|&dy| {
+                        name_of(&r, world.block(p + IVec3::Y * dy)) == trunk
+                    })
+                    .count();
+                let lengths = if trunk == "birch_log" { 5..=7 } else { 4..=6 };
+                assert!(
+                    lengths.contains(&length),
+                    "{trunk} of {length} at {p}"
+                );
             }
             if eligible {
                 let slot = usize::from(g.biome(x, z) == Biome::Forest);
                 grass[slot] += 1;
                 roots[slot] += u32::from(tree);
+                birches[slot] += u32::from(trunk == "birch_log");
             }
         }
     }
@@ -234,6 +248,49 @@ fn forest_has_more_tree_roots_than_plains() {
         u64::from(roots[1]) * u64::from(grass[0])
             > 2 * u64::from(roots[0]) * u64::from(grass[1])
     );
+    let share = f64::from(birches[1]) / f64::from(roots[1]);
+    assert!(
+        birches[0] == 0 && (0.1..0.3).contains(&share),
+        "birches {birches:?} among roots {roots:?}"
+    );
+}
+
+/// A birch crown crossing into the next chunk keeps its leaves there, and a fresh generator
+/// produces the same chunks around it in reverse order.
+#[test]
+fn birch_crowns_cross_chunk_borders_in_any_order() {
+    let (g, r) = generator_with_seed(5);
+    let mut world = World::from(&g);
+    // The last column of a chunk, whose crown reaches two columns into the next one.
+    let root = (-256..256)
+        .step_by(32)
+        .flat_map(|x0| (-64..64).map(move |z| (x0 + 31, z)))
+        .map(|(x, z)| IVec3::new(x, g.surface_height(x, z), z))
+        .find(|&p| name_of(&r, world.block(p + IVec3::Y)) == "birch_log")
+        .expect("a birch rooted on the last column of a chunk");
+    let trunk = (1..)
+        .take_while(|&dy| {
+            name_of(&r, world.block(root + IVec3::Y * dy)) == "birch_log"
+        })
+        .count() as i32;
+    // The cell east of the trunk one layer above its top is never trimmed.
+    let east = root + IVec3::new(1, trunk + 1, 0);
+    assert_ne!(ChunkPos::from_world(east).0, ChunkPos::from_world(root).0);
+    assert_eq!(name_of(&r, world.block(east)), "birch_leaves");
+
+    let mut chunks: Vec<_> = [-2, 2]
+        .into_iter()
+        .flat_map(|dx| [-2, 2].map(|dz| (dx, dz)))
+        .flat_map(|(dx, dz)| [1, trunk + 2].map(|dy| IVec3::new(dx, dy, dz)))
+        .map(|offset| ChunkPos::from_world(root + offset).0)
+        .collect();
+    chunks.sort_by_key(|pos| pos.0.to_array());
+    chunks.dedup();
+    let forward: Vec<_> = chunks.iter().map(|&pos| g.generate(pos)).collect();
+    let (fresh, _) = generator_with_seed(5);
+    for (&pos, expected) in chunks.iter().zip(&forward).rev() {
+        assert_eq!(fresh.generate(pos), *expected, "{pos:?}");
+    }
 }
 
 /// Generation remains deterministic with features.

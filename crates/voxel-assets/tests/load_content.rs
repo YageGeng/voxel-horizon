@@ -65,7 +65,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 27);
+    assert_eq!(blocks.0.block_count(), 29);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
@@ -96,10 +96,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 25 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and five item
+    // 28 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and five item
     // sprites; the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 75);
+    assert_eq!(layers, 78);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -174,8 +174,9 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
     assert!(!registry.has_tag(water, cover));
 }
 
-/// Grass, its plants, leaves and water take biome colors on their tinted faces, and the
-/// shipped worldgen gives every biome its colors.
+/// Grass, its plants, leaves and water take biome colors on their tinted faces, birch
+/// leaves keep Java's fixed birch color, and the shipped worldgen gives every biome its
+/// colors.
 #[test]
 fn shipped_vegetation_and_water_follow_biome_colors() {
     let mut app = app_for("../../assets");
@@ -203,6 +204,18 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         });
         assert!(biomes.contains(&Some(biome as u8)), "{name}: {biomes:?}");
     }
+    // Every birch leaf face, and at least one, keeps Java's birch color.
+    let birch = registry.block_by_name("birch_leaves").unwrap();
+    let mut paints = std::collections::BTreeSet::new();
+    registry
+        .state(registry.default_state(birch))
+        .for_each_face_group(IVec3::ZERO, |faces| {
+            paints.extend(faces.iter().map(|face| {
+                let paint = registry.paint(face.paint);
+                (paint.tint, paint.biome.map(|b| b as u8))
+            }));
+        });
+    assert_eq!(paints, [([128, 167, 85], None)].into());
     let palette = app
         .world()
         .resource::<Generator>()
@@ -259,6 +272,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
             (
                 "axe",
                 vec![
+                    "birch_log",
                     "carved_log",
                     "chest",
                     "fence",

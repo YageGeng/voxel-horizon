@@ -6,7 +6,7 @@ use voxel_chunk::ChunkPos;
 
 use crate::generator::Sea;
 use crate::ores::OreRule;
-use crate::{HabitatBlocks, WorldgenConfig, WorldgenError};
+use crate::{HabitatBlocks, TreeBlocks, WorldgenConfig, WorldgenError};
 
 /// Default states of every block the generator places.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -17,8 +17,11 @@ pub(crate) struct WorldgenIds {
     pub(crate) stone: BlockId,
     pub(crate) sand: BlockId,
     pub(crate) snow: BlockId,
-    pub(crate) log: BlockId,
-    pub(crate) leaves: BlockId,
+    /// The pack's default tree, shaped like Java's oak.
+    pub(crate) oak: TreeBlocks<BlockId>,
+    /// Birches mixed into forests, when the pack names them.
+    #[builder(default)]
+    pub(crate) birch: Option<TreeBlocks<BlockId>>,
     #[builder(default)]
     pub(crate) habitats: Option<HabitatBlocks<BlockId>>,
     /// Inclusive upper water level paired with the registered state.
@@ -118,16 +121,29 @@ impl WorldgenIds {
                     .build())
             })
             .transpose()?;
+        let birch = blocks
+            .birch
+            .as_ref()
+            .map(|names| -> Result<_, WorldgenError> {
+                Ok(TreeBlocks {
+                    log: terrain("blocks.birch.log", &names.log)?,
+                    leaves: terrain("blocks.birch.leaves", &names.leaves)?,
+                })
+            })
+            .transpose()?;
         let roles = Self::builder()
             .habitats(habitats)
+            .birch(birch)
             .grass(terrain("grass", &blocks.grass)?)
             .snowy_grass(terrain("snowy_grass", &blocks.snowy_grass)?)
             .dirt(terrain("dirt", &blocks.dirt)?)
             .stone(terrain("stone", &blocks.stone)?)
             .sand(terrain("sand", &blocks.sand)?)
             .snow(terrain("snow", &blocks.snow)?)
-            .log(terrain("log", &blocks.log)?)
-            .leaves(terrain("leaves", &blocks.leaves)?)
+            .oak(TreeBlocks {
+                log: terrain("log", &blocks.log)?,
+                leaves: terrain("leaves", &blocks.leaves)?,
+            })
             .sea(sea)
             .ores(ores);
         // Aliased terrain roles share one entry in the searchable connection palette.
@@ -188,7 +204,10 @@ mod tests {
                 "../../../assets/content/data/horizon/worldgen/settings.json"
             ))
             .unwrap();
-        for name in settings["blocks"].as_object_mut().unwrap().values_mut() {
+        let blocks = settings["blocks"].as_object_mut().unwrap();
+        // Birches are optional; leaving them out keeps every remaining role a plain name.
+        blocks.remove("birch");
+        for name in blocks.values_mut() {
             *name = "air".into();
         }
         let mut config: WorldgenConfig =

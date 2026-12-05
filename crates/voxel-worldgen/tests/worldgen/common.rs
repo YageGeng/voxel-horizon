@@ -15,6 +15,8 @@ pub(super) const CONFIG: &str = include_str!(
 pub(super) const REFERENCE_SEED: i32 = 20_261_128;
 
 pub(super) const NAMES: &[&str] = &[
+    "birch_leaves",
+    "birch_log",
     "coal_ore",
     "dirt",
     "fence",

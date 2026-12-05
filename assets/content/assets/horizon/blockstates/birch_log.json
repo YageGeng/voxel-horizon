@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "axis=y": {
+      "model": "horizon:block/birch_log"
+    },
+    "axis=x": {
+      "model": "horizon:block/birch_log",
+      "x": 90,
+      "y": 90
+    },
+    "axis=z": {
+      "model": "horizon:block/birch_log",
+      "x": 90
+    }
+  }
+}

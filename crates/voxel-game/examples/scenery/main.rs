@@ -44,7 +44,7 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
-    const VIEWS: [Self; 10] = [
+    const VIEWS: [Self; 11] = [
         Self {
             name: "plains-desert",
             focus: Vec3::new(-17., 0., 103.),
@@ -73,6 +73,13 @@ impl View {
             name: "canopy",
             focus: Vec3::new(-139., 8., -6.),
             offset: Vec3::new(-13., -7., -10.),
+        },
+        // A few blocks over open ground at (-152, -16), looking north into the forest at the
+        // birches rooted around (-148, 0) among the other trees.
+        Self {
+            name: "birch",
+            focus: Vec3::new(-148., 5., 0.),
+            offset: Vec3::new(-4., -2., -16.),
         },
         // At eye height under a lone tree at (-16, -34), looking out toward the sun through the
         // underside of its crown.

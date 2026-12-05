@@ -1,0 +1,7 @@
+{
+  "parent": "horizon:block/cube_column",
+  "textures": {
+    "end": "horizon:block/birch_log_top",
+    "side": "horizon:block/birch_log"
+  }
+}

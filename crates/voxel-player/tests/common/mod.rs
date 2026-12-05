@@ -24,6 +24,8 @@ use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 const NAMES: &[&str] = &[
+    "birch_leaves",
+    "birch_log",
     "coal_ore",
     "dirt",
     "grass",

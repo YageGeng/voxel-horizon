@@ -1,0 +1,12 @@
+{
+  "hardness": 2,
+  "properties": {
+    "axis": [
+      "y",
+      "x",
+      "z"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque"
+}

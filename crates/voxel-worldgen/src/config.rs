@@ -199,6 +199,16 @@ pub struct HabitatBlocks<T = ResourceLocation> {
     pub reed: T,
 }
 
+/// Trunk and canopy blocks of one tree species, named in content and resolved at load.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TreeBlocks<T = ResourceLocation> {
+    /// Trunk (default state, vertical).
+    pub log: T,
+    /// Canopy.
+    pub leaves: T,
+}
+
 /// Block ids for each terrain role.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +232,9 @@ pub struct WorldgenBlocks {
     pub log: ResourceLocation,
     /// Tree canopy.
     pub leaves: ResourceLocation,
+    /// Enables birches, mixed into forests among the trees built from `log` and `leaves`.
+    #[builder(default, setter(strip_option))]
+    pub birch: Option<TreeBlocks>,
     /// Block for still water, required when a sea level is configured.
     #[builder(default, setter(strip_option))]
     pub water: Option<ResourceLocation>,

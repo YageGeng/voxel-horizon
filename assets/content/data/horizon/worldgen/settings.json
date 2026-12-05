@@ -41,6 +41,7 @@
     "snow": "horizon:snow",
     "log": "horizon:log",
     "leaves": "horizon:leaves",
+    "birch": { "log": "horizon:birch_log", "leaves": "horizon:birch_leaves" },
     "water": "horizon:water"
   }
 }

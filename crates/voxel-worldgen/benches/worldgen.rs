@@ -22,6 +22,8 @@ const CONFIG: &str =
 /// Registry holding every block the config names.
 fn registry() -> Option<BlockRegistry> {
     let names = [
+        "birch_leaves",
+        "birch_log",
         "coal_ore",
         "dirt",
         "fern",

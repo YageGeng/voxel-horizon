@@ -33,6 +33,8 @@ pub const PLANTS: &[&str] = &[
 
 /// Terrain materials plus glass for edit tests.
 const NAMES: &[(&str, &str)] = &[
+    ("birch_leaves", "cutout"),
+    ("birch_log", "opaque"),
     ("coal_ore", "opaque"),
     ("dirt", "opaque"),
     ("glass", "translucent"),

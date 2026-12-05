@@ -89,6 +89,8 @@ impl ConnectionScene {
                 "snow",
                 "log",
                 "leaves",
+                "birch_log",
+                "birch_leaves",
                 "coal_ore",
                 "iron_ore",
             ]

@@ -129,10 +129,10 @@ impl HabitatTile<'_> {
     /// Projects the inner crown onto nearby terrain, including trees rooted in neighboring tiles.
     fn shade(&self, trees: &[Tree]) -> Footprint {
         let mut shade = Footprint::default();
-        if self.g.ids.leaves == BlockId::AIR {
-            return shade;
-        }
-        for tree in trees {
+        for tree in trees
+            .iter()
+            .filter(|tree| tree.blocks.leaves != BlockId::AIR)
+        {
             let root = IVec2::new(tree.root.x, tree.root.z) - self.origin;
             let crown = tree.root.y + tree.trunk;
             for dz in -Tree::CROWN..=Tree::CROWN {

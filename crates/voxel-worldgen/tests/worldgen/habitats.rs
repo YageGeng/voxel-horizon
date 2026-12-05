@@ -64,7 +64,10 @@ fn real_freshwater_route_has_distinct_plant_communities() {
             }
             if block == "fern" {
                 let leaves_above = (1..=12).any(|dy| {
-                    name_of(&r, world.block(cell + IVec3::Y * dy)) == "leaves"
+                    matches!(
+                        name_of(&r, world.block(cell + IVec3::Y * dy)),
+                        "leaves" | "birch_leaves"
+                    )
                 });
                 assert!(leaves_above, "fern outside a crown at {cell}");
             }

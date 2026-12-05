@@ -1,6 +1,7 @@
 {
   "values": [
     "horizon:log",
+    "horizon:birch_log",
     "horizon:carved_log",
     "horizon:planks",
     "horizon:fence",
