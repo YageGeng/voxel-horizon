@@ -168,18 +168,27 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         )
         .expect("log data parses"),
     );
-    // Non-solid, unselectable blocks: water may be replaced, rail not.
-    for (name, layer) in [("water", "translucent"), ("rail", "cutout")] {
+    // Non-solid, unselectable blocks: water may be replaced, rail not. Water is the shipped
+    // fluid, so swimming sees its levels.
+    for (name, source) in [
+        (
+            "water",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/water.json"
+            ),
+        ),
+        (
+            "rail",
+            r#"{"solid":false,"selectable":false,"render_layer":"cutout"}"#,
+        ),
+    ] {
         states.insert(
             id(name),
             BlockStateFile::from_json(cube_state).expect("state parses"),
         );
         data.insert(
             id(name),
-            BlockDataFile::from_json(&format!(
-                r#"{{"solid":false,"selectable":false,"render_layer":"{layer}"}}"#
-            ))
-            .expect("data parses"),
+            BlockDataFile::from_json(source).expect("data parses"),
         );
     }
     // A replaceable, unselectable connected kind exercises placement through its own cell.

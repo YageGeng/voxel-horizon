@@ -1,6 +1,6 @@
 //! Flies the spectator camera to fixed viewpoints of the reference seed and saves a
 //! screenshot at each, so look changes (biome colors, fog, lighting, water) can be compared
-//! from the same poses.
+//! from the same poses. A water source poured on a slope near spawn shows flowing water.
 //!
 //! `cargo run -p voxel-game --release --example scenery -- <out-dir> [high|performance]`
 //!
@@ -15,17 +15,20 @@ use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
 use voxel_render::TerrainQuality;
-use voxel_world::{Generator, StreamingStats};
+use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.
 #[derive(Resource)]
 struct OutDir(PathBuf);
 
-/// What the capture reads: loading progress, the terrain and where screenshots go.
+/// What the capture reads: loading progress, the terrain, the world to pour water into
+/// and where screenshots go.
 #[derive(SystemParam)]
-struct Capture<'w> {
+struct Capture<'w, 's> {
     stats: Option<Res<'w, StreamingStats>>,
     terrain: Option<Res<'w, Generator>>,
+    /// Absent until the content has loaded.
+    world: Option<VoxelWorld<'w, 's>>,
     out: Res<'w, OutDir>,
 }
 
@@ -44,7 +47,17 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
-    const VIEWS: [Self; 11] = [
+    /// Column at the top of a slope near spawn that steps down seven blocks over the next
+    /// eight toward +x; a source poured on it runs downhill while the first view holds.
+    const STREAM_SOURCE: IVec2 = IVec2::new(-2, 4);
+    const VIEWS: [Self; 12] = [
+        // Down the slope east of spawn, looking west up the steps at the water poured on its
+        // top as it runs toward the eye in sloped, flowing surfaces.
+        Self {
+            name: "stream",
+            focus: Vec3::new(2., 0., 4.),
+            offset: Vec3::new(9., 8., 1.),
+        },
         Self {
             name: "plains-desert",
             focus: Vec3::new(-17., 0., 103.),
@@ -133,7 +146,7 @@ impl View {
     /// saves its screenshot, then exits.
     fn advance(
         mut commands: Commands<'_, '_>,
-        capture: Capture<'_>,
+        mut capture: Capture<'_, '_>,
         mut keys: ResMut<'_, ButtonInput<KeyCode>>,
         mut spectator: Query<'_, '_, &mut Transform, With<SpectatorCamera>>,
         mut frames: Local<'_, u32>,
@@ -147,7 +160,27 @@ impl View {
         };
         *frames += 1;
         match *frames {
-            1 => keys.press(KeyCode::F4),
+            1 => {
+                keys.press(KeyCode::F4);
+                let source = Self::STREAM_SOURCE;
+                let ground = terrain.0.surface_height(source.x, source.y);
+                let cell = IVec3::new(source.x, ground + 1, source.y);
+                let poured = capture.world.as_mut().and_then(|world| {
+                    let registry = world.registry();
+                    let water = registry
+                        .default_state(registry.block_by_name("water")?);
+                    Some(world.set_block(cell, water))
+                });
+                match poured {
+                    Some(Ok(_)) => tracing::info!("poured water at {cell}"),
+                    Some(Err(error)) => {
+                        tracing::warn!(
+                            "could not pour water at {cell}: {error}"
+                        );
+                    }
+                    None => tracing::warn!("there is no water to pour"),
+                }
+            }
             2 => keys.release(KeyCode::F4),
             _ => {}
         }

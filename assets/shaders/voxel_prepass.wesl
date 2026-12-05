@@ -12,6 +12,11 @@ var block_sampler: sampler;
 // Opaque draws may still need a fragment stage for emulated depth.
 fn discard_transparent(in: VoxelOutput) {
     @if(MAY_DISCARD && VERTEX_UVS_A && VERTEX_UVS_B) {
+        // A negative layer is flowing water in the fluid array; like still water, whose
+        // texels are under half opaque, it casts no shadow.
+        if in.uv_b.x < 0.0 {
+            discard;
+        }
         let texel = textureSample(block_array, block_sampler, in.uv, i32(in.uv_b.x + 0.5));
         if texel.a < 0.5 {
             discard;

@@ -365,6 +365,9 @@ impl Scene {
         );
         world.insert_resource(
             BlockTextures::builder()
+                // Any 2D array satisfies the flowing-water binding of blended materials.
+                .fluid_array(array.clone())
+                .fluid_animations(animations.clone())
                 .array(array)
                 .animations(animations)
                 .paints(paints)

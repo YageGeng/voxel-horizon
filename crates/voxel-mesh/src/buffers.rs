@@ -177,19 +177,54 @@ impl MeshBuffers {
         height: Range<f32>,
         medium: ViewMedium,
     ) {
-        let crate::SurfaceQuad { corners, uvs } =
-            crate::SurfaceQuad::clipped(face, height);
-        self.quad_centers
-            .push(origin + corners.iter().copied().sum::<Vec3>() / 4.0);
-        self.push_quad(
-            corners.map(|corner| origin + corner),
-            uvs,
+        self.push_blended(
+            origin,
+            crate::SurfaceQuad::clipped(face, height),
             PackedVertex::surface(
                 face.normal,
                 face.texture.base_layer,
                 face.paint,
                 medium == ViewMedium::Water,
             ),
+            shades,
+        );
+    }
+
+    /// Appends a fluid face Java's way: its corners may slope, so the normal comes from
+    /// the geometry. A `fluid_layer` of the fluid texture array replaces the face's own
+    /// texture on flowing surfaces.
+    pub(crate) fn push_fluid_face(
+        &mut self,
+        origin: Vec3,
+        quad: crate::SurfaceQuad,
+        face: &BakedFace,
+        fluid_layer: Option<u16>,
+        shades: [u16; 4],
+    ) {
+        let [c0, c1, _, c3] = quad.corners;
+        let normal = (c1 - c0).cross(c3 - c0).normalize_or(face.normal);
+        let layer = fluid_layer.unwrap_or(face.texture.base_layer);
+        // Water is the only fluid; its faces keep the water medium's optics.
+        let mut surface =
+            PackedVertex::surface(normal, layer, face.paint, true);
+        surface.flowing = fluid_layer.is_some();
+        self.push_blended(origin, quad, surface, shades);
+    }
+
+    /// Appends one blended quad, keeping its center for back-to-front sorting.
+    fn push_blended(
+        &mut self,
+        origin: Vec3,
+        quad: crate::SurfaceQuad,
+        surface: PackedVertex,
+        shades: [u16; 4],
+    ) {
+        self.quad_centers
+            .push(origin + quad.corners.iter().copied().sum::<Vec3>() / 4.0);
+        self.push_quad(
+            quad.corners.map(|corner| origin + corner),
+            quad.uvs,
+            surface,
             shades,
         );
     }

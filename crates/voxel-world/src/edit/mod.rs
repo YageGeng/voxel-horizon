@@ -9,7 +9,9 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
-use voxel_block::{Aabb, BlockId, BlockRegistry, BlockState, ViewMedium};
+use voxel_block::{
+    Aabb, BlockId, BlockRegistry, BlockState, FluidLevel, ViewMedium,
+};
 use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
@@ -31,6 +33,17 @@ pub enum EditError {
     /// The cell lies above or below the world.
     #[error("cell {0} is outside the world")]
     OutOfWorld(IVec3),
+}
+
+/// Fluid touching a body, as Java's `updateFluidHeightAndDoFluidPushing` measures it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FluidContact {
+    /// Whether a fluid surface reaches the body's bottom.
+    pub wet: bool,
+    /// Height of the highest touching surface above the body's bottom.
+    pub depth: f32,
+    /// Average flow of the touching cells, each weakened while the depth is below 0.4.
+    pub flow: Vec3,
 }
 
 /// Read-only view of loaded blocks, usable as a physics world.
@@ -68,16 +81,71 @@ impl WorldView<'_, '_> {
             return ViewMedium::Air;
         };
         let block = self.registry.block_of(id);
+        let fluid = self.registry.state(id).fluid;
         // The mesher fills the whole cell when its top is covered. Only a point
         // within the possible air gap needs a second voxel lookup.
         if block.view_medium != ViewMedium::Air
-            && point.y - origin.y >= block.exposed_height
-            && self.block(cell + IVec3::Y).unwrap_or(BlockId::AIR)
-                == BlockId::AIR
+            && point.y - origin.y
+                >= fluid.map_or(block.exposed_height, FluidLevel::height)
         {
-            return ViewMedium::Air;
+            let above = self.block(cell + IVec3::Y).unwrap_or(BlockId::AIR);
+            // A fluid fills its cell only under the same fluid, like Java's fluid height.
+            let open = if fluid.is_some() {
+                !self.registry.same_block(id, above)
+            } else {
+                above == BlockId::AIR
+            };
+            if open {
+                return ViewMedium::Air;
+            }
         }
         block.view_medium
+    }
+
+    /// Fluid cells overlapping `body` whose surface reaches its bottom, Java-style: the
+    /// deepest sets the depth, and their flows average, each scaled by the depth found so
+    /// far while it is below 0.4. Unloaded cells count as dry.
+    #[must_use]
+    pub fn fluid_contact(&self, body: Aabb) -> FluidContact {
+        // Java shrinks the box slightly so touching faces do not count.
+        let inset = Vec3::splat(0.001);
+        let (min, max) = (body.min + inset, body.max - inset);
+        let (lo, hi) = (min.floor().as_ivec3(), max.ceil().as_ivec3());
+        let read = |cell| self.block(cell).unwrap_or(BlockId::AIR);
+        let mut contact = FluidContact::default();
+        let mut cells = 0u16;
+        for x in lo.x..hi.x {
+            for y in lo.y..hi.y {
+                for z in lo.z..hi.z {
+                    let cell = IVec3::new(x, y, z);
+                    let Some(height) = self
+                        .registry
+                        .fluid_height(read(cell), read(cell + IVec3::Y))
+                    else {
+                        continue;
+                    };
+                    let surface = y as f32 + height;
+                    if surface < min.y {
+                        continue;
+                    }
+                    contact.wet = true;
+                    contact.depth = contact.depth.max(surface - min.y);
+                    let flow =
+                        self.registry.fluid_flow(|offset| read(cell + offset));
+                    // Java weakens the push in water shallower than 0.4.
+                    contact.flow += if contact.depth < 0.4 {
+                        flow * contact.depth
+                    } else {
+                        flow
+                    };
+                    cells += 1;
+                }
+            }
+        }
+        if cells > 0 {
+            contact.flow /= f32::from(cells);
+        }
+        contact
     }
 
     /// Baked state at `cell`, `None` when unloaded.
@@ -137,13 +205,15 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
     chests: Option<ResMut<'w, crate::Chests>>,
+    /// Scheduled fluid ticks, woken by every change beside a fluid.
+    pub(crate) fluids: Option<ResMut<'w, crate::FluidTicks>>,
     visibility: Option<ResMut<'w, crate::visibility::SectionGraph>>,
     drops: occupancy::EditDrops<'w, 's>,
     sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
     chunks: Query<'w, 's, &'static mut ChunkData>,
     commands: Commands<'w, 's>,
-    blocks: Res<'w, Blocks>,
+    pub(crate) blocks: Res<'w, Blocks>,
 }
 
 impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
@@ -328,6 +398,7 @@ impl VoxelWorld<'_, '_> {
             self.drops.wake(id, offset, &mut self.commands);
         }
         let mut dirty = EntityHashSet::default();
+        let changed: Vec<IVec3> = changes.keys().copied().collect();
         for (cell, change) in changes {
             let (pos, local) = ChunkPos::from_world(cell);
             // Staging read every changed cell using this same system borrow. Chunk
@@ -403,6 +474,20 @@ impl VoxelWorld<'_, '_> {
         }
         for entity in dirty {
             self.commands.entity(entity).insert(NeedsMesh);
+        }
+        if let Some(ticks) = self.fluids.as_deref_mut() {
+            let view = WorldView {
+                map: &self.map,
+                chunks: self.chunks.as_readonly(),
+                registry: &self.blocks.0,
+            };
+            let fluid = |at| {
+                view.block(at)
+                    .is_some_and(|id| view.registry.state(id).fluid.is_some())
+            };
+            for cell in changed {
+                ticks.changed(cell, fluid);
+            }
         }
         Ok(())
     }

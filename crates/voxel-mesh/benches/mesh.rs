@@ -1,5 +1,5 @@
-//! Meshing throughput for a typical surface chunk and a worst-case
-//! noisy chunk.
+//! Meshing throughput for a typical surface chunk, a worst-case noisy chunk
+//! and a chunk of still and flowing water.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -24,7 +24,7 @@ const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
     "east":{"texture":"block/t","cullface":"east"},
     "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
-/// Builds a registry with stone, leaves and glass.
+/// Builds a registry with stone, leaves, glass and the shipped water.
 fn registry() -> Option<BlockRegistry> {
     let id = |s: &str| s.parse::<ResourceLocation>().ok();
     let blocks = [
@@ -34,12 +34,14 @@ fn registry() -> Option<BlockRegistry> {
     ];
     let states = blocks
         .iter()
-        .map(|(n, _)| {
+        .map(|(n, _)| *n)
+        .chain(["water"])
+        .map(|n| {
             let src = r#"{"variants":{"":{"model":"block/cube"}}}"#;
             Some((id(n)?, BlockStateFile::from_json(src).ok()?))
         })
         .collect::<Option<BTreeMap<_, _>>>()?;
-    let data = blocks
+    let mut data = blocks
         .iter()
         .map(|(n, layer)| {
             let src = format!(
@@ -48,6 +50,18 @@ fn registry() -> Option<BlockRegistry> {
             Some((id(n)?, BlockDataFile::from_json(&src).ok()?))
         })
         .collect::<Option<BTreeMap<_, _>>>()?;
+    // Shipped water, so the fluid path meshes its real levels and flow texture.
+    data.insert(
+        id("water")?,
+        BlockDataFile::from_json(include_str!(
+            "../../../assets/content/data/horizon/block/water.json"
+        ))
+        .ok()?,
+    );
+    let fluids = TextureTable(HashMap::from([(
+        id("horizon:fluid/water_flow")?,
+        TextureRef { base_layer: 1 },
+    )]));
     let models =
         HashMap::from([(id("block/cube")?, ModelFile::from_json(CUBE).ok()?)]);
     let textures = TextureTable(HashMap::from([(
@@ -60,6 +74,7 @@ fn registry() -> Option<BlockRegistry> {
         .models(&models)
         .textures(&textures)
         .tags(&BTreeMap::new())
+        .fluid_textures(Some(&fluids))
         .build()
         .build()
         .ok()
@@ -100,6 +115,23 @@ fn bench_mesh(c: &mut Criterion) {
         0 => stone,
         1 => leaves,
         _ => BlockId::AIR,
+    });
+    // A sea over a stone bed beside a shallow stream whose levels fall toward +x.
+    let Some(water) = r.block_by_name("water").map(|b| r.default_state(b))
+    else {
+        return;
+    };
+    let shore = Chunk::from_fn(|local| {
+        let p = local.as_ivec3();
+        let level = u8::try_from(p.x - 15).map_or(7, |n| n.min(7));
+        match (p.x, p.y) {
+            (_, ..6) => stone,
+            (..16, ..=12) => water,
+            (16.., 6) => r
+                .with_property(water, "level", &level.to_string())
+                .unwrap_or(water),
+            _ => BlockId::AIR,
+        }
     });
 
     // Exercise the production daylight path on a relief with no lateral entry into shadow.
@@ -146,7 +178,11 @@ fn bench_mesh(c: &mut Criterion) {
         })
     });
 
-    for (name, chunk) in [("mesh_surface", surface), ("mesh_noise", noise)] {
+    for (name, chunk) in [
+        ("mesh_surface", surface),
+        ("mesh_noise", noise),
+        ("mesh_water", shore),
+    ] {
         let hood = ChunkNeighborhood::new(Arc::new(chunk));
         let mut scratch = MeshScratch::new();
         c.bench_function(name, |b| {

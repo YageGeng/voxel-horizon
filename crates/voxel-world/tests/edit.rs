@@ -5,6 +5,7 @@ mod common;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::mesh::{Indices, VertexFormat};
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::SolidQuery;
@@ -521,8 +522,9 @@ fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
     set(&mut app, cell + IVec3::Y, BlockId::AIR).unwrap();
     set(&mut app, cell + IVec3::X, glass).unwrap();
 
-    let wet = GlobalTransform::from_xyz(0.5, 69.874, 0.5);
-    let waterline = GlobalTransform::from_xyz(0.5, 69.875, 0.5);
+    // A source stands 8/9 of a cell high, like Java's water.
+    let wet = GlobalTransform::from_xyz(0.5, 69.888, 0.5);
+    let waterline = GlobalTransform::from_xyz(0.5, 69.889, 0.5);
     let air_color = Color::srgb(0.9, 0.3, 0.1);
     let air_fog = DistanceFog {
         color: air_color,
@@ -566,7 +568,7 @@ fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
     app.update();
     check(&app, [false, false]);
 
-    // Covering the cell fills its top two pixels for stationary eyes.
+    // Covering the cell fills the gap above its waterline for stationary eyes.
     set(&mut app, cell + IVec3::Y, water).unwrap();
     app.update();
     check(&app, [true, true]);
@@ -725,4 +727,47 @@ fn mesh_backlog_counts_the_replacement_for_a_running_job() {
     assert_eq!(queues(&mut app), (1, 1));
     settle(&mut app, &column);
     assert_eq!(queues(&mut app), (0, 0));
+}
+
+/// Placed water spreads on its scheduled fluid tick through ordinary world edits.
+#[test]
+fn placed_water_spreads_on_its_fluid_tick() {
+    let mut app = common::test_app(1);
+    settle(&mut app, &[IVec3::ZERO]);
+    let stone = stone(&app);
+    let registry = std::sync::Arc::clone(
+        &app.world().resource::<voxel_assets::Blocks>().0,
+    );
+    let water =
+        registry.default_state(registry.block_by_name("water").unwrap());
+    // A walled-off stone floor keeps generated terrain out of the flow.
+    for x in 3..=13 {
+        for z in 3..=13 {
+            set(&mut app, IVec3::new(x, 19, z), stone).unwrap();
+            set(&mut app, IVec3::new(x, 20, z), BlockId::AIR).unwrap();
+        }
+    }
+    let source = IVec3::new(8, 20, 8);
+    set(&mut app, source, water).unwrap();
+    // Each update now spans exactly one fluid delay of fixed steps, the last of which
+    // runs the ticks scheduled one delay before it.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(250),
+    ));
+    let level = |n: u8| {
+        registry
+            .with_property(water, "level", &n.to_string())
+            .unwrap()
+    };
+    let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+    app.update();
+    for side in sides {
+        assert_eq!(get(&mut app, source + side), Some(level(1)), "{side}");
+        assert_eq!(get(&mut app, source + side * 2), Some(BlockId::AIR));
+    }
+    // The cells written by that tick were scheduled for the next delay.
+    app.update();
+    for side in sides {
+        assert_eq!(get(&mut app, source + side * 2), Some(level(2)), "{side}");
+    }
 }

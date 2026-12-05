@@ -676,6 +676,33 @@ fn animated_water_stays_translucent_at_every_mip_level() {
             .all(|a| (1..=64).contains(a)),
         "water must remain visible and let the bed show through"
     );
+
+    // Flowing water samples Java's 32-pixel, 32-frame strip from its own array.
+    let def = registry.block_of(water);
+    assert!((0..16).all(|level| {
+        registry.state(voxel_block::BlockId(water.0 + level)).fluid
+            == voxel_block::FluidLevel::try_from(level as u8).ok()
+    }));
+    let flow = def.flow_texture.expect("water flows with its own texture");
+    let fluid = world
+        .resource::<Assets<Image>>()
+        .get(&world.resource::<BlockTextures>().fluid_array)
+        .expect("fluid texture array");
+    assert_eq!(fluid.width(), 32);
+    assert_eq!(fluid.texture_descriptor.size.depth_or_array_layers, 32);
+    let data = fluid.data.as_deref().expect("packed RGBA");
+    let layer_bytes = data.len() / 32;
+    let frames = data
+        .get(usize::from(flow.base_layer) * layer_bytes..)
+        .expect("flow frames");
+    assert!(
+        frames
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|a| (1..=64).contains(a)),
+        "flowing water is as translucent as still water"
+    );
 }
 
 /// The shipped models and behaviors agree on gate direction and keep open gates targetable.

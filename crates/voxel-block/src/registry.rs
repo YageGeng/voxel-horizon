@@ -45,6 +45,9 @@ pub struct BlockDef {
     /// Rendered height below air, in cell units; collision and selection use the baked model.
     #[builder(default = 1.0)]
     pub exposed_height: f32,
+    /// Flowing-surface texture of a fluid, a layer of the fluid texture array.
+    #[builder(default)]
+    pub flow_texture: Option<crate::TextureRef>,
     /// Optional interactions compiled once all block tags are available.
     #[builder(default, setter(skip))]
     pub(crate) behavior: Option<Box<crate::behavior::BlockBehavior>>,
@@ -262,6 +265,20 @@ impl BlockRegistry {
         self.state(a).block == self.state(b).block
     }
 
+    /// Surface height of fluid state `id` in cell units with `above` on top, like Java's
+    /// `LiquidBlockRenderer.getHeight`: a full cell under the same fluid, `amount / 9`
+    /// otherwise. `None` when `id` is not a fluid.
+    #[must_use]
+    pub fn fluid_height(&self, id: BlockId, above: BlockId) -> Option<f32> {
+        let state = self.state(id);
+        let level = state.fluid?;
+        Some(if self.state(above).block == state.block {
+            1.0
+        } else {
+            level.height()
+        })
+    }
+
     /// Value of property `name` in state `id`.
     #[must_use]
     pub fn property(&self, id: BlockId, name: &str) -> Option<&str> {
@@ -347,6 +364,7 @@ static AIR_STATE: BlockState = BlockState {
     selection: Vec::new(),
     layer: crate::Layer::Opaque,
     solid: false,
+    fluid: None,
 };
 
 /// Fallback air block for an (impossible) empty registry.
@@ -362,5 +380,6 @@ static AIR_DEF: BlockDef = BlockDef {
     light_emission: 0,
     exposed_height: 1.0,
     view_medium: ViewMedium::Air,
+    flow_texture: None,
     behavior: None,
 };

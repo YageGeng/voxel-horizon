@@ -106,10 +106,17 @@ impl BlockBaker<'_> {
             if self.data.requires_cube() {
                 self.validate_surface(&matching)?;
             }
+            // Baking validated a fluid's `level` values as 0 to 15 in order.
+            let fluid = self.data.fluid.as_ref().and_then(|_| {
+                let (_, level) =
+                    values.iter().find(|(name, _)| *name == "level")?;
+                crate::FluidLevel::try_from(level.parse::<u8>().ok()?).ok()
+            });
             let mut state = BlockState::builder()
                 .block(self.block)
                 .solid(self.data.solid)
                 .layer(self.data.render_layer)
+                .fluid(fluid)
                 .build();
             state.faces =
                 StateModel::from_parts(matching.iter().map(|rule| &rule.part));

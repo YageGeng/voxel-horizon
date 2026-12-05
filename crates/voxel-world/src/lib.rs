@@ -7,6 +7,7 @@ mod config;
 mod connections;
 mod drops;
 mod edit;
+mod fluid;
 mod generate;
 mod map;
 mod mesh;
@@ -28,6 +29,8 @@ use voxel_assets::{Blocks, GameState};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
 
+use fluid::FluidTicks;
+
 pub use chest::{CHEST_SLOTS, ChestId, Chests};
 pub use components::{
     ChunkCoord, ChunkData, ChunkEntity, Edited, GenTask, NeedsMesh, Retries,
@@ -38,7 +41,9 @@ pub use drops::{
     Debris, DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
     ItemRenderer, ItemVisual, MiningDebris,
 };
-pub use edit::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
+pub use edit::{
+    EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
+};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
 pub use planner::ChunkPlanner;
@@ -73,6 +78,7 @@ impl Plugin for VoxelWorldPlugin {
             .init_resource::<Chests>()
             .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()
+            .init_resource::<FluidTicks>()
             .init_resource::<ChunkPlanner>()
             .init_resource::<StreamingStats>()
             .configure_sets(
@@ -88,7 +94,16 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(resource_exists::<Generator>),
             )
             .add_systems(OnEnter(GameState::InGame), WorldFloor::create)
-            .add_systems(OnExit(GameState::InGame), Chests::clear)
+            .add_systems(
+                OnExit(GameState::InGame),
+                (Chests::clear, FluidTicks::clear),
+            )
+            .add_systems(
+                FixedUpdate,
+                FluidTicks::flow
+                    .run_if(in_state(GameState::InGame))
+                    .run_if(resource_exists::<Generator>),
+            )
             .add_systems(
                 PostUpdate,
                 VoxelReader::update_camera_media

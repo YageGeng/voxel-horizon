@@ -1,4 +1,4 @@
-//! Incremental spatial index of stationary, non-full item stacks.
+//! Incremental spatial index of stationary or floating, non-full item stacks.
 use bevy::prelude::*;
 use std::collections::{HashMap, hash_map::Entry};
 use voxel_inventory::Item;
@@ -16,13 +16,16 @@ pub(crate) struct MergeSlot {
 impl MergeSlot {
     const RADIUS: f32 = 0.75;
 
-    /// Full or flying stacks do not need a merge lookup.
+    /// Full or flying stacks do not need a merge lookup. Floating stacks never rest, so
+    /// they merge while they bob, as Java's items merge in motion.
     pub(super) fn for_item(item: &DroppedItem) -> Option<Self> {
-        (item.motion.at_rest() && item.stack.count > 0 && !item.stack.is_full())
-            .then(|| Self {
-                cell: item.position().floor().as_ivec3(),
-                item: item.stack.item,
-            })
+        ((item.motion.at_rest() || item.motion.floating)
+            && item.stack.count > 0
+            && !item.stack.is_full())
+        .then(|| Self {
+            cell: item.position().floor().as_ivec3(),
+            item: item.stack.item,
+        })
     }
 
     /// Bins whose cells meet the physical search radius.

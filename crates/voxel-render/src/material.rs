@@ -93,6 +93,15 @@ pub struct VoxelExt {
     #[uniform(107)]
     #[builder(default)]
     pub fog: TerrainFog,
+    /// Flowing water frames, Java's 32-pixel flowing sprite kept apart from the block array;
+    /// sampled with the block sampler.
+    #[texture(108, dimension = "2d_array")]
+    #[builder(default)]
+    pub fluid: Handle<Image>,
+    /// `[frames, frame_ms]` per fluid array layer.
+    #[storage(109, read_only)]
+    #[builder(default)]
+    pub fluid_animations: Handle<ShaderBuffer>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -297,6 +306,8 @@ impl VoxelMaterials {
                     .water(water.0.clone())
                     .paints(textures.paints.clone())
                     .biome(biome.image.clone())
+                    .fluid(textures.fluid_array.clone())
+                    .fluid_animations(textures.fluid_animations.clone())
                     .build(),
             })
         };

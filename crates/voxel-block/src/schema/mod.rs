@@ -14,7 +14,7 @@ mod tag;
 
 use serde::de::DeserializeOwned;
 
-pub use block_data::{BiomeTint, BlockDataFile, Layer, ViewMedium};
+pub use block_data::{BiomeTint, BlockDataFile, FluidFile, Layer, ViewMedium};
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
 pub use composite::{CompositeLayer, CompositeTextureFile};
 pub use item_data::{ItemDataFile, ToolFile};

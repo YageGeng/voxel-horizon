@@ -774,3 +774,78 @@ fn child_items_sample_their_world_cell() {
         Some(&Visibility::Inherited)
     );
 }
+
+/// Replaces the scene's chunk with a stone bed at y = 0 under `depth` layers of water
+/// sources, whose surface stands 8/9 into the top layer.
+fn flood(app: &mut App, depth: i32) {
+    let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
+    let named =
+        |name| blocks.default_state(blocks.block_by_name(name).expect(name));
+    let (water, stone) = (named("water"), named("stone"));
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    for x in 0..8 {
+        for z in 0..8 {
+            chunk.set(ChunkPos::from_world(IVec3::new(x, 0, z)).1, stone);
+            for y in 1..=depth {
+                chunk.set(ChunkPos::from_world(IVec3::new(x, y, z)).1, water);
+            }
+        }
+    }
+    let entity = *app
+        .world()
+        .resource::<ChunkMap>()
+        .0
+        .get(&ChunkPos::default())
+        .expect("the scene's chunk");
+    app.world_mut()
+        .entity_mut(entity)
+        .insert(ChunkData(Arc::new(chunk)));
+}
+
+/// A stack resting on a stone bed wakes when water covers it and floats up to the
+/// surface, as Java's items do.
+#[test]
+fn stacks_float_up_through_water() {
+    let mut app = scene();
+    flood(&mut app, 0);
+    let id = spawn(&mut app, "stone", 1, Vec3::new(4.5, 1.3, 4.5));
+    for _ in 0..32 {
+        app.update();
+    }
+    let resting = app.world().get::<DroppedItem>(id).unwrap().position();
+    assert!((resting.y - 1.15).abs() < 0.002, "{resting}");
+    // Water fills y 1..=3 under its surface at 3 + 8/9.
+    flood(&mut app, 3);
+    // Java's lift and drag rise at about half a block per second.
+    for _ in 0..64 * 4 {
+        app.update();
+    }
+    let rising = app.world().get::<DroppedItem>(id).unwrap().position();
+    assert!(rising.y > 1.6, "{rising}");
+    for _ in 0..64 * 8 {
+        app.update();
+    }
+    let floating = app.world().get::<DroppedItem>(id).unwrap().position();
+    assert!((3.5..4.1).contains(&floating.y), "{floating}");
+    assert!((floating.xz() - Vec2::splat(4.5)).length() < 1e-3);
+}
+
+/// Stacks dropped into water never rest, yet still merge while they float.
+#[test]
+fn floating_stacks_merge() {
+    let mut app = scene();
+    flood(&mut app, 3);
+    let first = spawn(&mut app, "stone", 1, Vec3::new(4.5, 2.5, 4.5));
+    let second = spawn(&mut app, "stone", 2, Vec3::new(4.8, 2.5, 4.5));
+    // Past the pickup grace period, which merged stacks also keep.
+    for _ in 0..64 * 3 {
+        app.update();
+    }
+    let world = app.world();
+    let left: Vec<u8> = [first, second]
+        .into_iter()
+        .filter_map(|id| world.get::<DroppedItem>(id))
+        .map(|item| item.stack().count)
+        .collect();
+    assert_eq!(left, [3]);
+}

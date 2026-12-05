@@ -3,6 +3,7 @@
 
 mod ao;
 mod buffers;
+mod fluid;
 mod greedy;
 mod light;
 mod mesher;

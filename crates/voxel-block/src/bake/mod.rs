@@ -36,6 +36,10 @@ pub struct RegistryBuilder<'a> {
     pub textures: &'a TextureTable,
     /// Block tag files.
     pub tags: &'a BTreeMap<ResourceLocation, TagFile>,
+    /// Fluid texture array locations, which flowing fluid surfaces sample instead of
+    /// the block array.
+    #[builder(default)]
+    pub fluid_textures: Option<&'a TextureTable>,
 }
 
 impl RegistryBuilder<'_> {
@@ -121,6 +125,20 @@ impl RegistryBuilder<'_> {
                     block: id.to_string(),
                 });
             }
+            // Flow rules and fluid rendering read Java's sixteen levels by index.
+            if data.fluid.is_some()
+                && !data.properties.get("level").is_some_and(|values| {
+                    values.len() == usize::from(crate::FluidLevel::VALUES)
+                        && values
+                            .iter()
+                            .enumerate()
+                            .all(|(level, value)| *value == level.to_string())
+                })
+            {
+                return Err(RegistryError::BadFluidLevels {
+                    block: id.to_string(),
+                });
+            }
             if data.light_emission > BlockDef::MAX_LIGHT {
                 return Err(RegistryError::BadLightEmission {
                     block: id.to_string(),
@@ -139,6 +157,7 @@ impl RegistryBuilder<'_> {
                 .cull_same(data.cull_same)
                 .view_medium(data.view_medium)
                 .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
+                .flow_texture(baker.flow_texture()?)
                 .build();
             states.extend(baker.bake_states(&def, &mut light_shapes)?);
             blocks.push(def);
@@ -274,6 +293,28 @@ impl BlockBaker<'_> {
         texture: &ResourceLocation,
     ) -> Result<TextureRef, RegistryError> {
         self.builder.textures.get(texture).ok_or_else(|| {
+            RegistryError::MissingTexture {
+                block: self.id.to_string(),
+                texture: texture.to_string(),
+            }
+        })
+    }
+
+    /// Fluid texture array location of the block's flowing-surface texture, if it names one.
+    fn flow_texture(&self) -> Result<Option<TextureRef>, RegistryError> {
+        let Some(texture) = self
+            .data
+            .fluid
+            .as_ref()
+            .and_then(|f| f.flow_texture.as_ref())
+        else {
+            return Ok(None);
+        };
+        // Headless fixtures build no fluid array and draw no flowing surfaces.
+        let Some(table) = self.builder.fluid_textures else {
+            return Ok(None);
+        };
+        table.get(texture).map(Some).ok_or_else(|| {
             RegistryError::MissingTexture {
                 block: self.id.to_string(),
                 texture: texture.to_string(),
@@ -1832,6 +1873,42 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// Fluid states carry Java's level from their `level` property, which must list 0 to 15.
+    #[test]
+    fn fluids_bake_their_level_and_require_all_sixteen() {
+        let levels: Vec<String> =
+            (0..16).map(|level| format!(r#""{level}""#)).collect();
+        let fluid = |values: &[String]| {
+            Fixture::new()
+                .simple(
+                    "liquid",
+                    "block/cube_all",
+                    r#"{"all":"block/stone"}"#,
+                    &format!(
+                        r#"{{"solid":false,"render_layer":"translucent","view_medium":"water","fluid":{{}},"properties":{{"level":[{}]}}}}"#,
+                        values.join(",")
+                    ),
+                )
+                .build()
+        };
+        let registry = fluid(&levels).unwrap();
+        let block = registry.block_by_name("liquid").unwrap();
+        let first = registry.default_state(block);
+        for level in 0..16u16 {
+            let state = registry.state(BlockId(first.0 + level));
+            assert_eq!(
+                state.fluid.map(crate::FluidLevel::level),
+                Some(level as u8)
+            );
+        }
+        assert_eq!(
+            fluid(&levels[..15]).unwrap_err(),
+            RegistryError::BadFluidLevels {
+                block: "horizon:liquid".to_owned()
+            }
+        );
     }
 
     /// Water must have a translucent, closed volume even without a surface drop.

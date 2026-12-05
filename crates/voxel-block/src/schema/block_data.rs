@@ -44,6 +44,16 @@ pub enum ViewMedium {
     Water,
 }
 
+/// Marks a block as a fluid whose `level` property follows Java's water levels.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FluidFile {
+    /// Animated texture of flowing surfaces in the fluid texture array, sampled like
+    /// Java's 32-pixel `water_flow`; still textures are used when absent.
+    #[serde(default)]
+    pub flow_texture: Option<crate::ResourceLocation>,
+}
+
 /// A `data/<ns>/block/*.json` file: what MC defines in code.
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +114,10 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub surface_drop: u8,
+    /// Makes the block a fluid that flows and renders by its `level` property.
+    #[serde(default)]
+    #[builder(default)]
+    pub fluid: Option<FluidFile>,
 }
 
 impl BlockDataFile {

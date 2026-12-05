@@ -6,17 +6,28 @@ use voxel_chunk::{Chunk, ChunkPos};
 use voxel_physics::{SolidQuery, Sweep, VoxelCollider};
 
 use super::{DropIndex, DroppedItem, MergeSlot, merge::PendingMerge};
-use crate::{ReadVoxels, VoxelReader};
+use crate::{FluidContact, ReadVoxels, VoxelReader};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DropMotion {
     previous: Vec3,
     pub(super) position: Vec3,
     velocity: Option<Vec3>,
+    /// Whether the last step floated in water, where a stack bobs without ever resting.
+    pub(super) floating: bool,
 }
 
 impl DropMotion {
     const SIZE: f32 = 0.30;
+    /// Java's `ItemEntity` floats once water reaches this far above its bottom.
+    const FLOAT_DEPTH: f32 = 0.1;
+    /// Steady rise of Java's 0.0005-per-tick lift against its 0.98 drag, per second.
+    const RISE_SPEED: f32 = 0.49;
+    /// Steady speeds Java's 0.014-per-tick current reaches against the horizontal
+    /// (0.99 × 0.98) and vertical (0.98) per-tick drags, per second.
+    const CURRENT_SPEED: Vec3 = Vec3::new(9.12, 13.72, 9.12);
+    /// Those per-tick drags as continuous decay rates: -ln(drag) × 20 ticks per second.
+    const WATER_DRAG: Vec3 = Vec3::new(0.605, 0.404, 0.605);
 
     /// Starts interpolation at the launch position.
     pub(super) fn new(position: Vec3, velocity: Vec3) -> Self {
@@ -24,6 +35,7 @@ impl DropMotion {
             previous: position,
             position,
             velocity: Some(velocity),
+            floating: false,
         }
     }
 
@@ -33,16 +45,28 @@ impl DropMotion {
     }
 
     /// Sweeps against the same block shapes as the player, including slabs and fences.
+    /// In `water` deeper than Java's float depth the stack drifts up and downstream
+    /// instead of falling.
     fn advance(
         &mut self,
         collider: &VoxelCollider<'_, impl SolidQuery>,
+        water: FluidContact,
         dt: f32,
     ) {
         let Some(mut velocity) = self.velocity else {
             return;
         };
         self.previous = self.position;
-        velocity.y = (velocity.y - 16. * dt).max(-32.);
+        self.floating = water.depth > Self::FLOAT_DEPTH;
+        if self.floating {
+            // Items follow the normalized flow, unlike players, as in Java.
+            let current = water.flow.normalize_or_zero() * Self::CURRENT_SPEED;
+            let target = current + Vec3::Y * Self::RISE_SPEED;
+            velocity += (target - velocity)
+                * (Vec3::ONE - (-Self::WATER_DRAG * dt).exp());
+        } else {
+            velocity.y = (velocity.y - 16. * dt).max(-32.);
+        }
         let half = Vec3::splat(Self::SIZE * 0.5);
         let hit = collider
             .sweep(DroppedItem::bounds_at(self.position), velocity * dt);
@@ -135,13 +159,26 @@ impl DroppedItem {
     ) {
         let view = world.view();
         let collider = VoxelCollider::new(&view);
+        let registry = world.registry();
         let dt = time.delta_secs();
         for (id, mut item, indexed) in &mut drops {
-            if item.motion.at_rest() && item.pickup_delay <= 0. {
+            // A resting stack checks only its own cell, so dry stacks stay asleep cheaply.
+            let in_fluid = view
+                .block(item.position().floor().as_ivec3())
+                .is_some_and(|cell| registry.state(cell).fluid.is_some());
+            if item.motion.at_rest() && item.pickup_delay <= 0. && !in_fluid {
                 continue;
             }
+            let water = if in_fluid || !item.motion.at_rest() {
+                view.fluid_contact(item.bounds())
+            } else {
+                FluidContact::default()
+            };
+            if water.depth > DropMotion::FLOAT_DEPTH {
+                item.motion.velocity.get_or_insert(Vec3::ZERO);
+            }
             if !item.motion.at_rest() {
-                item.motion.advance(&collider, dt);
+                item.motion.advance(&collider, water, dt);
                 index.track(id, item.position());
             }
             if item.pickup_delay > 0. {

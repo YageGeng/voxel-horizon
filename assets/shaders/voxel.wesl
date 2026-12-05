@@ -27,6 +27,19 @@ var block_sampler: sampler;
 // [frames, frame_ms] per array layer.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<storage, read> animations: array<vec2<u32>>;
+// Flowing water's own array of larger frames, like Java's 32-pixel `water_flow`, and its
+// [frames, frame_ms] per layer. Only blended surfaces sample it.
+@if(VOXEL_BLEND)
+@group(constants::MATERIAL_BIND_GROUP) @binding(108)
+var fluid_array: texture_2d_array<f32>;
+@if(VOXEL_BLEND)
+@group(constants::MATERIAL_BIND_GROUP) @binding(109)
+var<storage, read> fluid_animations: array<vec2<u32>>;
+
+// Current frame of an animated layer from its [frames, frame_ms] entry.
+fn animation_frame(anim: vec2<u32>) -> u32 {
+    return (u32(globals.time * 1000.0) / max(anim.y, 1u)) % max(anim.x, 1u);
+}
 
 // Adapt the centroid-interpolated inputs to Bevy's standard PBR interface locally.
 @fragment
@@ -53,10 +66,25 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     // UV_1.x is the base array layer; decompression and interpolation can
     // turn 3.0 into 2.9999, so round before truncating. Clamp so a bad
     // layer can never index past the animation table.
-    let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
-    let anim = animations[base];
-    let frame = (u32(globals.time * 1000.0) / max(anim.y, 1u)) % max(anim.x, 1u);
-    let texel = textureSample(block_array, block_sampler, in.uv, i32(base + frame));
+    var texel: vec4<f32>;
+    @if(VOXEL_BLEND) {
+        // Flowing water encodes its fluid array layer as -(layer + 1). Explicit gradients
+        // keep both lookups valid inside a branch that varies per fragment.
+        let ddx = dpdx(in.uv);
+        let ddy = dpdy(in.uv);
+        if in.uv_b.x < 0.0 {
+            let base = min(u32(-in.uv_b.x - 0.5), arrayLength(&fluid_animations) - 1u);
+            let layer = i32(base + animation_frame(fluid_animations[base]));
+            texel = textureSampleGrad(fluid_array, block_sampler, in.uv, layer, ddx, ddy);
+        } else {
+            let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
+            let layer = i32(base + animation_frame(animations[base]));
+            texel = textureSampleGrad(block_array, block_sampler, in.uv, layer, ddx, ddy);
+        }
+    } @else {
+        let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
+        texel = textureSample(block_array, block_sampler, in.uv, i32(base + animation_frame(animations[base])));
+    }
 
     // Both light channels are constant on a quad. Only corner AO interpolates within a packed level.
     var packed_light = abs(in.uv_b.y);

@@ -210,6 +210,9 @@ pub struct BlockState {
     /// Whether the state collides with bodies.
     #[builder(default)]
     pub solid: bool,
+    /// Level of a fluid state; fluids render and flow by it instead of their model.
+    #[builder(default)]
+    pub fluid: Option<crate::FluidLevel>,
 }
 
 impl BlockState {

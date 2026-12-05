@@ -4,7 +4,6 @@
   "render_layer": "translucent",
   "cull_same": true,
   "view_medium": "water",
-  "surface_drop": 2,
   "tints": [
     [
       63,
@@ -12,5 +11,28 @@
       228
     ]
   ],
-  "biome_tint": "water"
+  "biome_tint": "water",
+  "properties": {
+    "level": [
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+    ]
+  },
+  "fluid": {
+    "flow_texture": "horizon:fluid/water_flow"
+  }
 }

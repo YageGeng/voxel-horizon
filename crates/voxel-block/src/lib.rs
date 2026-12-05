@@ -6,6 +6,7 @@ mod behavior;
 mod coverage;
 mod error;
 mod face;
+mod fluid;
 mod hardness;
 mod id;
 mod item;
@@ -23,6 +24,7 @@ pub use bake::RegistryBuilder;
 pub use behavior::{BehaviorFile, CollisionShape};
 pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
+pub use fluid::FluidLevel;
 pub use hardness::Hardness;
 pub use id::BlockId;
 pub use item::{DisplayTransform, ItemDisplay, ItemModel};
@@ -33,8 +35,9 @@ pub use resolve::ModelResolver;
 pub use schema::{
     AnimationMeta, BadVariant, BiomeTint, BlockDataFile, BlockStateFile,
     CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile, FaceFile,
-    FromJson, ItemDataFile, Layer, McMeta, ModelFile, RotationFile, TagEntry,
-    TagFile, ToolFile, TransformFile, VariantModel, VariantValue, ViewMedium,
+    FluidFile, FromJson, ItemDataFile, Layer, McMeta, ModelFile, RotationFile,
+    TagEntry, TagFile, ToolFile, TransformFile, VariantModel, VariantValue,
+    ViewMedium,
 };
 pub use state::{BakedFace, BlockState, TileKey};
 pub use tags::TagId;

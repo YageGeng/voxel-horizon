@@ -85,6 +85,10 @@ const PAINT: Field = Field {
     offset: 115,
     count: 12,
 };
+const FLOWING: Field = Field {
+    offset: 127,
+    count: 1,
+};
 
 // Content loading caps layers and paints at what these fields can address.
 const _: () = assert!(U.max() == TextureRef::MAX_UV_STEP && V.max() == U.max());
@@ -127,6 +131,9 @@ pub struct PackedVertex {
     /// Registry paint palette index.
     #[builder(default)]
     pub paint: u16,
+    /// Samples `layer` of the fluid texture array, Java's flowing-water sprite.
+    #[builder(default)]
+    pub flowing: bool,
 }
 
 impl PackedVertex {
@@ -219,6 +226,7 @@ impl PackedVertex {
             (ITEM_LIGHT, u32::from(self.item_light)),
             (LIGHT, u32::from(self.light)),
             (PAINT, u32::from(self.paint)),
+            (FLOWING, u32::from(self.flowing)),
         ] {
             clamped |= field.put(&mut bits, value);
         }
@@ -256,6 +264,7 @@ impl From<[u32; 4]> for PackedVertex {
             .item_light(ITEM_LIGHT.get(bits) == 1)
             .light(LIGHT.get(bits) as u16)
             .paint(PAINT.get(bits) as u16)
+            .flowing(FLOWING.get(bits) == 1)
             .build()
     }
 }
@@ -318,6 +327,7 @@ mod tests {
             .item_light(true)
             .light(0x3FF)
             .paint(4095)
+            .flowing(true)
             .build();
         assert_eq!(round_trip(v), v);
     }

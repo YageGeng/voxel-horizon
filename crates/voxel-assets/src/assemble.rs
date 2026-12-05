@@ -228,15 +228,20 @@ impl ContentAssets<'_> {
         let mut files = self.collect(handles)?;
 
         let mut array = TextureArrayBuilder::default();
+        // Fluid textures keep their own edge, like Java's 32-pixel flowing water.
+        let mut fluids = TextureArrayBuilder::default();
         let mut animated = 0;
-        // Only block and item textures become layers; others, such as entity atlases, are
-        // composite sources.
+        // Only block, item and fluid textures become layers; others, such as entity
+        // atlases, are composite sources.
         for (id, handle) in &files.textures {
-            if !(id.path().starts_with("block/")
-                || id.path().starts_with("item/"))
-            {
+            let path = id.path();
+            let target = if path.starts_with("fluid/") {
+                &mut fluids
+            } else if path.starts_with("block/") || path.starts_with("item/") {
+                &mut array
+            } else {
                 continue;
-            }
+            };
             let image =
                 self.images.get(handle).ok_or_else(|| ContentError::Load {
                     path: id.to_string(),
@@ -248,7 +253,7 @@ impl ContentAssets<'_> {
                 .map(AnimationMeta::frame_ms);
             let opacity = meta.and_then(|m| m.opacity).unwrap_or(u8::MAX);
             animated += usize::from(frame_ms.is_some());
-            array.push_with_opacity(id, image, frame_ms, opacity)?;
+            target.push_with_opacity(id, image, frame_ms, opacity)?;
         }
         for (id, file) in &files.composites {
             array.push_composite(id, file, |source| {
@@ -263,12 +268,13 @@ impl ContentAssets<'_> {
             files.composites.len()
         );
         let built = array.finish();
+        let fluid = fluids.finish();
         // Headless builds have no device limit but still need the packed-vertex cap.
-        built.check_layers(
-            self.device.as_ref().map_or(u32::MAX, |device| {
-                device.limits().max_texture_array_layers
-            }),
-        )?;
+        let device_limit = self.device.as_ref().map_or(u32::MAX, |device| {
+            device.limits().max_texture_array_layers
+        });
+        built.check_layers(device_limit)?;
+        fluid.check_layers(device_limit)?;
         let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
         let registry = RegistryBuilder::builder()
@@ -277,6 +283,7 @@ impl ContentAssets<'_> {
             .models(&files.models)
             .textures(&built.table)
             .tags(&files.tags)
+            .fluid_textures(Some(&fluid.table))
             .build()
             .build()?;
 
@@ -358,6 +365,13 @@ impl ContentAssets<'_> {
                     )))
                     .table(built.table)
                     .opaque(opaque)
+                    .fluid_array(self.images.add(fluid.image))
+                    .fluid_animations(self.shader_buffers.add(
+                        ShaderBuffer::new(
+                            fluid.animations,
+                            RenderAssetUsages::RENDER_WORLD,
+                        ),
+                    ))
                     .build(),
             )
             .worldgen(Generator(Arc::new(generator)))

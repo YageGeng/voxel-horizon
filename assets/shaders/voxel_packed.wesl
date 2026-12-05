@@ -1,7 +1,7 @@
 // Decodes the 16-byte packed voxel vertex shared by the forward and prepass vertex entries.
 // The 128-bit layout must match `PackedVertex` in crates/voxel-mesh/src/packed.rs:
 // x 0..20, y 20..40, z 40..60, u 60..74, v 74..88, layer 88..100, face 100..103,
-// water 103, item light 104, light + AO 105..115, paint 115..127.
+// water 103, item light 104, light + AO 105..115, paint 115..127, flowing 127.
 
 import bevy_render::color_operations::srgb_to_linear;
 
@@ -92,7 +92,9 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
     if bits(w, 104u, 1u) == 1u {
         light = 0.0;
     }
-    out.uv_b = vec2<f32>(f32(bits(w, 88u, 12u)), light);
+    // A negative layer, -(layer + 1), selects the fluid texture array for flowing water.
+    let layer = f32(bits(w, 88u, 12u));
+    out.uv_b = vec2<f32>(select(layer, -layer - 1.0, bits(w, 127u, 1u) == 1u), light);
 
     // Clamp so a corrupt index can never read past the palette. Paint is constant per quad,
     // so linearizing per vertex matches per-fragment conversion at a fraction of the cost.

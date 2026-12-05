@@ -4,10 +4,13 @@ use std::cell::RefCell;
 
 use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{Aabb, BlockId, BlockRegistry, Face, Layer, ViewMedium};
+use voxel_block::{
+    Aabb, BlockDef, BlockId, BlockRegistry, BlockState, Face, Layer, ViewMedium,
+};
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks, SkyNeighborhood};
 
 use crate::ao::AoSampler;
+use crate::fluid::FluidSurface;
 use crate::greedy::FaceMask;
 use crate::light::{LightVolume, SkyLight, SkyScratch};
 use crate::water::{WaterRuns, WaterVolume};
@@ -281,6 +284,9 @@ impl FaceEmitter<'_> {
     ) -> Option<f32> {
         let state = self.registry.state(id);
         let block = self.registry.block(state.block);
+        if state.fluid.is_some() {
+            return Some(self.emit_fluid(index, cell, state, block, data));
+        }
         let translucent = state.layer == Layer::Translucent;
         // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
         let cutout = state.layer == Layer::Cutout;
@@ -299,22 +305,8 @@ impl FaceEmitter<'_> {
                 let ao = face.ao_face.map_or([3; 4], |side| {
                     self.ao.levels(index, side, &face.corners)
                 });
-                let block_level =
-                    self.light.map_or(block.light_emission, |light| {
-                        light.face_level(
-                            cell,
-                            face.boundary,
-                            block.light_emission,
-                        )
-                    });
-                let sky_level = self.sky.level(
-                    cell + face.boundary.map_or(IVec3::ZERO, Face::normal),
-                );
-                // Keep full daylight encoded as zero so standalone and outdoor vertices retain their old values.
-                let light_bits = u16::from(u8::from(LightLevels::new(
-                    sky_level,
-                    block_level,
-                ))) << 2;
+                let light_bits =
+                    self.light_bits(cell, face.boundary, block.light_emission);
                 let levels = ao.map(|corner| light_bits | u16::from(corner));
                 // Merging keeps shading exact only when all corners match;
                 // translucent faces stay single so each sorts by its own
@@ -346,6 +338,64 @@ impl FaceEmitter<'_> {
             }
         });
         (block.view_medium == ViewMedium::Water).then_some(surface.height())
+    }
+
+    /// Packed light of a face on `boundary` of `cell`, above its two AO bits.
+    fn light_bits(
+        &self,
+        cell: IVec3,
+        boundary: Option<Face>,
+        emission: u8,
+    ) -> u16 {
+        let block_level = self.light.map_or(emission, |light| {
+            light.face_level(cell, boundary, emission)
+        });
+        let sky_level = self
+            .sky
+            .level(cell + boundary.map_or(IVec3::ZERO, Face::normal));
+        // Keep full daylight encoded as zero so standalone and outdoor vertices retain their old values.
+        u16::from(u8::from(LightLevels::new(sky_level, block_level))) << 2
+    }
+
+    /// Draws a fluid cell like Java's `LiquidBlockRenderer` and returns its own height,
+    /// which bounds its optical volume.
+    // Kept out of `emit`, whose solid-block path is hot: inlined, this rarely taken branch
+    // slowed meshing chunks without water by about 5%.
+    #[inline(never)]
+    fn emit_fluid(
+        &self,
+        index: usize,
+        cell: IVec3,
+        state: &BlockState,
+        block: &BlockDef,
+        data: &mut ChunkMeshData,
+    ) -> f32 {
+        let surface = FluidSurface::new(self.registry, state, |delta| {
+            self.blocks
+                .at(index.wrapping_add_signed(PaddedBlocks::offset(delta)))
+        });
+        let origin = cell.as_vec3();
+        state.for_each_face_group(self.chunk_origin + cell, |faces| {
+            for face in faces {
+                let Some((quad, fluid_layer)) =
+                    surface.quad(face, block.flow_texture)
+                else {
+                    continue;
+                };
+                // Java draws fluids without ambient occlusion.
+                let shade =
+                    self.light_bits(cell, face.boundary, block.light_emission)
+                        | 3;
+                data.translucent.push_fluid_face(
+                    origin,
+                    quad,
+                    face,
+                    fluid_layer,
+                    [shade; 4],
+                );
+            }
+        });
+        surface.height()
     }
 }
 
@@ -481,6 +531,13 @@ mod tests {
                 "../../../assets/content/data/horizon/block/water.json"
             ),
         );
+        // Water's lowered cube before fluids, which non-fluid blocks still use.
+        f.simple(
+            "lowered",
+            "base/cube",
+            "glass",
+            r#"{"solid":false,"selectable":false,"render_layer":"translucent","cull_same":true,"view_medium":"water","surface_drop":2}"#,
+        );
         for (name, cull_same) in
             [("full_water", true), ("unculled_water", false)]
         {
@@ -531,16 +588,26 @@ mod tests {
             (tex("block/leaves"), still(1)),
             (tex("block/glass"), TextureRef { base_layer: 3 }),
         ]));
+        let fluids = TextureTable(HashMap::from([(
+            tex("horizon:fluid/water_flow"),
+            TextureRef {
+                base_layer: FLOW_LAYER,
+            },
+        )]));
         RegistryBuilder::builder()
             .states(&f.states)
             .data(&f.data)
             .models(&f.models)
             .textures(&textures)
             .tags(&BTreeMap::new())
+            .fluid_textures(Some(&fluids))
             .build()
             .build()
             .unwrap()
     }
+
+    /// Fluid texture array layer of the shipped water's flow texture in the test registry.
+    const FLOW_LAYER: u16 = 2;
 
     fn near<const N: usize>(a: [f32; N], b: [f32; N]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
@@ -975,11 +1042,140 @@ mod tests {
         }
     }
 
+    /// State of the shipped water at `level`.
+    fn water_level(r: &BlockRegistry, level: u8) -> BlockId {
+        r.with_property(id(r, "liquid"), "level", &level.to_string())
+            .unwrap()
+    }
+
+    /// Decoded quads of `b`, four vertices each.
+    fn quads(b: &MeshBuffers) -> Vec<[crate::PackedVertex; 4]> {
+        let vertices = verts(b);
+        let (quads, tail) = vertices.as_chunks::<4>();
+        assert!(tail.is_empty());
+        quads.to_vec()
+    }
+
+    /// Corners average the four cells around them with Java's weights, so neighboring
+    /// surfaces meet without cracks and water hides every face it shares with water.
+    #[test]
+    fn fluid_corners_average_neighbors_like_java() {
+        let r = registry();
+        let source = water_level(&r, 0);
+        let m = mesh(
+            &r,
+            &[
+                ([1, 0, 1], source),
+                ([1, 1, 1], source),
+                ([2, 1, 1], source),
+            ],
+        );
+        let b = &m.translucent;
+        // Lower cell: bottom and four full sides; upper cells: top, three sides, one bottom.
+        assert_eq!(b.quad_count(), 14);
+        // An open corner averages 8/9 (weight 10) with two empty cells (weight 1 each).
+        let open = 1.0 + (8.0 / 9.0 * 10.0) / 12.0;
+        // A corner on the seam also counts the other cell's 8/9 and one empty diagonal.
+        let seam = 1.0 + (8.0 / 9.0 * 20.0) / 22.0;
+        let tops: Vec<_> = quads(b)
+            .into_iter()
+            .filter(|q| q.iter().all(|v| v.position.y > 1.5))
+            .collect();
+        assert_eq!(tops.len(), 2);
+        for top in &tops {
+            assert!(top.iter().all(|v| v.face == crate::PackedVertex::TILTED));
+            for v in top {
+                let expected = if (v.position.x - 2.0).abs() < 1e-4 {
+                    seam
+                } else {
+                    open
+                };
+                assert!((v.position.y - expected).abs() < 1e-4, "{v:?}");
+            }
+        }
+        for (quad, center) in quads(b).iter().zip(&b.quad_centers) {
+            let sum: Vec3 = quad.iter().map(|v| v.position).sum();
+            assert!(center.abs_diff_eq(sum / 4.0, 1e-4));
+            // Nothing is drawn on the seam between the two upper cells.
+            assert!(!quad.iter().all(|v| {
+                near([v.position.x], [2.0]) && v.position.y >= 1.0
+            }));
+            assert!(quad.iter().all(|v| v.water));
+        }
+        // The covered lower cell fills its whole height under water.
+        assert!(quads(b).iter().any(|q| {
+            q.iter().all(|v| near([v.position.z], [1.0]))
+                && q.iter()
+                    .any(|v| near([v.position.x, v.position.y], [1.0; 2]))
+                && q.iter().any(|v| v.position.y == 0.0)
+        }));
+        assert_eq!(
+            m.water.iter().map(|w| w.bounds.max.y).fold(0.0, f32::max),
+            1.875,
+            "the optical volume stops at the cell's own 8/9 height, in sixteenths"
+        );
+    }
+
+    /// A top over flowing water turns the middle of the flow texture downstream, sides
+    /// sample its top-left quarter down to the surface, and still water keeps its texture.
+    #[test]
+    fn flowing_surfaces_sample_the_flow_texture_downstream() {
+        let r = registry();
+        let m = mesh(
+            &r,
+            &[
+                ([1, 1, 1], water_level(&r, 0)),
+                ([2, 1, 1], water_level(&r, 1)),
+                ([6, 1, 6], water_level(&r, 0)),
+            ],
+        );
+        let step = 1.0 / 256.0;
+        for quad in quads(&m.translucent) {
+            let [x, y, z] = [0, 1, 2].map(|axis| {
+                quad.iter().map(|v| v.position[axis]).sum::<f32>() / 4.0
+            });
+            let still = x > 5.0;
+            let code = quad[0].face;
+            let top = code == face([0.0, 1.0, 0.0])
+                || code == crate::PackedVertex::TILTED;
+            let bottom = code == face([0.0, -1.0, 0.0]);
+            // Java draws every side with the flow texture, even beside still water.
+            if bottom || (still && top) {
+                assert!(quad.iter().all(|v| !v.flowing && v.layer == 3));
+            } else if top {
+                // Both cells flow east, so texture v runs along +x.
+                for v in &quad {
+                    assert!(v.flowing && v.layer == FLOW_LAYER);
+                    let dx = v.position.x - (x.floor() + 0.5);
+                    let dz = v.position.z - (z.floor() + 0.5);
+                    assert!((v.uv.x - (0.5 - 0.5 * dz)).abs() <= step, "{v:?}");
+                    assert!((v.uv.y - (0.5 + 0.5 * dx)).abs() <= step, "{v:?}");
+                }
+            } else {
+                assert!(y > 1.0 && y < 2.0 && z > 0.0, "a side face");
+                for v in &quad {
+                    assert!(v.flowing && v.layer == FLOW_LAYER);
+                    assert!(
+                        v.uv.x == 0.0 || (v.uv.x - 0.5).abs() <= step,
+                        "{v:?}"
+                    );
+                    let surface = v.position.y - 1.0;
+                    let expected = if surface == 0.0 {
+                        0.5
+                    } else {
+                        (1.0 - surface) * 0.5
+                    };
+                    assert!((v.uv.y - expected).abs() <= step, "{v:?}");
+                }
+            }
+        }
+    }
+
     /// Air lowers the outer surface and its side walls; adjacent water keeps a closed volume.
     #[test]
     fn exposed_liquid_changes_geometry_and_sort_centers() {
         let r = registry();
-        let water = id(&r, "liquid");
+        let water = id(&r, "lowered");
         let m = mesh(
             &r,
             &[([1, 0, 1], water), ([1, 1, 1], water), ([2, 1, 1], water)],
@@ -1030,7 +1226,7 @@ mod tests {
     #[test]
     fn liquid_height_step_reads_horizontal_and_vertical_chunk_neighbors() {
         let r = registry();
-        let water = id(&r, "liquid");
+        let water = id(&r, "lowered");
         let stone = id(&r, "stone");
         let mut hood = ChunkNeighborhood::new(Arc::new(chunk_with(&[(
             [31, 31, 5],
@@ -1349,7 +1545,7 @@ mod tests {
     #[test]
     fn buried_uniform_liquid_draws_a_strip_below_each_diagonal_air_gap() {
         let r = registry();
-        let water = id(&r, "liquid");
+        let water = id(&r, "lowered");
         for (side, gap, center) in [
             (Face::North, [5, 0, 31], [5.5, 31.9375, 0.0]),
             (Face::South, [5, 0, 0], [5.5, 31.9375, 32.0]),
