@@ -1,4 +1,5 @@
 //! Crosshair, persistent nine-cell hotbar and the modal storage grid.
+mod furnace;
 mod hotbar;
 mod perspective;
 mod preview;
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_inventory::{MenuSlot, Section, SectionKind};
 
+pub(crate) use furnace::FurnaceGauge;
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
 pub(crate) use perspective::PerspectiveHud;
@@ -149,8 +151,8 @@ impl InventoryHud {
     }
 
     /// Builds `layout`'s screen on demand on the shared glass screen: each section a grid
-    /// under its heading, and a crafting result in one row with its grid and an arrow, like
-    /// Java's crafting screens.
+    /// under its heading, a crafting result in one row with its grid and an arrow, and a
+    /// furnace's slots in one row with its flame and progress arrow, like Java's screens.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
         layout: &MenuLayout,
@@ -158,7 +160,15 @@ impl InventoryHud {
         let screen =
             GlassScreen::spawn(commands, layout.title, layout.title, Val::Auto);
         commands.entity(screen.panel).insert(MenuFrame);
-        let mut sections = layout.sections.iter().enumerate();
+        if layout.furnace {
+            FurnaceGauge::row(commands, screen.panel, layout.sections);
+        }
+        // The furnace row draws the furnace's three sections.
+        let mut sections = layout
+            .sections
+            .iter()
+            .enumerate()
+            .skip(if layout.furnace { 3 } else { 0 });
         while let Some((index, section)) = sections.next() {
             if let Some(&Some(heading)) = layout.headings.get(index) {
                 screen.heading(commands, heading);
@@ -187,7 +197,7 @@ impl InventoryHud {
             if let Some((grid, cells)) = sections.next() {
                 Self::grid(commands, row, grid, cells, width);
             }
-            Self::arrow(commands, row);
+            Self::arrow(commands, row, TEXT_DIM);
             let result = InventorySlot::spawn(
                 commands,
                 Slot::at(section, 0),
@@ -246,45 +256,55 @@ impl InventoryHud {
         }
     }
 
-    /// Appends the arrow from a crafting grid to its result: a shaft and a chevron head drawn
-    /// with borders, since the player's chosen font may lack an arrow glyph.
-    fn arrow(commands: &mut Commands<'_, '_>, parent: Entity) {
-        commands.spawn((
-            Pickable::IGNORE,
-            Node {
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            ChildOf(parent),
-            children![
-                (
-                    Node {
-                        width: px(18),
-                        height: px(3),
-                        ..default()
-                    },
-                    BackgroundColor(TEXT_DIM),
-                ),
-                (
-                    Node {
-                        width: px(10),
-                        height: px(10),
-                        margin: UiRect::left(px(-9)),
-                        border: UiRect {
-                            top: px(3),
-                            right: px(3),
+    /// Appends an arrow in `color` from a crafting grid or furnace to its result: a shaft
+    /// and a chevron head drawn with borders, since the player's chosen font may lack an
+    /// arrow glyph. Its fixed size lets a clipped copy line up over it.
+    fn arrow(
+        commands: &mut Commands<'_, '_>,
+        parent: Entity,
+        color: Color,
+    ) -> Entity {
+        commands
+            .spawn((
+                Pickable::IGNORE,
+                Node {
+                    width: px(22),
+                    height: px(14),
+                    flex_shrink: 0.,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                ChildOf(parent),
+                children![
+                    (
+                        Node {
+                            width: px(18),
+                            height: px(3),
                             ..default()
                         },
-                        ..default()
-                    },
-                    BorderColor::all(TEXT_DIM),
-                    UiTransform {
-                        rotation: Rot2::degrees(45.),
-                        ..default()
-                    },
-                ),
-            ],
-        ));
+                        BackgroundColor(color),
+                    ),
+                    (
+                        Node {
+                            width: px(10),
+                            height: px(10),
+                            margin: UiRect::left(px(-9)),
+                            border: UiRect {
+                                top: px(3),
+                                right: px(3),
+                                ..default()
+                            },
+                            ..default()
+                        },
+                        BorderColor::all(color),
+                        UiTransform {
+                            rotation: Rot2::degrees(45.),
+                            ..default()
+                        },
+                    ),
+                ],
+            ))
+            .id()
     }
 
     /// Hides the crosshair while the pointer is used for inventory management.

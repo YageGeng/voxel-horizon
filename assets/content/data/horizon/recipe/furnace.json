@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "###",
+    "# #",
+    "###"
+  ],
+  "key": {
+    "#": "#horizon:stone_crafting_materials"
+  },
+  "result": {
+    "id": "horizon:furnace"
+  }
+}

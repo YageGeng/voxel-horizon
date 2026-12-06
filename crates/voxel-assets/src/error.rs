@@ -86,6 +86,14 @@ pub enum ContentError {
         /// What is wrong with it.
         reason: String,
     },
+    /// A furnace fuel map names an unknown item or item tag.
+    #[error("furnace fuels `{map}`: {reason}")]
+    Fuels {
+        /// Fuel map id.
+        map: voxel_block::ResourceLocation,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// An asset failed to load.
     #[error("failed to load `{path}`: {reason}")]
     Load {

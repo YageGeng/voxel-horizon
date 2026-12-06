@@ -18,16 +18,18 @@ pub(crate) use input::InventoryInput;
 pub(crate) use layout::MenuLayout;
 use player::InventoryPlayer;
 pub(crate) use pointer::{InventoryPanel, InventoryPointer};
-pub(crate) use storage::{MenuStorage, Slot, SlotStores};
+pub(crate) use storage::{BlockStores, MenuStorage, Slot, SlotStores};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_inventory::{SpreadPlan, TransferAmount};
-use voxel_world::{ChestId, WorldSave};
+use voxel_world::{BlockEntityId, WorldSave};
 
 /// The block a menu was opened from, which must stay in place and within reach.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MenuBlock {
     /// A chest, by the identity of its storage.
-    Chest(ChestId),
+    Chest(BlockEntityId),
+    /// A furnace, by the identity of its storage.
+    Furnace(BlockEntityId),
     /// A crafting table at this cell; it stores nothing.
     CraftingTable(IVec3),
 }
@@ -36,7 +38,7 @@ impl MenuBlock {
     /// The cell the block stands in.
     pub(crate) fn cell(self) -> IVec3 {
         match self {
-            Self::Chest(id) => id.cell(),
+            Self::Chest(id) | Self::Furnace(id) => id.cell(),
             Self::CraftingTable(cell) => cell,
         }
     }
@@ -49,8 +51,14 @@ impl MenuBlock {
     ) -> bool {
         match self {
             Self::Chest(_) => registry.is_chest(state),
+            Self::Furnace(_) => registry.is_furnace(state),
             Self::CraftingTable(_) => registry.is_crafting_table(state),
         }
+    }
+
+    /// Whether the menu shows a container stored for this block, which must still exist.
+    pub(crate) const fn stores(self) -> bool {
+        !matches!(self, Self::CraftingTable(_))
     }
 }
 
@@ -90,6 +98,9 @@ impl Screen {
             }
             Self::Inventory(Some(MenuBlock::CraftingTable(_))) => {
                 Some(&MenuLayout::CRAFTING)
+            }
+            Self::Inventory(Some(MenuBlock::Furnace(_))) => {
+                Some(&MenuLayout::FURNACE)
             }
             Self::Settings => None,
         }
@@ -145,14 +156,6 @@ impl InventoryMenu {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
             Screen::Settings => None,
-        }
-    }
-
-    /// Returns the world instance this menu currently owns.
-    pub(crate) fn chest(&self) -> Option<ChestId> {
-        match self.block()? {
-            MenuBlock::Chest(id) => Some(id),
-            MenuBlock::CraftingTable(_) => None,
         }
     }
 

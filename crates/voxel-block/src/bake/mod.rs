@@ -18,8 +18,8 @@ use crate::schema::{
 use crate::tags::{TagExpander, TagTable};
 use crate::{
     Aabb, Axis, BakedFace, BlockDef, BlockId, BlockRegistry, BlockState, Face,
-    InvalidQuarter, Layer, Quarter, RegistryError, ResourceLocation,
-    TextureRef, TextureTable, TileKey,
+    InvalidQuarter, Layer, LightEmission, Quarter, RegistryError,
+    ResourceLocation, TextureRef, TextureTable, TileKey,
 };
 
 /// Inputs of a registry build: every loaded content file by id.
@@ -78,6 +78,8 @@ impl RegistryBuilder<'_> {
         let mut states = vec![BlockState::builder().block(0).build()];
         let mut by_name = HashMap::from([(air, 0)]);
 
+        // Air emits nothing; every block appends one level per state.
+        let mut emissions = vec![0];
         let mut light_shapes = LightShapePool::default();
         // Shared by every block so equal paints receive one palette index.
         let mut paints = PaintPalette::default();
@@ -139,17 +141,10 @@ impl RegistryBuilder<'_> {
                     block: id.to_string(),
                 });
             }
-            if data.light_emission > BlockDef::MAX_LIGHT {
-                return Err(RegistryError::BadLightEmission {
-                    block: id.to_string(),
-                    level: data.light_emission,
-                });
-            }
             let def = BlockDef::builder()
                 .hardness(data.hardness)
                 .requires_tool(data.requires_tool)
                 .drop(data.drop.clone())
-                .light_emission(data.light_emission)
                 .name(id.clone())
                 .first_state(first_state)
                 .state_count(Self::fit_u16(count)?)
@@ -160,6 +155,7 @@ impl RegistryBuilder<'_> {
                 .flow_texture(baker.flow_texture()?)
                 .build();
             states.extend(baker.bake_states(&def, &mut light_shapes)?);
+            emissions.extend(baker.emissions(&def)?);
             blocks.push(def);
             by_name.insert(id.clone(), block);
         }
@@ -174,17 +170,7 @@ impl RegistryBuilder<'_> {
             states.len(),
         );
         let mut registry = BlockRegistry::builder()
-            .emissions(
-                blocks
-                    .iter()
-                    .flat_map(|block| {
-                        std::iter::repeat_n(
-                            block.light_emission,
-                            usize::from(block.state_count),
-                        )
-                    })
-                    .collect(),
-            )
+            .emissions(emissions.into_iter().collect())
             .blocks(blocks)
             .states(states)
             .by_name(by_name)
@@ -277,6 +263,42 @@ impl BlockBaker<'_> {
             when.insert(property.to_owned(), value.to_owned());
         }
         Ok(when)
+    }
+
+    /// Block light of every state in state order: the authored level, or by state the
+    /// brightest key the state matches and zero when it matches none.
+    fn emissions(&self, def: &BlockDef) -> Result<Vec<u8>, RegistryError> {
+        let keyed = match &self.data.light_emission {
+            LightEmission::Uniform(level) => vec![(BTreeMap::new(), *level)],
+            LightEmission::ByState(levels) => levels
+                .iter()
+                .map(|(key, level)| Ok((self.parse_key(key)?, *level)))
+                .collect::<Result<_, RegistryError>>()?,
+        };
+        if let Some((_, level)) =
+            keyed.iter().find(|(_, level)| *level > BlockDef::MAX_LIGHT)
+        {
+            return Err(RegistryError::BadLightEmission {
+                block: self.id.to_string(),
+                level: *level,
+            });
+        }
+        Ok((0..usize::from(def.state_count))
+            .map(|offset| {
+                let values: Vec<_> = def.state_values(offset).collect();
+                keyed
+                    .iter()
+                    .filter(|(when, _)| {
+                        when.iter().all(|(property, value)| {
+                            values
+                                .contains(&(property.as_str(), value.as_str()))
+                        })
+                    })
+                    .map(|(_, level)| *level)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect())
     }
 
     /// Parses a rotation angle in degrees.
@@ -944,6 +966,7 @@ mod tests {
                 r#"{"connects_to":"unknown"}"#,
                 "horizon:unknown",
             ),
+            ("{}", true, r#"{"furnace":"lit"}"#, "lit"),
             ("{}", true, r#"{"collision":"gate"}"#, "Gate collision"),
             ("{}", true, r#"{"collision":"fence"}"#, "Fence collision"),
             (
@@ -1832,14 +1855,10 @@ mod tests {
             if emission <= 15 {
                 let registry = result.unwrap();
                 assert_eq!(registry.max_light_emission(), emission);
-                assert_eq!(
-                    registry
-                        .block_of(registry.default_state(
-                            registry.block_by_name("test_lamp").unwrap()
-                        ))
-                        .light_emission,
-                    emission
+                let lamp = registry.default_state(
+                    registry.block_by_name("test_lamp").unwrap(),
                 );
+                assert_eq!(registry.emissions().level(lamp), emission);
             } else {
                 let message = result.unwrap_err().to_string();
                 assert!(
@@ -1849,6 +1868,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A furnace lights up only in its lit states, and its lit property switches by name.
+    #[test]
+    fn furnace_emits_light_only_while_lit() {
+        let r = Fixture::new()
+            .simple(
+                "furnace",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"properties":{"facing":["north","east"],"lit":["false","true"]},
+                    "solid":true,"render_layer":"opaque",
+                    "light_emission":{"lit=true":13},"behaviors":{"furnace":"lit"}}"#,
+            )
+            .build()
+            .unwrap();
+        let off = r.default_state(r.block_by_name("furnace").unwrap());
+        let east = r.with_property(off, "facing", "east").unwrap();
+        let on = r.furnace_lit(east, true).unwrap();
+        assert!(r.is_furnace(on) && !r.is_furnace(BlockId::AIR));
+        assert_eq!(r.property(on, "facing"), Some("east"));
+        assert_eq!(r.furnace_lit(on, false), Some(east));
+        assert_eq!(
+            (r.emissions().level(east), r.emissions().level(on)),
+            (0, 13)
+        );
+        assert_eq!(r.max_light_emission(), 13);
+        let err = Fixture::new()
+            .simple(
+                "furnace",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"properties":{"lit":["false","true"]},"solid":true,
+                    "render_layer":"opaque","light_emission":{"lit=maybe":13}}"#,
+            )
+            .build()
+            .unwrap_err();
+        assert!(err.to_string().contains("maybe"), "{err}");
     }
 
     /// Surface drops must leave visible geometry and use the pass that emits individual quads.

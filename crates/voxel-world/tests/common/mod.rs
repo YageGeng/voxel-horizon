@@ -66,7 +66,8 @@ pub fn registry() -> BlockRegistry {
     registry_with_storage(false)
 }
 
-/// Builds the streaming fixture with optional single chests for world storage tests.
+/// Builds the streaming fixture with optional single chests and furnaces for world storage
+/// tests.
 pub fn registry_with_storage(chests: bool) -> BlockRegistry {
     let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
     let names = NAMES
@@ -116,6 +117,21 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
             .expect("chest state"),
         );
         data.insert(id("chest"), BlockDataFile::from_json(r#"{"solid":true,"render_layer":"opaque","properties":{"facing":["north","south","east","west"]},"behaviors":{"chest":true}}"#).expect("storage behavior"));
+        // The shipped furnace, which lights up while it burns.
+        states.insert(
+            id("furnace"),
+            BlockStateFile::from_json(
+                r#"{"variants":{"":{"model":"block/cube"}}}"#,
+            )
+            .expect("furnace state"),
+        );
+        data.insert(
+            id("furnace"),
+            BlockDataFile::from_json(include_str!(
+                "../../../../assets/content/data/horizon/block/furnace.json"
+            ))
+            .expect("shipped furnace data"),
+        );
     }
     let models = HashMap::from([
         (id("block/cube"), ModelFile::from_json(CUBE).expect("cube")),

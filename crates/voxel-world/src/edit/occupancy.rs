@@ -4,6 +4,7 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use voxel_block::Aabb;
 use voxel_chunk::ChunkPos;
+use voxel_inventory::ItemStack;
 use voxel_physics::{SolidQuery, VoxelCollider};
 
 use super::{BlockChanges, EditError, WorldView};
@@ -38,11 +39,15 @@ impl SolidQuery for EditedTerrain<'_, '_> {
 }
 
 impl EditedTerrain<'_, '_> {
-    /// Finds a safe launch point for each removed chest before transferring any items.
-    pub(super) fn chest_spills(
+    /// Finds a safe launch point for each removed block of `storage`, such as a chest,
+    /// before transferring any items.
+    pub(super) fn spills<T>(
         &self,
-        storage: Option<&crate::Chests>,
-    ) -> Result<Vec<(IVec3, Vec3)>, EditError> {
+        storage: Option<&crate::BlockEntities<T>>,
+    ) -> Result<Vec<(IVec3, Vec3)>, EditError>
+    where
+        T: AsRef<[Option<ItemStack>]> + Default + Send + Sync + 'static,
+    {
         let mut spills = Vec::new();
         let Some(storage) = storage else {
             return Ok(spills);
@@ -56,15 +61,13 @@ impl EditedTerrain<'_, '_> {
                 continue;
             };
             let center = cell.as_vec3() + Vec3::splat(0.5);
-            // All stacks have identical bounds; unopened or empty chests need no clearance.
-            let position = if (0..crate::CHEST_SLOTS)
-                .any(|slot| slots.stack(slot).is_some())
-            {
+            // All stacks have identical bounds; unopened or empty storage needs no clearance.
+            let position = if slots.as_ref().iter().any(Option::is_some) {
                 let Some(offset) =
                     collider.separation(DroppedItem::bounds_at(center))
                 else {
                     tracing::debug!(
-                        "rejected edit at {} because the chest contents would be enclosed",
+                        "rejected edit at {} because the stored items would be enclosed",
                         cell
                     );
                     return Err(EditError::Obstructed(cell));

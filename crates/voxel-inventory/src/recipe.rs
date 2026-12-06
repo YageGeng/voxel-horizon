@@ -1,5 +1,6 @@
 //! Java's crafting recipes: shaped patterns and shapeless ingredient lists, matched against a
-//! crafting grid like `ShapedRecipePattern`, `ShapelessRecipe` and `CraftingInput`.
+//! crafting grid like `ShapedRecipePattern`, `ShapelessRecipe` and `CraftingInput`; and what
+//! a furnace cooks and burns, like `SmeltingRecipe` and `FuelValues`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +59,8 @@ pub enum RecipeError {
     EmptyIngredient,
     #[error("result count {count} is outside 1..={max}")]
     ResultCount { count: u8, max: u8 },
+    #[error("cookingtime must be positive")]
+    CookingTime,
 }
 
 /// One crafting recipe and what it makes.
@@ -296,14 +299,66 @@ impl Input {
     }
 }
 
-/// Every crafting recipe of the content pack, in id order.
+/// A furnace recipe, like Java's `SmeltingRecipe`: one ingredient cooks into one item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Smelting {
+    ingredient: Ingredient,
+    result: Item,
+    cooking_time: u32,
+}
+
+impl Smelting {
+    /// Java's `smelting`: `ingredient` cooks into one `result` in `cooking_time` game ticks.
+    ///
+    /// # Errors
+    /// The ingredient accepts nothing or the cooking time is zero, which would never finish.
+    pub fn new(
+        ingredient: Ingredient,
+        result: Item,
+        cooking_time: u32,
+    ) -> Result<Self, RecipeError> {
+        if ingredient.0.is_empty() {
+            return Err(RecipeError::EmptyIngredient);
+        }
+        if cooking_time == 0 {
+            return Err(RecipeError::CookingTime);
+        }
+        Ok(Self {
+            ingredient,
+            result,
+            cooking_time,
+        })
+    }
+
+    /// The one item a finished cook makes.
+    #[must_use]
+    pub const fn result(&self) -> ItemStack {
+        ItemStack::new(self.result, 1)
+    }
+
+    /// Game ticks one item takes to cook.
+    #[must_use]
+    pub const fn cooking_time(&self) -> u32 {
+        self.cooking_time
+    }
+}
+
+/// Every recipe of the content pack in id order, and the furnace fuels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RecipeBook(Vec<Recipe>);
+pub struct RecipeBook {
+    crafting: Vec<Recipe>,
+    smelting: Vec<Smelting>,
+    /// Game ticks one item burns, by item id, like Java's `FuelValues`.
+    fuels: BTreeMap<u16, u32>,
+}
 
 impl FromIterator<Recipe> for RecipeBook {
-    /// Collects recipes in the order matches are tried.
+    /// Collects crafting recipes in the order matches are tried.
     fn from_iter<I: IntoIterator<Item = Recipe>>(recipes: I) -> Self {
-        Self(recipes.into_iter().collect())
+        Self {
+            crafting: recipes.into_iter().collect(),
+            ..Self::default()
+        }
     }
 }
 
@@ -317,21 +372,57 @@ impl RecipeBook {
         width: usize,
     ) -> Option<ItemStack> {
         let input = Input::trimmed(grid, width)?;
-        self.0
+        self.crafting
             .iter()
             .find(|recipe| recipe.matches(&input))
             .map(|recipe| recipe.result)
     }
 
-    /// Number of recipes.
+    /// The same book with `recipes` as its smelting recipes, matched in this order.
+    #[must_use]
+    pub fn with_smelting(
+        mut self,
+        recipes: impl IntoIterator<Item = Smelting>,
+    ) -> Self {
+        self.smelting = recipes.into_iter().collect();
+        self
+    }
+
+    /// The same book with `fuels`, game ticks by item id, as its fuels; a later entry for
+    /// an item replaces an earlier one.
+    #[must_use]
+    pub fn with_fuels(
+        mut self,
+        fuels: impl IntoIterator<Item = (u16, u32)>,
+    ) -> Self {
+        self.fuels = fuels.into_iter().collect();
+        self
+    }
+
+    /// The smelting recipe that cooks `stack`: the first that accepts it, like Java's
+    /// `RecipeManager.getRecipeFor`.
+    #[must_use]
+    pub fn smelting(&self, stack: ItemStack) -> Option<&Smelting> {
+        self.smelting
+            .iter()
+            .find(|recipe| recipe.ingredient.test(stack))
+    }
+
+    /// Game ticks one `item` burns in a furnace; `None` for an item that is no fuel.
+    #[must_use]
+    pub fn burn_time(&self, item: Item) -> Option<u32> {
+        self.fuels.get(&item.id()).copied()
+    }
+
+    /// Number of crafting and smelting recipes.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.crafting.len() + self.smelting.len()
     }
 
     /// Whether the book holds no recipe.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
 }

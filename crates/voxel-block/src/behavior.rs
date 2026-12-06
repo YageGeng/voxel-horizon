@@ -40,6 +40,10 @@ pub struct BehaviorFile {
     /// Boolean property switched by using the block.
     #[builder(default)]
     pub toggle: Option<String>,
+    /// Opens a furnace, like Java's `FurnaceBlock`; the named boolean property shows
+    /// whether it burns.
+    #[builder(default)]
+    pub furnace: Option<String>,
     /// Tag of compatible fences and gates; full solid sides connect as well.
     #[builder(default)]
     pub connects_to: Option<ResourceLocation>,
@@ -126,6 +130,9 @@ pub(crate) struct BlockBehavior {
     facing: Option<Property<4>>,
     #[builder(default)]
     toggle: Option<Property<2>>,
+    /// A furnace's lit property.
+    #[builder(default)]
+    furnace: Option<Property<2>>,
     #[builder(default)]
     links: Option<FenceLinks>,
     shape: CollisionShape,
@@ -153,6 +160,7 @@ impl BlockBehavior {
             .map(|name| Property::resolve(def, name, Self::DIRECTIONS))
             .transpose()?;
         let toggle = file.toggle.as_deref().map(boolean).transpose()?;
+        let furnace = file.furnace.as_deref().map(boolean).transpose()?;
         let links = if let Some(tag) = &file.connects_to {
             // Neighbor updates rewrite every side, so a user toggle needs its own property.
             if let Some(property) = file.toggle.as_deref()
@@ -202,6 +210,7 @@ impl BlockBehavior {
         Ok(Self::builder()
             .facing(facing)
             .toggle(toggle)
+            .furnace(furnace)
             .links(links)
             .shape(file.collision)
             .chest(file.chest)
@@ -331,6 +340,23 @@ impl BlockRegistry {
             .behavior
             .as_ref()
             .is_some_and(|behavior| behavior.crafting_table)
+    }
+
+    /// Whether interacting with this state opens a furnace.
+    #[must_use]
+    pub fn is_furnace(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| behavior.furnace.is_some())
+    }
+
+    /// This furnace state shown burning or not; `None` for a state that is no furnace.
+    #[must_use]
+    pub fn furnace_lit(&self, id: BlockId, lit: bool) -> Option<BlockId> {
+        let p = self.block_of(id).behavior.as_ref()?.furnace.as_ref()?;
+        let [off, on] = p.indices;
+        Some(p.set(id, if lit { on } else { off }))
     }
 
     /// Whether this state stands on the block below and breaks without it.

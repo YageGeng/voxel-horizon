@@ -18,13 +18,13 @@ pub struct SpreadPlan {
 
 impl Spread {
     /// Paints `slot` if the carried stack can still share into it, like Java's drag rules:
-    /// an empty or matching slot that is no crafting result, not painted yet, while fewer
-    /// slots than carried items are painted. Returns whether it was painted.
+    /// an empty or matching slot that accepts the stack, not painted yet, while fewer slots
+    /// than carried items are painted. Returns whether it was painted.
     pub fn paint(&mut self, menu: &ContainerMenu<'_>, slot: MenuSlot) -> bool {
         let Some(held) = menu.carried() else {
             return false;
         };
-        let fits = !menu.is_result(slot)
+        let fits = menu.accepts(slot, held)
             && menu.cell(slot).is_some_and(|cell| {
                 cell.is_none_or(|stack| stack.stacks_with(held))
             });

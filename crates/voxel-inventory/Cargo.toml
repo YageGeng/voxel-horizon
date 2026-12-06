@@ -9,3 +9,4 @@ workspace = true
 [dependencies]
 # Infrastructure
 thiserror = { workspace = true }
+typed-builder = { workspace = true }

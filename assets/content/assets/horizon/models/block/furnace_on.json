@@ -1,0 +1,8 @@
+{
+  "parent": "horizon:block/orientable",
+  "textures": {
+    "top": "horizon:block/furnace_top_on",
+    "front": "horizon:block/furnace_front_on",
+    "side": "horizon:block/furnace_side_on"
+  }
+}

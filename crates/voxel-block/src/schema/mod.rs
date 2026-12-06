@@ -16,7 +16,9 @@ mod tag;
 
 use serde::de::DeserializeOwned;
 
-pub use block_data::{BiomeTint, BlockDataFile, FluidFile, Layer, ViewMedium};
+pub use block_data::{
+    BiomeTint, BlockDataFile, FluidFile, Layer, LightEmission, ViewMedium,
+};
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
 pub use composite::{CompositeLayer, CompositeTextureFile};
 pub use item_data::{ItemDataFile, ToolFile};
@@ -24,7 +26,10 @@ pub use mcmeta::{AnimationMeta, McMeta};
 pub use model::{
     DisplayFile, ElementFile, FaceFile, ModelFile, RotationFile, TransformFile,
 };
-pub use recipe::{IngredientFile, RecipeFile, RecipeResultFile};
+pub use recipe::{
+    FuelFile, FuelMapFile, IngredientFile, RecipeFile, RecipeResultFile,
+    SmeltingResultFile,
+};
 pub use tag::{TagEntry, TagFile};
 
 /// Parsing for every JSON content format.

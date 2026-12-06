@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:item/handheld",
+  "textures": {
+    "layer0": "horizon:item/iron_pickaxe"
+  }
+}

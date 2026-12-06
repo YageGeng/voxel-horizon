@@ -165,7 +165,7 @@ impl ItemTooltip {
             .pointed_slot()
             .filter(|_| stores.inventory.carried.is_none());
         let hovered = pointed.and_then(|(slot, point)| {
-            let stack = stores.stack(slot, panel.chest())?;
+            let stack = stores.stack(slot, panel.block())?;
             Some((items.as_deref()?.0.get(stack.item)?, point))
         });
         let Some((def, point)) = hovered else {

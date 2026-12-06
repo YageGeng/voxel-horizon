@@ -25,6 +25,8 @@ pub(crate) enum ContentKind {
     ItemTag,
     /// `data/<ns>/recipe/<recipe>.json`.
     Recipe,
+    /// `data/<ns>/data_maps/item/furnace_fuels.json`, NeoForge's fuel data map.
+    Fuels,
     /// `data/<ns>/worldgen/settings.json`.
     Worldgen,
     /// `data/<ns>/hotbar.json`.
@@ -110,6 +112,9 @@ impl ContentKind {
             }
             "hotbar.json" => {
                 return Some((ContentKind::Hotbar, "hotbar".to_owned()));
+            }
+            "data_maps/item/furnace_fuels.json" => {
+                return Some((ContentKind::Fuels, "furnace_fuels".to_owned()));
             }
             _ => {}
         }
@@ -197,6 +202,11 @@ mod tests {
                 "content/data/horizon/recipe/stick.json",
                 ContentKind::Recipe,
                 "horizon:stick",
+            ),
+            (
+                "content/data/horizon/data_maps/item/furnace_fuels.json",
+                ContentKind::Fuels,
+                "horizon:furnace_fuels",
             ),
             (
                 "content/data/horizon/worldgen/settings.json",

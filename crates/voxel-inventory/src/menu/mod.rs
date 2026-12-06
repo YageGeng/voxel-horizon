@@ -1,7 +1,7 @@
 //! Java-style container screens: every click, shift-click, double-click, drag and Mouse
 //! Tweaks gesture of a menu over the containers it borrows. A menu is configured only by its
-//! sections, so a new container block declares where its slots sit and where shift-clicks
-//! send them, and reuses all of this.
+//! sections, so a new container block declares where its slots sit, what each takes and
+//! where shift-clicks send them, and reuses all of this.
 
 mod spread;
 
@@ -53,11 +53,64 @@ impl Route {
     }
 }
 
+/// A kind of stack, which a slot accepts or a shift-click rule moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemFilter {
+    /// Every stack.
+    Any,
+    /// Stacks a smelting recipe cooks, like Java's `canSmelt`.
+    Smeltable,
+    /// Stacks that burn in a furnace, like Java's `isFuel`.
+    Fuel,
+    /// No stack, like the slot a furnace puts its result into.
+    Nothing,
+}
+
+impl ItemFilter {
+    /// Whether `stack` is of this kind; without recipes nothing smelts or burns.
+    fn test(self, stack: ItemStack, recipes: Option<&RecipeBook>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Smeltable => {
+                recipes.is_some_and(|book| book.smelting(stack).is_some())
+            }
+            Self::Fuel => {
+                recipes.is_some_and(|book| book.burn_time(stack.item).is_some())
+            }
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// Where shift-clicks send a section's stacks of one kind, like a branch of Java's
+/// `quickMoveStack`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickMove {
+    /// The stacks this rule moves.
+    pub when: ItemFilter,
+    /// Each entry is one `moveItemStackTo` over its sections taken together, tried only
+    /// while the entries before it moved nothing.
+    pub routes: &'static [&'static [Route]],
+}
+
+impl QuickMove {
+    /// A rule moving every stack along `routes`.
+    #[must_use]
+    pub const fn any(routes: &'static [&'static [Route]]) -> Self {
+        Self {
+            when: ItemFilter::Any,
+            routes,
+        }
+    }
+}
+
 /// What the slots of a section are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionKind {
-    /// One slot per container slot.
-    Slots,
+    /// One slot per container slot, taking the stacks the filter lets in, like Java's
+    /// `Slot.mayPlace`. Mouse Tweaks treats slots that take nothing as a crafting result:
+    /// its wheel and drags move only the whole stack.
+    Slots(ItemFilter),
     /// Java's crafting result: one slot showing what the section's cells, rows of `width`,
     /// craft. Nothing is put into it; each take uses one item from every occupied cell.
     Result { width: usize },
@@ -71,10 +124,9 @@ pub struct Section {
     pub container: usize,
     /// The container's slots in this section; a result section's crafting grid.
     pub cells: Range<usize>,
-    /// Where shift-clicks send this section's stacks, like Java's `quickMoveStack`: each
-    /// entry is one `moveItemStackTo` over its sections taken together, tried only while
-    /// the entries before it moved nothing.
-    pub routes: &'static [&'static [Route]],
+    /// Where shift-clicks send this section's stacks: the first rule whose kind matches,
+    /// like Java's `quickMoveStack`. A stack no rule matches stays.
+    pub moves: &'static [QuickMove],
     pub kind: SectionKind,
 }
 
@@ -82,7 +134,7 @@ impl Section {
     /// Number of menu slots: one per cell, or one for a result.
     fn slot_count(&self) -> usize {
         match self.kind {
-            SectionKind::Slots => self.cells.len(),
+            SectionKind::Slots(_) => self.cells.len(),
             SectionKind::Result { .. } => 1,
         }
     }
@@ -103,7 +155,7 @@ impl Section {
 
     /// The container slot behind this section's `index`th slot; `None` for a result.
     fn container_slot(&self, index: usize) -> Option<usize> {
-        if self.kind != SectionKind::Slots {
+        if let SectionKind::Result { .. } = self.kind {
             return None;
         }
         let slot = self.cells.start.checked_add(index)?;
@@ -157,9 +209,9 @@ impl<'a> ContainerMenu<'a> {
         self
     }
 
-    /// Lets result sections craft with `recipes`.
+    /// Lets result sections craft, and slots tell fuels and smeltables, with `recipes`.
     #[must_use]
-    pub fn crafting(mut self, recipes: &'a RecipeBook) -> Self {
+    pub fn recipes(mut self, recipes: &'a RecipeBook) -> Self {
         self.recipes = Some(recipes);
         self
     }
@@ -213,6 +265,27 @@ impl<'a> ContainerMenu<'a> {
         })
     }
 
+    /// Whether `stack` may be put into `slot`, like Java's `Slot.mayPlace`.
+    #[must_use]
+    pub fn accepts(&self, slot: MenuSlot, stack: ItemStack) -> bool {
+        self.sections.get(slot.section).is_some_and(|section| {
+            matches!(section.kind, SectionKind::Slots(filter)
+                if filter.test(stack, self.recipes))
+        })
+    }
+
+    /// Whether `slot` only gives, like a crafting or furnace result, which Mouse Tweaks
+    /// moves only whole.
+    fn is_output(&self, slot: MenuSlot) -> bool {
+        self.sections.get(slot.section).is_some_and(|section| {
+            matches!(
+                section.kind,
+                SectionKind::Result { .. }
+                    | SectionKind::Slots(ItemFilter::Nothing)
+            )
+        })
+    }
+
     /// Every slot of the menu in menu order.
     fn slots(
         &self,
@@ -256,14 +329,14 @@ impl<'a> ContainerMenu<'a> {
     }
 
     /// How many of `stack` fit into `slots`: room on matching stacks plus a full stack per
-    /// empty slot. Result slots take nothing.
+    /// empty slot, counting only slots that accept it.
     fn room(
         &self,
         slots: impl Iterator<Item = MenuSlot>,
         stack: ItemStack,
     ) -> u32 {
         slots
-            .filter(|&slot| !self.is_result(slot))
+            .filter(|&slot| self.accepts(slot, stack))
             .map(|slot| match self.cell(slot) {
                 Some(None) => u32::from(stack.item.max_stack_size()),
                 Some(Some(existing)) if existing.stacks_with(stack) => {
@@ -275,7 +348,7 @@ impl<'a> ContainerMenu<'a> {
     }
 
     /// Java's `moveItemStackTo` over `slots`: tops up matching stacks in order, then puts
-    /// the rest into the first empty slot. Result slots take nothing.
+    /// the rest into the first empty slot, using only slots that accept the stack.
     fn deliver_into(
         &mut self,
         slots: impl Iterator<Item = MenuSlot> + Clone,
@@ -285,7 +358,7 @@ impl<'a> ContainerMenu<'a> {
             if stack.count == 0 {
                 return;
             }
-            if !self.is_result(target)
+            if self.accepts(target, *stack)
                 && let Some(mut existing) = self.stack(target)
                 && existing.stacks_with(*stack)
             {
@@ -294,23 +367,38 @@ impl<'a> ContainerMenu<'a> {
             }
         }
         if stack.count > 0
-            && let Some(empty) = slots
-                .into_iter()
-                .find(|&t| !self.is_result(t) && self.cell(t) == Some(None))
+            && let Some(empty) = slots.into_iter().find(|&t| {
+                self.accepts(t, *stack) && self.cell(t) == Some(None)
+            })
         {
             self.set(empty, Some(*stack));
             stack.count = 0;
         }
     }
 
-    /// Moves what fits of `stack` along the routes of `section`, like Java's
+    /// The routes shift-clicks send `stack` along from `section`: its first rule matching
+    /// the stack's kind.
+    fn routes(
+        &self,
+        section: usize,
+        stack: ItemStack,
+    ) -> &'a [&'static [Route]] {
+        let sections: &'a [Section] = self.sections;
+        sections
+            .get(section)
+            .and_then(|section| {
+                section
+                    .moves
+                    .iter()
+                    .find(|rule| rule.when.test(stack, self.recipes))
+            })
+            .map_or(&[], |rule| rule.routes)
+    }
+
+    /// Moves what fits of `stack` along its routes from `section`, like Java's
     /// `quickMoveStack`: each route in turn until one takes something.
     fn deliver(&mut self, section: usize, stack: &mut ItemStack) {
-        let sections: &'a [Section] = self.sections;
-        let Some(section) = sections.get(section) else {
-            return;
-        };
-        for routes in section.routes {
+        for routes in self.routes(section, *stack) {
             let before = stack.count;
             self.deliver_into(self.targets(routes), stack);
             if stack.count < before {
@@ -319,22 +407,24 @@ impl<'a> ContainerMenu<'a> {
         }
     }
 
-    /// Whether all of `stack` fits along the routes of `section`: into the first route that
-    /// takes anything, as [`Self::deliver`] would use.
+    /// Whether all of `stack` fits along its routes from `section`: into the first route
+    /// that takes anything, as [`Self::deliver`] would use.
     fn fits(&self, section: usize, stack: ItemStack) -> bool {
-        self.sections
-            .get(section)
-            .into_iter()
-            .flat_map(|section| section.routes)
+        self.routes(section, stack)
+            .iter()
             .map(|routes| self.room(self.targets(routes), stack))
             .find(|&room| room > 0)
             .is_some_and(|room| room >= u32::from(stack.count))
     }
 
-    /// Takes the batch a result slot crafts, using one item from every occupied cell of its
-    /// grid, like Java's `ResultSlot.onTake`.
-    fn take_result(&mut self, slot: MenuSlot) -> Option<ItemStack> {
+    /// Takes the whole stack of `slot`. A result slot crafts its batch, using one item from
+    /// every occupied cell of its grid, like Java's `ResultSlot.onTake`.
+    fn take_whole(&mut self, slot: MenuSlot) -> Option<ItemStack> {
         let batch = self.stack(slot)?;
+        if !self.is_result(slot) {
+            self.set(slot, None);
+            return Some(batch);
+        }
         let section = self.sections.get(slot.section)?;
         let cells = self.containers.get_mut(section.container)?;
         for cell in cells.get_mut(section.cells.clone())?.iter_mut() {
@@ -343,9 +433,10 @@ impl<'a> ContainerMenu<'a> {
         Some(batch)
     }
 
-    /// Java's click on a result slot: the whole batch onto an empty pointer, or onto a
-    /// carried stack of the same kind with room for all of it; otherwise nothing.
-    fn pick_result(&mut self, slot: MenuSlot) {
+    /// Java's take from a slot that cannot take the carried stack back, like a result: the
+    /// whole stack onto an empty pointer, or onto a carried stack of the same kind with room
+    /// for all of it; otherwise nothing.
+    fn pick_whole(&mut self, slot: MenuSlot) {
         let Some(batch) = self.stack(slot) else {
             return;
         };
@@ -361,7 +452,7 @@ impl<'a> ContainerMenu<'a> {
             }
             Some(_) => return,
         };
-        if self.take_result(slot).is_some() {
+        if self.take_whole(slot).is_some() {
             *self.carried = Some(carried);
         }
     }
@@ -369,10 +460,11 @@ impl<'a> ContainerMenu<'a> {
     /// Java's left or right click on `slot`. With nothing carried it picks up the whole stack
     /// or the larger half. While carrying, it puts down all or one into an empty or matching
     /// slot, up to a full stack, and swaps with a different stack. A result slot is taken
-    /// whole by either button.
+    /// whole by either button; a slot that cannot take the carried stack gives its own
+    /// stack only whole, onto a carried stack of the same kind.
     pub fn click(&mut self, slot: MenuSlot, button: Button) {
         if self.is_result(slot) {
-            self.pick_result(slot);
+            self.pick_whole(slot);
             return;
         }
         let Some(cell) = self.cell(slot) else {
@@ -380,6 +472,12 @@ impl<'a> ContainerMenu<'a> {
         };
         let (cell, carried) = match (cell, *self.carried) {
             (None, None) => return,
+            (cell, Some(held)) if !self.accepts(slot, held) => {
+                if cell.is_some_and(|stack| stack.stacks_with(held)) {
+                    self.pick_whole(slot);
+                }
+                return;
+            }
             (Some(stack), None) => {
                 let taken = match button {
                     Button::Left => stack.count,
@@ -428,7 +526,7 @@ impl<'a> ContainerMenu<'a> {
         while let Some(batch) =
             self.stack(slot).filter(|batch| batch.item == item)
             && self.fits(slot.section, batch)
-            && let Some(mut batch) = self.take_result(slot)
+            && let Some(mut batch) = self.take_whole(slot)
         {
             self.deliver(slot.section, &mut batch);
         }
@@ -454,8 +552,9 @@ impl<'a> ContainerMenu<'a> {
         }
     }
 
-    /// Java's number-key swap: exchanges the stacks of two slots, only with nothing carried.
-    /// A result slot only moves its batch into the other slot, and only when that is empty.
+    /// Java's number-key swap: exchanges the stacks of two slots, only with nothing carried
+    /// and only when each slot accepts the stack it would get. A result slot only moves its
+    /// batch into the other slot, and only when that is empty.
     pub fn swap(&mut self, a: MenuSlot, b: MenuSlot) {
         if self.carried.is_some() {
             return;
@@ -464,16 +563,19 @@ impl<'a> ContainerMenu<'a> {
             return;
         };
         match (self.is_result(a), self.is_result(b)) {
-            (false, false) => {
+            (false, false)
+                if second.is_none_or(|stack| self.accepts(a, stack))
+                    && first.is_none_or(|stack| self.accepts(b, stack)) =>
+            {
                 self.set(a, second);
                 self.set(b, first);
             }
             (true, false) if second.is_none() => {
-                let batch = self.take_result(a);
+                let batch = self.take_whole(a);
                 self.set(b, batch);
             }
             (false, true) if first.is_none() => {
-                let batch = self.take_result(b);
+                let batch = self.take_whole(b);
                 self.set(a, batch);
             }
             _ => {}
@@ -482,7 +584,7 @@ impl<'a> ContainerMenu<'a> {
 
     /// Java's double-click on the emptied `slot`: fills the carried stack from matching stacks
     /// in menu order, partial stacks before full ones, up to a full stack. Result slots are
-    /// never collected from.
+    /// never collected from, and a slot that cannot take the stack back gives it only whole.
     pub fn collect(&mut self, slot: MenuSlot) {
         let Some(mut held) = *self.carried else {
             return;
@@ -499,6 +601,7 @@ impl<'a> ContainerMenu<'a> {
                     && let Some(mut stack) = self.stack(slot)
                     && stack.stacks_with(held)
                     && (take_full || !stack.is_full())
+                    && (self.accepts(slot, stack) || held.room() >= stack.count)
                 {
                     held.merge(&mut stack);
                     self.set(slot, stack.with_count(stack.count));
@@ -512,28 +615,18 @@ impl<'a> ContainerMenu<'a> {
     /// carried one, only if all of it fits; over a result slot it crafts one batch the same
     /// way.
     pub fn gather(&mut self, slot: MenuSlot) {
-        let (Some(held), Some(stack)) = (*self.carried, self.stack(slot))
-        else {
-            return;
-        };
-        if self.is_result(slot) {
-            self.pick_result(slot);
-        } else if held.stacks_with(stack) && held.room() >= stack.count {
-            self.set(slot, None);
-            *self.carried = Some(ItemStack {
-                count: held.count + stack.count,
-                ..held
-            });
+        if self.carried.is_some() {
+            self.pick_whole(slot);
         }
     }
 
-    /// Mouse Tweaks' right drag: puts one carried item into `slot` if it is empty or holds
-    /// the same kind with room. It never swaps and never touches a result slot.
+    /// Mouse Tweaks' right drag: puts one carried item into `slot` if it accepts the item and
+    /// is empty or holds the same kind with room. It never swaps.
     pub fn drip(&mut self, slot: MenuSlot) {
         let Some(held) = *self.carried else {
             return;
         };
-        if !self.is_result(slot)
+        if self.accepts(slot, held)
             && self.cell(slot).is_some_and(|cell| {
                 cell.is_none_or(|stack| stack.stacks_with(held))
             })
@@ -543,26 +636,26 @@ impl<'a> ContainerMenu<'a> {
     }
 
     /// Mouse Tweaks' wheel down over `slot`: sends one of its items across, onto matching
-    /// stacks first and then into the first empty slot, in menu order. Over a result slot it
-    /// crafts one batch across when all of it fits, or onto a carried stack of the same kind.
-    /// A carried stack of the hovered kind blocks the wheel.
+    /// stacks first and then into the first empty slot that accepts it, in menu order. Over
+    /// a result slot it moves the whole stack across when all of it fits, or onto a carried
+    /// stack of the same kind. A carried stack of the hovered kind blocks the wheel.
     pub fn push(&mut self, slot: MenuSlot) {
         let Some(stack) = self.stack(slot) else {
             return;
         };
-        if self.is_result(slot) {
+        if self.is_output(slot) {
             match *self.carried {
                 None if self.room(self.across(slot.section), stack)
                     >= u32::from(stack.count) =>
                 {
-                    if let Some(mut batch) = self.take_result(slot) {
+                    if let Some(mut batch) = self.take_whole(slot) {
                         self.deliver_into(
                             self.across(slot.section),
                             &mut batch,
                         );
                     }
                 }
-                Some(held) if held.stacks_with(stack) => self.pick_result(slot),
+                Some(held) if held.stacks_with(stack) => self.pick_whole(slot),
                 _ => {}
             }
             return;
@@ -578,16 +671,16 @@ impl<'a> ContainerMenu<'a> {
     }
 
     /// Mouse Tweaks' wheel up over `slot`: brings one matching item from across, searching
-    /// from the last slot in menu order; from a result slot it crafts one batch, only when
-    /// all of it fits. Over a result slot it only crafts onto a carried stack of the same
-    /// kind. A carried stack of the hovered kind blocks the wheel.
+    /// from the last slot in menu order; from a result slot it takes the whole stack, only
+    /// when all of it fits. Over a result slot it only takes onto a carried stack of the
+    /// same kind. A carried stack of the hovered kind blocks the wheel.
     pub fn pull(&mut self, slot: MenuSlot) {
         let Some(stack) = self.stack(slot) else {
             return;
         };
-        if self.is_result(slot) {
+        if self.is_output(slot) {
             if self.carried.is_some_and(|held| held.stacks_with(stack)) {
-                self.pick_result(slot);
+                self.pick_whole(slot);
             }
             return;
         }
@@ -605,11 +698,11 @@ impl<'a> ContainerMenu<'a> {
         else {
             return;
         };
-        if !self.is_result(from) {
+        if !self.is_output(from) {
             self.set(from, given.with_count(given.count - 1));
             self.set(slot, stack.with_count(stack.count + 1));
         } else if stack.room() >= given.count
-            && let Some(batch) = self.take_result(from)
+            && let Some(batch) = self.take_whole(from)
         {
             self.set(slot, stack.with_count(stack.count + batch.count));
         }
@@ -642,7 +735,7 @@ impl<'a> ContainerMenu<'a> {
             return None;
         }
         if self.is_result(slot) {
-            return self.take_result(slot);
+            return self.take_whole(slot);
         }
         let stack = self.stack(slot)?;
         let taken = amount.portion(stack);

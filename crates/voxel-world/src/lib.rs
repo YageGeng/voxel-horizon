@@ -1,13 +1,14 @@
 //! The streamed voxel world: chunk entities, background generation and
 //! meshing, and block editing.
 
-mod chest;
+mod block_entity;
 mod components;
 mod config;
 mod connections;
 mod drops;
 mod edit;
 mod fluid;
+mod furnace;
 mod generate;
 mod map;
 mod mesh;
@@ -32,7 +33,9 @@ use voxel_chunk::Chunk;
 
 use fluid::FluidTicks;
 
-pub use chest::{CHEST_SLOTS, ChestId, Chests};
+pub use block_entity::{
+    BlockEntities, BlockEntityId, CHEST_SLOTS, Chests, Furnaces,
+};
 pub use components::{
     ChunkCoord, ChunkData, ChunkEntity, Edited, GenTask, NeedsMesh, Retries,
     StreamingAnchor,
@@ -81,6 +84,7 @@ impl Plugin for VoxelWorldPlugin {
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
             .init_resource::<Chests>()
+            .init_resource::<Furnaces>()
             .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()
             .init_resource::<FluidTicks>()
@@ -110,11 +114,15 @@ impl Plugin for VoxelWorldPlugin {
             )
             .add_systems(
                 OnExit(GameState::InGame),
-                (ChunkMap::leave, (Chests::clear, FluidTicks::clear)).chain(),
+                (
+                    ChunkMap::leave,
+                    (Chests::clear, Furnaces::clear, FluidTicks::clear),
+                )
+                    .chain(),
             )
             .add_systems(
                 FixedUpdate,
-                FluidTicks::flow
+                (FluidTicks::flow, Furnaces::burn)
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
             )

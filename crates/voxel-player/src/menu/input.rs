@@ -1,6 +1,6 @@
 //! Routes ordered input to the captured hotbar or to the visible inventory grid.
 use super::{
-    CloseInventory, MenuStorage,
+    BlockStores, CloseInventory, MenuStorage,
     device::{DeviceInput, InventoryEvent, Modifiers},
     player::InventoryPlayer,
     pointer::InventoryPanel,
@@ -10,7 +10,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
 use voxel_assets::{GameState, Recipes};
-use voxel_world::Chests;
 
 /// Ordered input and the primary window to which its events belong.
 #[derive(SystemParam)]
@@ -45,15 +44,10 @@ impl InputWindow<'_, '_> {
         let mut selected_by_digit = false;
         let player_view = *scene.mode == CameraMode::Player;
         let block = panel.block();
-        let chest = panel.chest().and_then(|id| {
-            input
-                .chests
-                .reborrow()
-                .filter_map_unchanged(|chests| chests.get_mut(id))
-        });
+        let slots = block.and_then(|block| input.blocks.slots(block));
         // A same-cell replacement must invalidate every event queued for the old instance.
         if let Some(block) = block
-            && (panel.chest().is_some() && chest.is_none()
+            && (block.stores() && slots.is_none()
                 || !player_view
                 || !scene.player.as_ref().is_some_and(|p| p.can_reach(block)))
         {
@@ -71,7 +65,7 @@ impl InputWindow<'_, '_> {
         let mut storage = MenuStorage {
             layout: panel.layout(),
             player: input.bag.reborrow(),
-            chest,
+            block: slots,
             recipes: input.recipes.as_deref().map(|recipes| &recipes.0),
         };
         device.visit(&mut self.events, id, gameplay, |event| match event {
@@ -185,7 +179,7 @@ pub(crate) struct InventoryScene<'w, 's> {
 #[derive(SystemParam)]
 pub(crate) struct InventoryInput<'w, 's> {
     bag: ResMut<'w, Inventory>,
-    chests: ResMut<'w, Chests>,
+    blocks: BlockStores<'w>,
     /// Absent while content loads.
     recipes: Option<Res<'w, Recipes>>,
     commands: Commands<'w, 's>,

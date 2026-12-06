@@ -11,15 +11,16 @@ use voxel_assets::{Blocks, GameState, Generator};
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{
-    Container, ContainerMenu, Item, ItemStack, MenuSlot, Route, Section,
-    SectionKind,
+    Container, ContainerMenu, Item, ItemFilter, ItemStack, MenuSlot, QuickMove,
+    Route, Section, SectionKind,
 };
 use voxel_world::{
-    ChestId, Chests, ChunkData, ChunkMap, DroppedItem, EditError, VoxelWorld,
+    BlockEntityId, Chests, ChunkData, ChunkMap, DroppedItem, EditError,
+    VoxelWorld,
 };
 
 /// Opens the currently loaded chest through the public world edit interface.
-fn open(app: &mut App, cell: IVec3) -> Option<ChestId> {
+fn open(app: &mut App, cell: IVec3) -> Option<BlockEntityId> {
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
             world.open_chest(cell)
@@ -232,14 +233,14 @@ const BAG_AND_CHEST: &[Section] = &[
     Section {
         container: 0,
         cells: 0..36,
-        routes: &[&[Route::from_start(1)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(1)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: 1,
         cells: 0..27,
-        routes: &[&[Route::from_start(0)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(0)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
 ];
 

@@ -65,10 +65,11 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 30);
+    assert_eq!(blocks.0.block_count(), 31);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
-    assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
+    let lamp = blocks.0.default_state(slots[3]);
+    assert_eq!(blocks.0.emissions().level(lamp), 15);
     assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
     assert_eq!(
         blocks.0.block(slots[5]).name.to_string(),
@@ -96,10 +97,11 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 32 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and nine item
-    // sprites; the entity chest atlas is only a composite source.
+    // 37 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
+    // front's two frames and 14 item sprites; the entity chest atlas is only a composite
+    // source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 86);
+    assert_eq!(layers, 98);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -230,7 +232,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
 }
 
 /// The shipped stone pickaxe, axe and shovel cover Java's blocks of their kind at stone
-/// speed. Only stone, ore and snow need a tool to drop: Java hardness gives a bare hand the
+/// speed. Only stone, ore, the furnace and snow need a tool to drop: Java hardness gives a bare hand the
 /// slow no-drop time on them, the usual time elsewhere, and the right tool a quarter of the
 /// harvesting time. Ores yield stackable coal and raw iron; other blocks drop themselves.
 #[test]
@@ -273,7 +275,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
         [
             (
                 "pickaxe",
-                vec!["coal_ore", "iron_ore", "stone", "stone_slab"]
+                vec!["coal_ore", "furnace", "iron_ore", "stone", "stone_slab"]
             ),
             (
                 "axe",
@@ -302,7 +304,14 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
     needed.sort_unstable();
     assert_eq!(
         needed,
-        ["coal_ore", "iron_ore", "snow", "stone", "stone_slab"]
+        [
+            "coal_ore",
+            "furnace",
+            "iron_ore",
+            "snow",
+            "stone",
+            "stone_slab"
+        ]
     );
     for (name, bare, tooled, drop) in [
         ("stone", 7.5, 0.5625, "stone"),
@@ -533,13 +542,13 @@ fn stone_tools_load_as_unplaceable_single_items() {
 /// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
 /// wooden pickaxe that wears like Java's, only in the 3×3 grid.
 #[test]
-fn shipped_recipes_craft_wooden_tools_from_logs() {
+fn shipped_recipes_craft_smelt_and_burn_like_java() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    assert_eq!(recipes.len(), 13);
+    assert_eq!(recipes.len(), 22);
     let one = |name: &str| {
         Some(ItemStack::new(
             items
@@ -582,6 +591,60 @@ fn shipped_recipes_craft_wooden_tools_from_logs() {
     assert_eq!(wooden.max_damage(), Some(59));
     let tool = items.get(wooden).unwrap().tool.unwrap();
     assert!((tool.speed - 2.0).abs() < f64::EPSILON);
+
+    let ring = [
+        one("stone"),
+        one("stone"),
+        one("stone"),
+        one("stone"),
+        None,
+        one("stone"),
+        one("stone"),
+        one("stone"),
+        one("stone"),
+    ];
+    assert_eq!(craft(&ring, 3), Some(("furnace".into(), 1)));
+    let smelted = |name: &str| {
+        recipes.smelting(one(name).unwrap()).map(|recipe| {
+            let result = recipe.result();
+            (
+                items.get(result.item).unwrap().name.path().to_owned(),
+                recipe.cooking_time(),
+            )
+        })
+    };
+    assert_eq!(smelted("raw_iron"), Some(("iron_ingot".into(), 200)));
+    assert_eq!(smelted("birch_log"), Some(("charcoal".into(), 200)));
+    assert_eq!(smelted("sand"), Some(("glass".into(), 200)));
+    assert_eq!(smelted("stone"), None);
+    let burns = |name: &str| recipes.burn_time(one(name).unwrap().item);
+    assert_eq!(
+        [
+            "coal",
+            "charcoal",
+            "log",
+            "planks",
+            "chest",
+            "wooden_axe",
+            "stick",
+            "stone"
+        ]
+        .map(burns),
+        [
+            Some(1600),
+            Some(1600),
+            Some(300),
+            Some(300),
+            Some(300),
+            Some(200),
+            Some(100),
+            None
+        ]
+    );
+    let iron = one("iron_pickaxe").unwrap().item;
+    assert_eq!(iron.max_damage(), Some(250));
+    let tool = items.get(iron).unwrap().tool.unwrap();
+    assert!((tool.speed - 6.0).abs() < f64::EPSILON);
 }
 
 /// Both shipped languages translate the same keys, including every item, and are selectable.

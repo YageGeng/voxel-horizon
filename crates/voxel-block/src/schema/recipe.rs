@@ -1,4 +1,6 @@
-//! `data/<ns>/recipe/*.json`: Java's crafting recipes, with this engine's `horizon:` types.
+//! `data/<ns>/recipe/*.json`: Java's crafting and smelting recipes, with this engine's
+//! `horizon:` types; and `data/<ns>/data_maps/item/furnace_fuels.json`, the fuels that burn
+//! in a furnace.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +29,41 @@ pub enum RecipeFile {
         ingredients: Vec<IngredientFile>,
         result: RecipeResultFile,
     },
+    /// Java's `smelting`: a furnace cooks one ingredient into one item in `cookingtime`
+    /// game ticks. Java's `experience` is ignored; this engine has none.
+    #[serde(rename = "horizon:smelting", alias = "smelting")]
+    Smelting {
+        ingredient: IngredientFile,
+        result: SmeltingResultFile,
+        #[serde(rename = "cookingtime", default = "RecipeFile::cooking_time")]
+        cooking_time: u32,
+    },
+}
+
+impl RecipeFile {
+    /// Serde default for a smelting recipe's cooking time: 200 ticks, like Java's furnace.
+    const fn cooking_time() -> u32 {
+        200
+    }
+}
+
+/// What a smelting recipe makes: always one item, like Java's single-item result.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SmeltingResultFile {
+    pub id: ResourceLocation,
+}
+
+/// A fuel data map in NeoForge's format: item ids or `#` and an item tag id, each with the
+/// game ticks one item burns.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FuelMapFile {
+    pub values: BTreeMap<String, FuelFile>,
+}
+
+/// One fuel entry.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct FuelFile {
+    pub burn_time: u32,
 }
 
 /// One recipe ingredient as written; the content loader resolves the ids.
@@ -59,8 +96,9 @@ mod tests {
     use super::*;
     use crate::FromJson;
 
-    /// Both recipe types parse with Java's fields, ignore display-only ones, and default the
-    /// result count to one.
+    /// Every recipe type parses with Java's fields, ignores display-only ones, and defaults
+    /// the result count to one and the cooking time to 200 ticks; fuel maps parse like
+    /// NeoForge's.
     #[test]
     fn recipes_parse_like_java() {
         let shaped = RecipeFile::from_json(
@@ -91,9 +129,24 @@ mod tests {
             RecipeFile::Shapeless { ref ingredients, ref result }
                 if ingredients.len() == 1 && result.count == 1
         ));
-        RecipeFile::from_json(
-            r#"{"type":"horizon:smelting","result":{"id":"x"}}"#,
+        let smelting = RecipeFile::from_json(
+            r##"{"type":"smelting","ingredient":"#horizon:logs",
+                "result":{"id":"charcoal"},"experience":0.15}"##,
         )
-        .expect_err("only crafting types exist");
+        .unwrap();
+        assert!(matches!(
+            smelting,
+            RecipeFile::Smelting { ref result, cooking_time: 200, .. }
+                if result.id.to_string() == "horizon:charcoal"
+        ));
+        RecipeFile::from_json(
+            r#"{"type":"horizon:blasting","result":{"id":"x"}}"#,
+        )
+        .expect_err("blasting is not a recipe type here");
+        let fuels = FuelMapFile::from_json(
+            r##"{"values":{"coal":{"burn_time":1600},"#horizon:logs":{"burn_time":300}}}"##,
+        )
+        .unwrap();
+        assert_eq!(fuels.values["coal"], FuelFile { burn_time: 1600 });
     }
 }

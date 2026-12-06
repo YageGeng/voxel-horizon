@@ -1,0 +1,24 @@
+{
+  "hardness": 3.5,
+  "requires_tool": true,
+  "properties": {
+    "facing": [
+      "north",
+      "east",
+      "south",
+      "west"
+    ],
+    "lit": [
+      "false",
+      "true"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque",
+  "light_emission": {
+    "lit=true": 13
+  },
+  "behaviors": {
+    "furnace": "lit"
+  }
+}

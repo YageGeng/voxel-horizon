@@ -5910,6 +5910,7 @@ dependencies = [
  "tracing",
  "voxel-assets",
  "voxel-block",
+ "voxel-inventory",
  "voxel-player",
  "voxel-render",
  "voxel-world",
@@ -5922,6 +5923,7 @@ name = "voxel-inventory"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+ "typed-builder",
 ]
 
 [[package]]

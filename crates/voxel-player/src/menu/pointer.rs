@@ -8,7 +8,6 @@ use bevy::window::{
     PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged,
 };
 use voxel_inventory::{Button, TransferAmount};
-use voxel_world::ChestId;
 
 /// Last pointer position in logical window pixels, independent of inventory change detection.
 #[derive(Resource, Default)]
@@ -81,13 +80,8 @@ impl InventoryPanel<'_, '_> {
         }
     }
 
-    /// The chest whose identity was captured by the panel when opened.
-    pub(crate) fn chest(&self) -> Option<ChestId> {
-        self.menu.chest()
-    }
-
     /// The block whose menu the panel shows.
-    pub(super) fn block(&self) -> Option<super::MenuBlock> {
+    pub(crate) fn block(&self) -> Option<super::MenuBlock> {
         self.menu.block()
     }
 

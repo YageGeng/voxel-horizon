@@ -1,5 +1,5 @@
-//! World state outside chunks, kept in `entities.json`: chest contents, ground stacks and
-//! fluid ticks still waiting to run.
+//! World state outside chunks, kept in `entities.json`: chest and furnace contents, ground
+//! stacks and fluid ticks still waiting to run.
 
 use std::time::Duration;
 
@@ -8,11 +8,12 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::Items;
+use voxel_inventory::{Furnace, FurnaceTimers};
 
 use super::{ItemNames, SaveWorld, SavedSlot, SavedStack, WorldSave};
 use crate::drops::DormantDrops;
 use crate::fluid::FluidTicks;
-use crate::{Chests, DroppedItem};
+use crate::{Chests, DroppedItem, Furnaces};
 
 /// Contents of `entities.json`.
 #[derive(Default, Deserialize, Serialize)]
@@ -20,6 +21,9 @@ struct EntitiesFile {
     /// Every chest that was ever opened, with its slots.
     #[serde(default)]
     chests: Vec<SavedChest>,
+    /// Every furnace that was ever opened, with its slots and counters.
+    #[serde(default)]
+    furnaces: Vec<SavedFurnace>,
     /// Ground stacks, loaded or parked in unloaded chunks.
     #[serde(default)]
     drops: Vec<SavedDrop>,
@@ -33,6 +37,45 @@ struct EntitiesFile {
 struct SavedChest {
     cell: [i32; 3],
     slots: Vec<SavedSlot>,
+}
+
+/// A furnace's slots and counters at its cell; the counters keep Java's NBT names.
+#[derive(Deserialize, Serialize, TypedBuilder)]
+struct SavedFurnace {
+    cell: [i32; 3],
+    slots: Vec<SavedSlot>,
+    lit_time_remaining: u32,
+    lit_total_time: u32,
+    cooking_time_spent: u32,
+    cooking_total_time: u32,
+}
+
+impl SavedFurnace {
+    /// `furnace` at `cell` in its saved form.
+    fn new(cell: IVec3, furnace: &Furnace, names: &ItemNames<'_>) -> Self {
+        let timers = furnace.timers;
+        Self::builder()
+            .cell(cell.to_array())
+            .slots(names.save_slots(&furnace.slots))
+            .lit_time_remaining(timers.lit_time_remaining)
+            .lit_total_time(timers.lit_total_time)
+            .cooking_time_spent(timers.cooking_time_spent)
+            .cooking_total_time(timers.cooking_total_time)
+            .build()
+    }
+
+    /// The furnace this entry saved, without stacks of unknown items.
+    fn load(&self, names: &ItemNames<'_>) -> Furnace {
+        Furnace::new(
+            names.load_slots(&self.slots),
+            FurnaceTimers::builder()
+                .lit_time_remaining(self.lit_time_remaining)
+                .lit_total_time(self.lit_total_time)
+                .cooking_time_spent(self.cooking_time_spent)
+                .cooking_total_time(self.cooking_total_time)
+                .build(),
+        )
+    }
 }
 
 /// A ground stack in motion or at rest.
@@ -51,6 +94,7 @@ pub(crate) struct WorldEntities<'w, 's> {
     save: Option<Res<'w, WorldSave>>,
     items: Option<Res<'w, Items>>,
     chests: Option<ResMut<'w, Chests>>,
+    furnaces: Option<ResMut<'w, Furnaces>>,
     ticks: Option<ResMut<'w, FluidTicks>>,
     dormant: Option<ResMut<'w, DormantDrops>>,
     drops: Query<'w, 's, &'static DroppedItem>,
@@ -72,6 +116,15 @@ impl WorldEntities<'_, '_> {
                 })
                 .collect()
         });
+        let furnaces =
+            self.furnaces.as_deref().map_or_else(Vec::new, |furnaces| {
+                furnaces
+                    .iter()
+                    .map(|(cell, furnace)| {
+                        SavedFurnace::new(cell, furnace, names)
+                    })
+                    .collect()
+            });
         let parked = self
             .dormant
             .as_deref()
@@ -105,6 +158,7 @@ impl WorldEntities<'_, '_> {
             });
         EntitiesFile {
             chests,
+            furnaces,
             drops,
             fluid_ticks,
         }
@@ -120,12 +174,17 @@ impl WorldEntities<'_, '_> {
             return;
         };
         let file = entities.snapshot(&ItemNames(&items.0));
-        let (chests, drops, ticks) =
-            (file.chests.len(), file.drops.len(), file.fluid_ticks.len());
+        let (chests, furnaces, drops, ticks) = (
+            file.chests.len(),
+            file.furnaces.len(),
+            file.drops.len(),
+            file.fluid_ticks.len(),
+        );
         match save.write_json(Self::FILE, &file) {
             Ok(()) => tracing::info!(
-                "saved {} chests, {} ground stacks and {} fluid ticks",
+                "saved {} chests, {} furnaces, {} ground stacks and {} fluid ticks",
                 chests,
+                furnaces,
                 drops,
                 ticks
             ),
@@ -135,7 +194,7 @@ impl WorldEntities<'_, '_> {
         }
     }
 
-    /// Puts the saved chests, ground stacks and fluid ticks back when a saved world is
+    /// Puts the saved chests, furnaces, ground stacks and fluid ticks back when a saved world is
     /// entered. Stacks wait parked until their chunks load, like stacks that unloaded.
     pub(crate) fn restore(mut entities: WorldEntities<'_, '_>) {
         let (Some(save), Some(items)) = (&entities.save, &entities.items)
@@ -146,7 +205,7 @@ impl WorldEntities<'_, '_> {
             Ok(file) => file.unwrap_or_default(),
             Err(error) => {
                 tracing::error!(
-                    "cannot read {}, entering without chests, stacks and fluid ticks: {}",
+                    "cannot read {}, entering without chests, furnaces, stacks and fluid ticks: {}",
                     Self::FILE,
                     error
                 );
@@ -160,6 +219,14 @@ impl WorldEntities<'_, '_> {
                 chests.restore(
                     IVec3::from_array(chest.cell),
                     names.load_slots(&chest.slots),
+                );
+            }
+        }
+        if let Some(furnaces) = entities.furnaces.as_deref_mut() {
+            for furnace in &file.furnaces {
+                furnaces.restore(
+                    IVec3::from_array(furnace.cell),
+                    furnace.load(&names),
                 );
             }
         }
@@ -188,8 +255,9 @@ impl WorldEntities<'_, '_> {
             );
         }
         tracing::info!(
-            "restored {} chests, {} ground stacks and {} fluid ticks",
+            "restored {} chests, {} furnaces, {} ground stacks and {} fluid ticks",
             file.chests.len(),
+            file.furnaces.len(),
             file.drops.len(),
             file.fluid_ticks.len()
         );

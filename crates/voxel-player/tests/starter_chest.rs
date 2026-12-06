@@ -84,7 +84,7 @@ fn starter_chest_waits_for_clearance_and_is_not_replaced_after_breaking() {
         world
             .query::<&InventorySlot>()
             .iter(world)
-            .filter_map(InventorySlot::chest_index)
+            .filter_map(InventorySlot::block_index)
             .count(),
         voxel_world::CHEST_SLOTS
     );

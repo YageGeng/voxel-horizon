@@ -1,6 +1,6 @@
 //! Runs the game, waits for the initial load and saves screenshots:
-//! the survival inventory with its crafting grid, player HUD, F3 panel, spectator views and
-//! a crafting table's screen.
+//! the survival inventory with its crafting grid, player HUD, F3 panel, spectator views, a
+//! crafting table's screen and a furnace's screen mid-burn with the lit furnace.
 //!
 //! `cargo run -p voxel-game --release --example tour -- <out-dir>`
 
@@ -19,12 +19,16 @@ use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
 };
 use voxel_assets::{GameState, Items};
+use voxel_block::Face;
 use voxel_game::GamePlugin;
+use voxel_inventory::{Furnace, FurnaceTimers};
 use voxel_player::{
     Inventory, InventorySlot, ItemStack, Look, PhysicsPos, Player,
     SpectatorCamera,
 };
-use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
+use voxel_world::{
+    BlockEntityId, Furnaces, ReadVoxels, StreamingStats, VoxelWorld,
+};
 
 /// Output directory for screenshots.
 #[derive(Resource)]
@@ -45,7 +49,56 @@ fn main() -> AppExit {
                 .run_if(in_state(GameState::InGame))
                 .before(voxel_player::PlayerSet::Input),
         )
+        .add_systems(
+            Update,
+            StockFurnace::stock.run_if(resource_exists::<StockFurnace>),
+        )
         .run()
+}
+
+/// Asks [`StockFurnace::stock`] to stock this furnace; the world's furnaces cannot be
+/// borrowed beside [`VoxelWorld`] in the tour's own system.
+#[derive(Resource)]
+struct StockFurnace(BlockEntityId);
+
+impl StockFurnace {
+    /// Fills the furnace with raw iron, coal and some ingots and sets it mid-burn, so its
+    /// screen shows the flame and arrow part way.
+    fn stock(
+        mut commands: Commands<'_, '_>,
+        stock: Res<'_, Self>,
+        items: Res<'_, Items>,
+        mut furnaces: ResMut<'_, Furnaces>,
+    ) {
+        commands.remove_resource::<Self>();
+        let stack = |name: &str, count| {
+            let item = items
+                .0
+                .by_name(&name.parse().expect("tour item id"))
+                .expect("shipped tour item");
+            ItemStack::new(item, count)
+        };
+        let Some(furnace) = furnaces.get_mut(stock.0) else {
+            tracing::error!("tour lost the furnace it opened");
+            return;
+        };
+        // A new furnace cooks its ingredient already, so the progress survives the next tick.
+        *furnace = Furnace::new(
+            [
+                (Furnace::INGREDIENT, stack("raw_iron", 8)),
+                (Furnace::FUEL, stack("coal", 3)),
+                (Furnace::RESULT, stack("iron_ingot", 2)),
+            ]
+            .into_iter()
+            .collect(),
+            FurnaceTimers::builder()
+                .lit_time_remaining(1000)
+                .lit_total_time(1600)
+                .cooking_time_spent(120)
+                .cooking_total_time(200)
+                .build(),
+        );
+    }
 }
 
 /// Game state and sample items used by the screenshot tour.
@@ -109,27 +162,34 @@ impl TourInfo<'_, '_> {
         .collect();
     }
 
-    /// Puts a crafting table two blocks along the player's view at eye height and captures the
-    /// cursor, so the next right click opens the table like a player's.
-    fn place_table(&mut self) -> bool {
-        let Ok((pos, look)) = self.player.single() else {
-            return false;
-        };
+    /// The cell two blocks along the player's view at eye height, and that view.
+    fn ahead(&self) -> Option<(IVec3, Vec3)> {
+        let (pos, look) = self.player.single().ok()?;
         let eye = pos.curr + Vec3::Y * Player::EYE_HEIGHT;
         let cell = (eye + look.direction() * 2.).floor().as_ivec3();
+        Some((cell, look.direction()))
+    }
+
+    /// Puts the block `name` [`Self::ahead`], facing the player as a placed one would, and
+    /// captures the cursor, so the next right click uses it like a player's.
+    fn place(&mut self, name: &str) -> bool {
+        let Some((cell, look)) = self.ahead() else {
+            return false;
+        };
         let registry = self.world.registry();
-        let Some(table) = registry
-            .block_by_name("crafting_table")
-            .map(|block| registry.default_state(block))
+        let Some(state) = registry
+            .block_by_name(name)
+            .map(|block| registry.placement_state(block, Face::Up, look))
         else {
             return false;
         };
         self.cursor.grab_mode = CursorGrabMode::Locked;
-        match self.world.set_block(cell, table) {
+        match self.world.set_block(cell, state) {
             Ok(_) => true,
             Err(err) => {
                 tracing::error!(
-                    "tour cannot place a crafting table at {}: {}",
+                    "tour cannot place {} at {}: {}",
+                    name,
                     cell,
                     err
                 );
@@ -297,7 +357,7 @@ impl TourInfo<'_, '_> {
             225 => keys.press(KeyCode::F4),
             226 => keys.release(KeyCode::F4),
             230 => {
-                if !info.place_table() {
+                if !info.place("crafting_table") {
                     exit.write(AppExit::error());
                 }
             }
@@ -320,7 +380,42 @@ impl TourInfo<'_, '_> {
                 }
                 shot(&mut commands, "crafting.png");
             }
-            260 => {
+            // Replacing the table closes its menu.
+            255 => {
+                if !info.place("furnace") {
+                    exit.write(AppExit::error());
+                }
+            }
+            260 => info.right_click(&mut commands, ButtonState::Pressed),
+            261 => info.right_click(&mut commands, ButtonState::Released),
+            265 => {
+                let furnace = info
+                    .ahead()
+                    .and_then(|(cell, _)| info.world.open_furnace(cell));
+                let Some(id) = furnace else {
+                    tracing::error!("tour could not find the furnace");
+                    exit.write(AppExit::error());
+                    return;
+                };
+                commands.insert_resource(StockFurnace(id));
+            }
+            275 => shot(&mut commands, "furnace.png"),
+            280 | 281 => {
+                commands.write_message(KeyboardInput {
+                    key_code: KeyCode::KeyE,
+                    logical_key: Key::Character("e".into()),
+                    state: if *frames == 280 {
+                        ButtonState::Pressed
+                    } else {
+                        ButtonState::Released
+                    },
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            295 => shot(&mut commands, "furnace-lit.png"),
+            300 => {
                 let fps = info
                     .diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)

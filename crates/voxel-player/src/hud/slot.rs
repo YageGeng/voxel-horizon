@@ -40,11 +40,12 @@ impl InventorySlot {
         }
     }
 
-    /// Returns the chest-local index for an interactive chest cell.
+    /// Returns the block-local index for an interactive cell of the opened block, such as a
+    /// chest or a furnace.
     #[must_use]
-    pub const fn chest_index(&self) -> Option<usize> {
+    pub const fn block_index(&self) -> Option<usize> {
         match (self.menu, self.slot) {
-            (Some(_), Slot::Chest(index)) => Some(index),
+            (Some(_), Slot::Block(index)) => Some(index),
             _ => None,
         }
     }
@@ -79,7 +80,7 @@ impl InventorySlot {
                 index,
             ),
             Slot::Grid(index) => ("Crafting grid", index),
-            Slot::Chest(index) => ("Chest", index),
+            Slot::Block(index) => ("Block", index),
             Slot::Result(_) => ("Crafting result", 0),
         };
         let cell = commands
@@ -157,8 +158,8 @@ impl InventorySlot {
         >,
         mut content: SlotContents<'_, '_>,
     ) {
-        let chest = menu.chest();
-        if !(stores.is_changed(chest)
+        let block = menu.block();
+        if !(stores.is_changed(block)
             || selected.is_changed()
             || menu.is_changed())
         {
@@ -181,7 +182,7 @@ impl InventorySlot {
             if slot.menu.is_none() {
                 face.set_if_neq(Self::face(marked));
             }
-            let stack = planned.or_else(|| stores.stack(slot.slot, chest));
+            let stack = planned.or_else(|| stores.stack(slot.slot, block));
             if !displayed.is_added() && displayed.0 == stack {
                 continue;
             }

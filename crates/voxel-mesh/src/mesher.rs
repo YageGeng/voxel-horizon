@@ -4,9 +4,7 @@ use std::cell::RefCell;
 
 use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{
-    Aabb, BlockDef, BlockId, BlockRegistry, BlockState, Face, Layer, ViewMedium,
-};
+use voxel_block::{Aabb, BlockId, BlockRegistry, Face, Layer, ViewMedium};
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks, SkyNeighborhood};
 
 use crate::ao::AoSampler;
@@ -283,10 +281,11 @@ impl FaceEmitter<'_> {
         mask: &mut FaceMask,
     ) -> Option<f32> {
         let state = self.registry.state(id);
-        let block = self.registry.block(state.block);
         if state.fluid.is_some() {
-            return Some(self.emit_fluid(index, cell, state, block, data));
+            return Some(self.emit_fluid(index, cell, id, data));
         }
+        let block = self.registry.block(state.block);
+        let emission = self.registry.emissions().level(id);
         let translucent = state.layer == Layer::Translucent;
         // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
         let cutout = state.layer == Layer::Cutout;
@@ -305,8 +304,7 @@ impl FaceEmitter<'_> {
                 let ao = face.ao_face.map_or([3; 4], |side| {
                     self.ao.levels(index, side, &face.corners)
                 });
-                let light_bits =
-                    self.light_bits(cell, face.boundary, block.light_emission);
+                let light_bits = self.light_bits(cell, face.boundary, emission);
                 let levels = ao.map(|corner| light_bits | u16::from(corner));
                 // Merging keeps shading exact only when all corners match;
                 // translucent faces stay single so each sorts by its own
@@ -357,8 +355,8 @@ impl FaceEmitter<'_> {
         u16::from(u8::from(LightLevels::new(sky_level, block_level))) << 2
     }
 
-    /// Draws a fluid cell like Java's `LiquidBlockRenderer` and returns its own height,
-    /// which bounds its optical volume.
+    /// Draws the fluid state `id` like Java's `LiquidBlockRenderer` and returns its own
+    /// height, which bounds its optical volume.
     // Kept out of `emit`, whose solid-block path is hot: inlined, this rarely taken branch
     // slowed meshing chunks without water by about 5%.
     #[inline(never)]
@@ -366,10 +364,12 @@ impl FaceEmitter<'_> {
         &self,
         index: usize,
         cell: IVec3,
-        state: &BlockState,
-        block: &BlockDef,
+        id: BlockId,
         data: &mut ChunkMeshData,
     ) -> f32 {
+        let state = self.registry.state(id);
+        let block = self.registry.block(state.block);
+        let emission = self.registry.emissions().level(id);
         let surface = FluidSurface::new(self.registry, state, |delta| {
             self.blocks
                 .at(index.wrapping_add_signed(PaddedBlocks::offset(delta)))
@@ -383,9 +383,7 @@ impl FaceEmitter<'_> {
                     continue;
                 };
                 // Java draws fluids without ambient occlusion.
-                let shade =
-                    self.light_bits(cell, face.boundary, block.light_emission)
-                        | 3;
+                let shade = self.light_bits(cell, face.boundary, emission) | 3;
                 data.translucent.push_fluid_face(
                     origin,
                     quad,

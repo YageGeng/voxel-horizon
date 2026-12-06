@@ -1,0 +1,15 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "XXX",
+    " # ",
+    " # "
+  ],
+  "key": {
+    "#": "horizon:stick",
+    "X": "#horizon:iron_tool_materials"
+  },
+  "result": {
+    "id": "horizon:iron_pickaxe"
+  }
+}

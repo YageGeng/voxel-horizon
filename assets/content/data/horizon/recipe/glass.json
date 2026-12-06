@@ -1,0 +1,9 @@
+{
+  "type": "horizon:smelting",
+  "ingredient": "horizon:sand",
+  "result": {
+    "id": "horizon:glass"
+  },
+  "experience": 0.1,
+  "cookingtime": 200
+}

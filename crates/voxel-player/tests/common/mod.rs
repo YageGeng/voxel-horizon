@@ -19,8 +19,8 @@ use voxel_block::{
 };
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{
-    ContainerMenu, Ingredient, ItemStack, MenuSlot, Recipe, Section,
-    SectionKind,
+    ContainerMenu, Ingredient, ItemFilter, ItemStack, MenuSlot, Recipe,
+    RecipeBook, Section, SectionKind, Smelting,
 };
 use voxel_player::Item;
 use voxel_player::{Inventory, PhysicsPos, Player, VoxelPlayerPlugin};
@@ -153,6 +153,18 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         id("workbench"),
         BlockStateFile::from_json(cube_state).expect("workbench state"),
     );
+    // The shipped furnace, which burns like Java's.
+    states.insert(
+        id("furnace"),
+        BlockStateFile::from_json(cube_state).expect("furnace state"),
+    );
+    data.insert(
+        id("furnace"),
+        BlockDataFile::from_json(include_str!(
+            "../../../../assets/content/data/horizon/block/furnace.json"
+        ))
+        .expect("shipped furnace data"),
+    );
     data.insert(
         id("workbench"),
         BlockDataFile::from_json(include_str!(
@@ -277,7 +289,8 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
 
 /// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per
 /// slot that mines `mineable/pickaxe` at the shipped speed, the `horizon:raw_iron` the
-/// shipped ore drops, and `horizon:planks` and `horizon:stick` to craft with.
+/// shipped ore drops, `horizon:planks` and `horizon:stick` to craft with, and
+/// `horizon:iron_ingot` and `horizon:coal` for the furnace.
 pub fn pickaxe_items(
     registry: &BlockRegistry,
     display: ItemDisplay,
@@ -313,38 +326,53 @@ pub fn pickaxe_items(
             material("raw_iron"),
             material("planks"),
             material("stick"),
+            material("iron_ingot"),
+            material("coal"),
         ],
     )
     .expect("test items")
 }
 
 /// Java's recipes over the fixture's items: a log makes four planks, two stacked planks four
-/// sticks, and planks over sticks the stone pickaxe, which needs a 3×3 grid.
+/// sticks, and planks over sticks the stone pickaxe, which needs a 3×3 grid. Raw iron
+/// smelts to an iron ingot; coal burns 1600 ticks and planks 300.
 pub fn recipes(items: &ItemRegistry) -> Recipes {
     let item = |name: &str| {
         items
             .by_name(&name.parse().expect("item id"))
             .expect("fixture item")
     };
-    let [log, planks, stick, pickaxe] =
-        ["log", "planks", "stick", "stone_pickaxe"].map(item);
+    let [log, planks, stick, pickaxe, raw_iron, ingot, coal] = [
+        "log",
+        "planks",
+        "stick",
+        "stone_pickaxe",
+        "raw_iron",
+        "iron_ingot",
+        "coal",
+    ]
+    .map(item);
     Recipes(
-        [
-            Recipe::shapeless(vec![log.into()], ItemStack::new(planks, 4)),
-            Recipe::shaped(
-                &["#", "#"],
-                [("#", Ingredient::from(planks))],
-                ItemStack::new(stick, 4),
-            ),
-            Recipe::shaped(
-                &["###", " | ", " | "],
-                [("#", Ingredient::from(planks)), ("|", stick.into())],
-                ItemStack::new(pickaxe, 1),
-            ),
-        ]
-        .into_iter()
-        .map(|recipe| recipe.expect("fixture recipe"))
-        .collect(),
+        RecipeBook::from_iter(
+            [
+                Recipe::shapeless(vec![log.into()], ItemStack::new(planks, 4)),
+                Recipe::shaped(
+                    &["#", "#"],
+                    [("#", Ingredient::from(planks))],
+                    ItemStack::new(stick, 4),
+                ),
+                Recipe::shaped(
+                    &["###", " | ", " | "],
+                    [("#", Ingredient::from(planks)), ("|", stick.into())],
+                    ItemStack::new(pickaxe, 1),
+                ),
+            ]
+            .into_iter()
+            .map(|recipe| recipe.expect("fixture recipe")),
+        )
+        .with_smelting([Smelting::new(raw_iron.into(), ingot, 200)
+            .expect("fixture smelting")])
+        .with_fuels([(coal.id(), 1600), (planks.id(), 300)]),
     )
 }
 
@@ -489,8 +517,8 @@ pub fn swap_slots(inventory: &mut Inventory, a: usize, b: usize) {
     const BAG: &[Section] = &[Section {
         container: 0,
         cells: 0..Inventory::SLOTS,
-        routes: &[],
-        kind: SectionKind::Slots,
+        moves: &[],
+        kind: SectionKind::Slots(ItemFilter::Any),
     }];
     let Inventory { slots, carried, .. } = inventory;
     let at = |index| MenuSlot { section: 0, index };

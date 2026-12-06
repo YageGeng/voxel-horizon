@@ -112,8 +112,8 @@ impl Target {
         }
     }
 
-    /// Uses the targeted chest, crafting table or toggle first, then tries to place the held
-    /// block against its face.
+    /// Uses the targeted chest, furnace, crafting table or toggle first, then tries to place
+    /// the held block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_>,
@@ -131,12 +131,15 @@ impl Target {
         let Some(target) = world.block(hit.cell) else {
             return;
         };
-        let block = match world.open_chest(hit.cell) {
-            Some(chest) => Some(MenuBlock::Chest(chest)),
-            None => world
+        let block = if let Some(chest) = world.open_chest(hit.cell) {
+            Some(MenuBlock::Chest(chest))
+        } else if let Some(furnace) = world.open_furnace(hit.cell) {
+            Some(MenuBlock::Furnace(furnace))
+        } else {
+            world
                 .registry()
                 .is_crafting_table(target)
-                .then_some(MenuBlock::CraftingTable(hit.cell)),
+                .then_some(MenuBlock::CraftingTable(hit.cell))
         };
         if let Some(block) = block {
             commands.trigger(OpenBlockMenu(block));

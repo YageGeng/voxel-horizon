@@ -13,7 +13,7 @@ use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
     AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile,
-    ItemDataFile, McMeta, ModelFile, ModelResolver, RecipeFile,
+    FuelMapFile, ItemDataFile, McMeta, ModelFile, ModelResolver, RecipeFile,
     RegistryBuilder, ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
@@ -55,9 +55,12 @@ struct ContentFiles {
     tags: BTreeMap<ResourceLocation, TagFile>,
     #[builder(default)]
     item_tags: BTreeMap<ResourceLocation, TagFile>,
-    /// Crafting recipes, matched in id order.
+    /// Crafting and smelting recipes, matched in id order.
     #[builder(default)]
     recipes: BTreeMap<ResourceLocation, RecipeFile>,
+    /// Furnace fuel maps by namespace, merged in id order.
+    #[builder(default)]
+    fuels: BTreeMap<ResourceLocation, FuelMapFile>,
     /// Image handles in id order, which fixes their texture array layers;
     /// the pixels stay in `Assets<Image>` until the array is built.
     #[builder(default)]
@@ -110,6 +113,9 @@ impl ContentFiles {
             }
             ContentKind::Recipe => {
                 self.recipes.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Fuels => {
+                self.fuels.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::McMeta => {
                 self.mcmeta.insert(id, serde_json::from_str(text)?);
@@ -338,7 +344,7 @@ impl ContentAssets<'_> {
         let items =
             ItemRegistry::build(&registry, baker.block_display()?, generated)?;
         let recipes = RecipeResolver::new(&items, &files.item_tags)?
-            .book(&files.recipes)?;
+            .book(&files.recipes, &files.fuels)?;
 
         let mut translations = Translations::default();
         for (file, entries) in std::mem::take(&mut files.lang) {

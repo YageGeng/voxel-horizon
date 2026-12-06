@@ -54,10 +54,10 @@ fn panel_layout(app: &mut App) -> usize {
         .query::<(&InventorySlot, &mut ComputedNode, &mut UiGlobalTransform)>()
         .iter_mut(world)
     {
-        if slot.chest_index().is_some() {
+        if slot.block_index().is_some() {
             count += 1;
         }
-        let point = if slot.chest_index() == Some(0) {
+        let point = if slot.block_index() == Some(0) {
             Vec2::splat(30.)
         } else if slot.panel_index() == Some(0) {
             Vec2::new(30., 150.)
@@ -97,7 +97,7 @@ pub(super) fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
 }
 
 /// The chest the scene opened.
-fn chest_id(app: &mut App) -> voxel_world::ChestId {
+fn chest_id(app: &mut App) -> voxel_world::BlockEntityId {
     app.world_mut()
         .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
         .expect("chest lookup runs")

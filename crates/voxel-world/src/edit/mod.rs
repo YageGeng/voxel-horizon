@@ -208,6 +208,7 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 #[derive(SystemParam)]
 pub struct VoxelWorld<'w, 's> {
     chests: Option<ResMut<'w, crate::Chests>>,
+    pub(crate) furnaces: Option<ResMut<'w, crate::Furnaces>>,
     /// Scheduled fluid ticks, woken by every change beside a fluid.
     pub(crate) fluids: Option<ResMut<'w, crate::FluidTicks>>,
     visibility: Option<ResMut<'w, crate::visibility::SectionGraph>>,
@@ -233,11 +234,22 @@ impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
 
 impl VoxelWorld<'_, '_> {
     /// Opens an instance only for a currently loaded block declaring chest storage.
-    pub fn open_chest(&mut self, cell: IVec3) -> Option<crate::ChestId> {
+    pub fn open_chest(&mut self, cell: IVec3) -> Option<crate::BlockEntityId> {
         if !self.registry().is_chest(self.block(cell)?) {
             return None;
         }
         self.chests.as_deref_mut()?.open(cell)
+    }
+
+    /// Opens an instance only for a currently loaded furnace.
+    pub fn open_furnace(
+        &mut self,
+        cell: IVec3,
+    ) -> Option<crate::BlockEntityId> {
+        if !self.registry().is_furnace(self.block(cell)?) {
+            return None;
+        }
+        self.furnaces.as_deref_mut()?.open(cell)
     }
 
     /// Writes `id` at `cell` and returns the previous state.
@@ -402,7 +414,8 @@ impl VoxelWorld<'_, '_> {
             changes: &changes,
         };
         let moves = self.drops.displacements(&terrain)?;
-        let spills = terrain.chest_spills(self.chests.as_deref())?;
+        let chest_spills = terrain.spills(self.chests.as_deref())?;
+        let furnace_spills = terrain.spills(self.furnaces.as_deref())?;
         for (id, offset) in moves {
             self.drops.wake(id, offset, &mut self.commands);
         }
@@ -480,17 +493,19 @@ impl VoxelWorld<'_, '_> {
             }));
         }
         // Retire handles and publish the prepared drops only after the terrain transaction commits.
-        if !spills.is_empty()
-            && let Some(chests) = self.chests.as_deref_mut()
-        {
-            for (cell, position) in spills {
-                chests.spill(
-                    cell,
-                    position,
-                    &mut self.drops.index,
-                    &mut self.commands,
-                );
-            }
+        if let Some(chests) = self.chests.as_deref_mut() {
+            chests.spill(
+                chest_spills,
+                &mut self.drops.index,
+                &mut self.commands,
+            );
+        }
+        if let Some(furnaces) = self.furnaces.as_deref_mut() {
+            furnaces.spill(
+                furnace_spills,
+                &mut self.drops.index,
+                &mut self.commands,
+            );
         }
         if let Some(items) = self.items.as_deref() {
             for (cell, id) in broken {

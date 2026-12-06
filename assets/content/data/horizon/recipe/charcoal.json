@@ -1,0 +1,9 @@
+{
+  "type": "horizon:smelting",
+  "ingredient": "#horizon:logs",
+  "result": {
+    "id": "horizon:charcoal"
+  },
+  "experience": 0.15,
+  "cookingtime": 200
+}

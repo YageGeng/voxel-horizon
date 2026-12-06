@@ -17,11 +17,11 @@ use bevy::time::TimeUpdateStrategy;
 use voxel_assets::{Blocks, GameState};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::ChunkPos;
-use voxel_inventory::{ItemComponents, ItemStack};
+use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
-    Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader, VoxelWorld,
-    WorldSave,
+    Furnaces, Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader,
+    VoxelWorld, WorldSave,
 };
 
 /// An empty world folder for one test, removed again when dropped.
@@ -270,6 +270,59 @@ fn chests_stacks_and_fluid_ticks_come_back() {
         get(app, below).is_some_and(|id| id != BlockId::AIR)
     });
     assert!(fell, "the restored water tick never ran");
+}
+
+/// A furnace saved mid-burn comes back in a new session with its stacks and all four
+/// timers, so it carries on where it stopped.
+#[test]
+fn furnaces_come_back_mid_burn() {
+    let folder = Folder::new("furnaces");
+    let origin = ChunkPos(IVec3::new(0, 1, 0));
+    let cell = IVec3::new(5, 60, 5);
+    let timers = FurnaceTimers::builder()
+        .lit_time_remaining(700)
+        .lit_total_time(1600)
+        .cooking_time_spent(90)
+        .cooking_total_time(200)
+        .build();
+    let open = move |app: &mut App| {
+        app.world_mut()
+            .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+                w.open_furnace(cell)
+            })
+            .expect("system runs")
+            .expect("furnace opens")
+    };
+    let slots = |app: &App| {
+        let [dirt, stone, glass] =
+            ["dirt", "stone", "glass"].map(|name| common::item(app, name));
+        [
+            (Furnace::INGREDIENT, ItemStack::new(dirt, 3)),
+            (Furnace::FUEL, ItemStack::new(stone, 2)),
+            (Furnace::RESULT, ItemStack::new(glass, 5)),
+        ]
+    };
+    {
+        let mut app = folder.app_with(common::registry_with_storage(true));
+        load(&mut app, origin);
+        let furnace = state(&app, "furnace");
+        set(&mut app, cell, furnace);
+        let id = open(&mut app);
+        let stacks = slots(&app);
+        let mut furnaces = app.world_mut().resource_mut::<Furnaces>();
+        let saved = furnaces.get_mut(id).expect("furnace");
+        saved.slots = stacks.into_iter().collect();
+        saved.timers = timers;
+        app.world_mut().trigger(SaveWorld { wait: true });
+    }
+    let mut app = folder.app_with(common::registry_with_storage(true));
+    load(&mut app, origin);
+    let id = open(&mut app);
+    let furnace = app.world().resource::<Furnaces>().get(id).expect("furnace");
+    for (slot, stack) in slots(&app) {
+        assert_eq!(furnace.slots.stack(slot), Some(stack), "slot {slot}");
+    }
+    assert_eq!(furnace.timers, timers);
 }
 
 /// One pickaxe-like `item` worn by `damage` uses.

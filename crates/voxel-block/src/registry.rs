@@ -36,9 +36,6 @@ pub struct BlockDef {
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
-    /// Block light produced by each cell of this kind.
-    #[builder(default)]
-    pub light_emission: u8,
     /// Optical medium inside the rendered volume.
     #[builder(default)]
     pub view_medium: ViewMedium,
@@ -412,7 +409,6 @@ static AIR_DEF: BlockDef = BlockDef {
     state_count: 1,
     properties: Vec::new(),
     cull_same: false,
-    light_emission: 0,
     exposed_height: 1.0,
     view_medium: ViewMedium::Air,
     flow_texture: None,

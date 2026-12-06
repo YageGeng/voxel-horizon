@@ -75,6 +75,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
             .init_resource::<voxel_world::Chests>()
+            .init_resource::<voxel_world::Furnaces>()
             .add_observer(InventoryMenu::open_block)
             .add_observer(InventoryMenu::invalidated)
             .init_resource::<InventoryPointer>()
@@ -195,6 +196,7 @@ impl Plugin for VoxelPlayerPlugin {
                     InventoryHud::focus
                         .run_if(resource_changed::<InventoryMenu>),
                     InventorySlot::refresh,
+                    hud::FurnaceGauge::refresh,
                     CarriedPreview::refresh,
                     ItemTooltip::refresh,
                     FullNotice::update,

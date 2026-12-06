@@ -1,12 +1,15 @@
-//! The pack's crafting recipes, resolved against its items and item tags.
+//! The pack's crafting and smelting recipes and furnace fuels, resolved against its items
+//! and item tags.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use voxel_block::{
-    IngredientFile, RecipeFile, RecipeResultFile, ResourceLocation,
-    TagExpander, TagFile,
+    FuelMapFile, IngredientFile, RecipeFile, RecipeResultFile,
+    ResourceLocation, TagExpander, TagFile,
 };
-use voxel_inventory::{Ingredient, Item, ItemStack, Recipe, RecipeBook};
+use voxel_inventory::{
+    Ingredient, Item, ItemStack, Recipe, RecipeBook, Smelting,
+};
 
 use crate::{ContentError, ItemRegistry};
 
@@ -39,27 +42,61 @@ impl<'a> RecipeResolver<'a> {
         Ok(Self { items, tags })
     }
 
-    /// Resolves every recipe file into a book matched in id order.
+    /// Resolves every recipe file into a book matched in id order, with the fuels of
+    /// `fuels` merged in id order.
     ///
     /// # Errors
     /// [`ContentError::Recipe`] for the first recipe naming an unknown item or tag, a tag
-    /// inside an item list, or breaking Java's pattern and count rules.
+    /// inside an item list, or breaking Java's pattern, count and cooking time rules;
+    /// [`ContentError::Fuels`] for a fuel map naming an unknown item or tag.
     pub(crate) fn book(
         &self,
         files: &BTreeMap<ResourceLocation, RecipeFile>,
+        fuels: &BTreeMap<ResourceLocation, FuelMapFile>,
     ) -> Result<RecipeBook, ContentError> {
-        files
-            .iter()
-            .map(|(id, file)| self.recipe(id, file))
-            .collect()
+        let mut crafting = Vec::new();
+        let mut smelting = Vec::new();
+        for (id, file) in files {
+            let bad = |reason| ContentError::recipe(id, reason);
+            match file {
+                RecipeFile::Smelting {
+                    ingredient,
+                    result,
+                    cooking_time,
+                } => smelting.push(
+                    Smelting::new(
+                        self.ingredient(ingredient).map_err(bad)?,
+                        self.result_item(&result.id).map_err(bad)?,
+                        *cooking_time,
+                    )
+                    .map_err(|err| bad(err.to_string()))?,
+                ),
+                _ => crafting.push(self.crafting(file).map_err(bad)?),
+            }
+        }
+        let mut burn_times = Vec::new();
+        for (map, file) in fuels {
+            for (name, fuel) in &file.values {
+                let items = self.items_named(name).map_err(|reason| {
+                    ContentError::Fuels {
+                        map: map.clone(),
+                        reason,
+                    }
+                })?;
+                burn_times.extend(
+                    items.into_iter().map(|item| (item, fuel.burn_time)),
+                );
+            }
+        }
+        Ok(crafting
+            .into_iter()
+            .collect::<RecipeBook>()
+            .with_smelting(smelting)
+            .with_fuels(burn_times))
     }
 
-    /// Resolves recipe `id`'s `file`.
-    fn recipe(
-        &self,
-        id: &ResourceLocation,
-        file: &RecipeFile,
-    ) -> Result<Recipe, ContentError> {
+    /// Resolves a crafting recipe file.
+    fn crafting(&self, file: &RecipeFile) -> Result<Recipe, String> {
         let recipe = match file {
             RecipeFile::Shaped {
                 pattern,
@@ -69,10 +106,10 @@ impl<'a> RecipeResolver<'a> {
                 let key = key
                     .iter()
                     .map(|(symbol, ingredient)| {
-                        Ok((symbol.as_str(), self.ingredient(id, ingredient)?))
+                        Ok((symbol.as_str(), self.ingredient(ingredient)?))
                     })
-                    .collect::<Result<Vec<_>, ContentError>>()?;
-                Recipe::shaped(pattern, key, self.result(id, result)?)
+                    .collect::<Result<Vec<_>, String>>()?;
+                Recipe::shaped(pattern, key, self.result(result)?)
             }
             RecipeFile::Shapeless {
                 ingredients,
@@ -80,84 +117,74 @@ impl<'a> RecipeResolver<'a> {
             } => Recipe::shapeless(
                 ingredients
                     .iter()
-                    .map(|ingredient| self.ingredient(id, ingredient))
+                    .map(|ingredient| self.ingredient(ingredient))
                     .collect::<Result<_, _>>()?,
-                self.result(id, result)?,
+                self.result(result)?,
             ),
+            RecipeFile::Smelting { .. } => {
+                return Err("a smelting recipe does not craft".to_owned());
+            }
         };
-        recipe.map_err(|err| ContentError::recipe(id, err))
+        recipe.map_err(|err| err.to_string())
     }
 
-    /// One ingredient of recipe `id`: an item, every item of a `#tag`, or any item of a list.
-    fn ingredient(
-        &self,
-        id: &ResourceLocation,
-        file: &IngredientFile,
-    ) -> Result<Ingredient, ContentError> {
+    /// One ingredient: an item, every item of a `#tag`, or any item of a list.
+    fn ingredient(&self, file: &IngredientFile) -> Result<Ingredient, String> {
         match file {
-            IngredientFile::One(text) => match text.strip_prefix('#') {
-                Some(tag) => {
-                    let tag = Self::parse(id, tag)?;
-                    let members = self.tags.get(&tag).ok_or_else(|| {
-                        ContentError::recipe(
-                            id,
-                            format_args!("unknown item tag `#{tag}`"),
-                        )
-                    })?;
-                    Ok(members.iter().copied().collect())
-                }
-                None => self.item(id, text).map(Ingredient::from),
-            },
+            IngredientFile::One(text) => {
+                self.items_named(text).map(Ingredient::from_iter)
+            }
             IngredientFile::AnyOf(texts) => texts
                 .iter()
                 .map(|text| {
                     if text.starts_with('#') {
-                        return Err(ContentError::recipe(
-                            id,
-                            format_args!(
-                                "item list entry `{text}`: a list holds item ids, not tags"
-                            ),
+                        return Err(format!(
+                            "item list entry `{text}`: a list holds item ids, not tags"
                         ));
                     }
-                    self.item(id, text).map(Item::id)
+                    self.item(text).map(Item::id)
                 })
                 .collect(),
         }
     }
 
-    /// What recipe `id` makes.
-    fn result(
-        &self,
-        id: &ResourceLocation,
-        file: &RecipeResultFile,
-    ) -> Result<ItemStack, ContentError> {
-        let item = self.items.by_name(&file.id).ok_or_else(|| {
-            ContentError::recipe(
-                id,
-                format_args!("unknown result item `{}`", file.id),
-            )
-        })?;
-        Ok(ItemStack::new(item, file.count))
+    /// The ids of the item `text` names, or of every item in the tag `#` and an id names.
+    fn items_named(&self, text: &str) -> Result<Vec<u16>, String> {
+        let Some(tag) = text.strip_prefix('#') else {
+            return self.item(text).map(|item| vec![item.id()]);
+        };
+        let tag = Self::parse(tag)?;
+        let members = self
+            .tags
+            .get(&tag)
+            .ok_or_else(|| format!("unknown item tag `#{tag}`"))?;
+        Ok(members.iter().copied().collect())
     }
 
-    /// The item named `text` in recipe `id`.
-    fn item(
-        &self,
-        id: &ResourceLocation,
-        text: &str,
-    ) -> Result<Item, ContentError> {
-        let name = Self::parse(id, text)?;
-        self.items.by_name(&name).ok_or_else(|| {
-            ContentError::recipe(id, format_args!("unknown item `{name}`"))
-        })
+    /// What a crafting recipe makes.
+    fn result(&self, file: &RecipeResultFile) -> Result<ItemStack, String> {
+        Ok(ItemStack::new(self.result_item(&file.id)?, file.count))
     }
 
-    /// The id `text` in recipe `id`.
-    fn parse(
-        id: &ResourceLocation,
-        text: &str,
-    ) -> Result<ResourceLocation, ContentError> {
-        text.parse().map_err(|err| ContentError::recipe(id, err))
+    /// The item a recipe makes.
+    fn result_item(&self, id: &ResourceLocation) -> Result<Item, String> {
+        self.items
+            .by_name(id)
+            .ok_or_else(|| format!("unknown result item `{id}`"))
+    }
+
+    /// The item named `text`.
+    fn item(&self, text: &str) -> Result<Item, String> {
+        let name = Self::parse(text)?;
+        self.items
+            .by_name(&name)
+            .ok_or_else(|| format!("unknown item `{name}`"))
+    }
+
+    /// The id `text`.
+    fn parse(text: &str) -> Result<ResourceLocation, String> {
+        text.parse()
+            .map_err(|err: voxel_block::LocationError| err.to_string())
     }
 }
 
@@ -166,8 +193,9 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use voxel_block::{
-        FromJson, ItemDataFile, ItemDisplay, ItemModel, RecipeFile,
-        RegistryBuilder, ResourceLocation, TagFile, TextureRef, TextureTable,
+        FromJson, FuelMapFile, ItemDataFile, ItemDisplay, ItemModel,
+        RecipeFile, RegistryBuilder, ResourceLocation, TagFile, TextureRef,
+        TextureTable,
     };
     use voxel_inventory::ItemStack;
 
@@ -178,7 +206,7 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// Items `log`, `birch_log`, `planks` and `stick` without any block.
+    /// Items `log`, `birch_log`, `planks`, `stick` and `charcoal` without any block.
     fn items() -> ItemRegistry {
         let blocks = RegistryBuilder::builder()
             .states(&BTreeMap::new())
@@ -195,7 +223,7 @@ mod tests {
             |_| true,
             ItemDisplay::default(),
         );
-        let generated = ["log", "birch_log", "planks", "stick"]
+        let generated = ["log", "birch_log", "planks", "stick", "charcoal"]
             .map(|name| (id(name), ItemDataFile::BLOCK, model.clone()));
         ItemRegistry::build(&blocks, ItemDisplay::default(), generated).unwrap()
     }
@@ -220,10 +248,13 @@ mod tests {
         items: &ItemRegistry,
         json: &str,
     ) -> Result<RecipeBook, ContentError> {
-        RecipeResolver::new(items, &tags())?.book(&BTreeMap::from([(
-            id("test"),
-            RecipeFile::from_json(json).unwrap(),
-        )]))
+        RecipeResolver::new(items, &tags())?.book(
+            &BTreeMap::from([(
+                id("test"),
+                RecipeFile::from_json(json).unwrap(),
+            )]),
+            &BTreeMap::new(),
+        )
     }
 
     /// Item ids, nested tags and item lists all resolve to the items they name.
@@ -255,6 +286,57 @@ mod tests {
         );
     }
 
+    /// Smelting recipes cook their ingredient into one item, and fuel maps give every item of
+    /// a tag its burn time, a direct entry winning over the tag's.
+    #[test]
+    fn smelting_and_fuels_resolve() {
+        let items = items();
+        let item = |name: &str| items.by_name(&id(name)).unwrap();
+        let fuels = BTreeMap::from([(
+            id("furnace_fuels"),
+            FuelMapFile::from_json(
+                r##"{"values":{"#horizon:logs":{"burn_time":300},"log":{"burn_time":10}}}"##,
+            )
+            .unwrap(),
+        )]);
+        let book = RecipeResolver::new(&items, &tags())
+            .unwrap()
+            .book(
+                &BTreeMap::from([(
+                    id("charcoal"),
+                    RecipeFile::from_json(
+                        r##"{"type":"horizon:smelting","ingredient":"#horizon:logs",
+                            "result":{"id":"charcoal"},"cookingtime":100}"##,
+                    )
+                    .unwrap(),
+                )]),
+                &fuels,
+            )
+            .unwrap();
+        let recipe = book
+            .smelting(ItemStack::new(item("birch_log"), 3))
+            .expect("birch smelts");
+        assert_eq!(recipe.result(), ItemStack::new(item("charcoal"), 1));
+        assert_eq!(recipe.cooking_time(), 100);
+        assert_eq!(book.burn_time(item("birch_log")), Some(300));
+        assert_eq!(book.burn_time(item("log")), Some(10));
+        assert_eq!(book.burn_time(item("stick")), None);
+
+        let bad = BTreeMap::from([(
+            id("furnace_fuels"),
+            FuelMapFile::from_json(r#"{"values":{"coal":{"burn_time":1600}}}"#)
+                .unwrap(),
+        )]);
+        let err = RecipeResolver::new(&items, &tags())
+            .unwrap()
+            .book(&BTreeMap::new(), &bad)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "furnace fuels `horizon:furnace_fuels`: unknown item `horizon:coal`"
+        );
+    }
+
     /// Unknown names, a tag inside an item list and Java's pattern rules fail the load with
     /// the recipe's id.
     #[test]
@@ -280,6 +362,10 @@ mod tests {
             (
                 r##"{"type":"crafting_shaped","pattern":["#x"],"key":{"#":"log"},"result":{"id":"stick"}}"##,
                 "Pattern references symbol 'x' but it's not defined in the key",
+            ),
+            (
+                r#"{"type":"smelting","ingredient":"log","result":{"id":"charcoal"},"cookingtime":0}"#,
+                "cookingtime must be positive",
             ),
         ] {
             let err = book(&items, json).unwrap_err();

@@ -3,9 +3,9 @@
 use std::num::NonZeroU16;
 
 use voxel_inventory::{
-    Button, Container, ContainerMenu, Item, ItemComponents, ItemStack,
-    MenuSlot, Recipe, RecipeBook, Route, Section, SectionKind, Spread,
-    TransferAmount,
+    Button, Container, ContainerMenu, Item, ItemComponents, ItemFilter,
+    ItemStack, MenuSlot, QuickMove, Recipe, RecipeBook, Route, Section,
+    SectionKind, Spread, TransferAmount,
 };
 
 /// Containers in the order every menu borrows them, as in the game.
@@ -18,26 +18,29 @@ const INVENTORY: &[Section] = &[
     Section {
         container: GRID,
         cells: 0..4,
-        routes: &[&[Route::from_end(3), Route::from_end(2)]],
+        moves: &[QuickMove::any(&[&[Route::from_end(3), Route::from_end(2)]])],
         kind: SectionKind::Result { width: 2 },
     },
     Section {
         container: GRID,
         cells: 0..4,
-        routes: &[&[Route::from_start(2), Route::from_start(3)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[
+            Route::from_start(2),
+            Route::from_start(3),
+        ]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 9..36,
-        routes: &[&[Route::from_start(3)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(3)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 0..9,
-        routes: &[&[Route::from_start(2)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(2)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
 ];
 
@@ -47,26 +50,35 @@ const TABLE: &[Section] = &[
     Section {
         container: GRID,
         cells: 0..9,
-        routes: &[&[Route::from_end(3), Route::from_end(2)]],
+        moves: &[QuickMove::any(&[&[Route::from_end(3), Route::from_end(2)]])],
         kind: SectionKind::Result { width: 3 },
     },
     Section {
         container: GRID,
         cells: 0..9,
-        routes: &[&[Route::from_start(2), Route::from_start(3)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[
+            Route::from_start(2),
+            Route::from_start(3),
+        ]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 9..36,
-        routes: &[&[Route::from_start(1)], &[Route::from_start(3)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[
+            &[Route::from_start(1)],
+            &[Route::from_start(3)],
+        ])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 0..9,
-        routes: &[&[Route::from_start(1)], &[Route::from_start(2)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[
+            &[Route::from_start(1)],
+            &[Route::from_start(2)],
+        ])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
 ];
 
@@ -76,20 +88,20 @@ const CHEST: &[Section] = &[
     Section {
         container: CHEST_BOX,
         cells: 0..27,
-        routes: &[&[Route::from_end(2), Route::from_end(1)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_end(2), Route::from_end(1)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 9..36,
-        routes: &[&[Route::from_start(0)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(0)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
     Section {
         container: BAG,
         cells: 0..9,
-        routes: &[&[Route::from_start(0)]],
-        kind: SectionKind::Slots,
+        moves: &[QuickMove::any(&[&[Route::from_start(0)]])],
+        kind: SectionKind::Slots(ItemFilter::Any),
     },
 ];
 
@@ -595,7 +607,7 @@ fn result_clicks_take_whole_batches() {
         grid: [(3, ItemStack::new(LOG, 3))].into_iter().collect(),
         ..Scene::default()
     };
-    let mut menu = scene.inventory().crafting(&book);
+    let mut menu = scene.inventory().recipes(&book);
     assert_eq!(menu.stack(RESULT), Some(planks(4)));
     menu.click(RESULT, Button::Right);
     assert_eq!(menu.carried(), Some(planks(4)));
@@ -606,15 +618,12 @@ fn result_clicks_take_whole_batches() {
 
     for held in [planks(62), stone(1)] {
         scene.carried = Some(held);
-        scene
-            .inventory()
-            .crafting(&book)
-            .click(RESULT, Button::Left);
+        scene.inventory().recipes(&book).click(RESULT, Button::Left);
         assert_eq!(scene.carried, Some(held));
         assert_eq!(scene.grid.stack(3), Some(ItemStack::new(LOG, 1)));
     }
     scene.carried = None;
-    let mut menu = scene.inventory().crafting(&book);
+    let mut menu = scene.inventory().recipes(&book);
     menu.click(RESULT, Button::Left);
     assert_eq!(menu.stack(RESULT), None, "the last log is used up");
     menu.click(RESULT, Button::Left);
@@ -634,7 +643,7 @@ fn shift_click_result_crafts_while_whole_batches_fit() {
         grid: [(0, ItemStack::new(LOG, 5))].into_iter().collect(),
         ..Scene::default()
     };
-    scene.inventory().crafting(&book).quick_move(RESULT);
+    scene.inventory().recipes(&book).quick_move(RESULT);
     assert_eq!(scene.bag.stack(8), Some(planks(20)));
     assert_eq!(scene.grid.stack(0), None);
 
@@ -645,7 +654,7 @@ fn shift_click_result_crafts_while_whole_batches_fit() {
         grid: [(0, ItemStack::new(LOG, 5))].into_iter().collect(),
         ..Scene::default()
     };
-    cramped.inventory().crafting(&book).quick_move(RESULT);
+    cramped.inventory().recipes(&book).quick_move(RESULT);
     assert_eq!(cramped.bag.stack(4), Some(planks(62)));
     assert_eq!(cramped.grid.stack(0), Some(ItemStack::new(LOG, 4)));
 }
@@ -659,7 +668,7 @@ fn result_swaps_throws_and_refuses_drags() {
         grid: [(0, ItemStack::new(LOG, 9))].into_iter().collect(),
         ..Scene::default()
     };
-    let mut menu = scene.inventory().crafting(&book);
+    let mut menu = scene.inventory().recipes(&book);
     menu.swap(RESULT, at(HOTBAR, 0));
     assert_eq!(menu.stack(at(HOTBAR, 0)), Some(planks(4)));
     menu.swap(RESULT, at(HOTBAR, 0));
@@ -691,7 +700,7 @@ fn mouse_tweaks_craft_from_the_result() {
         grid: [(0, ItemStack::new(LOG, 9))].into_iter().collect(),
         ..Scene::default()
     };
-    let mut menu = scene.inventory().crafting(&book);
+    let mut menu = scene.inventory().recipes(&book);
     menu.push(RESULT);
     assert_eq!(menu.stack(at(MAIN, 0)), Some(planks(4)));
     menu.pull(RESULT);
@@ -708,6 +717,6 @@ fn mouse_tweaks_craft_from_the_result() {
     assert_eq!(menu.stack(at(GRID_CELLS, 0)), Some(ItemStack::new(LOG, 5)));
     drop(menu);
     scene.carried = Some(planks(61));
-    scene.inventory().crafting(&book).gather(RESULT);
+    scene.inventory().recipes(&book).gather(RESULT);
     assert_eq!(scene.carried, Some(planks(61)), "a batch must fit whole");
 }

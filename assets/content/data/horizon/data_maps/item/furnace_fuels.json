@@ -1,0 +1,40 @@
+{
+  "values": {
+    "horizon:coal": {
+      "burn_time": 1600
+    },
+    "horizon:charcoal": {
+      "burn_time": 1600
+    },
+    "#horizon:logs": {
+      "burn_time": 300
+    },
+    "#horizon:planks": {
+      "burn_time": 300
+    },
+    "horizon:fence": {
+      "burn_time": 300
+    },
+    "horizon:fence_gate": {
+      "burn_time": 300
+    },
+    "horizon:crafting_table": {
+      "burn_time": 300
+    },
+    "horizon:chest": {
+      "burn_time": 300
+    },
+    "horizon:wooden_pickaxe": {
+      "burn_time": 200
+    },
+    "horizon:wooden_axe": {
+      "burn_time": 200
+    },
+    "horizon:wooden_shovel": {
+      "burn_time": 200
+    },
+    "horizon:stick": {
+      "burn_time": 100
+    }
+  }
+}

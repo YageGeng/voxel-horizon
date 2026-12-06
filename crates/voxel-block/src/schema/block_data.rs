@@ -54,6 +54,24 @@ pub struct FluidFile {
     pub flow_texture: Option<crate::ResourceLocation>,
 }
 
+/// Block light a block emits, like Java's `lightLevel` per state.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum LightEmission {
+    /// The same level in every state.
+    Uniform(u8),
+    /// Levels by variant key, like `{"lit=true": 13}`: a state takes the brightest key it
+    /// matches, and states matching none emit nothing.
+    ByState(BTreeMap<String, u8>),
+}
+
+impl Default for LightEmission {
+    /// Most blocks emit no light.
+    fn default() -> Self {
+        Self::Uniform(0)
+    }
+}
+
 /// A `data/<ns>/block/*.json` file: what MC defines in code.
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -107,7 +125,7 @@ pub struct BlockDataFile {
     /// Emitted block-light level, attenuated by one per cell.
     #[serde(default)]
     #[builder(default)]
-    pub light_emission: u8,
+    pub light_emission: LightEmission,
     /// Visual drop of an air-exposed translucent cube in sixteenths of a cell (0..=15).
     /// A nonzero value requires each drawn state to have one complete quad per cell side,
     /// with the matching outward cullface on each quad.
@@ -158,5 +176,13 @@ mod tests {
         assert_eq!(ore.drop.unwrap().to_string(), "horizon:coal");
         assert_eq!(ore.biome_tint, Some(BiomeTint::Foliage));
         assert_eq!(ok.render_layer, crate::Layer::Cutout);
+        let lit = BlockDataFile::from_json(
+            r#"{"solid":true,"render_layer":"opaque","light_emission":{"lit=true":13}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lit.light_emission,
+            LightEmission::ByState(BTreeMap::from([("lit=true".into(), 13)]))
+        );
     }
 }
