@@ -93,7 +93,7 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
                 BlockDataFile::from_json(WATER_DATA)
             } else if PLANTS.contains(&n) {
                 BlockDataFile::from_json(
-                    r#"{"hardness":0,"solid":false,"render_layer":"cutout"}"#,
+                    r#"{"hardness":0,"solid":false,"render_layer":"cutout","behaviors":{"needs_support":true}}"#,
                 )
             } else if n == "lamp" {
                 BlockDataFile::from_json(include_str!(

@@ -1,4 +1,5 @@
-//! Stages neighbor-dependent block states against a read-only chunk snapshot.
+//! Stages neighbor-dependent block states against a read-only chunk snapshot: fence
+//! connections, and blocks that break once the block below stops holding them.
 
 use bevy::platform::collections::{HashMap, hash_map::Entry};
 use bevy::prelude::IVec3;
@@ -50,6 +51,28 @@ impl ConnectionUpdate<'_, '_> {
         })
     }
 
+    /// Whether `id` at `cell` needs support and the block below cannot give it. An unloaded
+    /// cell below keeps the block, like an unloaded side keeps a connection.
+    pub(super) fn unsupported(&self, cell: IVec3, id: BlockId) -> bool {
+        let registry = self.view.registry;
+        registry.needs_support(id)
+            && cell
+                .checked_sub(IVec3::Y)
+                .and_then(|below| self.block(below))
+                .is_some_and(|below| !registry.state(below).has_sturdy_top())
+    }
+
+    /// Queues the cells that depend on `cell`'s type: its horizontal sides for connections
+    /// and the cell above for support.
+    fn notify(&mut self, cell: IVec3) {
+        self.pending.extend(
+            Face::HORIZONTAL
+                .into_iter()
+                .chain([Face::Up])
+                .filter_map(|side| cell.checked_add(side.normal())),
+        );
+    }
+
     /// Stages an explicit replacement and notifies all sides of its new type or orientation.
     pub(super) fn replace(
         &mut self,
@@ -60,11 +83,7 @@ impl ConnectionUpdate<'_, '_> {
         let after = self.connected_state(cell, requested);
         if before != after {
             self.changes.insert(cell, BlockChange { before, after });
-            self.pending.extend(
-                Face::HORIZONTAL
-                    .into_iter()
-                    .filter_map(|side| cell.checked_add(side.normal())),
-            );
+            self.notify(cell);
         }
     }
 
@@ -74,14 +93,21 @@ impl ConnectionUpdate<'_, '_> {
             return false;
         };
         let registry = self.view.registry;
-        let after = self.connected_state(cell, before);
+        // A block that lost its support breaks; any other block only reconnects.
+        let after = if self.unsupported(cell, before) {
+            BlockId::AIR
+        } else {
+            self.connected_state(cell, before)
+        };
         if before == after {
             return false;
         }
         let old = registry.state(before);
         let new = registry.state(after);
-        // Connection bits cannot change the block's type, tags or gate orientation.
-        if new.solid {
+        if after == BlockId::AIR {
+            self.notify(cell);
+        } else if new.solid {
+            // Connection bits cannot change the block's type, tags or gate orientation.
             for side in Face::HORIZONTAL {
                 if old.occludes.get(side.index())
                     != new.occludes.get(side.index())

@@ -10,8 +10,8 @@ use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::SolidQuery;
 use voxel_world::{
-    ChunkData, ChunkMap, ChunkMeshes, EditError, MeshSeq, MeshTask, NeedsMesh,
-    ReadVoxels, VoxelReader, VoxelWorld,
+    ChunkData, ChunkMap, ChunkMeshes, DroppedItem, EditError, MeshSeq,
+    MeshTask, NeedsMesh, ReadVoxels, VoxelReader, VoxelWorld,
 };
 
 fn entity(app: &App, pos: IVec3) -> Option<Entity> {
@@ -56,6 +56,46 @@ fn get(app: &mut App, cell: IVec3) -> Option<BlockId> {
 fn stone(app: &App) -> BlockId {
     let r = &app.world().resource::<voxel_assets::Blocks>().0;
     r.default_state(r.block_by_name("stone").expect("test setup"))
+}
+
+/// A plant needs a sturdy top below it: it cannot be placed over air or a bottom slab, and
+/// removing its ground breaks it into one dropped item.
+#[test]
+fn plants_stand_on_sturdy_tops_and_break_with_them() {
+    let mut app = common::test_app(1);
+    settle(&mut app, &[IVec3::new(0, 1, 0)]);
+    let state = |app: &App, name: &str| {
+        let r = &app.world().resource::<voxel_assets::Blocks>().0;
+        r.default_state(r.block_by_name(name).expect("fixture block"))
+    };
+    let (poppy, slab) = (state(&app, "poppy"), state(&app, "slab"));
+    let stone = stone(&app);
+    let ground = IVec3::new(3, 40, 5);
+    let cell = ground + IVec3::Y;
+    set(&mut app, cell, BlockId::AIR).expect("clear the plant cell");
+    set(&mut app, ground, BlockId::AIR).expect("clear the ground");
+    assert_eq!(
+        set(&mut app, cell, poppy),
+        Err(EditError::Unsupported(cell))
+    );
+    set(&mut app, ground, slab).expect("bottom slab");
+    assert_eq!(
+        set(&mut app, cell, poppy),
+        Err(EditError::Unsupported(cell))
+    );
+    set(&mut app, ground, stone).expect("full block");
+    set(&mut app, cell, poppy).expect("the plant stands on stone");
+    set(&mut app, ground, BlockId::AIR).expect("mine the ground");
+    assert_eq!(get(&mut app, cell), Some(BlockId::AIR));
+    let item = common::item(&app, "poppy");
+    let world = app.world_mut();
+    let drops: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .filter(|drop| drop.stack().item == item)
+        .map(|drop| drop.position().floor().as_ivec3())
+        .collect();
+    assert_eq!(drops, [cell]);
 }
 
 #[test]
@@ -183,13 +223,16 @@ fn unload_compacts_an_edited_dense_chunk() {
     let pos = ChunkPos(IVec3::new(0, 6, 0));
     settle(&mut app, &[pos.0]);
     // Raw state IDs are permitted by the edit API; unknown IDs resolve to air in the registry.
-    for state in 1..=16 {
-        set(
-            &mut app,
-            pos.origin() + IVec3::X * i32::from(state),
-            BlockId(state),
-        )
-        .unwrap();
+    // Plants cannot float in the sky, so sixteen other states fill the row.
+    let registry = std::sync::Arc::clone(
+        &app.world().resource::<voxel_assets::Blocks>().0,
+    );
+    let states = (1..)
+        .map(BlockId)
+        .filter(|&id| !registry.needs_support(id))
+        .take(16);
+    for (x, state) in (1..).zip(states) {
+        set(&mut app, pos.origin() + IVec3::X * x, state).unwrap();
     }
     for x in 1..=16 {
         set(&mut app, pos.origin() + IVec3::X * x, BlockId::AIR).unwrap();

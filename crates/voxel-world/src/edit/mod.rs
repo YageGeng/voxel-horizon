@@ -8,14 +8,14 @@ use std::sync::Arc;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use voxel_assets::Blocks;
+use voxel_assets::{Blocks, Items};
 use voxel_block::{
-    Aabb, BlockId, BlockRegistry, BlockState, FluidLevel, ViewMedium,
+    Aabb, BlockId, BlockRegistry, BlockState, Face, FluidLevel, ViewMedium,
 };
 use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
-use crate::{ChunkData, ChunkMap, Edited, NeedsMesh, Unsaved};
+use crate::{ChunkData, ChunkMap, DroppedItem, Edited, NeedsMesh, Unsaved};
 use propagation::{BlockChange, BlockChanges, ConnectionUpdate};
 
 /// Why a block could not be edited.
@@ -33,6 +33,9 @@ pub enum EditError {
     /// The cell lies above or below the world.
     #[error("cell {0} is outside the world")]
     OutOfWorld(IVec3),
+    /// The block needs support, and the block below the cell has no sturdy top.
+    #[error("nothing below {0} can hold the block")]
+    Unsupported(IVec3),
 }
 
 /// Fluid touching a body, as Java's `updateFluidHeightAndDoFluidPushing` measures it.
@@ -214,6 +217,8 @@ pub struct VoxelWorld<'w, 's> {
     chunks: Query<'w, 's, &'static mut ChunkData>,
     commands: Commands<'w, 's>,
     pub(crate) blocks: Res<'w, Blocks>,
+    /// Drop table for blocks that break when their support goes away.
+    items: Option<Res<'w, Items>>,
 }
 
 impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
@@ -277,6 +282,10 @@ impl VoxelWorld<'_, '_> {
             return Ok(old);
         }
         let mut update = ConnectionUpdate::from(view);
+        if update.unsupported(cell, id) {
+            tracing::debug!("rejected unsupported block at {}", cell);
+            return Err(EditError::Unsupported(cell));
+        }
         update.replace(cell, old, id);
         let changes = update.settle(&[]).inspect_err(|err| {
             tracing::warn!("rejected block edit at {}: {}", cell, err);
@@ -401,7 +410,15 @@ impl VoxelWorld<'_, '_> {
         // Chunks whose own data changed, including by flow and connections.
         let mut written = EntityHashSet::default();
         let changed: Vec<IVec3> = changes.keys().copied().collect();
+        // Blocks that broke because their support went; the explicit cell drops by its editor.
+        let mut broken = Vec::new();
         for (cell, change) in changes {
+            if explicit != Some(cell)
+                && change.after == BlockId::AIR
+                && self.blocks.0.needs_support(change.before)
+            {
+                broken.push((cell, change.before));
+            }
             let (pos, local) = ChunkPos::from_world(cell);
             // Staging read every changed cell using this same system borrow. Chunk
             // membership and components cannot change between validation and this write.
@@ -473,6 +490,23 @@ impl VoxelWorld<'_, '_> {
                     &mut self.drops.index,
                     &mut self.commands,
                 );
+            }
+        }
+        if let Some(items) = self.items.as_deref() {
+            for (cell, id) in broken {
+                let kind = self.blocks.0.state(id).block;
+                tracing::debug!(
+                    "{} at {} lost its support and broke",
+                    self.blocks.0.block(kind).name,
+                    cell
+                );
+                if let Some(drop) = items
+                    .0
+                    .block_drop(kind)
+                    .and_then(|item| DroppedItem::mined(item, cell, Face::Up))
+                {
+                    self.drops.index.spill(drop, &mut self.commands);
+                }
             }
         }
         for entity in dirty {

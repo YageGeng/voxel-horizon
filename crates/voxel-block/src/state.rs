@@ -295,4 +295,18 @@ impl BlockState {
     pub fn is_full_occluder(&self) -> bool {
         self.occludes.iter().all(|o| *o)
     }
+
+    /// Whether one collision box spans the whole top face, so that a block needing support
+    /// can stand on it: full blocks and top slabs, but not bottom slabs, fences or plants.
+    #[must_use]
+    pub fn has_sturdy_top(&self) -> bool {
+        const EDGE: f32 = 1e-4;
+        self.collision.iter().any(|b| {
+            b.max.y >= 1. - EDGE
+                && b.min.x <= EDGE
+                && b.min.z <= EDGE
+                && b.max.x >= 1. - EDGE
+                && b.max.z >= 1. - EDGE
+        })
+    }
 }

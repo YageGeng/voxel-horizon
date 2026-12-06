@@ -43,6 +43,11 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub collision: CollisionShape,
+    /// Stands on the block below: it cannot be placed without a sturdy top there, and
+    /// breaks into its drop once that support goes away, like Java's plants.
+    #[serde(default)]
+    #[builder(default)]
+    pub needs_support: bool,
 }
 
 /// A mixed-radix property digit. Indices map semantic values to the file's order.
@@ -121,6 +126,7 @@ pub(crate) struct BlockBehavior {
     links: Option<FenceLinks>,
     shape: CollisionShape,
     chest: bool,
+    needs_support: bool,
 }
 
 impl BlockBehavior {
@@ -194,6 +200,7 @@ impl BlockBehavior {
             .links(links)
             .shape(file.collision)
             .chest(file.chest)
+            .needs_support(file.needs_support)
             .build())
     }
 
@@ -309,6 +316,15 @@ impl BlockRegistry {
             .behavior
             .as_ref()
             .is_some_and(|behavior| behavior.chest)
+    }
+
+    /// Whether this state stands on the block below and breaks without it.
+    #[must_use]
+    pub fn needs_support(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| behavior.needs_support)
     }
 
     /// State reached on use, or None if a right click should place the held block.

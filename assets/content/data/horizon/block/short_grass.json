@@ -9,5 +9,8 @@
       89
     ]
   ],
-  "biome_tint": "grass"
+  "biome_tint": "grass",
+  "behaviors": {
+    "needs_support": true
+  }
 }

@@ -149,7 +149,7 @@ fn placing_log_on_east_face_sets_axis_x() {
 }
 
 /// Places the held kind against the east face of stone at (2,1,0) while the cell
-/// in front, (3,1,0), holds `occupant`; returns that cell afterwards.
+/// in front, (3,1,0), holds `occupant` on a stone below; returns that cell afterwards.
 fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
     let mut app = common::player_app(true);
     equip(&mut app, held);
@@ -158,6 +158,8 @@ fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
             w.set_block(IVec3::new(2, 1, 0), stone)?;
+            // Plants need a sturdy block below.
+            w.set_block(IVec3::new(3, 0, 0), stone)?;
             w.set_block(IVec3::new(3, 1, 0), occupant)
         })
         .expect("system runs")

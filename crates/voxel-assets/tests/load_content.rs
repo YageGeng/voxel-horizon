@@ -141,6 +141,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
             registry.has_tag(id, cover) && registry.has_tag(id, replaceable),
             "{name}"
         );
+        assert!(registry.needs_support(id), "{name} can float");
         assert_eq!(state.layer, voxel_block::Layer::Cutout);
         assert!(
             state.collision.is_empty() && !state.selection.is_empty(),

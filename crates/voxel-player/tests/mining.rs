@@ -145,6 +145,7 @@ impl Scene {
 fn held_mining_uses_game_time_and_each_new_targets_hardness() {
     for hz in [16, 64] {
         let mut scene = Scene::new(hz);
+        scene.place(FRONT - IVec3::Y, "dirt");
         scene.place(FRONT, "tall_grass");
         let dirt = scene.place(FRONT - IVec3::Z, "dirt");
         let stone = scene.place(FRONT - 2 * IVec3::Z, "stone");
@@ -231,7 +232,9 @@ fn held_mining_throws_chips_until_release() {
 fn breaking_bursts_fragments_that_land_and_expire() {
     let mut scene = Scene::new(64);
     scene.count_debris();
-    // Zero hardness breaks on the press itself, without a round of chips.
+    // Zero hardness breaks on the press itself, without a round of chips. The grass stands
+    // on dirt, so fragments land on its top or on the floor around it.
+    scene.place(FRONT - IVec3::Y, "dirt");
     scene.place(FRONT, "tall_grass");
     scene.press();
     assert_eq!(scene.thrown(), (0, 1));
@@ -311,6 +314,7 @@ fn a_different_cell_or_state_never_inherits_elapsed_time() {
 #[test]
 fn subframe_taps_only_break_zero_hardness_blocks() {
     let mut scene = Scene::new(16);
+    scene.place(FRONT - IVec3::Y, "dirt");
     for (kind, instant) in [("stone", false), ("tall_grass", true)] {
         let original = scene.place(FRONT, kind);
         for state in [ButtonState::Pressed, ButtonState::Released] {
@@ -505,6 +509,7 @@ fn a_block_behind_the_player_cannot_be_mined_in_rear_view() {
     use voxel_player::PlayerView;
     let mut scene = Scene::new(32);
     let behind = IVec3::new(2, 1, 6);
+    scene.place(behind - IVec3::Y, "dirt");
     let original = scene.place(behind, "tall_grass");
     scene.0.insert_resource(PlayerView::Rear);
     scene.press();
