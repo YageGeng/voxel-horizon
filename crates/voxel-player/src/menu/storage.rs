@@ -1,11 +1,13 @@
-//! Addresses and live storage used by a single inventory input batch.
+//! The open menu's live containers and the storage slots its cells show.
 use bevy::prelude::*;
-use voxel_inventory::{Container, ItemStack, TransferAmount};
+use voxel_inventory::{Container, ContainerMenu, ItemStack, Section};
 use voxel_world::CHEST_SLOTS;
 
+use super::MenuLayout;
 use crate::Inventory;
 
-/// The same local slot number can occur on either side of an open chest.
+/// Where a cell's stack lives: the same local slot number can occur on either side of an
+/// open chest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Player(usize),
@@ -13,7 +15,16 @@ pub(crate) enum Slot {
 }
 
 impl Slot {
-    /// Reads a slot without exposing mutable stacks to input or UI code.
+    /// The storage slot `cell` of the container behind `section`.
+    pub(crate) const fn at(section: &Section, cell: usize) -> Self {
+        if section.container == MenuLayout::PLAYER {
+            Self::Player(cell)
+        } else {
+            Self::Chest(cell)
+        }
+    }
+
+    /// Reads a slot without exposing mutable stacks to UI code.
     pub(crate) fn stack(
         self,
         player: &Inventory,
@@ -26,65 +37,39 @@ impl Slot {
     }
 }
 
-/// Only the chest belonging to the validated open session can participate in a transfer.
+/// The containers of the open menu: the player's inventory with its carried stack and, in a
+/// chest's menu, only the chest of the validated open session.
 pub(crate) struct MenuStorage<'a> {
+    pub(super) layout: &'static MenuLayout,
     pub(super) player: Mut<'a, Inventory>,
     pub(super) chest: Option<Mut<'a, Container<CHEST_SLOTS>>>,
 }
 
 impl MenuStorage<'_> {
-    /// Snapshots a slot before a gesture or physical throw.
-    pub(crate) fn stack(&self, slot: Slot) -> Option<ItemStack> {
-        slot.stack(&self.player, self.chest.as_deref())
-    }
-
-    /// Transfers through the container API and dirties just the affected inventories on success.
-    pub(super) fn transfer(
+    /// Runs `action` on the menu over these containers and dirties only the containers it
+    /// changed, so a click that moves nothing resaves nothing.
+    pub(super) fn act<R>(
         &mut self,
-        from: Slot,
-        to: Slot,
-        amount: TransferAmount,
-    ) -> bool {
-        let player = &mut self.player.bypass_change_detection().slots;
-        let chest = self.chest.as_mut().map(|c| c.bypass_change_detection());
-        let moved = match (from, to, chest) {
-            (Slot::Player(a), Slot::Player(b), _) => {
-                player.transfer_within(a, b, amount)
-            }
-            (Slot::Chest(a), Slot::Chest(b), Some(c)) => {
-                c.transfer_within(a, b, amount)
-            }
-            (Slot::Player(a), Slot::Chest(b), Some(c)) => {
-                player.transfer_to(a, c, b, amount)
-            }
-            (Slot::Chest(a), Slot::Player(b), Some(c)) => {
-                c.transfer_to(a, player, b, amount)
-            }
-            _ => false,
-        };
-        if moved {
-            if matches!(from, Slot::Player(_)) || matches!(to, Slot::Player(_))
-            {
-                self.player.set_changed();
-            }
-            if (matches!(from, Slot::Chest(_)) || matches!(to, Slot::Chest(_)))
-                && let Some(c) = &mut self.chest
-            {
-                c.set_changed();
-            }
+        action: impl FnOnce(&mut ContainerMenu<'_>) -> R,
+    ) -> R {
+        let bag = Inventory::clone(&self.player);
+        let chest = self.chest.as_deref().cloned();
+        let player = self.player.bypass_change_detection();
+        let mut menu =
+            ContainerMenu::new(self.layout.sections, &mut player.carried)
+                .with(&mut player.slots);
+        if let Some(block) = self.chest.as_mut() {
+            menu = menu.with(block.bypass_change_detection());
         }
-        moved
-    }
-
-    /// Removes a confirmed throw from its original container.
-    pub(crate) fn take(
-        &mut self,
-        slot: Slot,
-        amount: TransferAmount,
-    ) -> Option<ItemStack> {
-        match slot {
-            Slot::Player(i) => self.player.slots.take(i, amount),
-            Slot::Chest(i) => self.chest.as_mut()?.take(i, amount),
+        let result = action(&mut menu);
+        if *self.player != bag {
+            self.player.set_changed();
         }
+        if let (Some(block), Some(before)) = (self.chest.as_mut(), chest)
+            && **block != before
+        {
+            block.set_changed();
+        }
+        result
     }
 }

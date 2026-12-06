@@ -3,13 +3,15 @@ use bevy::prelude::*;
 use voxel_world::DroppedItem;
 
 use crate::{CameraMode, PhysicsPos, Player};
-use voxel_inventory::{Container, Item, ItemStack, TransferAmount};
+use voxel_inventory::{Container, Item, ItemStack};
 
 /// The first nine cells form the hotbar and precede main storage in pickup order.
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
-    /// Storage shared by the HUD, player interactions and transfers to other containers.
+    /// Storage shared by the HUD, player interactions and menus of other containers.
     pub slots: Container<{ Self::SLOTS }>,
+    /// The stack an open menu's pointer carries; closing the menu puts it back into `slots`.
+    pub carried: Option<ItemStack>,
 }
 
 impl Inventory {
@@ -58,16 +60,6 @@ impl Inventory {
                 full.write(InventoryFull);
             }
         }
-    }
-
-    /// Transfers between player cells and reports whether any items moved.
-    pub fn transfer(
-        &mut self,
-        from: usize,
-        to: usize,
-        amount: TransferAmount,
-    ) -> bool {
-        self.slots.transfer_within(from, to, amount)
     }
 }
 

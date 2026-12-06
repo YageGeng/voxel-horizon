@@ -7,9 +7,10 @@ use crate::stack::ItemStack;
 pub use transfer::TransferAmount;
 
 /// Inline storage with a capacity chosen by its owner. Slot order determines pickup priority.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Container<const N: usize> {
-    slots: [Option<ItemStack>; N],
+    /// Menus of this crate borrow the cells directly; every write keeps them valid.
+    pub(crate) slots: [Option<ItemStack>; N],
 }
 
 impl<const N: usize> Default for Container<N> {

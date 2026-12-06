@@ -413,11 +413,7 @@ fn full_inventory_preserves_the_drop() {
 fn out_of_range_hotbar_selection_cannot_place_from_storage() {
     let mut app = common::player_app(true);
     equip(&mut app, "log");
-    app.world_mut().resource_mut::<Inventory>().transfer(
-        0,
-        9,
-        voxel_player::TransferAmount::Stack,
-    );
+    common::swap_slots(&mut app.world_mut().resource_mut::<Inventory>(), 0, 9);
     let last = HotbarSelection::new(8).expect("last hotbar cell");
     app.world_mut().insert_resource(last);
     for index in [9, Inventory::SLOTS, usize::MAX] {

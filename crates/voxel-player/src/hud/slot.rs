@@ -7,6 +7,7 @@ use crate::{
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use voxel_assets::ItemIcons;
+use voxel_inventory::MenuSlot;
 
 /// References to a cell's retained icon, quantity label and wear bar.
 struct Widgets {
@@ -18,8 +19,10 @@ struct Widgets {
 /// The same inventory index may have a HUD cell and a panel cell at the same time.
 #[derive(Component)]
 pub struct InventorySlot {
-    slot: Slot,
-    panel: bool,
+    /// Where the shown stack lives.
+    pub(crate) slot: Slot,
+    /// The cell's slot in the open menu; `None` on the HUD hotbar.
+    pub(crate) menu: Option<MenuSlot>,
     widgets: Widgets,
 }
 
@@ -31,8 +34,8 @@ impl InventorySlot {
     /// Returns the player inventory index of a panel cell, including its hotbar row.
     #[must_use]
     pub const fn panel_index(&self) -> Option<usize> {
-        match self.panel_slot() {
-            Some(Slot::Player(index)) => Some(index),
+        match (self.menu, self.slot) {
+            (Some(_), Slot::Player(index)) => Some(index),
             _ => None,
         }
     }
@@ -40,23 +43,18 @@ impl InventorySlot {
     /// Returns the chest-local index for an interactive chest cell.
     #[must_use]
     pub const fn chest_index(&self) -> Option<usize> {
-        match self.panel_slot() {
-            Some(Slot::Chest(index)) => Some(index),
+        match (self.menu, self.slot) {
+            (Some(_), Slot::Chest(index)) => Some(index),
             _ => None,
         }
     }
 
-    /// Hit testing includes both containers and excludes the separate HUD.
-    pub(crate) const fn panel_slot(&self) -> Option<Slot> {
-        if self.panel { Some(self.slot) } else { None }
-    }
-
     /// Spawns a rounded, outlined square well with independent overlays for the key and
-    /// amount; the HUD and the panel draw cells alike.
+    /// amount; the HUD and the panel draw cells alike. Panel cells have a `menu` slot.
     pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
         slot: Slot,
-        panel: bool,
+        menu: Option<MenuSlot>,
     ) -> Entity {
         let icon = commands
             .spawn((
@@ -72,9 +70,14 @@ impl InventorySlot {
         let count = super::InventoryHud::quantity_label(commands);
         let wear = WearBar::spawn(commands, icon);
         let (label, index) = match slot {
-            Slot::Player(index) => {
-                (if panel { "Inventory" } else { "Hotbar" }, index)
-            }
+            Slot::Player(index) => (
+                if menu.is_some() {
+                    "Inventory"
+                } else {
+                    "Hotbar"
+                },
+                index,
+            ),
             Slot::Chest(index) => ("Chest", index),
         };
         let cell = commands
@@ -82,7 +85,7 @@ impl InventorySlot {
                 Name::new(format!("{} slot {}", label, index + 1)),
                 Self {
                     slot,
-                    panel,
+                    menu,
                     widgets: Widgets { icon, count, wear },
                 },
                 Displayed::default(),
@@ -122,7 +125,7 @@ impl InventorySlot {
         cell
     }
 
-    /// Outline of a cell, in accent when it is the panel's gesture source or the selected
+    /// Outline of a cell, in accent when a left drag spreads into it or it is the selected
     /// hotbar slot.
     fn edge(marked: bool) -> BorderColor {
         BorderColor::all(if marked { ACCENT } else { EDGE })
@@ -133,7 +136,8 @@ impl InventorySlot {
         BackgroundColor(if lit { FIELD_HOVER } else { FIELD })
     }
 
-    /// Synchronizes slots when inventory or selection changes. Unchanged stacks do no text or image work.
+    /// Synchronizes slots when inventory or selection changes, showing what a left drag would
+    /// leave in each slot it spreads into. Unchanged stacks do no text or image work.
     pub(crate) fn refresh(
         inventory: Res<'_, Inventory>,
         chests: Res<'_, voxel_world::Chests>,
@@ -158,24 +162,25 @@ impl InventorySlot {
         {
             return;
         }
-        let dragging = menu.dragged().map(|(index, _)| index);
+        let plan = menu.spread();
         let chest = menu.chest().and_then(|id| chests.get(id));
         for (slot, mut displayed, mut edge, mut face) in &mut slots {
-            let marked = if slot.panel {
-                menu.source() == Some(slot.slot)
+            let planned = slot.menu.and_then(|cell| {
+                let (_, stack) =
+                    plan?.slots.iter().find(|(s, _)| *s == cell)?;
+                Some(*stack)
+            });
+            let marked = if slot.menu.is_some() {
+                planned.is_some()
             } else {
                 slot.slot == Slot::Player(selected.index())
             };
             edge.set_if_neq(Self::edge(marked));
             // The pointer lights panel cells; the selection lights the HUD's.
-            if !slot.panel {
+            if slot.menu.is_none() {
                 face.set_if_neq(Self::face(marked));
             }
-            // The preview draws the source once while its actual stack stays in the bag.
-            let stack = slot
-                .slot
-                .stack(&inventory, chest)
-                .filter(|_| dragging != Some(slot.slot));
+            let stack = planned.or_else(|| slot.slot.stack(&inventory, chest));
             if !displayed.is_added() && displayed.0 == stack {
                 continue;
             }
@@ -213,7 +218,7 @@ impl InventorySlot {
     ) {
         if event.pointer.id == PointerId::Mouse
             && let Ok((slot, mut background)) = cells.get_mut(event.entity)
-            && slot.panel
+            && slot.menu.is_some()
         {
             background.set_if_neq(Self::face(true));
         }
@@ -226,7 +231,7 @@ impl InventorySlot {
     ) {
         if event.pointer.id == PointerId::Mouse
             && let Ok((slot, mut background)) = cells.get_mut(event.entity)
-            && slot.panel
+            && slot.menu.is_some()
         {
             background.set_if_neq(Self::face(false));
         }

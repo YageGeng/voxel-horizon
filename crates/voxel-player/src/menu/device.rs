@@ -115,24 +115,33 @@ impl DeviceInput<'_, '_> {
     }
 }
 
-/// Tracks each Ctrl key in native event order so later releases cannot change a throw's size.
+/// Tracks Ctrl and Shift in native event order, so a later release cannot change what an
+/// earlier key or click did.
 #[derive(Default)]
-pub(super) struct ThrowShortcut {
-    left_ctrl: bool,
-    right_ctrl: bool,
+pub(super) struct Modifiers {
+    /// Left and right Ctrl.
+    ctrl: [bool; 2],
+    /// Left and right Shift.
+    shift: [bool; 2],
 }
 
-impl From<&ButtonInput<KeyCode>> for ThrowShortcut {
+impl From<&ButtonInput<KeyCode>> for Modifiers {
     /// Seeds the next input batch from physical keys when gameplay input is inactive.
     fn from(keys: &ButtonInput<KeyCode>) -> Self {
         Self {
-            left_ctrl: keys.pressed(KeyCode::ControlLeft),
-            right_ctrl: keys.pressed(KeyCode::ControlRight),
+            ctrl: [
+                keys.pressed(KeyCode::ControlLeft),
+                keys.pressed(KeyCode::ControlRight),
+            ],
+            shift: [
+                keys.pressed(KeyCode::ShiftLeft),
+                keys.pressed(KeyCode::ShiftRight),
+            ],
         }
     }
 }
 
-impl ThrowShortcut {
+impl Modifiers {
     /// Updates modifiers and emits one quantity for each physical Q press.
     pub(super) fn read(
         &mut self,
@@ -141,10 +150,12 @@ impl ThrowShortcut {
     ) -> Option<TransferAmount> {
         let pressed = state.is_pressed();
         match key {
-            KeyCode::ControlLeft => self.left_ctrl = pressed,
-            KeyCode::ControlRight => self.right_ctrl = pressed,
+            KeyCode::ControlLeft => self.ctrl[0] = pressed,
+            KeyCode::ControlRight => self.ctrl[1] = pressed,
+            KeyCode::ShiftLeft => self.shift[0] = pressed,
+            KeyCode::ShiftRight => self.shift[1] = pressed,
             KeyCode::KeyQ if pressed => {
-                return Some(if self.left_ctrl || self.right_ctrl {
+                return Some(if self.ctrl.contains(&true) {
                     TransferAmount::Stack
                 } else {
                     TransferAmount::One
@@ -153,5 +164,10 @@ impl ThrowShortcut {
             _ => {}
         }
         None
+    }
+
+    /// Whether either Shift is held.
+    pub(super) fn shift(&self) -> bool {
+        self.shift.contains(&true)
     }
 }

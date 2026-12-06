@@ -2,20 +2,24 @@
 mod device;
 mod gesture;
 mod input;
+mod layout;
 mod player;
 mod pointer;
 mod storage;
 
 use crate::hud::InventoryHud;
 use crate::settings::SettingsPanel;
-use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
+use crate::{CameraMode, Inventory, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use gesture::Gesture;
+use gesture::MenuMouse;
 pub(crate) use input::InventoryInput;
+pub(crate) use layout::MenuLayout;
+use player::InventoryPlayer;
 pub(crate) use pointer::{InventoryPanel, InventoryPointer};
 pub(crate) use storage::{MenuStorage, Slot};
+use voxel_inventory::SpreadPlan;
 use voxel_world::{ChestId, WorldSave};
 
 /// Opens the specific world container consumed by a right click.
@@ -44,6 +48,17 @@ pub(crate) enum Screen {
     Settings,
 }
 
+impl Screen {
+    /// The menu this screen shows; `None` for a screen without slots.
+    const fn layout(self) -> Option<&'static MenuLayout> {
+        match self {
+            Self::Inventory(None) => Some(&MenuLayout::INVENTORY),
+            Self::Inventory(Some(_)) => Some(&MenuLayout::CHEST),
+            Self::Settings => None,
+        }
+    }
+}
+
 /// State used only while a menu screen is visible.
 #[derive(typed_builder::TypedBuilder)]
 struct OpenInventory {
@@ -52,7 +67,7 @@ struct OpenInventory {
     #[builder(default)]
     cursor: Option<(CursorGrabMode, bool)>,
     #[builder(default)]
-    gesture: Gesture,
+    mouse: MenuMouse,
 }
 
 /// Separates UI input from world input, including the frame on which focus changes.
@@ -78,17 +93,14 @@ impl InventoryMenu {
         menu.accepts_game_input()
     }
 
-    /// The marked source stack stays in the inventory until its destination is chosen.
-    pub(crate) fn source(&self) -> Option<Slot> {
-        self.open.as_ref()?.gesture.source().map(|s| s.slot)
+    /// The open menu's layout; `None` when no screen with slots is open.
+    pub(crate) fn layout(&self) -> Option<&'static MenuLayout> {
+        self.open.as_ref()?.screen.layout()
     }
 
-    /// Provides the read-only item shown under the pointer during an active drag.
-    pub(crate) fn dragged(&self) -> Option<(Slot, ItemStack)> {
-        match self.open.as_ref()?.gesture {
-            Gesture::Dragging(source) => Some((source.slot, source.stack)),
-            _ => None,
-        }
+    /// The planned split while a left drag spreads the carried stack over slots.
+    pub(crate) fn spread(&self) -> Option<&SpreadPlan> {
+        self.open.as_ref()?.mouse.plan()
     }
 
     /// Returns the world instance this menu currently owns.
@@ -118,11 +130,9 @@ impl InventoryMenu {
         for mut intent in &mut controls.players {
             *intent = MoveIntent::default();
         }
-        let panel = match screen {
-            Screen::Inventory(chest) => {
-                InventoryHud::panel(&mut controls.commands, chest.is_some())
-            }
-            Screen::Settings => SettingsPanel::spawn(
+        let panel = match screen.layout() {
+            Some(layout) => InventoryHud::panel(&mut controls.commands, layout),
+            None => SettingsPanel::spawn(
                 &mut controls.commands,
                 controls.save.is_some(),
             ),
@@ -138,7 +148,8 @@ impl InventoryMenu {
         tracing::debug!("opened {:?}", screen);
     }
 
-    /// Releases the pointer and discards the uncommitted gesture with its panel.
+    /// Releases the pointer and discards the unfinished gesture with its panel; the carried
+    /// stack goes back to the bag in [`Self::return_carried`].
     pub(crate) fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
         if let Some(open) = self.open.take() {
             open.restore(&mut controls.cursor);
@@ -208,6 +219,35 @@ impl InventoryMenu {
         *menu = Self::default();
         *inventory = Inventory::default();
         *selected = crate::HotbarSelection::default();
+    }
+
+    /// Puts the stack still carried after its menu closed back into the bag, like Java's
+    /// `clearContainer`: what does not fit is thrown, and what cannot be thrown from here stays
+    /// carried for the next frame.
+    pub(crate) fn return_carried(
+        menu: Res<'_, Self>,
+        mut bag: ResMut<'_, Inventory>,
+        mut player: InventoryPlayer<'_, '_>,
+    ) {
+        let Some(held) = bag.carried.filter(|_| menu.layout().is_none()) else {
+            return;
+        };
+        // A full bag against a wall keeps the stack carried and retries every frame, so the
+        // inventory is marked changed only once something actually moves.
+        let inventory = bag.bypass_change_detection();
+        let rest = held.with_count(inventory.slots.insert(held));
+        let carried = rest.filter(|stack| !player.throw(*stack));
+        if carried == Some(held) {
+            return;
+        }
+        inventory.carried = carried;
+        bag.set_changed();
+        tracing::debug!(
+            "returned {} of item {} from a closed menu, {} still carried",
+            held.count,
+            held.item.id(),
+            carried.map_or(0, |stack| stack.count)
+        );
     }
 }
 

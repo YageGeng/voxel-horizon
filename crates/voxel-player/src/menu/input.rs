@@ -1,7 +1,7 @@
 //! Routes ordered input to the captured hotbar or to the visible inventory grid.
 use super::{
-    CloseInventory, MenuStorage, Slot,
-    device::{DeviceInput, InventoryEvent, ThrowShortcut},
+    CloseInventory, MenuStorage,
+    device::{DeviceInput, InventoryEvent, Modifiers},
     player::InventoryPlayer,
     pointer::InventoryPanel,
 };
@@ -26,7 +26,7 @@ pub(crate) struct InputWindow<'w, 's> {
 }
 
 impl InputWindow<'_, '_> {
-    /// Replays one frame against the slot, window capture and pointer gesture at each event.
+    /// Replays one frame against the hotbar, window capture and open menu at each event.
     fn dispatch(
         &mut self,
         input: &mut InventoryInput<'_, '_>,
@@ -57,21 +57,22 @@ impl InputWindow<'_, '_> {
                 || !player_view
                 || !scene.player.as_ref().is_some_and(|p| p.can_reach(id)))
         {
-            // Discarding the queue must still observe any physical Ctrl release in this frame.
-            *input.shortcut = ThrowShortcut::from(&*device.keys);
+            // Discarding the queue must still observe any physical modifier release in this frame.
+            *input.modifiers = Modifiers::from(&*device.keys);
             self.events.clear();
             device.wheel.clear();
             input.commands.trigger(CloseInventory);
             return;
         }
         let mut storage = MenuStorage {
+            layout: panel.layout(),
             player: input.bag.reborrow(),
             chest,
         };
         device.visit(&mut self.events, id, gameplay, |event| match event {
             InventoryEvent::Focus(active) => {
                 focused = active;
-                *input.shortcut = ThrowShortcut::default();
+                *input.modifiers = Modifiers::default();
                 batch.cancel(None);
             }
             _ if !focused => {}
@@ -79,18 +80,19 @@ impl InputWindow<'_, '_> {
                 if gameplay && key == KeyCode::Escape && state.is_pressed() {
                     grab = CursorGrabMode::None;
                 }
-                if let Some(amount) = input.shortcut.read(key, state)
+                if let Some(amount) = input.modifiers.read(key, state)
                     && player_view
                     && primary.is_some()
                     && let Some(player) = &mut scene.player
                 {
                     let slot = if gameplay && grab != CursorGrabMode::None {
-                        Some(Slot::Player(input.hotbar.selection.index()))
+                        storage.layout.hotbar(input.hotbar.selection.index())
                     } else {
                         batch.hovered(panel)
                     };
                     if let Some(slot) = slot {
-                        player.launch(&mut storage, slot, amount);
+                        storage
+                            .act(|menu| player.throw_from(menu, slot, amount));
                     }
                 }
             }
@@ -98,9 +100,35 @@ impl InputWindow<'_, '_> {
                 selected_by_digit = true;
                 input.hotbar.select(slot);
             }
+            // Java's number keys swap the hovered slot with that hotbar slot.
+            InventoryEvent::Select(slot) => {
+                if let Some(hovered) = batch.hovered(panel)
+                    && let Some(hotbar) = storage.layout.hotbar(slot.index())
+                {
+                    storage.act(|menu| menu.swap(hovered, hotbar));
+                }
+            }
             // Number selection wins over later wheel motion in the same batch.
             InventoryEvent::Scroll(wheel) if gameplay && !selected_by_digit => {
                 input.hotbar.scroll(wheel)
+            }
+            // Mouse Tweaks' wheel: each notch down sends one item of the hovered stack where
+            // a shift-click would, and each notch up brings one back.
+            InventoryEvent::Scroll(wheel) if batch.active => {
+                let steps = input.hotbar.steps(wheel);
+                if let Some(slot) = batch.hovered(panel) {
+                    storage.act(|menu| {
+                        // A stack holds at most u8::MAX items, so later notches move nothing.
+                        for _ in 0..steps.unsigned_abs().min(u32::from(u8::MAX))
+                        {
+                            if steps > 0 {
+                                menu.push_one(slot);
+                            } else {
+                                menu.pull_one(slot);
+                            }
+                        }
+                    });
+                }
             }
             InventoryEvent::Capture
                 if gameplay && grab == CursorGrabMode::None =>
@@ -108,8 +136,18 @@ impl InputWindow<'_, '_> {
                 grab = CursorGrabMode::Locked
             }
             InventoryEvent::Pointer(event) => {
-                if let Some((_, w, _)) = primary {
-                    batch.read(event, id, w, panel, &mut storage);
+                if let Some((_, w, _)) = primary
+                    && let Some(amount) = batch.read(
+                        event,
+                        (id, w),
+                        panel,
+                        &mut storage,
+                        input.modifiers.shift(),
+                    )
+                    && player_view
+                    && let Some(player) = &mut scene.player
+                {
+                    storage.act(|menu| player.throw_carried(menu, amount));
                 }
             }
             _ => {}
@@ -122,10 +160,11 @@ impl InputWindow<'_, '_> {
                 mode: grab,
             });
         }
-        panel.finish(batch, &storage);
-        if !gameplay {
+        // Fractional wheel motion carries over between frames within one mode only.
+        if !gameplay && !batch.active {
             *input.hotbar.remainder = 0.;
         }
+        panel.finish(batch, &mut storage);
     }
 }
 
@@ -137,18 +176,18 @@ pub(crate) struct InventoryScene<'w, 's> {
     player: Option<InventoryPlayer<'w, 's>>,
 }
 
-/// The hotbar and panel share possessions and track the same physical Ctrl keys.
+/// The hotbar and panel share possessions and track the same physical modifier keys.
 #[derive(SystemParam)]
 pub(crate) struct InventoryInput<'w, 's> {
     bag: ResMut<'w, Inventory>,
     chests: ResMut<'w, Chests>,
     commands: Commands<'w, 's>,
     hotbar: HotbarControls<'w, 's>,
-    shortcut: Local<'s, ThrowShortcut>,
+    modifiers: Local<'s, Modifiers>,
 }
 
 impl InventoryInput<'_, '_> {
-    /// Reads Ctrl through loading, and consumes each gameplay action at its place in the window stream.
+    /// Reads modifiers through loading, and consumes each gameplay action at its place in the window stream.
     pub(crate) fn organize(
         mut input: InventoryInput<'_, '_>,
         mut panel: InventoryPanel<'_, '_>,
@@ -159,7 +198,7 @@ impl InventoryInput<'_, '_> {
         if *scene.state.get() != GameState::InGame {
             // Loading may outlast the window message buffers. Keep the held keys,
             // and consume actions here so they cannot spill into the next world.
-            *input.shortcut = ThrowShortcut::from(&*device.keys);
+            *input.modifiers = Modifiers::from(&*device.keys);
             window.events.clear();
             device.wheel.clear();
             *input.hotbar.remainder = 0.;

@@ -1,157 +1,251 @@
-//! Inventory pointer gestures keep both slots intact until a destination is confirmed.
-use super::{MenuStorage, Slot};
-use crate::{ItemStack, TransferAmount};
-use bevy::input::{ButtonState, mouse::MouseButtonInput};
-use bevy::prelude::{MouseButton, Vec2};
+//! The mouse over an open menu: Java's clicks, double clicks and left drag, and Mouse Tweaks'
+//! drags, each applied to the menu at its place in the window event stream.
+use std::time::Duration;
 
-/// The exact contents the player saw when picking a source cell.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Source {
-    pub(super) slot: Slot,
-    pub(super) stack: ItemStack,
+use voxel_inventory::{
+    Button, ContainerMenu, ItemStack, MenuSlot, Spread, SpreadPlan,
+    TransferAmount,
+};
+
+/// What lies under the pointer when a button changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pointed {
+    Slot(MenuSlot),
+    /// The panel around and between its slots, where clicks do nothing.
+    Frame,
+    /// Beyond the panel, where a click throws the carried stack.
+    Outside,
 }
 
-impl Source {
-    /// Snapshots a nonempty cell for a click selection or drag.
-    fn at(slot: Slot, storage: &MenuStorage<'_>) -> Option<Self> {
-        storage.stack(slot).map(|stack| Self { slot, stack })
-    }
-
-    /// Revalidates the source immediately before transferring against the live destination.
-    fn transfer(
-        self,
-        storage: &mut MenuStorage<'_>,
-        to: Slot,
-        amount: TransferAmount,
-    ) {
-        if storage.stack(self.slot) == Some(self.stack) {
-            storage.transfer(self.slot, to, amount);
+impl Pointed {
+    /// The slot under the pointer, if any.
+    pub(super) const fn slot(self) -> Option<MenuSlot> {
+        match self {
+            Self::Slot(slot) => Some(slot),
+            Self::Frame | Self::Outside => None,
         }
     }
 }
 
-/// One left-button gesture may become a click or a drag, never both.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) enum Gesture {
+/// What the held button is doing.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Gesture {
     #[default]
     Idle,
-    Selected(Source),
-    Pressed {
-        slot: Slot,
-        origin: Vec2,
-        item: Option<Source>,
-        selected: Option<Source>,
-    },
-    Dragging(Source),
+    /// Left held after a press with nothing carried, or with Shift: Mouse Tweaks gathers
+    /// matching stacks onto what the press picked up, or shift-clicks each slot entered with
+    /// Shift held.
+    Sweep,
+    /// Left held while carrying: Java's even split over the painted slots, with its plan for
+    /// display.
+    Spread { spread: Spread, plan: SpreadPlan },
+    /// Right held while carrying: Mouse Tweaks puts one item into each slot entered.
+    Drip,
 }
 
-impl Gesture {
-    /// Returns the cell to highlight before and during a transfer.
-    pub(super) fn source(self) -> Option<Source> {
-        match self {
-            Self::Idle => None,
-            Self::Selected(source) | Self::Dragging(source) => Some(source),
-            Self::Pressed { selected, item, .. } => selected.or(item),
+/// A press that a second one on the same slot can make a double click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, typed_builder::TypedBuilder)]
+struct Press {
+    slot: MenuSlot,
+    button: Button,
+    at: Duration,
+    /// What a shift-click moved, of which a shift double click moves the rest.
+    #[builder(default)]
+    quick_moved: Option<ItemStack>,
+}
+
+/// The mouse of an open menu: its held gesture, the slot under it and its last press.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct MenuMouse {
+    gesture: Gesture,
+    over: Option<MenuSlot>,
+    last: Option<Press>,
+}
+
+impl MenuMouse {
+    /// Java's double-click window.
+    const DOUBLE_CLICK: Duration = Duration::from_millis(250);
+
+    /// The planned split while a left drag spreads the carried stack.
+    pub(super) fn plan(&self) -> Option<&SpreadPlan> {
+        match &self.gesture {
+            Gesture::Spread { plan, .. } => Some(plan),
+            _ => None,
         }
     }
 
-    /// Applies a button transition to the gesture and its live containers.
-    pub(super) fn button(
-        &mut self,
-        event: &MouseButtonInput,
-        cell: Option<Slot>,
-        position: Vec2,
-        storage: &mut MenuStorage<'_>,
-    ) {
-        match (event.button, event.state) {
-            (MouseButton::Left, ButtonState::Pressed) => {
-                self.press(cell, position, storage)
-            }
-            (MouseButton::Left, ButtonState::Released) => {
-                self.release(cell, storage)
-            }
-            (MouseButton::Right, ButtonState::Pressed) => {
-                self.distribute(cell, storage)
-            }
-            _ => {}
+    /// Whether no button gesture holds the pointer, so keys may act on the hovered slot.
+    pub(super) fn is_idle(&self) -> bool {
+        self.gesture == Gesture::Idle
+    }
+
+    /// Drops the held gesture unfinished, as when the window or its layout is lost.
+    pub(super) fn cancel(&mut self) {
+        self.gesture = Gesture::Idle;
+        self.over = None;
+    }
+
+    /// Refreshes the planned split against containers that may have changed since painting.
+    pub(super) fn replan(&mut self, menu: &ContainerMenu<'_>) {
+        if let Gesture::Spread { spread, plan } = &mut self.gesture {
+            *plan = menu.plan(spread);
         }
     }
 
-    /// Records a candidate without changing either inventory cell.
-    fn press(
+    /// A press of `button` over `pointed` at `at`, like Java's `mouseClicked`. Returns how
+    /// much of the carried stack to throw when the press lands beyond the panel.
+    pub(super) fn press(
         &mut self,
-        cell: Option<Slot>,
-        point: Vec2,
-        storage: &MenuStorage<'_>,
+        menu: &mut ContainerMenu<'_>,
+        button: Button,
+        pointed: Pointed,
+        shift: bool,
+        at: Duration,
+    ) -> Option<TransferAmount> {
+        // Like Java, a held drag ignores the other button.
+        if !self.is_idle() {
+            return None;
+        }
+        if pointed == Pointed::Outside {
+            return menu.carried().map(|_| match button {
+                Button::Left => TransferAmount::Stack,
+                Button::Right => TransferAmount::One,
+            });
+        }
+        let slot = pointed.slot();
+        self.over = slot;
+        let repeat = self.last.take().filter(|last| {
+            Some(last.slot) == slot
+                && last.button == button
+                && at.saturating_sub(last.at) < Self::DOUBLE_CLICK
+        });
+        // What was carried at the press decides what dragging the button does.
+        self.gesture = match (button, menu.carried()) {
+            (Button::Left, Some(_)) if !shift => Gesture::Spread {
+                spread: Spread::default(),
+                plan: SpreadPlan::default(),
+            },
+            (Button::Left, _) => Gesture::Sweep,
+            (Button::Right, Some(_)) if !shift => Gesture::Drip,
+            (Button::Right, _) => Gesture::Idle,
+        };
+        let slot = slot?;
+        let mut quick_moved = None;
+        if shift {
+            if let Some(kind) = repeat.and_then(|press| press.quick_moved) {
+                tracing::debug!(
+                    "shift double click moves every item {} out of section {}",
+                    kind.item.id(),
+                    slot.section
+                );
+                menu.quick_move_all(slot.section, kind);
+                return None;
+            }
+            quick_moved = menu.stack(slot);
+            menu.quick_move(slot);
+        } else {
+            match &mut self.gesture {
+                Gesture::Spread { .. }
+                    if repeat.is_some() && menu.stack(slot).is_none() =>
+                {
+                    tracing::debug!("double click collects onto {:?}", slot);
+                    menu.collect(slot);
+                    self.gesture = Gesture::Idle;
+                    return None;
+                }
+                Gesture::Spread { spread, plan } => {
+                    spread.paint(menu, slot);
+                    *plan = menu.plan(spread);
+                }
+                _ => menu.click(slot, button),
+            }
+        }
+        self.last = Some(
+            Press::builder()
+                .slot(slot)
+                .button(button)
+                .at(at)
+                .quick_moved(quick_moved)
+                .build(),
+        );
+        None
+    }
+
+    /// A release of `button` over `pointed`, like Java's `mouseReleased`: ends the gesture
+    /// that button holds. A spread over several slots splits the carried stack; over one or
+    /// none it is a plain click. Returns how much of the carried stack to throw when such a
+    /// click lands beyond the panel.
+    pub(super) fn release(
+        &mut self,
+        menu: &mut ContainerMenu<'_>,
+        button: Button,
+        pointed: Pointed,
+    ) -> Option<TransferAmount> {
+        let held = match self.gesture {
+            Gesture::Idle => return None,
+            Gesture::Drip => Button::Right,
+            Gesture::Sweep | Gesture::Spread { .. } => Button::Left,
+        };
+        if button != held {
+            return None;
+        }
+        let Gesture::Spread { spread, .. } = std::mem::take(&mut self.gesture)
+        else {
+            return None;
+        };
+        match (spread.slots(), pointed) {
+            (&[slot], _) | (&[], Pointed::Slot(slot)) => {
+                menu.click(slot, Button::Left);
+            }
+            (&[], Pointed::Outside) => {
+                return menu.carried().map(|_| TransferAmount::Stack);
+            }
+            (&[], Pointed::Frame) => {}
+            _ => menu.spread(&spread),
+        }
+        None
+    }
+
+    /// The pointer moved onto `slot`, or off every slot: a held gesture acts once on each
+    /// slot it enters, again when it comes back.
+    pub(super) fn moved(
+        &mut self,
+        menu: &mut ContainerMenu<'_>,
+        slot: Option<MenuSlot>,
+        shift: bool,
     ) {
-        if matches!(self, Self::Pressed { .. } | Self::Dragging(_)) {
+        if slot == self.over {
             return;
         }
-        *self = cell.map_or(Self::Idle, |slot| Self::Pressed {
-            slot,
-            origin: point,
-            item: Source::at(slot, storage),
-            selected: self.source(),
-        });
-    }
-
-    /// Distinguishes a deliberate drag from click jitter in logical window pixels.
-    pub(super) fn moved(&mut self, point: Vec2) {
-        const THRESHOLD: f32 = 4.;
-        if let Self::Pressed { origin, item, .. } = *self
-            && point.distance_squared(origin) >= THRESHOLD * THRESHOLD
-        {
-            *self = item.map_or(Self::Idle, Self::Dragging);
-        }
-    }
-
-    /// Finishes one gesture, consuming its state before applying any transfer.
-    fn release(&mut self, target: Option<Slot>, storage: &mut MenuStorage<'_>) {
-        let gesture = std::mem::take(self);
-        let Some(to) = target else { return };
-        match gesture {
-            Self::Dragging(source) => {
-                source.transfer(storage, to, TransferAmount::Stack);
-            }
-            Self::Pressed {
-                slot,
-                selected,
-                item,
-                ..
-            } if slot == to => {
-                if let Some(source) = selected {
-                    source.transfer(storage, to, TransferAmount::Stack);
-                    return;
-                }
-                if let Some(source) = item
-                    && storage.stack(slot) == Some(source.stack)
-                {
-                    *self = Self::Selected(source);
-                }
-            }
-            // An unmatched release cannot repeat a completed click or drop.
-            Self::Selected(_) | Self::Idle => *self = gesture,
-            _ => {}
-        }
-    }
-
-    /// Right click distributes one item only from an already completed click selection.
-    fn distribute(
-        &mut self,
-        target: Option<Slot>,
-        storage: &mut MenuStorage<'_>,
-    ) {
-        let (Self::Selected(source), Some(to)) = (*self, target) else {
+        self.over = slot;
+        let Some(slot) = slot else {
             return;
         };
-        if storage.stack(source.slot) != Some(source.stack) {
-            *self = Self::Idle;
-            return;
+        let held = menu.carried();
+        match &mut self.gesture {
+            Gesture::Idle => {}
+            // Carrying, Shift moves only stacks of the carried kind.
+            Gesture::Sweep if shift => {
+                if held.is_none_or(|held| {
+                    menu.stack(slot)
+                        .is_some_and(|stack| stack.stacks_with(held))
+                }) {
+                    menu.quick_move(slot);
+                }
+            }
+            Gesture::Sweep => menu.gather(slot),
+            Gesture::Spread { spread, plan } => {
+                if spread.paint(menu, slot) {
+                    *plan = menu.plan(spread);
+                }
+            }
+            Gesture::Drip => {
+                if held.is_some_and(|held| {
+                    menu.stack(slot).is_none_or(|stack| stack.stacks_with(held))
+                }) {
+                    menu.click(slot, Button::Right);
+                }
+            }
         }
-        if !storage.transfer(source.slot, to, TransferAmount::One) {
-            return;
-        }
-        *self =
-            Source::at(source.slot, storage).map_or(Self::Idle, Self::Selected);
     }
 }

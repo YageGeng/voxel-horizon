@@ -1,7 +1,7 @@
 //! Exercises the chest screen through ordinary ray targeting and window input.
 use super::*;
 use bevy::window::{WindowFocused, WindowScaleFactorChanged};
-use voxel_inventory::ItemStack;
+use voxel_inventory::{Container, ItemStack};
 use voxel_world::{Chests, DroppedItem, VoxelWorld};
 
 const CELL: IVec3 = IVec3::new(2, 1, 1);
@@ -82,45 +82,87 @@ fn a_held_pickaxe_still_opens_the_chest() {
     );
 }
 
-/// Equal indices in opposite containers stay independent and the closing click never places a block.
-#[test]
-fn chest_drag_and_distribute_across_matching_slot_numbers() {
-    let mut app = scene();
-    assert_eq!(panel_layout(&mut app), 27);
-    let bag = Vec2::new(30., 150.);
-    let chest = Vec2::splat(30.);
-    pointer(&mut app, bag);
-    button(&mut app, MouseButton::Left, ButtonState::Pressed);
-    pointer(&mut app, chest);
-    button(&mut app, MouseButton::Left, ButtonState::Released);
-    app.update();
-    assert_eq!(app.world().resource::<Inventory>().stack(0), None);
+/// Where the test layout draws the chest's first slot.
+const CHEST_SLOT: Vec2 = Vec2::splat(30.);
+/// Where the test layout draws the bag's first slot.
+const BAG_SLOT: Vec2 = Vec2::new(30., 150.);
+
+/// Presses and releases `mouse` at `point`, one frame each.
+fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
+    pointer(app, point);
     for state in [ButtonState::Pressed, ButtonState::Released] {
-        button(&mut app, MouseButton::Left, state);
+        button(app, mouse, state);
         app.update();
     }
-    pointer(&mut app, bag);
-    button(&mut app, MouseButton::Right, ButtonState::Pressed);
-    app.update();
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+}
+
+/// The chest the scene opened.
+fn chest_id(app: &mut App) -> voxel_world::ChestId {
+    app.world_mut()
+        .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
+        .expect("chest lookup runs")
+        .expect("the scene placed a chest")
+}
+
+/// Clicks carry stacks between equal slot numbers of the bag and the chest, a shift-click
+/// tops up the hotbar, and Escape returns the carried rest to the bag.
+#[test]
+fn chest_clicks_move_stacks_across_matching_slot_numbers() {
+    let mut app = scene();
+    assert_eq!(panel_layout(&mut app), 27);
+    let id = chest_id(&mut app);
+    let planks = |count| Some(ItemStack::new(Item::new(1, 64), count));
+    let chest =
+        |app: &App| app.world().resource::<Chests>().get(id).unwrap().stack(0);
+    let bag = |app: &App| app.world().resource::<Inventory>().stack(0);
+    click_at(&mut app, BAG_SLOT, MouseButton::Left);
+    click_at(&mut app, CHEST_SLOT, MouseButton::Left);
+    assert_eq!((bag(&app), chest(&app)), (None, planks(4)));
+    click_at(&mut app, CHEST_SLOT, MouseButton::Right);
+    click_at(&mut app, BAG_SLOT, MouseButton::Right);
+    assert_eq!((bag(&app), chest(&app)), (planks(1), planks(2)));
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    click_at(&mut app, CHEST_SLOT, MouseButton::Left);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    assert_eq!((bag(&app), chest(&app)), (planks(3), None));
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     app.update();
     assert_eq!(panel_layout(&mut app), 0);
+    assert_eq!(bag(&app), planks(4));
+    assert_eq!(app.world().resource::<Inventory>().carried, None);
 }
 
-/// A release already in the input queue cannot transfer through a cancelled or invalidated session.
+/// Like Java, a shift-click out of the chest fills the hotbar from its right end first.
 #[test]
-fn chest_drag_cancellation_preserves_the_live_source() {
+fn chest_shift_clicks_fill_the_hotbar_from_the_right() {
+    let mut app = scene();
+    panel_layout(&mut app);
+    let id = chest_id(&mut app);
+    let sand = ItemStack::new(Item::new(9, 64), 5);
+    *app.world_mut()
+        .resource_mut::<Chests>()
+        .get_mut(id)
+        .expect("the scene stored the chest") =
+        Container::from_iter([(0, sand)]);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    click_at(&mut app, CHEST_SLOT, MouseButton::Left);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    let bag = app.world().resource::<Inventory>();
+    assert_eq!(bag.stack(Inventory::HOTBAR - 1), Some(sand));
+    assert_eq!(bag.stack(1), None);
+}
+
+/// A session that closes or cancels during a drag keeps every item: the release spreads
+/// nothing, and a closed session returns the carried stack to the bag.
+#[test]
+fn chest_drag_cancellation_keeps_every_item() {
     for cause in ["replace", "unload", "distance", "spectator", "dpi", "focus"]
     {
         let mut app = scene();
         assert_eq!(panel_layout(&mut app), 27);
-        pointer(&mut app, Vec2::new(30., 150.));
+        click_at(&mut app, BAG_SLOT, MouseButton::Left);
+        pointer(&mut app, CHEST_SLOT);
         button(&mut app, MouseButton::Left, ButtonState::Pressed);
-        pointer(&mut app, Vec2::splat(30.));
         app.update();
         let window = primary(&mut app);
         match cause {
@@ -162,12 +204,12 @@ fn chest_drag_cancellation_preserves_the_live_source() {
         }
         button(&mut app, MouseButton::Left, ButtonState::Released);
         app.update();
-        assert_eq!(
-            app.world().resource::<Inventory>().stack(0).unwrap().count,
-            4,
-            "{cause}"
-        );
-        if !matches!(cause, "dpi" | "focus") {
+        let bag = app.world().resource::<Inventory>();
+        let planks = Some(ItemStack::new(Item::new(1, 64), 4));
+        if matches!(cause, "dpi" | "focus") {
+            assert_eq!((bag.stack(0), bag.carried), (None, planks), "{cause}");
+        } else {
+            assert_eq!((bag.stack(0), bag.carried), (planks, None), "{cause}");
             assert_eq!(
                 panel_layout(&mut app),
                 0,
@@ -182,11 +224,7 @@ fn chest_drag_cancellation_preserves_the_live_source() {
 fn chest_throws_debit_only_the_hovered_container() {
     let mut app = scene();
     assert_eq!(panel_layout(&mut app), 27);
-    let id = app
-        .world_mut()
-        .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
-        .unwrap()
-        .unwrap();
+    let id = chest_id(&mut app);
     for _ in 0..3 {
         app.world_mut()
             .resource_mut::<Chests>()
@@ -233,21 +271,18 @@ fn chest_throws_debit_only_the_hovered_container() {
     assert_eq!(total, 3);
 }
 
-/// Cross-container gestures preserve both stacks at capacity and exchange unlike items atomically.
+/// A click tops a chest stack up to capacity, adds nothing to a full one and swaps with an
+/// unlike one, conserving items in every case.
 #[test]
 fn chest_merge_full_stack_and_swap_conserve_items() {
-    for (initial, expected_chest, expected_player) in [
-        ((1, 62), (1, 64), (1, 2)),
-        ((1, 64), (1, 64), (1, 4)),
-        ((2, 9), (1, 4), (2, 9)),
+    for (initial, expected_chest, expected_carried) in [
+        ((1, 62), (1, 64), Some((1, 2))),
+        ((1, 64), (1, 64), Some((1, 4))),
+        ((2, 9), (1, 4), Some((2, 9))),
     ] {
         let mut app = scene();
         assert_eq!(panel_layout(&mut app), 27);
-        let id = app
-            .world_mut()
-            .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
-            .unwrap()
-            .unwrap();
+        let id = chest_id(&mut app);
         let item = |(block, count)| ItemStack::new(Item::new(block, 64), count);
         assert_eq!(
             app.world_mut()
@@ -257,19 +292,15 @@ fn chest_merge_full_stack_and_swap_conserve_items() {
                 .insert(item(initial)),
             0
         );
-        pointer(&mut app, Vec2::new(30., 150.));
-        button(&mut app, MouseButton::Left, ButtonState::Pressed);
-        pointer(&mut app, Vec2::splat(30.));
-        button(&mut app, MouseButton::Left, ButtonState::Released);
-        app.update();
+        click_at(&mut app, BAG_SLOT, MouseButton::Left);
+        click_at(&mut app, CHEST_SLOT, MouseButton::Left);
         assert_eq!(
             app.world().resource::<Chests>().get(id).unwrap().stack(0),
             Some(item(expected_chest))
         );
-        assert_eq!(
-            app.world().resource::<Inventory>().stack(0),
-            Some(item(expected_player))
-        );
+        let bag = app.world().resource::<Inventory>();
+        assert_eq!(bag.stack(0), None);
+        assert_eq!(bag.carried, expected_carried.map(item));
     }
 }
 

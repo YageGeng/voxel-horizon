@@ -27,7 +27,7 @@ pub use components::{
     PlayerView, SpectatorCamera, Velocity,
 };
 use debug_hud::DebugHud;
-use hud::{DragPreview, FullNotice, InventoryHud, ItemTooltip};
+use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 pub use interaction::Target;
@@ -181,7 +181,11 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_systems(
                 Update,
-                InventoryInput::organize
+                (
+                    InventoryInput::organize,
+                    InventoryMenu::return_carried.run_if(in_game.clone()),
+                )
+                    .chain()
                     .after(PlayerSet::Camera)
                     .before(PlayerSet::Interact),
             )
@@ -191,7 +195,7 @@ impl Plugin for VoxelPlayerPlugin {
                     InventoryHud::focus
                         .run_if(resource_changed::<InventoryMenu>),
                     InventorySlot::refresh,
-                    DragPreview::refresh,
+                    CarriedPreview::refresh,
                     ItemTooltip::refresh,
                     FullNotice::update,
                 )

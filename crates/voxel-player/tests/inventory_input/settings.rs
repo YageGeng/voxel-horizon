@@ -92,9 +92,9 @@ fn escape_opens_settings_that_hold_the_pointer_until_closed() {
     );
     key(&mut app, KeyCode::KeyW, ButtonState::Released);
     tap(&mut app, KeyCode::KeyE);
-    assert!(named(&mut app, "Inventory screen").is_some());
+    assert!(named(&mut app, "menu.inventory").is_some());
     tap(&mut app, KeyCode::Escape);
-    assert!(named(&mut app, "Inventory screen").is_none());
+    assert!(named(&mut app, "menu.inventory").is_none());
     assert!(named(&mut app, "Settings screen").is_none());
 }
 
@@ -185,7 +185,8 @@ fn settings_controls_translate_text_and_move_the_lens() {
     assert!(named(&mut app, "Settings screen").is_none());
 }
 
-/// Hovering a stack names it in the chosen language; empty cells and drags hide the name.
+/// Hovering a stack names it in the chosen language; empty cells and a carried stack hide
+/// the name.
 #[test]
 fn hovered_stacks_show_their_translated_name() {
     let mut app = common::player_app(true);

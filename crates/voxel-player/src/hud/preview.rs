@@ -1,4 +1,4 @@
-//! Pointer decorations above the open inventory: the dragged stack and the hovered item's name.
+//! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
 use super::slot::{WearBar, WearBars};
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
 use crate::theme::popup;
@@ -7,21 +7,22 @@ use bevy::prelude::*;
 use voxel_assets::{ItemIcons, Items, Translations};
 use voxel_world::Chests;
 
+/// The stack the pointer carries, drawn at the pointer.
 #[derive(Component)]
-pub(crate) struct DragPreview {
+pub(crate) struct CarriedPreview {
     label: Entity,
     wear: Entity,
     displayed: Option<ItemStack>,
 }
 
 type PreviewWidgets<'a> = (
-    &'a mut DragPreview,
+    &'a mut CarriedPreview,
     &'a mut ImageNode,
     &'a mut UiTransform,
     &'a mut Visibility,
 );
 
-impl DragPreview {
+impl CarriedPreview {
     /// Allocates one pointer decoration for this panel's lifetime.
     pub(super) fn spawn(commands: &mut Commands<'_, '_>, panel: Entity) {
         let label = super::InventoryHud::quantity_label(commands);
@@ -30,7 +31,7 @@ impl DragPreview {
         commands
             .entity(preview)
             .insert((
-                Name::new("Dragged stack"),
+                Name::new("Carried stack"),
                 Self {
                     label,
                     wear,
@@ -56,13 +57,15 @@ impl DragPreview {
     }
 
     /// Moves the decoration independently of layout, resolving its image, text and wear bar
-    /// only on stack changes.
+    /// only on stack changes. While a left drag spreads the stack, it shows what the split
+    /// leaves carried.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one view per widget of the dragged stack"
+        reason = "one view per widget of the carried stack"
     )]
     pub(crate) fn refresh(
         menu: Res<'_, InventoryMenu>,
+        inventory: Res<'_, Inventory>,
         pointer: Res<'_, InventoryPointer>,
         scale: Option<Res<'_, UiScale>>,
         icons: Option<Res<'_, ItemIcons>>,
@@ -72,8 +75,9 @@ impl DragPreview {
     ) {
         let (mut preview, mut image, mut transform, mut visibility) =
             widgets.into_inner();
-        let Some(((_, stack), point)) = menu.dragged().zip(pointer.position)
-        else {
+        let carried =
+            menu.spread().map_or(inventory.carried, |plan| plan.carried);
+        let Some((stack, point)) = carried.zip(pointer.position) else {
             visibility.set_if_neq(Visibility::Hidden);
             return;
         };
@@ -136,7 +140,7 @@ impl ItemTooltip {
         ));
     }
 
-    /// Names the hovered stack beside the pointer; hidden over empty slots and while dragging.
+    /// Names the hovered stack beside the pointer, like Java only with nothing carried.
     #[expect(
         clippy::too_many_arguments,
         reason = "one read-only view per source of the name"
@@ -158,7 +162,9 @@ impl ItemTooltip {
     ) {
         let (mut text, mut transform, mut visibility) = tooltip.into_inner();
         let chest = panel.chest().and_then(|id| chests.get(id));
-        let hovered = panel.pointed_slot().and_then(|(slot, point)| {
+        let pointed =
+            panel.pointed_slot().filter(|_| inventory.carried.is_none());
+        let hovered = pointed.and_then(|(slot, point)| {
             let stack = slot.stack(&inventory, chest)?;
             Some((items.as_deref()?.0.get(stack.item)?, point))
         });

@@ -69,8 +69,9 @@ impl HotbarControls<'_, '_> {
         *self.remainder = 0.;
     }
 
-    /// Consumes whole steps now, retaining the fractional movement for the next event.
-    pub(crate) fn scroll(&mut self, wheel: &MouseWheel) {
+    /// Adds a wheel event to the fractional position and returns the whole steps it
+    /// completes, positive downward or rightward, keeping the fraction for the next event.
+    pub(crate) fn steps(&mut self, wheel: &MouseWheel) -> i32 {
         let delta = if wheel.x.abs() > wheel.y.abs() {
             wheel.x
         } else {
@@ -81,10 +82,16 @@ impl HotbarControls<'_, '_> {
             MouseScrollUnit::Pixel => delta / *self.pixels,
         };
         let steps = self.remainder.trunc();
-        if steps != 0. {
-            *self.remainder -= steps;
-            let index = (self.selection.0 as i64
-                + (steps % Inventory::HOTBAR as f32) as i64)
+        *self.remainder -= steps;
+        // Saturates on absurd deltas, which still select a valid slot.
+        steps as i32
+    }
+
+    /// Moves the selection by the wheel's whole steps, wrapping around the hotbar.
+    pub(crate) fn scroll(&mut self, wheel: &MouseWheel) {
+        let steps = self.steps(wheel);
+        if steps != 0 {
+            let index = (self.selection.0 as i64 + i64::from(steps))
                 .rem_euclid(Inventory::HOTBAR as i64)
                 as usize;
             self.selection.set_if_neq(HotbarSelection(index));

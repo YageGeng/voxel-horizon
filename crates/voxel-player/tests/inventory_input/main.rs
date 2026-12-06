@@ -2,9 +2,11 @@
 mod chest;
 #[path = "../common/mod.rs"]
 mod common;
-mod drag;
+mod menu;
 mod settings;
 mod throwing;
+
+use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input::{
@@ -13,6 +15,7 @@ use bevy::input::{
     mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
 };
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
 };
@@ -181,7 +184,19 @@ fn pointer(app: &mut App, position: Vec2) {
         }));
 }
 
-/// Selects a panel cell and releases the pointer while keeping it over the cell.
+/// Lets more than Java's 250 ms double-click window pass in one frame, so the next click on
+/// the same slot is a single one.
+fn pause(app: &mut App) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(300),
+    ));
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 64.0),
+    ));
+}
+
+/// Presses and releases `mouse` over a panel cell, one frame each.
 fn click_slot(app: &mut App, index: usize, mouse: MouseButton) {
     pointer(app, center(index));
     for state in [ButtonState::Pressed, ButtonState::Released] {
@@ -190,9 +205,10 @@ fn click_slot(app: &mut App, index: usize, mouse: MouseButton) {
     }
 }
 
-/// The modal consumes clicks on open and close, restores the captured cursor and conserves stacks.
+/// The modal consumes clicks on open and close, restores the captured cursor and conserves
+/// stacks, returning the carried one to the bag on close.
 #[test]
-fn inventory_clicks_transfer_items_without_changing_the_world() {
+fn inventory_clicks_move_items_without_changing_the_world() {
     let mut app = common::player_app(true);
     let window = app
         .world_mut()
@@ -251,14 +267,19 @@ fn inventory_clicks_transfer_items_without_changing_the_world() {
     key(&mut app, KeyCode::Digit9, ButtonState::Pressed);
     assert_eq!(wheel(&mut app, MouseScrollUnit::Line, 1., 0.), 0);
     layout(&mut app);
+    // Pick up three logs, put one down on slot 9 and the other two on slot 10.
     click_slot(&mut app, 0, MouseButton::Left);
     click_slot(&mut app, 9, MouseButton::Right);
     click_slot(&mut app, 10, MouseButton::Left);
     let bag = app.world().resource::<Inventory>();
-    assert!(bag.stack(0).is_none());
+    assert!(bag.stack(0).is_none() && bag.carried.is_none());
     assert_eq!(bag.stack(9).unwrap().count, 1);
     assert_eq!(bag.stack(10).unwrap().count, 2);
     click_slot(&mut app, 10, MouseButton::Left);
+    assert_eq!(
+        app.world().resource::<Inventory>().carried.unwrap().count,
+        2
+    );
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
     app.update();
@@ -276,7 +297,10 @@ fn inventory_clicks_transfer_items_without_changing_the_world() {
             .count(),
         0
     );
-    assert_eq!(world.resource::<Inventory>().stack(10).unwrap().count, 2);
+    let bag = world.resource::<Inventory>();
+    assert_eq!(bag.carried, None);
+    assert_eq!(bag.stack(9).unwrap().count, 3, "merged back on close");
+    assert!(bag.stack(10).is_none());
     let cell = world
         .run_system_once(|reader: VoxelReader<'_, '_>| {
             reader.block(IVec3::NEG_Y)

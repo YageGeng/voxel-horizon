@@ -61,6 +61,16 @@ impl ItemStack {
         (self.components.damage < max).then_some(self)
     }
 
+    /// The same kind holding `count` items; `None` for zero, which is an empty slot.
+    #[must_use]
+    pub const fn with_count(self, count: u8) -> Option<Self> {
+        if count == 0 {
+            None
+        } else {
+            Some(Self { count, ..self })
+        }
+    }
+
     /// Whether no further item of this kind fits on this stack.
     #[must_use]
     pub const fn is_full(self) -> bool {

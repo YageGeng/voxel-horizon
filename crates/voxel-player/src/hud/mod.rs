@@ -6,24 +6,30 @@ mod slot;
 
 use crate::Inventory;
 use crate::inventory::InventoryFull;
-use crate::menu::{InventoryMenu, Slot};
+use crate::menu::{InventoryMenu, MenuLayout, Slot};
 use crate::settings::LocalizedText;
 use crate::theme::{ACCENT, GlassScreen, TEXT_BRIGHT, glass, popup};
 use bevy::prelude::*;
 use voxel_assets::GameState;
+use voxel_inventory::{MenuSlot, Section};
 
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
 pub(crate) use perspective::PerspectiveHud;
-pub(crate) use preview::{DragPreview, ItemTooltip};
+pub(crate) use preview::{CarriedPreview, ItemTooltip};
 pub use slot::InventorySlot;
 
 /// Marks the crosshair that disappears while the inventory has focus.
 #[derive(Component)]
 pub(crate) struct InventoryHud;
 
+/// Marks a menu's panel, inside which a click between slots does nothing; beyond it, a click
+/// throws the carried stack.
+#[derive(Component)]
+pub(crate) struct MenuFrame;
+
 impl InventoryHud {
-    /// Spawns the same bottom-right quantity label for slots and the dragged item.
+    /// Spawns the same bottom-right quantity label for slots and the carried stack.
     fn quantity_label(commands: &mut Commands<'_, '_>) -> Entity {
         commands
             .spawn((
@@ -71,7 +77,7 @@ impl InventoryHud {
         commands.entity(root).add_child(bar);
         for index in 0..Inventory::HOTBAR {
             let slot =
-                InventorySlot::spawn(&mut commands, Slot::Player(index), false);
+                InventorySlot::spawn(&mut commands, Slot::Player(index), None);
             commands.entity(bar).add_child(slot);
         }
         let crosshair = commands
@@ -142,37 +148,32 @@ impl InventoryHud {
         ));
     }
 
-    /// Builds the modal grid on demand on the shared glass screen: storage above the same nine
-    /// hotbar slots.
+    /// Builds `layout`'s screen on demand on the shared glass screen: each section a grid
+    /// under its heading.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
-        chest: bool,
+        layout: &MenuLayout,
     ) -> Entity {
-        let (name, title) = if chest {
-            ("Chest screen", "menu.chest")
-        } else {
-            ("Inventory screen", "menu.inventory")
-        };
-        let screen = GlassScreen::spawn(commands, name, title, Val::Auto);
-        if chest {
-            Self::grid(commands, screen.panel, &[0, 9, 18], Slot::Chest);
-            screen.heading(commands, "menu.inventory");
+        let screen =
+            GlassScreen::spawn(commands, layout.title, layout.title, Val::Auto);
+        commands.entity(screen.panel).insert(MenuFrame);
+        for (index, section) in layout.sections.iter().enumerate() {
+            if let Some(&Some(heading)) = layout.headings.get(index) {
+                screen.heading(commands, heading);
+            }
+            Self::grid(commands, screen.panel, index, section);
         }
-        Self::grid(commands, screen.panel, &[9, 18, 27], Slot::Player);
-        screen.heading(commands, "menu.hotbar");
-        Self::grid(commands, screen.panel, &[0], Slot::Player);
-        DragPreview::spawn(commands, screen.overlay);
+        CarriedPreview::spawn(commands, screen.overlay);
         ItemTooltip::spawn(commands, screen.overlay);
         screen.overlay
     }
 
-    /// Appends nine-wide rows of cells beginning at each of `starts`, preserving the storage
-    /// owner's local indices.
+    /// Appends `section`, the menu's `index`th, as nine-wide rows of cells.
     fn grid(
         commands: &mut Commands<'_, '_>,
         panel: Entity,
-        starts: &[usize],
-        slot: fn(usize) -> Slot,
+        index: usize,
+        section: &Section,
     ) {
         let grid = commands
             .spawn((
@@ -184,7 +185,7 @@ impl InventoryHud {
                 ChildOf(panel),
             ))
             .id();
-        for &start in starts {
+        for start in section.cells.clone().step_by(Inventory::HOTBAR) {
             let row = commands
                 .spawn((
                     Node {
@@ -194,8 +195,18 @@ impl InventoryHud {
                     ChildOf(grid),
                 ))
                 .id();
-            for index in start..start + Inventory::HOTBAR {
-                let cell = InventorySlot::spawn(commands, slot(index), true);
+            for cell in
+                start..(start + Inventory::HOTBAR).min(section.cells.end)
+            {
+                let slot = MenuSlot {
+                    section: index,
+                    index: cell - section.cells.start,
+                };
+                let cell = InventorySlot::spawn(
+                    commands,
+                    Slot::at(section, cell),
+                    Some(slot),
+                );
                 commands.entity(row).add_child(cell);
             }
         }

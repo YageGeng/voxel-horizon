@@ -5,7 +5,7 @@ use bevy::input::ButtonState::{Pressed, Released};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_player::{
-    CameraMode, Inventory, Item, ItemStack, Look, Player, TransferAmount,
+    CameraMode, Inventory, InventorySlot, Item, ItemStack, Look, Player,
 };
 use voxel_world::{DroppedItem, VoxelWorld};
 
@@ -53,11 +53,7 @@ fn drops(app: &mut App) -> Vec<DroppedItem> {
 
 /// Opens the modal with slot two moved to storage and a presented grid.
 fn open_storage(app: &mut App) {
-    assert!(app.world_mut().resource_mut::<Inventory>().transfer(
-        1,
-        10,
-        TransferAmount::Stack
-    ));
+    common::swap_slots(&mut app.world_mut().resource_mut::<Inventory>(), 1, 10);
     key(app, KeyCode::KeyE, Pressed);
     app.update();
     key(app, KeyCode::KeyE, Released);
@@ -147,30 +143,59 @@ fn inventory_throws_at_the_key_event_position() {
     );
 }
 
-/// A completed click selection leaves Q available for the hovered stack.
+/// Like Java, clicking beyond the panel throws one carried item with the right button and
+/// the rest with the left.
 #[test]
-fn inventory_throws_from_hover_with_another_slot_selected() {
+fn clicks_beyond_the_panel_throw_the_carried_stack() {
     let mut app = scene();
     open_storage(&mut app);
-    click_slot(&mut app, 0, MouseButton::Left);
-    pointer(&mut app, center(10));
-    key(&mut app, KeyCode::KeyQ, Pressed);
-    app.update();
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(10).unwrap().count,
-        7
-    );
-    assert_eq!(
-        drops(&mut app)[0].stack(),
-        ItemStack::new(Item::new(2, 64), 1)
-    );
+    click_slot(&mut app, 10, MouseButton::Left);
+    pointer(&mut app, Vec2::splat(500.));
+    for (mouse, carried) in
+        [(MouseButton::Right, Some(7)), (MouseButton::Left, None)]
+    {
+        button(&mut app, mouse, Pressed);
+        app.update();
+        button(&mut app, mouse, Released);
+        app.update();
+        let bag = app.world().resource::<Inventory>();
+        assert_eq!(bag.carried.map(|stack| stack.count), carried);
+    }
+    let mut thrown: Vec<_> =
+        drops(&mut app).iter().map(|d| d.stack().count).collect();
+    thrown.sort_unstable();
+    assert_eq!(thrown, [1, 7]);
 }
 
-/// Empty space, empty cells, dragging and closing the panel cannot throw from the hotbar.
+/// Like Java, a click on the panel between its slots does nothing, even while carrying.
+#[test]
+fn clicks_between_slots_keep_the_carried_stack() {
+    let mut app = scene();
+    open_storage(&mut app);
+    click_slot(&mut app, 10, MouseButton::Left);
+    // Every node but the slots, the menu panel among them, spans the synthetic grid.
+    let world = app.world_mut();
+    for (mut node, mut transform) in world
+        .query_filtered::<(&mut ComputedNode, &mut UiGlobalTransform), Without<InventorySlot>>()
+        .iter_mut(world)
+    {
+        node.size = Vec2::new(360., 160.);
+        *transform = UiGlobalTransform::from_translation(Vec2::new(180., 80.));
+    }
+    // The gap between the first two storage cells.
+    pointer(&mut app, Vec2::new(40., 20.));
+    for mouse in [MouseButton::Left, MouseButton::Right] {
+        button(&mut app, mouse, Pressed);
+        app.update();
+        button(&mut app, mouse, Released);
+        app.update();
+    }
+    let bag = app.world().resource::<Inventory>();
+    assert_eq!(bag.carried, Some(ItemStack::new(Item::new(2, 64), 8)));
+    assert!(drops(&mut app).is_empty());
+}
+
+/// Q over empty space, an empty cell or anything while a stack is carried throws nothing.
 #[test]
 fn invalid_panel_throws_leave_inventory_untouched() {
     let mut app = scene();
@@ -183,21 +208,37 @@ fn invalid_panel_throws_leave_inventory_untouched() {
         key(&mut app, KeyCode::KeyQ, Released);
         app.update();
     }
-    pointer(&mut app, center(10));
-    button(&mut app, MouseButton::Left, Pressed);
-    pointer(&mut app, center(0));
-    key(&mut app, KeyCode::KeyQ, Pressed);
-    app.update();
-    key(&mut app, KeyCode::KeyQ, Released);
-    app.update();
-    key(&mut app, KeyCode::KeyQ, Pressed);
-    key(&mut app, KeyCode::Escape, Pressed);
-    app.update();
     assert_eq!(
         app.world().resource_ref::<Inventory>().last_changed(),
         previous
     );
+    click_slot(&mut app, 10, MouseButton::Left);
+    for pos in [center(10), center(0)] {
+        pointer(&mut app, pos);
+        key(&mut app, KeyCode::KeyQ, Pressed);
+        app.update();
+        key(&mut app, KeyCode::KeyQ, Released);
+        app.update();
+    }
+    let bag = app.world().resource::<Inventory>();
+    assert_eq!(bag.carried, Some(ItemStack::new(Item::new(2, 64), 8)));
+    assert_eq!(bag.stack(0), Some(ItemStack::new(Item::new(1, 64), 1)));
     assert!(drops(&mut app).is_empty());
+}
+
+/// Closing the menu with a full bag throws the carried stack that no longer fits.
+#[test]
+fn closing_with_a_full_bag_throws_the_carried_stack() {
+    let mut app = scene();
+    open_storage(&mut app);
+    click_slot(&mut app, 10, MouseButton::Left);
+    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    while bag.collect_one(Item::new(3, 64)) {}
+    key(&mut app, KeyCode::KeyE, Pressed);
+    app.update();
+    assert_eq!(app.world().resource::<Inventory>().carried, None);
+    let thrown: Vec<_> = drops(&mut app).iter().map(|d| d.stack()).collect();
+    assert_eq!(thrown, [ItemStack::new(Item::new(2, 64), 8)]);
 }
 
 /// A flush wall catches the tossed stack until pickup unlocks, even when the bag began full.

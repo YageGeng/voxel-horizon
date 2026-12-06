@@ -38,7 +38,8 @@ fn look(app: &mut App) -> Look {
 }
 
 /// Position, view, hotbar and inventory, with the pickaxe's wear, survive a new session,
-/// without a second set of starter items.
+/// without a second set of starter items. A stack carried in a menu at saving returns to
+/// the bag.
 #[test]
 fn the_player_comes_back_as_they_left() {
     let dir = std::env::temp_dir()
@@ -65,6 +66,8 @@ fn the_player_comes_back_as_they_left() {
         assert!(!inventory.slots.wear(0, 12));
         app.update();
         let feet = common::feet(&mut app);
+        app.world_mut().resource_mut::<Inventory>().carried =
+            Some(ItemStack::new(dirt, 3));
         app.world_mut().trigger(SaveWorld { wait: true });
         feet
     };
@@ -76,7 +79,8 @@ fn the_player_comes_back_as_they_left() {
     let inventory = app.world().resource::<Inventory>();
     let worn = inventory.stack(0).expect("the pickaxe came back");
     assert_eq!((worn.item, worn.components.damage), (pick, 12));
-    assert_eq!(inventory.stack(1), Some(ItemStack::new(dirt, 7)));
+    assert_eq!(inventory.stack(1), Some(ItemStack::new(dirt, 10)));
+    assert_eq!(inventory.carried, None);
     assert!((2..Inventory::SLOTS).all(|slot| inventory.stack(slot).is_none()));
     assert_eq!(app.world().resource::<HotbarSelection>().index(), 4);
     assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);

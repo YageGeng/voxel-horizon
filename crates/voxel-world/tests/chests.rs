@@ -10,7 +10,9 @@ use std::sync::Arc;
 use voxel_assets::{Blocks, GameState, Generator};
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_inventory::{Container, Item, ItemStack, TransferAmount};
+use voxel_inventory::{
+    Container, ContainerMenu, Item, ItemStack, MenuSlot, Route, Section,
+};
 use voxel_world::{
     ChestId, Chests, ChunkData, ChunkMap, DroppedItem, EditError, VoxelWorld,
 };
@@ -224,7 +226,28 @@ fn chest_inventory_survives_a_chunk_round_trip() {
     assert!(app.world().resource::<Chests>().get(id).is_none());
 }
 
-/// A pickaxe moved into a chest and back stays one whole item beside unrelated stacks.
+/// A bag and a chest that shift-click into each other.
+const BAG_AND_CHEST: &[Section] = &[
+    Section {
+        container: 0,
+        cells: 0..36,
+        routes: &[Route {
+            section: 1,
+            reverse: false,
+        }],
+    },
+    Section {
+        container: 1,
+        cells: 0..27,
+        routes: &[Route {
+            section: 0,
+            reverse: false,
+        }],
+    },
+];
+
+/// A pickaxe shift-clicked into a chest and back stays one whole item beside unrelated
+/// stacks.
 #[test]
 fn pickaxe_round_trips_between_inventory_and_chest() {
     let (mut app, _, chest) = stone_chunks(&[ChunkPos::default()]);
@@ -242,9 +265,24 @@ fn pickaxe_round_trips_between_inventory_and_chest() {
     assert_eq!(bag.insert(ItemStack::new(stone, 5)), 0);
     let mut chests = app.world_mut().resource_mut::<Chests>();
     let storage = chests.get_mut(id).unwrap();
-    assert!(bag.transfer_to(0, storage, 0, TransferAmount::Stack));
-    assert_eq!(storage.stack(0), Some(ItemStack::new(pick, 1)));
-    assert!(storage.transfer_to(0, &mut bag, 0, TransferAmount::Stack));
+    let mut carried = None;
+    let mut menu = ContainerMenu::new(BAG_AND_CHEST, &mut carried)
+        .with(&mut bag)
+        .with(storage);
+    let (in_bag, in_chest) = (
+        MenuSlot {
+            section: 0,
+            index: 0,
+        },
+        MenuSlot {
+            section: 1,
+            index: 0,
+        },
+    );
+    menu.quick_move(in_bag);
+    assert_eq!(menu.stack(in_chest), Some(ItemStack::new(pick, 1)));
+    menu.quick_move(in_chest);
+    drop(menu);
     assert!((0..27).all(|slot| storage.stack(slot).is_none()));
     assert_eq!(bag.stack(0), Some(ItemStack::new(pick, 1)));
     assert_eq!(bag.stack(1), Some(ItemStack::new(stone, 5)));

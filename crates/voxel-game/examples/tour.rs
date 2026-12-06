@@ -17,7 +17,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
 use voxel_assets::Items;
 use voxel_game::GamePlugin;
-use voxel_player::{Inventory, InventorySlot, SpectatorCamera, TransferAmount};
+use voxel_player::{Inventory, InventorySlot, ItemStack, SpectatorCamera};
 use voxel_world::StreamingStats;
 
 /// Output directory for screenshots.
@@ -52,12 +52,13 @@ struct TourInfo<'w, 's> {
 }
 
 impl TourInfo<'_, '_> {
-    /// Stocks only the screenshot scene so both grids demonstrate real stack icons and counts.
+    /// Stocks only the screenshot scene so both grids demonstrate real stack icons and counts:
+    /// six hotbar stacks and three in storage.
     fn stock_inventory(&mut self) {
         let Some(items) = self.items.as_deref() else {
             return;
         };
-        for (index, (name, count)) in [
+        self.inventory.slots = [
             ("grass", 12),
             ("stone", 48),
             ("log", 7),
@@ -70,22 +71,19 @@ impl TourInfo<'_, '_> {
         ]
         .into_iter()
         .enumerate()
-        {
+        .map(|(index, (name, count))| {
             let item = items
                 .0
                 .by_name(&name.parse().expect("tour item id"))
                 .expect("shipped tour block");
-            for _ in 0..count {
-                self.inventory.collect_one(item);
-            }
-            if index >= 6 {
-                self.inventory.transfer(
-                    6,
-                    Inventory::HOTBAR + index - 6,
-                    TransferAmount::Stack,
-                );
-            }
-        }
+            let slot = if index < 6 {
+                index
+            } else {
+                Inventory::HOTBAR + index - 6
+            };
+            (slot, ItemStack::new(item, count))
+        })
+        .collect();
     }
 
     /// Sends a native-order pointer move and optional left-button transition to a visible cell.
@@ -170,19 +168,32 @@ impl TourInfo<'_, '_> {
                 Inventory::HOTBAR,
                 Some(ButtonState::Pressed),
             ),
-            42..=44 => info.point_at(&mut commands, 8, None),
-            45 => shot(&mut commands, "dragging.png"),
-            46 => info.point_at(&mut commands, 8, Some(ButtonState::Released)),
+            42 => info.point_at(
+                &mut commands,
+                Inventory::HOTBAR,
+                Some(ButtonState::Released),
+            ),
+            43 | 44 => info.point_at(&mut commands, 8, None),
+            45 => shot(&mut commands, "carrying.png"),
+            // Spread the eight glass over three empty hotbar slots: two each, two kept.
+            46 => info.point_at(&mut commands, 8, Some(ButtonState::Pressed)),
+            47 => info.point_at(&mut commands, 7, None),
+            48 => info.point_at(&mut commands, 6, None),
+            49 => shot(&mut commands, "spreading.png"),
+            50 => info.point_at(&mut commands, 6, Some(ButtonState::Released)),
             51 => {
                 // Reject a misleading screenshot if the real window never accepted the gesture.
                 if info.inventory.stack(Inventory::HOTBAR).is_some()
-                    || !info
-                        .inventory
-                        .stack(8)
-                        .is_some_and(|stack| stack.count == 8)
+                    || !(6..9).all(|slot| {
+                        info.inventory
+                            .stack(slot)
+                            .is_some_and(|stack| stack.count == 2)
+                    })
+                    || info.inventory.carried.map(|stack| stack.count)
+                        != Some(2)
                 {
                     tracing::error!(
-                        "inventory tour could not move the glass stack; window focused: {}",
+                        "inventory tour could not spread the glass stack; window focused: {}",
                         info.window.1.focused
                     );
                     exit.write(AppExit::error());

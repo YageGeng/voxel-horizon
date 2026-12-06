@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::Items;
-use voxel_world::{ItemNames, SaveWorld, SavedSlot, WorldSave};
+use voxel_world::{ItemNames, SaveWorld, SavedSlot, SavedStack, WorldSave};
 
 use crate::spawn::{SpawnSite, StarterChest};
 use crate::{
@@ -32,6 +32,10 @@ pub(crate) struct SavedPlayer {
     /// Occupied inventory slots.
     #[serde(default)]
     inventory: Vec<SavedSlot>,
+    /// The stack an open menu's pointer carried, which returns to the bag on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(default)]
+    carried: Option<SavedStack>,
     /// The world's spawn cell, around which the starter chest is placed.
     spawn: [i32; 3],
     /// Whether the starter chest still waits for its terrain.
@@ -96,6 +100,7 @@ impl SavedPlayer {
             tracing::debug!("no player to save yet");
             return;
         };
+        let names = ItemNames(&items.0);
         let saved = Self::builder()
             .position(pos.curr.to_array())
             .velocity(velocity.0.to_array())
@@ -103,7 +108,10 @@ impl SavedPlayer {
             .pitch(look.pitch)
             .rear_view(*record.view == PlayerView::Rear)
             .hotbar(record.hotbar.index())
-            .inventory(ItemNames(&items.0).save_slots(&record.inventory.slots))
+            .inventory(names.save_slots(&record.inventory.slots))
+            .carried(
+                record.inventory.carried.and_then(|stack| names.save(stack)),
+            )
             .spawn(spawn.0.to_array())
             .starter_chest(record.starter.is_some())
             .build();
@@ -159,7 +167,10 @@ impl SavedPlayer {
             }
             return;
         };
-        record.inventory.slots = ItemNames(items).load_slots(&saved.inventory);
+        let names = ItemNames(items);
+        record.inventory.slots = names.load_slots(&saved.inventory);
+        record.inventory.carried =
+            saved.carried.as_ref().and_then(|stack| names.load(stack));
         *record.hotbar = HotbarSelection::new(saved.hotbar).unwrap_or_default();
         *record.view = if saved.rear_view {
             PlayerView::Rear

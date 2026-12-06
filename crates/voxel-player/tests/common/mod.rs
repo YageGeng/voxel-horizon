@@ -18,8 +18,9 @@ use voxel_block::{
     ResourceLocation, TagFile, TextureRef, TextureTable, ToolFile,
 };
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_inventory::{ContainerMenu, MenuSlot, Section};
 use voxel_player::Item;
-use voxel_player::{PhysicsPos, Player, VoxelPlayerPlugin};
+use voxel_player::{Inventory, PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -433,6 +434,20 @@ pub fn place_player(app: &mut App, pos: Vec3) {
         p.prev = pos;
         p.curr = pos;
     }
+}
+
+/// Swaps two bag slots through a one-section menu, which moves a stack into an empty slot.
+pub fn swap_slots(inventory: &mut Inventory, a: usize, b: usize) {
+    const BAG: &[Section] = &[Section {
+        container: 0,
+        cells: 0..Inventory::SLOTS,
+        routes: &[],
+    }];
+    let Inventory { slots, carried } = inventory;
+    let at = |index| MenuSlot { section: 0, index };
+    ContainerMenu::new(BAG, carried)
+        .with(slots)
+        .swap(at(a), at(b));
 }
 
 /// Current feet position.
