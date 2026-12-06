@@ -1,0 +1,15 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "W#W",
+    "W#W"
+  ],
+  "key": {
+    "#": "horizon:stick",
+    "W": "horizon:planks"
+  },
+  "result": {
+    "id": "horizon:fence",
+    "count": 3
+  }
+}

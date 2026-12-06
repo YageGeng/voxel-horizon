@@ -9,10 +9,10 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    ItemIcons, Items, Translations, VoxelAssetsPlugin, WorldSeed,
+    ItemIcons, Items, Recipes, Translations, VoxelAssetsPlugin, WorldSeed,
 };
 use voxel_block::{BiomeTint, DisplayTransform, Layer};
-use voxel_inventory::Item;
+use voxel_inventory::{Item, ItemStack};
 use voxel_worldgen::WorldgenConfig;
 
 const PACK_SETTINGS: &str =
@@ -65,7 +65,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 29);
+    assert_eq!(blocks.0.block_count(), 30);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     assert_eq!(blocks.0.block(slots[3]).light_emission, 15);
@@ -96,10 +96,10 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 28 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and five item
+    // 32 still block PNGs, 10 destroy stages, 3 composites, 32 water frames and nine item
     // sprites; the entity chest atlas is only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 78);
+    assert_eq!(layers, 86);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -281,6 +281,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
                     "birch_log",
                     "carved_log",
                     "chest",
+                    "crafting_table",
                     "fence",
                     "fence_gate",
                     "log",
@@ -310,6 +311,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
         ("iron_ore", 15.0, 1.125, "raw_iron"),
         ("log", 3.0, 0.75, "log"),
         ("chest", 3.75, 0.9375, "chest"),
+        ("crafting_table", 3.75, 0.9375, "crafting_table"),
         ("dirt", 0.75, 0.1875, "dirt"),
         ("gravel", 0.9, 0.225, "gravel"),
         ("snow", 1.0, 0.075, "snow"),
@@ -526,6 +528,60 @@ fn stone_tools_load_as_unplaceable_single_items() {
     let stone = blocks.block_by_name("horizon:stone").unwrap();
     let item = items.block_item(stone).unwrap();
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
+}
+
+/// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
+/// wooden pickaxe that wears like Java's, only in the 3×3 grid.
+#[test]
+fn shipped_recipes_craft_wooden_tools_from_logs() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let items = &world.resource::<Items>().0;
+    let recipes = &world.resource::<Recipes>().0;
+    assert_eq!(recipes.len(), 13);
+    let one = |name: &str| {
+        Some(ItemStack::new(
+            items
+                .by_name(&format!("horizon:{name}").parse().unwrap())
+                .unwrap(),
+            1,
+        ))
+    };
+    let craft = |grid: &[Option<ItemStack>], width| {
+        recipes.craft(grid, width).map(|stack| {
+            (
+                items.get(stack.item).unwrap().name.path().to_owned(),
+                stack.count,
+            )
+        })
+    };
+    assert_eq!(
+        craft(&[None, one("birch_log"), None, None], 2),
+        Some(("planks".into(), 4))
+    );
+    assert_eq!(
+        craft(&[one("planks"), None, one("planks"), None], 2),
+        Some(("stick".into(), 4))
+    );
+    let pickaxe = [
+        one("planks"),
+        one("planks"),
+        one("planks"),
+        None,
+        one("stick"),
+        None,
+        None,
+        one("stick"),
+        None,
+    ];
+    assert_eq!(craft(&pickaxe, 3), Some(("wooden_pickaxe".into(), 1)));
+    let stone = [one("stone"); 3];
+    assert_eq!(craft(&stone, 3), Some(("stone_slab".into(), 6)));
+    let wooden = one("wooden_pickaxe").unwrap().item;
+    assert_eq!(wooden.max_damage(), Some(59));
+    let tool = items.get(wooden).unwrap().tool.unwrap();
+    assert!((tool.speed - 2.0).abs() < f64::EPSILON);
 }
 
 /// Both shipped languages translate the same keys, including every item, and are selectable.

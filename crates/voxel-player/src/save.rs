@@ -36,6 +36,10 @@ pub(crate) struct SavedPlayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[builder(default)]
     carried: Option<SavedStack>,
+    /// Occupied crafting grid cells of an open menu, which return to the bag on load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    crafting: Vec<SavedSlot>,
     /// The world's spawn cell, around which the starter chest is placed.
     spawn: [i32; 3],
     /// Whether the starter chest still waits for its terrain.
@@ -112,6 +116,7 @@ impl SavedPlayer {
             .carried(
                 record.inventory.carried.and_then(|stack| names.save(stack)),
             )
+            .crafting(names.save_slots(&record.inventory.crafting))
             .spawn(spawn.0.to_array())
             .starter_chest(record.starter.is_some())
             .build();
@@ -171,6 +176,7 @@ impl SavedPlayer {
         record.inventory.slots = names.load_slots(&saved.inventory);
         record.inventory.carried =
             saved.carried.as_ref().and_then(|stack| names.load(stack));
+        record.inventory.crafting = names.load_slots(&saved.crafting);
         *record.hotbar = HotbarSelection::new(saved.hotbar).unwrap_or_default();
         *record.view = if saved.rear_view {
             PlayerView::Rear

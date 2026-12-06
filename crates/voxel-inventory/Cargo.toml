@@ -5,3 +5,7 @@ version.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Infrastructure
+thiserror = { workspace = true }

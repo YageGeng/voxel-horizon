@@ -33,6 +33,10 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub chest: bool,
+    /// Opens a 3×3 crafting grid, like Java's crafting table; the block stores nothing.
+    #[serde(default)]
+    #[builder(default)]
+    pub crafting_table: bool,
     /// Boolean property switched by using the block.
     #[builder(default)]
     pub toggle: Option<String>,
@@ -126,6 +130,7 @@ pub(crate) struct BlockBehavior {
     links: Option<FenceLinks>,
     shape: CollisionShape,
     chest: bool,
+    crafting_table: bool,
     needs_support: bool,
 }
 
@@ -200,6 +205,7 @@ impl BlockBehavior {
             .links(links)
             .shape(file.collision)
             .chest(file.chest)
+            .crafting_table(file.crafting_table)
             .needs_support(file.needs_support)
             .build())
     }
@@ -316,6 +322,15 @@ impl BlockRegistry {
             .behavior
             .as_ref()
             .is_some_and(|behavior| behavior.chest)
+    }
+
+    /// Whether interacting with this state opens a crafting table's 3×3 grid.
+    #[must_use]
+    pub fn is_crafting_table(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| behavior.crafting_table)
     }
 
     /// Whether this state stands on the block below and breaks without it.

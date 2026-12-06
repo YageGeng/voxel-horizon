@@ -2,7 +2,7 @@
 use crate::theme::{ACCENT, EDGE, FIELD, FIELD_HOVER, TEXT_DIM};
 use crate::{
     HotbarSelection, Inventory, ItemStack,
-    menu::{InventoryMenu, Slot},
+    menu::{InventoryMenu, Slot, SlotStores},
 };
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
@@ -78,7 +78,9 @@ impl InventorySlot {
                 },
                 index,
             ),
+            Slot::Grid(index) => ("Crafting grid", index),
             Slot::Chest(index) => ("Chest", index),
+            Slot::Result(_) => ("Crafting result", 0),
         };
         let cell = commands
             .spawn((
@@ -137,10 +139,10 @@ impl InventorySlot {
     }
 
     /// Synchronizes slots when inventory or selection changes, showing what a left drag would
-    /// leave in each slot it spreads into. Unchanged stacks do no text or image work.
+    /// leave in each slot it spreads into and what a crafting grid makes. Unchanged stacks do
+    /// no text or image work.
     pub(crate) fn refresh(
-        inventory: Res<'_, Inventory>,
-        chests: Res<'_, voxel_world::Chests>,
+        stores: SlotStores<'_>,
         selected: Res<'_, HotbarSelection>,
         menu: Res<'_, InventoryMenu>,
         mut slots: Query<
@@ -155,15 +157,14 @@ impl InventorySlot {
         >,
         mut content: SlotContents<'_, '_>,
     ) {
-        if !(inventory.is_changed()
+        let chest = menu.chest();
+        if !(stores.is_changed(chest)
             || selected.is_changed()
-            || menu.is_changed()
-            || menu.chest().is_some() && chests.is_changed())
+            || menu.is_changed())
         {
             return;
         }
         let plan = menu.spread();
-        let chest = menu.chest().and_then(|id| chests.get(id));
         for (slot, mut displayed, mut edge, mut face) in &mut slots {
             let planned = slot.menu.and_then(|cell| {
                 let (_, stack) =
@@ -180,7 +181,7 @@ impl InventorySlot {
             if slot.menu.is_none() {
                 face.set_if_neq(Self::face(marked));
             }
-            let stack = planned.or_else(|| slot.slot.stack(&inventory, chest));
+            let stack = planned.or_else(|| stores.stack(slot.slot, chest));
             if !displayed.is_added() && displayed.0 == stack {
                 continue;
             }

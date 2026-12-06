@@ -86,6 +86,11 @@ impl InventoryPanel<'_, '_> {
         self.menu.chest()
     }
 
+    /// The block whose menu the panel shows.
+    pub(super) fn block(&self) -> Option<super::MenuBlock> {
+        self.menu.block()
+    }
+
     /// The open menu's layout; with none open, the player's own, whose hotbar the drop key
     /// throws from.
     pub(super) fn layout(&self) -> &'static MenuLayout {
@@ -180,7 +185,7 @@ impl PanelEvents {
     }
 
     /// Applies a pointer event immediately so later inputs in the same frame see its effects.
-    /// Returns how much of the carried stack a click beyond the panel throws.
+    /// Returns how much of the carried stack a click released beyond the panel throws.
     pub(super) fn read(
         &mut self,
         event: &WindowEvent,
@@ -233,9 +238,10 @@ impl PanelEvents {
                 let at = panel.time.elapsed();
                 return storage.act(|menu| {
                     if e.state.is_pressed() {
-                        self.mouse.press(menu, button, pointed, shift, at)
+                        self.mouse.press(menu, button, pointed, shift, at);
+                        None
                     } else {
-                        self.mouse.release(menu, button, pointed)
+                        self.mouse.release(menu, button, pointed, shift)
                     }
                 });
             }

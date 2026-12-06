@@ -1,29 +1,72 @@
 //! Java's container clicks and Mouse Tweaks gestures over the player's inventory and a chest,
-//! laid out like the game's two screens.
+//! laid out like the game's screens.
 use std::num::NonZeroU16;
 
 use voxel_inventory::{
     Button, Container, ContainerMenu, Item, ItemComponents, ItemStack,
-    MenuSlot, Route, Section, Spread, TransferAmount,
+    MenuSlot, Recipe, RecipeBook, Route, Section, SectionKind, Spread,
+    TransferAmount,
 };
 
-/// The inventory screen: main storage, then the hotbar, each shift-clicking into the other.
+/// Containers in the order every menu borrows them, as in the game.
+const BAG: usize = 0;
+const GRID: usize = 1;
+const CHEST_BOX: usize = 2;
+
+/// The inventory screen: the 2×2 result and grid, main storage, then the hotbar.
 const INVENTORY: &[Section] = &[
     Section {
-        container: 0,
-        cells: 9..36,
-        routes: &[Route {
-            section: 1,
-            reverse: false,
-        }],
+        container: GRID,
+        cells: 0..4,
+        routes: &[&[Route::from_end(3), Route::from_end(2)]],
+        kind: SectionKind::Result { width: 2 },
     },
     Section {
-        container: 0,
+        container: GRID,
+        cells: 0..4,
+        routes: &[&[Route::from_start(2), Route::from_start(3)]],
+        kind: SectionKind::Slots,
+    },
+    Section {
+        container: BAG,
+        cells: 9..36,
+        routes: &[&[Route::from_start(3)]],
+        kind: SectionKind::Slots,
+    },
+    Section {
+        container: BAG,
         cells: 0..9,
-        routes: &[Route {
-            section: 0,
-            reverse: false,
-        }],
+        routes: &[&[Route::from_start(2)]],
+        kind: SectionKind::Slots,
+    },
+];
+
+/// The crafting table: like the inventory with a 3×3 grid, and main storage and the hotbar
+/// try the grid first.
+const TABLE: &[Section] = &[
+    Section {
+        container: GRID,
+        cells: 0..9,
+        routes: &[&[Route::from_end(3), Route::from_end(2)]],
+        kind: SectionKind::Result { width: 3 },
+    },
+    Section {
+        container: GRID,
+        cells: 0..9,
+        routes: &[&[Route::from_start(2), Route::from_start(3)]],
+        kind: SectionKind::Slots,
+    },
+    Section {
+        container: BAG,
+        cells: 9..36,
+        routes: &[&[Route::from_start(1)], &[Route::from_start(3)]],
+        kind: SectionKind::Slots,
+    },
+    Section {
+        container: BAG,
+        cells: 0..9,
+        routes: &[&[Route::from_start(1)], &[Route::from_start(2)]],
+        kind: SectionKind::Slots,
     },
 ];
 
@@ -31,40 +74,29 @@ const INVENTORY: &[Section] = &[
 /// from the bottom, and both send to the chest from its first slot.
 const CHEST: &[Section] = &[
     Section {
-        container: 1,
+        container: CHEST_BOX,
         cells: 0..27,
-        routes: &[
-            Route {
-                section: 2,
-                reverse: true,
-            },
-            Route {
-                section: 1,
-                reverse: true,
-            },
-        ],
+        routes: &[&[Route::from_end(2), Route::from_end(1)]],
+        kind: SectionKind::Slots,
     },
     Section {
-        container: 0,
+        container: BAG,
         cells: 9..36,
-        routes: &[Route {
-            section: 0,
-            reverse: false,
-        }],
+        routes: &[&[Route::from_start(0)]],
+        kind: SectionKind::Slots,
     },
     Section {
-        container: 0,
+        container: BAG,
         cells: 0..9,
-        routes: &[Route {
-            section: 0,
-            reverse: false,
-        }],
+        routes: &[&[Route::from_start(0)]],
+        kind: SectionKind::Slots,
     },
 ];
 
-/// Sections of the inventory screen.
-const MAIN: usize = 0;
-const HOTBAR: usize = 1;
+/// Sections of the inventory and crafting table screens.
+const GRID_CELLS: usize = 1;
+const MAIN: usize = 2;
+const HOTBAR: usize = 3;
 /// Sections of the chest screen.
 const BOX: usize = 0;
 const BOX_MAIN: usize = 1;
@@ -83,24 +115,36 @@ fn at(section: usize, index: usize) -> MenuSlot {
     MenuSlot { section, index }
 }
 
-/// A player's bag, a chest and the stack the pointer carries, opened as a menu per action.
+/// A player's bag, crafting grid, a chest and the stack the pointer carries, opened as a
+/// menu per action.
 #[derive(Default)]
 struct Scene {
     bag: Container<36>,
+    grid: Container<9>,
     chest: Container<27>,
     carried: Option<ItemStack>,
 }
 
 impl Scene {
-    /// The inventory screen over the bag.
+    /// The inventory screen over the bag and the grid, without recipes.
     fn inventory(&mut self) -> ContainerMenu<'_> {
-        ContainerMenu::new(INVENTORY, &mut self.carried).with(&mut self.bag)
+        ContainerMenu::new(INVENTORY, &mut self.carried)
+            .with(&mut self.bag)
+            .with(&mut self.grid)
+    }
+
+    /// The crafting table screen over the bag and the grid, without recipes.
+    fn table(&mut self) -> ContainerMenu<'_> {
+        ContainerMenu::new(TABLE, &mut self.carried)
+            .with(&mut self.bag)
+            .with(&mut self.grid)
     }
 
     /// The chest screen over the bag and the chest.
     fn chest(&mut self) -> ContainerMenu<'_> {
         ContainerMenu::new(CHEST, &mut self.carried)
             .with(&mut self.bag)
+            .with(&mut self.grid)
             .with(&mut self.chest)
     }
 
@@ -185,7 +229,7 @@ fn shift_click_tops_up_then_fills_the_first_empty_slot() {
     let mut full = Scene {
         bag: (0..36).map(|slot| (slot, stone(64))).collect(),
         chest: [(0, stone(10))].into_iter().collect(),
-        carried: None,
+        ..Scene::default()
     };
     full.chest().quick_move(at(BOX, 0));
     assert_eq!(
@@ -204,7 +248,7 @@ fn chest_shift_clicks_follow_javas_order() {
         chest: [(0, stone(5)), (1, ItemStack::new(DIRT, 3))]
             .into_iter()
             .collect(),
-        carried: None,
+        ..Scene::default()
     };
     let mut menu = scene.chest();
     menu.quick_move(at(BOX, 0));
@@ -296,45 +340,125 @@ fn left_drag_splits_evenly_and_keeps_the_remainder() {
     assert_eq!(menu.carried(), None);
 }
 
-/// Mouse Tweaks' left drag pulls matching stacks onto the carried one up to a full stack.
+/// Mouse Tweaks' left drag takes a matching stack onto the carried one only if all of it
+/// fits.
 #[test]
-fn gather_fills_the_carried_stack() {
-    let mut scene =
-        Scene::holding(&[(9, stone(60)), (10, ItemStack::new(DIRT, 4))]);
+fn gather_takes_only_whole_matching_stacks() {
+    let mut scene = Scene::holding(&[
+        (9, stone(60)),
+        (10, ItemStack::new(DIRT, 4)),
+        (11, stone(54)),
+    ]);
     scene.carried = Some(stone(10));
     let mut menu = scene.inventory();
-    menu.gather(at(MAIN, 1));
-    menu.gather(at(MAIN, 0));
+    for index in 0..3 {
+        menu.gather(at(MAIN, index));
+    }
     assert_eq!(menu.carried(), Some(stone(64)));
-    assert_eq!(menu.stack(at(MAIN, 0)), Some(stone(6)));
+    assert_eq!(
+        menu.stack(at(MAIN, 0)),
+        Some(stone(60)),
+        "60 would overflow"
+    );
     assert_eq!(menu.stack(at(MAIN, 1)), Some(ItemStack::new(DIRT, 4)));
+    assert_eq!(menu.stack(at(MAIN, 2)), None);
 }
 
-/// The wheel sends one item where a shift-click would and brings one back from there, and
-/// does nothing while an item is carried.
+/// Mouse Tweaks' right drag puts one item into empty and matching slots with room, and never
+/// swaps.
 #[test]
-fn wheel_pushes_and_pulls_one_item() {
-    let mut scene =
-        Scene::holding(&[(9, stone(5)), (2, stone(3)), (7, stone(1))]);
+fn drip_puts_one_item_without_swapping() {
+    let mut scene = Scene::holding(&[
+        (9, stone(3)),
+        (10, ItemStack::new(DIRT, 4)),
+        (11, stone(64)),
+    ]);
+    scene.carried = Some(stone(5));
     let mut menu = scene.inventory();
-    menu.push_one(at(MAIN, 0));
+    for index in 0..4 {
+        menu.drip(at(MAIN, index));
+    }
     assert_eq!(menu.stack(at(MAIN, 0)), Some(stone(4)));
-    assert_eq!(menu.stack(at(HOTBAR, 2)), Some(stone(4)));
-    menu.pull_one(at(MAIN, 0));
-    assert_eq!(menu.stack(at(MAIN, 0)), Some(stone(5)));
+    assert_eq!(menu.stack(at(MAIN, 1)), Some(ItemStack::new(DIRT, 4)));
+    assert_eq!(menu.stack(at(MAIN, 2)), Some(stone(64)));
+    assert_eq!(menu.stack(at(MAIN, 3)), Some(stone(1)));
+    assert_eq!(menu.carried(), Some(stone(3)));
+}
+
+/// Mouse Tweaks' wheel trades across the player's inventory and the other containers: down
+/// sends one item onto a matching stack or else the first empty slot across, in menu order;
+/// up brings one back from the last matching stack across. A carried stack of the hovered
+/// kind blocks it, another kind does not.
+#[test]
+fn wheel_trades_one_item_across_the_menu() {
+    let mut scene = Scene {
+        bag: [(9, stone(5)), (0, stone(3))].into_iter().collect(),
+        chest: [(4, stone(2)), (20, stone(7))].into_iter().collect(),
+        ..Scene::default()
+    };
+    let mut menu = scene.chest();
+    menu.push(at(BOX_MAIN, 0));
     assert_eq!(
-        menu.stack(at(HOTBAR, 7)),
-        None,
-        "the last matching slot gives first"
+        menu.stack(at(BOX, 4)),
+        Some(stone(3)),
+        "a matching stack first"
+    );
+    menu.pull(at(BOX_MAIN, 0));
+    assert_eq!(
+        menu.stack(at(BOX, 20)),
+        Some(stone(6)),
+        "the last matching stack gives"
+    );
+    menu.push(at(BOX, 20));
+    assert_eq!(
+        menu.stack(at(BOX_MAIN, 0)),
+        Some(stone(6)),
+        "main storage before the hotbar"
     );
     drop(menu);
-    scene.carried = Some(ItemStack::new(DIRT, 1));
-    let before = scene.bag.clone();
+
+    // In the inventory, main storage trades with the crafting grid.
+    let mut scene = Scene::holding(&[(9, stone(5))]);
     let mut menu = scene.inventory();
-    menu.push_one(at(MAIN, 0));
-    menu.pull_one(at(MAIN, 0));
+    menu.push(at(MAIN, 0));
+    assert_eq!(menu.stack(at(GRID_CELLS, 0)), Some(stone(1)));
+    menu.pull(at(MAIN, 0));
+    assert_eq!(menu.stack(at(MAIN, 0)), Some(stone(5)));
     drop(menu);
-    assert_eq!(scene.bag, before);
+
+    scene.carried = Some(stone(1));
+    let before = scene.bag.clone();
+    scene.inventory().push(at(MAIN, 0));
+    assert_eq!(
+        scene.bag, before,
+        "a carried stone blocks the wheel over stone"
+    );
+    scene.carried = Some(ItemStack::new(DIRT, 1));
+    scene.inventory().push(at(MAIN, 0));
+    assert_eq!(scene.grid.stack(0), Some(stone(1)));
+    assert_eq!(scene.carried, Some(ItemStack::new(DIRT, 1)));
+}
+
+/// In the crafting table, main storage shift-clicks into the grid even when the hotbar holds
+/// a matching stack, and into the hotbar only once the grid takes nothing.
+#[test]
+fn shift_click_routes_are_tried_in_turn() {
+    let mut scene = Scene::holding(&[(9, stone(10)), (0, stone(20))]);
+    scene.grid = (0..9)
+        .filter(|&cell| cell != 4)
+        .map(|cell| (cell, ItemStack::new(DIRT, 64)))
+        .collect();
+    let mut menu = scene.table();
+    menu.quick_move(at(MAIN, 0));
+    assert_eq!(menu.stack(at(GRID_CELLS, 4)), Some(stone(10)));
+    assert_eq!(menu.stack(at(HOTBAR, 0)), Some(stone(20)));
+    drop(menu);
+    scene.grid = (0..9)
+        .map(|cell| (cell, ItemStack::new(DIRT, 64)))
+        .collect();
+    scene.bag = [(9, stone(10)), (0, stone(20))].into_iter().collect();
+    scene.table().quick_move(at(MAIN, 0));
+    assert_eq!(scene.bag.stack(0), Some(stone(30)));
 }
 
 /// A number key swaps the hovered slot with that hotbar slot, only with nothing carried.
@@ -410,15 +534,16 @@ fn every_action_conserves_items() {
         let (section, index) = (next(3), next(27));
         let slot = at(section, index);
         let mut menu = scene.chest();
-        match next(9) {
+        match next(10) {
             0 => menu.click(slot, Button::Left),
             1 => menu.click(slot, Button::Right),
             2 => menu.quick_move(slot),
             3 => menu.collect(slot),
             4 => menu.gather(slot),
-            5 => menu.push_one(slot),
-            6 => menu.pull_one(slot),
+            5 => menu.push(slot),
+            6 => menu.pull(slot),
             7 => menu.swap(slot, at(BOX_HOTBAR, next(9))),
+            8 => menu.drip(slot),
             _ => {
                 let mut spread = Spread::default();
                 for _ in 0..next(6) {
@@ -435,4 +560,154 @@ fn every_action_conserves_items() {
             .chain(scene.carried);
         assert!(stacks.into_iter().all(ItemStack::is_valid));
     }
+}
+
+const LOG: Item = Item::new(3, 64);
+const PLANKS: Item = Item::new(4, 64);
+
+/// Any log makes four planks.
+fn planks_book() -> RecipeBook {
+    [
+        Recipe::shapeless(vec![LOG.into()], ItemStack::new(PLANKS, 4))
+            .expect("one log"),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// `count` planks.
+fn planks(count: u8) -> ItemStack {
+    ItemStack::new(PLANKS, count)
+}
+
+/// The inventory's result slot.
+const RESULT: MenuSlot = MenuSlot {
+    section: 0,
+    index: 0,
+};
+
+/// Either button takes the whole batch, using one log; a carried stack takes it only when it is
+/// the same item with room for all of it. Nothing is ever put into the result.
+#[test]
+fn result_clicks_take_whole_batches() {
+    let book = planks_book();
+    let mut scene = Scene {
+        grid: [(3, ItemStack::new(LOG, 3))].into_iter().collect(),
+        ..Scene::default()
+    };
+    let mut menu = scene.inventory().crafting(&book);
+    assert_eq!(menu.stack(RESULT), Some(planks(4)));
+    menu.click(RESULT, Button::Right);
+    assert_eq!(menu.carried(), Some(planks(4)));
+    menu.click(RESULT, Button::Left);
+    assert_eq!(menu.carried(), Some(planks(8)));
+    assert_eq!(menu.stack(at(GRID_CELLS, 3)), Some(ItemStack::new(LOG, 1)));
+    drop(menu);
+
+    for held in [planks(62), stone(1)] {
+        scene.carried = Some(held);
+        scene
+            .inventory()
+            .crafting(&book)
+            .click(RESULT, Button::Left);
+        assert_eq!(scene.carried, Some(held));
+        assert_eq!(scene.grid.stack(3), Some(ItemStack::new(LOG, 1)));
+    }
+    scene.carried = None;
+    let mut menu = scene.inventory().crafting(&book);
+    menu.click(RESULT, Button::Left);
+    assert_eq!(menu.stack(RESULT), None, "the last log is used up");
+    menu.click(RESULT, Button::Left);
+    assert_eq!(
+        menu.carried(),
+        Some(planks(4)),
+        "nothing is put into the result"
+    );
+}
+
+/// A shift-click on the result crafts again and again into the hotbar from its right end,
+/// until the logs run out or a whole batch no longer fits.
+#[test]
+fn shift_click_result_crafts_while_whole_batches_fit() {
+    let book = planks_book();
+    let mut scene = Scene {
+        grid: [(0, ItemStack::new(LOG, 5))].into_iter().collect(),
+        ..Scene::default()
+    };
+    scene.inventory().crafting(&book).quick_move(RESULT);
+    assert_eq!(scene.bag.stack(8), Some(planks(20)));
+    assert_eq!(scene.grid.stack(0), None);
+
+    let mut cramped = Scene {
+        bag: (0..36)
+            .map(|slot| (slot, if slot == 4 { planks(58) } else { stone(64) }))
+            .collect(),
+        grid: [(0, ItemStack::new(LOG, 5))].into_iter().collect(),
+        ..Scene::default()
+    };
+    cramped.inventory().crafting(&book).quick_move(RESULT);
+    assert_eq!(cramped.bag.stack(4), Some(planks(62)));
+    assert_eq!(cramped.grid.stack(0), Some(ItemStack::new(LOG, 4)));
+}
+
+/// A number key moves a batch only into an empty hotbar slot; drags, double-clicks and drips
+/// never touch the result; a throw takes the whole batch.
+#[test]
+fn result_swaps_throws_and_refuses_drags() {
+    let book = planks_book();
+    let mut scene = Scene {
+        grid: [(0, ItemStack::new(LOG, 9))].into_iter().collect(),
+        ..Scene::default()
+    };
+    let mut menu = scene.inventory().crafting(&book);
+    menu.swap(RESULT, at(HOTBAR, 0));
+    assert_eq!(menu.stack(at(HOTBAR, 0)), Some(planks(4)));
+    menu.swap(RESULT, at(HOTBAR, 0));
+    assert_eq!(
+        menu.stack(at(HOTBAR, 0)),
+        Some(planks(4)),
+        "an occupied slot"
+    );
+    assert_eq!(menu.take(RESULT, TransferAmount::One), Some(planks(4)));
+    assert_eq!(menu.portion(RESULT, TransferAmount::One), Some(planks(4)));
+    assert_eq!(menu.stack(at(GRID_CELLS, 0)), Some(ItemStack::new(LOG, 7)));
+
+    menu.click(at(HOTBAR, 0), Button::Left);
+    let mut spread = Spread::default();
+    assert!(!spread.paint(&menu, RESULT));
+    menu.drip(RESULT);
+    menu.collect(at(MAIN, 0));
+    assert_eq!(menu.carried(), Some(planks(4)));
+    assert_eq!(menu.stack(at(GRID_CELLS, 0)), Some(ItemStack::new(LOG, 7)));
+}
+
+/// Mouse Tweaks over the result: a left drag with planks crafts one batch onto them if all of
+/// it fits; the wheel down with an empty hand crafts a batch into the player's inventory, and
+/// with planks in hand either direction crafts onto them.
+#[test]
+fn mouse_tweaks_craft_from_the_result() {
+    let book = planks_book();
+    let mut scene = Scene {
+        grid: [(0, ItemStack::new(LOG, 9))].into_iter().collect(),
+        ..Scene::default()
+    };
+    let mut menu = scene.inventory().crafting(&book);
+    menu.push(RESULT);
+    assert_eq!(menu.stack(at(MAIN, 0)), Some(planks(4)));
+    menu.pull(RESULT);
+    assert_eq!(
+        menu.stack(at(GRID_CELLS, 0)),
+        Some(ItemStack::new(LOG, 8)),
+        "up does nothing"
+    );
+    menu.click(at(MAIN, 0), Button::Left);
+    menu.gather(RESULT);
+    menu.pull(RESULT);
+    menu.push(RESULT);
+    assert_eq!(menu.carried(), Some(planks(16)));
+    assert_eq!(menu.stack(at(GRID_CELLS, 0)), Some(ItemStack::new(LOG, 5)));
+    drop(menu);
+    scene.carried = Some(planks(61));
+    scene.inventory().crafting(&book).gather(RESULT);
+    assert_eq!(scene.carried, Some(planks(61)), "a batch must fit whole");
 }

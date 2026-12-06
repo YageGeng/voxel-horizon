@@ -1,11 +1,12 @@
 //! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
 use super::slot::{WearBar, WearBars};
-use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
+use crate::menu::{
+    InventoryMenu, InventoryPanel, InventoryPointer, SlotStores,
+};
 use crate::theme::popup;
 use crate::{GameSettings, Inventory, ItemStack};
 use bevy::prelude::*;
 use voxel_assets::{ItemIcons, Items, Translations};
-use voxel_world::Chests;
 
 /// The stack the pointer carries, drawn at the pointer.
 #[derive(Component)]
@@ -147,8 +148,7 @@ impl ItemTooltip {
     )]
     pub(crate) fn refresh(
         panel: InventoryPanel<'_, '_>,
-        inventory: Res<'_, Inventory>,
-        chests: Res<'_, Chests>,
+        stores: SlotStores<'_>,
         items: Option<Res<'_, Items>>,
         translations: Res<'_, Translations>,
         settings: Res<'_, GameSettings>,
@@ -161,11 +161,11 @@ impl ItemTooltip {
         >,
     ) {
         let (mut text, mut transform, mut visibility) = tooltip.into_inner();
-        let chest = panel.chest().and_then(|id| chests.get(id));
-        let pointed =
-            panel.pointed_slot().filter(|_| inventory.carried.is_none());
+        let pointed = panel
+            .pointed_slot()
+            .filter(|_| stores.inventory.carried.is_none());
         let hovered = pointed.and_then(|(slot, point)| {
-            let stack = slot.stack(&inventory, chest)?;
+            let stack = stores.stack(slot, panel.chest())?;
             Some((items.as_deref()?.0.get(stack.item)?, point))
         });
         let Some((def, point)) = hovered else {

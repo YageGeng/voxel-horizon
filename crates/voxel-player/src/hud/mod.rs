@@ -8,10 +8,10 @@ use crate::Inventory;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, MenuLayout, Slot};
 use crate::settings::LocalizedText;
-use crate::theme::{ACCENT, GlassScreen, TEXT_BRIGHT, glass, popup};
+use crate::theme::{ACCENT, GlassScreen, TEXT_BRIGHT, TEXT_DIM, glass, popup};
 use bevy::prelude::*;
 use voxel_assets::GameState;
-use voxel_inventory::{MenuSlot, Section};
+use voxel_inventory::{MenuSlot, Section, SectionKind};
 
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
@@ -149,7 +149,8 @@ impl InventoryHud {
     }
 
     /// Builds `layout`'s screen on demand on the shared glass screen: each section a grid
-    /// under its heading.
+    /// under its heading, and a crafting result in one row with its grid and an arrow, like
+    /// Java's crafting screens.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
         layout: &MenuLayout,
@@ -157,23 +158,58 @@ impl InventoryHud {
         let screen =
             GlassScreen::spawn(commands, layout.title, layout.title, Val::Auto);
         commands.entity(screen.panel).insert(MenuFrame);
-        for (index, section) in layout.sections.iter().enumerate() {
+        let mut sections = layout.sections.iter().enumerate();
+        while let Some((index, section)) = sections.next() {
             if let Some(&Some(heading)) = layout.headings.get(index) {
                 screen.heading(commands, heading);
             }
-            Self::grid(commands, screen.panel, index, section);
+            let SectionKind::Result { width } = section.kind else {
+                Self::grid(
+                    commands,
+                    screen.panel,
+                    index,
+                    section,
+                    Inventory::HOTBAR,
+                );
+                continue;
+            };
+            let row = commands
+                .spawn((
+                    Node {
+                        align_items: AlignItems::Center,
+                        column_gap: px(14),
+                        ..default()
+                    },
+                    ChildOf(screen.panel),
+                ))
+                .id();
+            // The grid's section follows its result.
+            if let Some((grid, cells)) = sections.next() {
+                Self::grid(commands, row, grid, cells, width);
+            }
+            Self::arrow(commands, row);
+            let result = InventorySlot::spawn(
+                commands,
+                Slot::at(section, 0),
+                Some(MenuSlot {
+                    section: index,
+                    index: 0,
+                }),
+            );
+            commands.entity(row).add_child(result);
         }
         CarriedPreview::spawn(commands, screen.overlay);
         ItemTooltip::spawn(commands, screen.overlay);
         screen.overlay
     }
 
-    /// Appends `section`, the menu's `index`th, as nine-wide rows of cells.
+    /// Appends `section`, the menu's `index`th, to `parent` as rows of `width` cells.
     fn grid(
         commands: &mut Commands<'_, '_>,
-        panel: Entity,
+        parent: Entity,
         index: usize,
-        section: &Section,
+        section: &'static Section,
+        width: usize,
     ) {
         let grid = commands
             .spawn((
@@ -182,10 +218,10 @@ impl InventoryHud {
                     row_gap: px(3),
                     ..default()
                 },
-                ChildOf(panel),
+                ChildOf(parent),
             ))
             .id();
-        for start in section.cells.clone().step_by(Inventory::HOTBAR) {
+        for start in section.cells.clone().step_by(width) {
             let row = commands
                 .spawn((
                     Node {
@@ -195,9 +231,7 @@ impl InventoryHud {
                     ChildOf(grid),
                 ))
                 .id();
-            for cell in
-                start..(start + Inventory::HOTBAR).min(section.cells.end)
-            {
+            for cell in start..(start + width).min(section.cells.end) {
                 let slot = MenuSlot {
                     section: index,
                     index: cell - section.cells.start,
@@ -210,6 +244,47 @@ impl InventoryHud {
                 commands.entity(row).add_child(cell);
             }
         }
+    }
+
+    /// Appends the arrow from a crafting grid to its result: a shaft and a chevron head drawn
+    /// with borders, since the player's chosen font may lack an arrow glyph.
+    fn arrow(commands: &mut Commands<'_, '_>, parent: Entity) {
+        commands.spawn((
+            Pickable::IGNORE,
+            Node {
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            ChildOf(parent),
+            children![
+                (
+                    Node {
+                        width: px(18),
+                        height: px(3),
+                        ..default()
+                    },
+                    BackgroundColor(TEXT_DIM),
+                ),
+                (
+                    Node {
+                        width: px(10),
+                        height: px(10),
+                        margin: UiRect::left(px(-9)),
+                        border: UiRect {
+                            top: px(3),
+                            right: px(3),
+                            ..default()
+                        },
+                        ..default()
+                    },
+                    BorderColor::all(TEXT_DIM),
+                    UiTransform {
+                        rotation: Rot2::degrees(45.),
+                        ..default()
+                    },
+                ),
+            ],
+        ));
     }
 
     /// Hides the crosshair while the pointer is used for inventory management.

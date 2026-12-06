@@ -1,14 +1,14 @@
-//! `data/<ns>/tags/block/*.json`: named sets of blocks.
+//! `data/<ns>/tags/{block,item}/*.json`: named sets of blocks or items.
 
 use serde::Deserialize;
 
-/// A `data/<ns>/tags/block/*.json` file.
+/// A `data/<ns>/tags/block/*.json` or `data/<ns>/tags/item/*.json` file.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TagFile {
     /// Replace entries of lower packs; meaningful once packs stack.
     #[serde(default)]
     pub replace: bool,
-    /// Block ids and `#tag` references.
+    /// Block or item ids and `#tag` references.
     pub values: Vec<TagEntry>,
 }
 

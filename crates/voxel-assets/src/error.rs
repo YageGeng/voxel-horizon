@@ -75,6 +75,17 @@ pub enum ContentError {
         /// What is wrong with it.
         reason: String,
     },
+    /// Item tags are inconsistent.
+    #[error("item tags: {0}")]
+    ItemTags(#[source] RegistryError),
+    /// A recipe is invalid or names an unknown item or item tag.
+    #[error("recipe `{recipe}`: {reason}")]
+    Recipe {
+        /// Recipe id.
+        recipe: voxel_block::ResourceLocation,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// An asset failed to load.
     #[error("failed to load `{path}`: {reason}")]
     Load {
@@ -93,6 +104,17 @@ impl ContentError {
     ) -> Self {
         Self::Item {
             item: item.clone(),
+            reason: reason.to_string(),
+        }
+    }
+
+    /// An invalid recipe, naming the recipe.
+    pub(crate) fn recipe(
+        recipe: &voxel_block::ResourceLocation,
+        reason: impl std::fmt::Display,
+    ) -> Self {
+        Self::Recipe {
+            recipe: recipe.clone(),
             reason: reason.to_string(),
         }
     }

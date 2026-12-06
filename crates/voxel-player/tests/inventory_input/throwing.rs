@@ -143,8 +143,8 @@ fn inventory_throws_at_the_key_event_position() {
     );
 }
 
-/// Like Java, clicking beyond the panel throws one carried item with the right button and
-/// the rest with the left.
+/// Like Java, releasing a click beyond the panel throws one carried item with the right
+/// button and the rest with the left; the press alone throws nothing.
 #[test]
 fn clicks_beyond_the_panel_throw_the_carried_stack() {
     let mut app = scene();
@@ -154,8 +154,10 @@ fn clicks_beyond_the_panel_throw_the_carried_stack() {
     for (mouse, carried) in
         [(MouseButton::Right, Some(7)), (MouseButton::Left, None)]
     {
+        let held = app.world().resource::<Inventory>().carried;
         button(&mut app, mouse, Pressed);
         app.update();
+        assert_eq!(app.world().resource::<Inventory>().carried, held);
         button(&mut app, mouse, Released);
         app.update();
         let bag = app.world().resource::<Inventory>();

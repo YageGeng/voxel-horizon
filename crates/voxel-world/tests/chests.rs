@@ -12,6 +12,7 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{
     Container, ContainerMenu, Item, ItemStack, MenuSlot, Route, Section,
+    SectionKind,
 };
 use voxel_world::{
     ChestId, Chests, ChunkData, ChunkMap, DroppedItem, EditError, VoxelWorld,
@@ -231,18 +232,14 @@ const BAG_AND_CHEST: &[Section] = &[
     Section {
         container: 0,
         cells: 0..36,
-        routes: &[Route {
-            section: 1,
-            reverse: false,
-        }],
+        routes: &[&[Route::from_start(1)]],
+        kind: SectionKind::Slots,
     },
     Section {
         container: 1,
         cells: 0..27,
-        routes: &[Route {
-            section: 0,
-            reverse: false,
-        }],
+        routes: &[&[Route::from_start(0)]],
+        kind: SectionKind::Slots,
     },
 ];
 

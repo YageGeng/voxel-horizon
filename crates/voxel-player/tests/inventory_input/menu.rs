@@ -234,41 +234,84 @@ fn right_drag_drips_one_item_per_entered_slot() {
     assert_eq!(carried(&app), Some(stone(5)));
 }
 
-/// Mouse Tweaks: a left drag begun by picking a stack up gathers the matching stacks it
-/// enters, up to a full stack.
+/// Mouse Tweaks: a left drag begun by picking a stack up gathers each matching stack it
+/// enters whose items all fit onto the carried one.
 #[test]
 fn left_drag_after_a_pick_up_gathers_matching_stacks() {
-    let mut app = menu_scene(&[(9, stone(8)), (10, dirt(4)), (11, stone(60))]);
+    let mut app = menu_scene(&[
+        (9, stone(8)),
+        (10, dirt(4)),
+        (11, stone(60)),
+        (12, stone(50)),
+    ]);
     pointer(&mut app, center(9));
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
-    pointer(&mut app, center(10));
-    pointer(&mut app, center(11));
+    for slot in 10..13 {
+        pointer(&mut app, center(slot));
+    }
     button(&mut app, MouseButton::Left, ButtonState::Released);
     app.update();
-    assert_eq!(carried(&app), Some(stone(64)));
+    assert_eq!(carried(&app), Some(stone(58)));
     assert_eq!(
-        (stack(&app, 10), stack(&app, 11)),
-        (Some(dirt(4)), Some(stone(4)))
+        [10, 11, 12].map(|slot| stack(&app, slot)),
+        [Some(dirt(4)), Some(stone(60)), None]
     );
 }
 
-/// Mouse Tweaks: each wheel notch down over a stack sends one item where a shift-click
-/// would, and each notch up brings one back; the hotbar selection stays.
+/// Mouse Tweaks: in the inventory, each wheel notch down over a stack sends one item across
+/// to the crafting grid and each notch up brings one back; the hotbar selection stays.
 #[test]
 fn wheel_moves_one_item_per_notch() {
     let mut app = menu_scene(&[(9, stone(8)), (0, dirt(1))]);
+    let grid =
+        |app: &App| app.world().resource::<Inventory>().crafting.stack(0);
     pointer(&mut app, center(9));
     wheel(&mut app, -2.);
     assert_eq!(
-        (stack(&app, 9), stack(&app, 1)),
+        (stack(&app, 9), grid(&app)),
         (Some(stone(6)), Some(stone(2)))
     );
     wheel(&mut app, 1.);
     assert_eq!(
-        (stack(&app, 9), stack(&app, 1)),
+        (stack(&app, 9), grid(&app)),
         (Some(stone(7)), Some(stone(1)))
     );
     assert_eq!(app.world().resource::<HotbarSelection>().index(), 0);
+}
+
+/// Mouse Tweaks: a right press while carrying puts nothing down until the pointer leaves the
+/// slot; released there, it is a plain right click, which swaps an unlike stack.
+#[test]
+fn right_press_without_leaving_is_a_plain_click() {
+    let mut app = menu_scene(&[(9, stone(8)), (10, dirt(2))]);
+    click_slot(&mut app, 9, MouseButton::Left);
+    pointer(&mut app, center(10));
+    button(&mut app, MouseButton::Right, ButtonState::Pressed);
+    app.update();
+    assert_eq!(stack(&app, 10), Some(dirt(2)));
+    button(&mut app, MouseButton::Right, ButtonState::Released);
+    app.update();
+    assert_eq!(
+        (stack(&app, 10), carried(&app)),
+        (Some(stone(8)), Some(dirt(2)))
+    );
+}
+
+/// Like Java, a shift-click while carrying starts a spread like a plain press, and its release
+/// shift-clicks the slot's own stack.
+#[test]
+fn shift_click_while_carrying_moves_the_slot_on_release() {
+    let mut app = menu_scene(&[(9, stone(8)), (10, dirt(2))]);
+    click_slot(&mut app, 9, MouseButton::Left);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    pointer(&mut app, center(10));
+    button(&mut app, MouseButton::Left, ButtonState::Pressed);
+    app.update();
+    assert_eq!(stack(&app, 10), Some(dirt(2)));
+    button(&mut app, MouseButton::Left, ButtonState::Released);
+    app.update();
+    assert_eq!((stack(&app, 10), stack(&app, 0)), (None, Some(dirt(2))));
+    assert_eq!(carried(&app), Some(stone(8)));
 }
 
 /// Over a slot, a number key swaps it with that hotbar slot and leaves the selection alone.

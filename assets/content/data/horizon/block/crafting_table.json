@@ -1,0 +1,6 @@
+{
+  "hardness": 2.5,
+  "solid": true,
+  "render_layer": "opaque",
+  "behaviors": {"crafting_table": true}
+}

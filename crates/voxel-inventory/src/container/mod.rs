@@ -39,6 +39,13 @@ impl<const N: usize> FromIterator<(usize, ItemStack)> for Container<N> {
     }
 }
 
+impl<const N: usize> AsRef<[Option<ItemStack>]> for Container<N> {
+    /// Every cell in slot order, for reading a range such as a crafting grid.
+    fn as_ref(&self) -> &[Option<ItemStack>] {
+        &self.slots
+    }
+}
+
 impl<const N: usize> Container<N> {
     /// Reads a slot without exposing mutable access to its count.
     pub fn stack(&self, slot: usize) -> Option<ItemStack> {

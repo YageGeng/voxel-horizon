@@ -88,7 +88,7 @@ const CHEST_SLOT: Vec2 = Vec2::splat(30.);
 const BAG_SLOT: Vec2 = Vec2::new(30., 150.);
 
 /// Presses and releases `mouse` at `point`, one frame each.
-fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
+pub(super) fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
     pointer(app, point);
     for state in [ButtonState::Pressed, ButtonState::Released] {
         button(app, mouse, state);

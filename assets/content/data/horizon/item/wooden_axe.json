@@ -1,0 +1,8 @@
+{
+  "max_stack_size": 1,
+  "max_damage": 59,
+  "tool": {
+    "mineable": "horizon:mineable/axe",
+    "speed": 2.0
+  }
+}

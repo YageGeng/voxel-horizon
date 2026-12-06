@@ -12,11 +12,17 @@ pub struct Inventory {
     pub slots: Container<{ Self::SLOTS }>,
     /// The stack an open menu's pointer carries; closing the menu puts it back into `slots`.
     pub carried: Option<ItemStack>,
+    /// The crafting grid: a crafting table shows all nine cells in rows of three, and the
+    /// inventory screen uses cells `0..4` as its own 2×2. Closing a menu empties it into
+    /// `slots`, like the carried stack, so the two never share cells.
+    pub crafting: Container<{ Self::CRAFTING }>,
 }
 
 impl Inventory {
     pub const HOTBAR: usize = voxel_assets::Hotbar::SLOTS;
     pub const SLOTS: usize = Self::HOTBAR * 4;
+    /// Cells of the crafting grid, a crafting table's 3×3.
+    pub const CRAFTING: usize = 9;
 
     /// Returns the stack at a player hotbar or storage index.
     pub fn stack(&self, slot: usize) -> Option<ItemStack> {

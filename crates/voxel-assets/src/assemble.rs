@@ -13,8 +13,8 @@ use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
     AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile,
-    ItemDataFile, McMeta, ModelFile, ModelResolver, RegistryBuilder,
-    ResourceLocation, TagFile,
+    ItemDataFile, McMeta, ModelFile, ModelResolver, RecipeFile,
+    RegistryBuilder, ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -22,9 +22,11 @@ use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
 use crate::items::{ItemBaker, ItemRegistry};
 use crate::path::ContentKind;
+use crate::recipes::RecipeResolver;
 use crate::{
     BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
-    OpaqueTexels, TextAsset, TextureArrayBuilder, Translations, WorldSeed,
+    OpaqueTexels, Recipes, TextAsset, TextureArrayBuilder, Translations,
+    WorldSeed,
 };
 
 /// Progress of the content load.
@@ -51,6 +53,11 @@ struct ContentFiles {
     models: HashMap<ResourceLocation, ModelFile>,
     #[builder(default)]
     tags: BTreeMap<ResourceLocation, TagFile>,
+    #[builder(default)]
+    item_tags: BTreeMap<ResourceLocation, TagFile>,
+    /// Crafting recipes, matched in id order.
+    #[builder(default)]
+    recipes: BTreeMap<ResourceLocation, RecipeFile>,
     /// Image handles in id order, which fixes their texture array layers;
     /// the pixels stay in `Assets<Image>` until the array is built.
     #[builder(default)]
@@ -97,6 +104,12 @@ impl ContentFiles {
             }
             ContentKind::Tag => {
                 self.tags.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::ItemTag => {
+                self.item_tags.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Recipe => {
+                self.recipes.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::McMeta => {
                 self.mcmeta.insert(id, serde_json::from_str(text)?);
@@ -324,6 +337,8 @@ impl ContentAssets<'_> {
             .collect::<Result<Vec<_>, ContentError>>()?;
         let items =
             ItemRegistry::build(&registry, baker.block_display()?, generated)?;
+        let recipes = RecipeResolver::new(&items, &files.item_tags)?
+            .book(&files.recipes)?;
 
         let mut translations = Translations::default();
         for (file, entries) in std::mem::take(&mut files.lang) {
@@ -339,6 +354,8 @@ impl ContentAssets<'_> {
             .textures(files.textures.len())
             .animated(animated)
             .tags(files.tags.len())
+            .item_tags(files.item_tags.len())
+            .recipes(recipes.len())
             .states(registry.state_count())
             .layers(layers as usize)
             .build();
@@ -351,6 +368,7 @@ impl ContentAssets<'_> {
         Ok(Content::builder()
             .icons(ItemIcons::bake(&registry, &items, &built, &mut self.images))
             .items(Items(Arc::new(items)))
+            .recipes(Recipes(recipes))
             .blocks(Blocks(Arc::new(registry)))
             .textures(
                 BlockTextures::builder()

@@ -9,7 +9,7 @@ use crate::{CameraMode, Inventory, hud::HotbarControls, input::CursorCapture};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
-use voxel_assets::GameState;
+use voxel_assets::{GameState, Recipes};
 use voxel_world::Chests;
 
 /// Ordered input and the primary window to which its events belong.
@@ -44,19 +44,23 @@ impl InputWindow<'_, '_> {
             primary.map(|(_, w, _)| panel.begin(w)).unwrap_or_default();
         let mut selected_by_digit = false;
         let player_view = *scene.mode == CameraMode::Player;
-        let chest_id = panel.chest();
-        let chest = chest_id.and_then(|id| {
+        let block = panel.block();
+        let chest = panel.chest().and_then(|id| {
             input
                 .chests
                 .reborrow()
                 .filter_map_unchanged(|chests| chests.get_mut(id))
         });
         // A same-cell replacement must invalidate every event queued for the old instance.
-        if let Some(id) = chest_id
-            && (chest.is_none()
+        if let Some(block) = block
+            && (panel.chest().is_some() && chest.is_none()
                 || !player_view
-                || !scene.player.as_ref().is_some_and(|p| p.can_reach(id)))
+                || !scene.player.as_ref().is_some_and(|p| p.can_reach(block)))
         {
+            tracing::debug!(
+                "closing the menu of {:?}, no longer usable",
+                block
+            );
             // Discarding the queue must still observe any physical modifier release in this frame.
             *input.modifiers = Modifiers::from(&*device.keys);
             self.events.clear();
@@ -68,6 +72,7 @@ impl InputWindow<'_, '_> {
             layout: panel.layout(),
             player: input.bag.reborrow(),
             chest,
+            recipes: input.recipes.as_deref().map(|recipes| &recipes.0),
         };
         device.visit(&mut self.events, id, gameplay, |event| match event {
             InventoryEvent::Focus(active) => {
@@ -112,8 +117,8 @@ impl InputWindow<'_, '_> {
             InventoryEvent::Scroll(wheel) if gameplay && !selected_by_digit => {
                 input.hotbar.scroll(wheel)
             }
-            // Mouse Tweaks' wheel: each notch down sends one item of the hovered stack where
-            // a shift-click would, and each notch up brings one back.
+            // Mouse Tweaks' wheel: each notch down sends one item of the hovered stack across
+            // the menu, and each notch up brings one back.
             InventoryEvent::Scroll(wheel) if batch.active => {
                 let steps = input.hotbar.steps(wheel);
                 if let Some(slot) = batch.hovered(panel) {
@@ -122,9 +127,9 @@ impl InputWindow<'_, '_> {
                         for _ in 0..steps.unsigned_abs().min(u32::from(u8::MAX))
                         {
                             if steps > 0 {
-                                menu.push_one(slot);
+                                menu.push(slot);
                             } else {
-                                menu.pull_one(slot);
+                                menu.pull(slot);
                             }
                         }
                     });
@@ -181,6 +186,8 @@ pub(crate) struct InventoryScene<'w, 's> {
 pub(crate) struct InventoryInput<'w, 's> {
     bag: ResMut<'w, Inventory>,
     chests: ResMut<'w, Chests>,
+    /// Absent while content loads.
+    recipes: Option<Res<'w, Recipes>>,
     commands: Commands<'w, 's>,
     hotbar: HotbarControls<'w, 's>,
     modifiers: Local<'s, Modifiers>,

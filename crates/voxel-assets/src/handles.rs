@@ -60,6 +60,7 @@ impl LoadingHandles {
                 );
                 commands.insert_resource(content.blocks);
                 commands.insert_resource(content.items);
+                commands.insert_resource(content.recipes);
                 commands.insert_resource(content.textures);
                 commands.insert_resource(content.icons);
                 commands.insert_resource(content.worldgen);

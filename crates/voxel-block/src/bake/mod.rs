@@ -15,7 +15,7 @@ use crate::schema::{
     BlockDataFile, BlockStateFile, ModelFile, RotationFile, TagFile,
     VariantModel,
 };
-use crate::tags::TagExpander;
+use crate::tags::{TagExpander, TagTable};
 use crate::{
     Aabb, Axis, BakedFace, BlockDef, BlockId, BlockRegistry, BlockState, Face,
     InvalidQuarter, Layer, Quarter, RegistryError, ResourceLocation,
@@ -164,13 +164,15 @@ impl RegistryBuilder<'_> {
             by_name.insert(id.clone(), block);
         }
 
-        let tags = TagExpander::builder()
-            .files(self.tags)
-            .blocks(&blocks)
-            .by_name(&by_name)
-            .state_count(states.len())
-            .build()
-            .expand()?;
+        let tags = TagTable::bake(
+            TagExpander::builder()
+                .files(self.tags)
+                .by_name(&by_name)
+                .build()
+                .expand()?,
+            &blocks,
+            states.len(),
+        );
         let mut registry = BlockRegistry::builder()
             .emissions(
                 blocks

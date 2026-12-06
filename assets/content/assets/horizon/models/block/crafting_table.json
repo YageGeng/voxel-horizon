@@ -1,0 +1,12 @@
+{
+  "parent": "horizon:block/cube",
+  "textures": {
+    "particle": "horizon:block/crafting_table_front",
+    "down": "horizon:block/crafting_table_down",
+    "up": "horizon:block/crafting_table_top",
+    "north": "horizon:block/crafting_table_front",
+    "east": "horizon:block/crafting_table_side",
+    "south": "horizon:block/crafting_table_front",
+    "west": "horizon:block/crafting_table_side"
+  }
+}

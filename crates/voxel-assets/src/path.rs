@@ -21,6 +21,10 @@ pub(crate) enum ContentKind {
     BlockData,
     /// `data/<ns>/tags/block/<tag>.json`.
     Tag,
+    /// `data/<ns>/tags/item/<tag>.json`.
+    ItemTag,
+    /// `data/<ns>/recipe/<recipe>.json`.
+    Recipe,
     /// `data/<ns>/worldgen/settings.json`.
     Worldgen,
     /// `data/<ns>/hotbar.json`.
@@ -121,8 +125,14 @@ impl ContentKind {
                 name.strip_suffix(".json")?.to_owned(),
             ));
         }
-        let name = rest.strip_prefix("tags/block/")?;
-        Some((ContentKind::Tag, name.strip_suffix(".json")?.to_owned()))
+        let (kind, name) = [
+            ("tags/block/", ContentKind::Tag),
+            ("tags/item/", ContentKind::ItemTag),
+            ("recipe/", ContentKind::Recipe),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| Some((kind, rest.strip_prefix(prefix)?)))?;
+        Some((kind, name.strip_suffix(".json")?.to_owned()))
     }
 }
 
@@ -177,6 +187,16 @@ mod tests {
                 "content/data/horizon/tags/block/replaceable.json",
                 ContentKind::Tag,
                 "horizon:replaceable",
+            ),
+            (
+                "content/data/horizon/tags/item/logs.json",
+                ContentKind::ItemTag,
+                "horizon:logs",
+            ),
+            (
+                "content/data/horizon/recipe/stick.json",
+                ContentKind::Recipe,
+                "horizon:stick",
             ),
             (
                 "content/data/horizon/worldgen/settings.json",

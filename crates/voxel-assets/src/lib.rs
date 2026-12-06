@@ -1,5 +1,6 @@
 //! Content loading: the `content/` pack (MC-style JSON blockstates,
-//! models, block data, tags, textures and worldgen settings), assembled
+//! models, block data, item data, tags, recipes, textures and worldgen
+//! settings), assembled
 //! into engine resources during [`GameState::Loading`].
 
 mod assemble;
@@ -11,6 +12,7 @@ mod items;
 mod lang;
 mod loader;
 mod path;
+mod recipes;
 mod state;
 mod texture_array;
 
@@ -19,7 +21,8 @@ use bevy::prelude::*;
 use crate::handles::LoadingHandles;
 
 pub use content::{
-    BlockTextures, Blocks, ContentFailure, Generator, Hotbar, Items, WorldSeed,
+    BlockTextures, Blocks, ContentFailure, Generator, Hotbar, Items, Recipes,
+    WorldSeed,
 };
 pub use error::ContentError;
 pub use icons::ItemIcons;

@@ -9,7 +9,7 @@ mod storage;
 
 use crate::hud::InventoryHud;
 use crate::settings::SettingsPanel;
-use crate::{CameraMode, Inventory, MoveIntent};
+use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -18,13 +18,45 @@ pub(crate) use input::InventoryInput;
 pub(crate) use layout::MenuLayout;
 use player::InventoryPlayer;
 pub(crate) use pointer::{InventoryPanel, InventoryPointer};
-pub(crate) use storage::{MenuStorage, Slot};
-use voxel_inventory::SpreadPlan;
+pub(crate) use storage::{MenuStorage, Slot, SlotStores};
+use voxel_block::{BlockId, BlockRegistry};
+use voxel_inventory::{SpreadPlan, TransferAmount};
 use voxel_world::{ChestId, WorldSave};
 
-/// Opens the specific world container consumed by a right click.
+/// The block a menu was opened from, which must stay in place and within reach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MenuBlock {
+    /// A chest, by the identity of its storage.
+    Chest(ChestId),
+    /// A crafting table at this cell; it stores nothing.
+    CraftingTable(IVec3),
+}
+
+impl MenuBlock {
+    /// The cell the block stands in.
+    pub(crate) fn cell(self) -> IVec3 {
+        match self {
+            Self::Chest(id) => id.cell(),
+            Self::CraftingTable(cell) => cell,
+        }
+    }
+
+    /// Whether `state` is still a block that opens this menu, like Java's `stillValid`.
+    pub(crate) fn opened_by(
+        self,
+        registry: &BlockRegistry,
+        state: BlockId,
+    ) -> bool {
+        match self {
+            Self::Chest(_) => registry.is_chest(state),
+            Self::CraftingTable(_) => registry.is_crafting_table(state),
+        }
+    }
+}
+
+/// Opens the menu of the block a right click used.
 #[derive(Event)]
-pub(crate) struct OpenChest(pub(crate) ChestId);
+pub(crate) struct OpenBlockMenu(pub(crate) MenuBlock);
 
 /// Closes a session that lost its world block, instance identity or player.
 #[derive(Event)]
@@ -42,8 +74,8 @@ pub(crate) struct MenuControls<'w, 's> {
 /// A screen that takes the pointer away from the world.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Screen {
-    /// The player inventory, beside the chest it was opened from.
-    Inventory(Option<ChestId>),
+    /// The player inventory, beside the menu of the block it was opened from.
+    Inventory(Option<MenuBlock>),
     /// Player preferences.
     Settings,
 }
@@ -53,7 +85,12 @@ impl Screen {
     const fn layout(self) -> Option<&'static MenuLayout> {
         match self {
             Self::Inventory(None) => Some(&MenuLayout::INVENTORY),
-            Self::Inventory(Some(_)) => Some(&MenuLayout::CHEST),
+            Self::Inventory(Some(MenuBlock::Chest(_))) => {
+                Some(&MenuLayout::CHEST)
+            }
+            Self::Inventory(Some(MenuBlock::CraftingTable(_))) => {
+                Some(&MenuLayout::CRAFTING)
+            }
             Self::Settings => None,
         }
     }
@@ -103,17 +140,25 @@ impl InventoryMenu {
         self.open.as_ref()?.mouse.plan()
     }
 
-    /// Returns the world instance this menu currently owns.
-    pub(crate) fn chest(&self) -> Option<ChestId> {
+    /// The block whose menu is open.
+    pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
-            Screen::Inventory(chest) => chest,
+            Screen::Inventory(block) => block,
             Screen::Settings => None,
         }
     }
 
-    /// A player can leave a chest by switching to the spectator camera.
+    /// Returns the world instance this menu currently owns.
+    pub(crate) fn chest(&self) -> Option<ChestId> {
+        match self.block()? {
+            MenuBlock::Chest(id) => Some(id),
+            MenuBlock::CraftingTable(_) => None,
+        }
+    }
+
+    /// A player can leave a block's menu by switching to the spectator camera.
     pub(crate) fn allows_camera_switch(menu: Res<'_, Self>) -> bool {
-        menu.accepts_game_input() || menu.chest().is_some()
+        menu.accepts_game_input() || menu.block().is_some()
     }
 
     /// Opens a panel and takes ownership of the pointer exactly once.
@@ -149,7 +194,7 @@ impl InventoryMenu {
     }
 
     /// Releases the pointer and discards the unfinished gesture with its panel; the carried
-    /// stack goes back to the bag in [`Self::return_carried`].
+    /// stack and the crafting grid go back to the bag in [`Self::return_loose`].
     pub(crate) fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
         if let Some(open) = self.open.take() {
             open.restore(&mut controls.cursor);
@@ -159,9 +204,9 @@ impl InventoryMenu {
         }
     }
 
-    /// Opens the chest identified by the completed world interaction.
-    pub(crate) fn open_chest(
-        event: On<'_, '_, OpenChest>,
+    /// Opens the menu of the block the completed world interaction used.
+    pub(crate) fn open_block(
+        event: On<'_, '_, OpenBlockMenu>,
         mut menu: ResMut<'_, Self>,
         mut controls: MenuControls<'_, '_>,
     ) {
@@ -221,33 +266,51 @@ impl InventoryMenu {
         *selected = crate::HotbarSelection::default();
     }
 
-    /// Puts the stack still carried after its menu closed back into the bag, like Java's
-    /// `clearContainer`: what does not fit is thrown, and what cannot be thrown from here stays
-    /// carried for the next frame.
-    pub(crate) fn return_carried(
+    /// Puts what a closed menu left outside the bag, the carried stack and the crafting
+    /// grid's, back into it, like Java's `clearContainer`: what does not fit is thrown, and
+    /// what cannot be thrown from here stays for the next frame.
+    pub(crate) fn return_loose(
         menu: Res<'_, Self>,
         mut bag: ResMut<'_, Inventory>,
         mut player: InventoryPlayer<'_, '_>,
     ) {
-        let Some(held) = bag.carried.filter(|_| menu.layout().is_none()) else {
-            return;
-        };
-        // A full bag against a wall keeps the stack carried and retries every frame, so the
-        // inventory is marked changed only once something actually moves.
-        let inventory = bag.bypass_change_detection();
-        let rest = held.with_count(inventory.slots.insert(held));
-        let carried = rest.filter(|stack| !player.throw(*stack));
-        if carried == Some(held) {
+        let loose = bag.carried.is_some()
+            || bag.crafting.as_ref().iter().any(Option::is_some);
+        if !loose || menu.layout().is_some() {
             return;
         }
-        inventory.carried = carried;
-        bag.set_changed();
-        tracing::debug!(
-            "returned {} of item {} from a closed menu, {} still carried",
-            held.count,
-            held.item.id(),
-            carried.map_or(0, |stack| stack.count)
-        );
+        // A full bag against a wall keeps the stacks loose and retries every frame, so the
+        // inventory is marked changed only once something actually moves.
+        let inventory = bag.bypass_change_detection();
+        // Up to a stack per grid cell plus the carried one: more than a `u8` holds.
+        let mut returned = 0u32;
+        let mut put_away = |held: ItemStack| {
+            let rest = held
+                .with_count(inventory.slots.insert(held))
+                .filter(|rest| !player.throw(*rest));
+            returned +=
+                u32::from(held.count - rest.map_or(0, |rest| rest.count));
+            rest
+        };
+        if let Some(held) = inventory.carried {
+            inventory.carried = put_away(held);
+        }
+        for cell in 0..Inventory::CRAFTING {
+            let Some(held) =
+                inventory.crafting.take(cell, TransferAmount::Stack)
+            else {
+                continue;
+            };
+            let rest = put_away(held);
+            // The grid had room for the stack a moment ago.
+            if let Some(rest) = rest {
+                inventory.crafting.insert(rest);
+            }
+        }
+        if returned > 0 {
+            bag.set_changed();
+            tracing::debug!("returned {} items from a closed menu", returned);
+        }
     }
 }
 

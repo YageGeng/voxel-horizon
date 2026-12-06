@@ -6,6 +6,7 @@
     "horizon:planks",
     "horizon:fence",
     "horizon:fence_gate",
-    "horizon:chest"
+    "horizon:chest",
+    "horizon:crafting_table"
   ]
 }

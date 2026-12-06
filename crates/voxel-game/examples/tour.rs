@@ -1,5 +1,6 @@
 //! Runs the game, waits for the initial load and saves screenshots:
-//! the survival inventory, player HUD, F3 panel and spectator views.
+//! the survival inventory with its crafting grid, player HUD, F3 panel, spectator views and
+//! a crafting table's screen.
 //!
 //! `cargo run -p voxel-game --release --example tour -- <out-dir>`
 
@@ -14,11 +15,16 @@ use bevy::input::{
 };
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
-use voxel_assets::Items;
+use bevy::window::{
+    CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
+};
+use voxel_assets::{GameState, Items};
 use voxel_game::GamePlugin;
-use voxel_player::{Inventory, InventorySlot, ItemStack, SpectatorCamera};
-use voxel_world::StreamingStats;
+use voxel_player::{
+    Inventory, InventorySlot, ItemStack, Look, PhysicsPos, Player,
+    SpectatorCamera,
+};
+use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.
 #[derive(Resource)]
@@ -34,7 +40,10 @@ fn main() -> AppExit {
         .insert_resource(OutDir(out))
         .add_systems(
             Update,
-            TourInfo::advance.before(voxel_player::PlayerSet::Input),
+            // The world it edits exists only in game.
+            TourInfo::advance
+                .run_if(in_state(GameState::InGame))
+                .before(voxel_player::PlayerSet::Input),
         )
         .run()
 }
@@ -49,9 +58,23 @@ struct TourInfo<'w, 's> {
     items: Option<Res<'w, Items>>,
     inventory: ResMut<'w, Inventory>,
     diagnostics: Res<'w, DiagnosticsStore>,
+    cursor: Single<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
+    player: Query<'w, 's, (&'static PhysicsPos, &'static Look), With<Player>>,
+    world: VoxelWorld<'w, 's>,
 }
 
 impl TourInfo<'_, '_> {
+    /// `count` of the shipped item `name`.
+    fn stack(&self, name: &str, count: u8) -> Option<ItemStack> {
+        let item = self
+            .items
+            .as_deref()?
+            .0
+            .by_name(&name.parse().expect("tour item id"))
+            .expect("shipped tour item");
+        Some(ItemStack::new(item, count))
+    }
+
     /// Stocks only the screenshot scene so both grids demonstrate real stack icons and counts:
     /// six hotbar stacks and three in storage.
     fn stock_inventory(&mut self) {
@@ -84,6 +107,55 @@ impl TourInfo<'_, '_> {
             (slot, ItemStack::new(item, count))
         })
         .collect();
+    }
+
+    /// Puts a crafting table two blocks along the player's view at eye height and captures the
+    /// cursor, so the next right click opens the table like a player's.
+    fn place_table(&mut self) -> bool {
+        let Ok((pos, look)) = self.player.single() else {
+            return false;
+        };
+        let eye = pos.curr + Vec3::Y * Player::EYE_HEIGHT;
+        let cell = (eye + look.direction() * 2.).floor().as_ivec3();
+        let registry = self.world.registry();
+        let Some(table) = registry
+            .block_by_name("crafting_table")
+            .map(|block| registry.default_state(block))
+        else {
+            return false;
+        };
+        self.cursor.grab_mode = CursorGrabMode::Locked;
+        match self.world.set_block(cell, table) {
+            Ok(_) => true,
+            Err(err) => {
+                tracing::error!(
+                    "tour cannot place a crafting table at {}: {}",
+                    cell,
+                    err
+                );
+                false
+            }
+        }
+    }
+
+    /// Puts one of each named item into its cell of the open menu's crafting grid; a closed
+    /// menu would return them to the bag.
+    fn fill_grid(&mut self, cells: &[(usize, &str)]) {
+        self.inventory.crafting = cells
+            .iter()
+            .filter_map(|&(cell, name)| Some((cell, self.stack(name, 1)?)))
+            .collect();
+    }
+
+    /// Sends a right-button transition to the world, like a player using a block.
+    fn right_click(&self, commands: &mut Commands<'_, '_>, state: ButtonState) {
+        let event = MouseButtonInput {
+            window: self.window.0,
+            state,
+            button: MouseButton::Right,
+        };
+        commands.write_message(event);
+        commands.write_message(WindowEvent::from(event));
     }
 
     /// Sends a native-order pointer move and optional left-button transition to a visible cell.
@@ -162,6 +234,7 @@ impl TourInfo<'_, '_> {
                     window: Entity::PLACEHOLDER,
                 });
             }
+            35 => info.fill_grid(&[(0, "log")]),
             40 => shot(&mut commands, "inventory.png"),
             41 => info.point_at(
                 &mut commands,
@@ -221,7 +294,33 @@ impl TourInfo<'_, '_> {
                 }
             }
             220 => shot(&mut commands, "sky.png"),
+            225 => keys.press(KeyCode::F4),
+            226 => keys.release(KeyCode::F4),
+            230 => {
+                if !info.place_table() {
+                    exit.write(AppExit::error());
+                }
+            }
+            234 => info.right_click(&mut commands, ButtonState::Pressed),
+            235 => info.right_click(&mut commands, ButtonState::Released),
+            // Java's wooden pickaxe pattern.
+            238 => info.fill_grid(&[
+                (0, "planks"),
+                (1, "planks"),
+                (2, "planks"),
+                (4, "stick"),
+                (7, "stick"),
+            ]),
             250 => {
+                // A closed menu would have returned the grid to the bag by now.
+                if info.inventory.crafting.stack(0).is_none() {
+                    tracing::error!("tour could not open the crafting table");
+                    exit.write(AppExit::error());
+                    return;
+                }
+                shot(&mut commands, "crafting.png");
+            }
+            260 => {
                 let fps = info
                     .diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)

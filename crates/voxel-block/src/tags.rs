@@ -1,4 +1,4 @@
-//! Block tags: named, nestable sets of blocks expanded per state.
+//! Tags: named, nestable sets of blocks or items. Block tags are expanded per state.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -26,6 +26,33 @@ impl TagTable {
     /// Bits per bitset word.
     const WORD: usize = 64;
 
+    /// Spreads each tag's `members`, block indices into `blocks`, over the states of those
+    /// blocks, out of `state_count` states in all.
+    pub(crate) fn bake(
+        members: BTreeMap<ResourceLocation, BTreeSet<u16>>,
+        blocks: &[BlockDef],
+        state_count: usize,
+    ) -> Self {
+        let words = state_count.div_ceil(Self::WORD);
+        let mut table = Self::default();
+        for (index, (id, members)) in members.into_iter().enumerate() {
+            let mut bits = vec![0u64; words];
+            for def in
+                members.iter().filter_map(|b| blocks.get(usize::from(*b)))
+            {
+                let first = usize::from(def.first_state.0);
+                for state in first..first + usize::from(def.state_count) {
+                    if let Some(word) = bits.get_mut(state / Self::WORD) {
+                        *word |= 1 << (state % Self::WORD);
+                    }
+                }
+            }
+            table.ids.insert(id, TagId(index));
+            table.states.push(bits);
+        }
+        table
+    }
+
     /// Index of tag `id`.
     pub(crate) fn tag(&self, id: &ResourceLocation) -> Option<TagId> {
         self.ids.get(id).copied()
@@ -41,18 +68,15 @@ impl TagTable {
     }
 }
 
-/// Expands tag files into a [`TagTable`].
+/// Expands tag files into the members of every tag, like Java's tag loader. Block tags and
+/// item tags share it; members are numbered by `by_name`.
 #[derive(TypedBuilder)]
-pub(crate) struct TagExpander<'a> {
+pub struct TagExpander<'a> {
     /// Tag files by id.
     files: &'a BTreeMap<ResourceLocation, TagFile>,
-    /// Blocks by index, for their state ranges.
-    blocks: &'a [BlockDef],
-    /// Block id to index.
+    /// Member id to number: block index or item id.
     by_name: &'a HashMap<ResourceLocation, u16>,
-    /// Total number of states, the bitset length.
-    state_count: usize,
-    /// Block indices of every tag expanded so far.
+    /// Members of every tag expanded so far.
     #[builder(default)]
     memo: HashMap<&'a ResourceLocation, BTreeSet<u16>>,
     /// Tags being expanded, outermost first, to report cycles.
@@ -61,33 +85,22 @@ pub(crate) struct TagExpander<'a> {
 }
 
 impl<'a> TagExpander<'a> {
-    /// Resolves every tag, nested references included.
+    /// Resolves every tag, nested references included, to its members by tag id.
     ///
     /// # Errors
-    /// Tag cycles, entries naming unknown blocks or tags, malformed ids
+    /// Tag cycles, entries naming unknown members or tags, malformed ids
     /// and MC's object entries, which are not supported yet.
-    pub(crate) fn expand(mut self) -> Result<TagTable, RegistryError> {
+    pub fn expand(
+        mut self,
+    ) -> Result<BTreeMap<ResourceLocation, BTreeSet<u16>>, RegistryError> {
         let files = self.files;
         for id in files.keys() {
             self.members(id)?;
         }
-        let words = self.state_count.div_ceil(TagTable::WORD);
-        let mut table = TagTable::default();
-        for (index, id) in files.keys().enumerate() {
-            let mut bits = vec![0u64; words];
-            let blocks = self.memo.get(id).into_iter().flatten();
-            for def in blocks.filter_map(|b| self.blocks.get(usize::from(*b))) {
-                let first = usize::from(def.first_state.0);
-                for state in first..first + usize::from(def.state_count) {
-                    if let Some(word) = bits.get_mut(state / TagTable::WORD) {
-                        *word |= 1 << (state % TagTable::WORD);
-                    }
-                }
-            }
-            table.ids.insert(id.clone(), TagId(index));
-            table.states.push(bits);
-        }
-        Ok(table)
+        Ok(files
+            .keys()
+            .map(|id| (id.clone(), self.memo.remove(id).unwrap_or_default()))
+            .collect())
     }
 
     /// Expands tag `id` into `memo`, reporting cycles through `stack`.
@@ -108,7 +121,7 @@ impl<'a> TagExpander<'a> {
             return Ok(());
         };
         self.stack.push(id);
-        let mut blocks = BTreeSet::new();
+        let mut members = BTreeSet::new();
         for entry in &file.values {
             let TagEntry::Id(text) = entry else {
                 return Err(RegistryError::UnsupportedFeature {
@@ -134,19 +147,19 @@ impl<'a> TagExpander<'a> {
                     .get_key_value(&nested)
                     .ok_or_else(|| missing(format!("#{nested}")))?;
                 self.members(key)?;
-                blocks
+                members
                     .extend(self.memo.get(key).into_iter().flatten().copied());
             } else {
-                let block = parse(text)?;
+                let member = parse(text)?;
                 let index = self
                     .by_name
-                    .get(&block)
-                    .ok_or_else(|| missing(block.to_string()))?;
-                blocks.insert(*index);
+                    .get(&member)
+                    .ok_or_else(|| missing(member.to_string()))?;
+                members.insert(*index);
             }
         }
         self.stack.pop();
-        self.memo.insert(id, blocks);
+        self.memo.insert(id, members);
         Ok(())
     }
 }

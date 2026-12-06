@@ -35,10 +35,10 @@ pub use resolve::ModelResolver;
 pub use schema::{
     AnimationMeta, BadVariant, BiomeTint, BlockDataFile, BlockStateFile,
     CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile, FaceFile,
-    FluidFile, FromJson, ItemDataFile, Layer, McMeta, ModelFile, RotationFile,
-    TagEntry, TagFile, ToolFile, TransformFile, VariantModel, VariantValue,
-    ViewMedium,
+    FluidFile, FromJson, IngredientFile, ItemDataFile, Layer, McMeta,
+    ModelFile, RecipeFile, RecipeResultFile, RotationFile, TagEntry, TagFile,
+    ToolFile, TransformFile, VariantModel, VariantValue, ViewMedium,
 };
 pub use state::{BakedFace, BlockState, TileKey};
-pub use tags::TagId;
+pub use tags::{TagExpander, TagId};
 pub use texture::{TextureRef, TextureTable};

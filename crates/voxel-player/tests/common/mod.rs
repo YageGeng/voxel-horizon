@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
 use voxel_assets::{
-    Blocks, GameState, Hotbar, ItemRegistry, Items, Translations,
+    Blocks, GameState, Hotbar, ItemRegistry, Items, Recipes, Translations,
 };
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
@@ -18,7 +18,10 @@ use voxel_block::{
     ResourceLocation, TagFile, TextureRef, TextureTable, ToolFile,
 };
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_inventory::{ContainerMenu, MenuSlot, Section};
+use voxel_inventory::{
+    ContainerMenu, Ingredient, ItemStack, MenuSlot, Recipe, Section,
+    SectionKind,
+};
 use voxel_player::Item;
 use voxel_player::{Inventory, PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
@@ -144,6 +147,19 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         id(chest),
         BlockDataFile::from_json(chest_data).expect("chest fixture"),
     );
+    // The shipped crafting table under a name that sorts last, so the numbers of the other
+    // blocks stay put.
+    states.insert(
+        id("workbench"),
+        BlockStateFile::from_json(cube_state).expect("workbench state"),
+    );
+    data.insert(
+        id("workbench"),
+        BlockDataFile::from_json(include_str!(
+            "../../../../assets/content/data/horizon/block/crafting_table.json"
+        ))
+        .expect("shipped crafting table data"),
+    );
     states.insert(
         id("slab"),
         BlockStateFile::from_json(
@@ -260,8 +276,8 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
 }
 
 /// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per
-/// slot that mines `mineable/pickaxe` at the shipped speed, and the `horizon:raw_iron` the
-/// shipped ore drops.
+/// slot that mines `mineable/pickaxe` at the shipped speed, the `horizon:raw_iron` the
+/// shipped ore drops, and `horizon:planks` and `horizon:stick` to craft with.
 pub fn pickaxe_items(
     registry: &BlockRegistry,
     display: ItemDisplay,
@@ -286,20 +302,53 @@ pub fn pickaxe_items(
         },
         model(),
     );
-    let raw_iron = (
-        "raw_iron".parse().expect("item id"),
-        ItemDataFile {
-            max_stack_size: ItemDataFile::FULL_STACK,
-            tool: None,
-            max_damage: None,
-        },
-        model(),
-    );
-    ItemRegistry::build(registry, ItemDisplay::default(), [pickaxe, raw_iron])
-        .expect("test items")
+    let material = |name: &str| {
+        (name.parse().expect("item id"), ItemDataFile::BLOCK, model())
+    };
+    ItemRegistry::build(
+        registry,
+        ItemDisplay::default(),
+        [
+            pickaxe,
+            material("raw_iron"),
+            material("planks"),
+            material("stick"),
+        ],
+    )
+    .expect("test items")
 }
 
-/// The item called `name`: a block name, `stone_pickaxe` or `raw_iron`.
+/// Java's recipes over the fixture's items: a log makes four planks, two stacked planks four
+/// sticks, and planks over sticks the stone pickaxe, which needs a 3×3 grid.
+pub fn recipes(items: &ItemRegistry) -> Recipes {
+    let item = |name: &str| {
+        items
+            .by_name(&name.parse().expect("item id"))
+            .expect("fixture item")
+    };
+    let [log, planks, stick, pickaxe] =
+        ["log", "planks", "stick", "stone_pickaxe"].map(item);
+    Recipes(
+        [
+            Recipe::shapeless(vec![log.into()], ItemStack::new(planks, 4)),
+            Recipe::shaped(
+                &["#", "#"],
+                [("#", Ingredient::from(planks))],
+                ItemStack::new(stick, 4),
+            ),
+            Recipe::shaped(
+                &["###", " | ", " | "],
+                [("#", Ingredient::from(planks)), ("|", stick.into())],
+                ItemStack::new(pickaxe, 1),
+            ),
+        ]
+        .into_iter()
+        .map(|recipe| recipe.expect("fixture recipe"))
+        .collect(),
+    )
+}
+
+/// The item called `name`: a block name or one of [`pickaxe_items`]' own.
 pub fn item(app: &App, name: &str) -> Item {
     app.world()
         .resource::<Items>()
@@ -393,10 +442,9 @@ pub fn player_app_unstarted(
     app.insert_resource(Generator(Arc::new(generator)));
     let log = registry.block_by_name("log").expect("log block");
     app.insert_resource(Hotbar(vec![log]));
-    app.insert_resource(Items(Arc::new(pickaxe_items(
-        &registry,
-        ItemDisplay::default(),
-    ))));
+    let items = pickaxe_items(&registry, ItemDisplay::default());
+    app.insert_resource(recipes(&items));
+    app.insert_resource(Items(Arc::new(items)));
     app.insert_resource(Blocks(Arc::clone(&registry)));
     app.insert_resource(translations());
     app.init_resource::<ChunkMap>();
@@ -442,8 +490,9 @@ pub fn swap_slots(inventory: &mut Inventory, a: usize, b: usize) {
         container: 0,
         cells: 0..Inventory::SLOTS,
         routes: &[],
+        kind: SectionKind::Slots,
     }];
-    let Inventory { slots, carried } = inventory;
+    let Inventory { slots, carried, .. } = inventory;
     let at = |index| MenuSlot { section: 0, index };
     ContainerMenu::new(BAG, carried)
         .with(slots)

@@ -1,6 +1,7 @@
-//! JSON schemas for block content, composite textures and texture animation metadata.
+//! JSON schemas for block and item content, recipes, composite textures and texture
+//! animation metadata.
 //!
-//! MC formats (block states, models, tags, mcmeta) ignore fields this
+//! MC formats (block states, models, tags, recipes, mcmeta) ignore fields this
 //! engine does not read, as MC does; this engine's own block data format
 //! rejects unknown fields to catch typos.
 
@@ -10,6 +11,7 @@ mod composite;
 mod item_data;
 mod mcmeta;
 mod model;
+mod recipe;
 mod tag;
 
 use serde::de::DeserializeOwned;
@@ -22,6 +24,7 @@ pub use mcmeta::{AnimationMeta, McMeta};
 pub use model::{
     DisplayFile, ElementFile, FaceFile, ModelFile, RotationFile, TransformFile,
 };
+pub use recipe::{IngredientFile, RecipeFile, RecipeResultFile};
 pub use tag::{TagEntry, TagFile};
 
 /// Parsing for every JSON content format.

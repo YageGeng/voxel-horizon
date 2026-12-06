@@ -1,0 +1,13 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "#horizon:planks"
+  },
+  "result": {
+    "id": "horizon:crafting_table"
+  }
+}

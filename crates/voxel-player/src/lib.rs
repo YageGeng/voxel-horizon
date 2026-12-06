@@ -75,7 +75,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
             .init_resource::<voxel_world::Chests>()
-            .add_observer(InventoryMenu::open_chest)
+            .add_observer(InventoryMenu::open_block)
             .add_observer(InventoryMenu::invalidated)
             .init_resource::<InventoryPointer>()
             .add_message::<CursorCapture>()
@@ -183,7 +183,7 @@ impl Plugin for VoxelPlayerPlugin {
                 Update,
                 (
                     InventoryInput::organize,
-                    InventoryMenu::return_carried.run_if(in_game.clone()),
+                    InventoryMenu::return_loose.run_if(in_game.clone()),
                 )
                     .chain()
                     .after(PlayerSet::Camera)

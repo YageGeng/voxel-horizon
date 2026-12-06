@@ -5,6 +5,7 @@ mod mining;
 pub(crate) use mining::{MinedBlock, Mining};
 
 use crate::inventory::Inventory;
+use crate::menu::{MenuBlock, OpenBlockMenu};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -111,7 +112,8 @@ impl Target {
         }
     }
 
-    /// Uses the targeted chest or toggle first, then tries to place the held block against its face.
+    /// Uses the targeted chest, crafting table or toggle first, then tries to place the held
+    /// block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_>,
@@ -129,8 +131,15 @@ impl Target {
         let Some(target) = world.block(hit.cell) else {
             return;
         };
-        if let Some(chest) = world.open_chest(hit.cell) {
-            commands.trigger(crate::menu::OpenChest(chest));
+        let block = match world.open_chest(hit.cell) {
+            Some(chest) => Some(MenuBlock::Chest(chest)),
+            None => world
+                .registry()
+                .is_crafting_table(target)
+                .then_some(MenuBlock::CraftingTable(hit.cell)),
+        };
+        if let Some(block) = block {
+            commands.trigger(OpenBlockMenu(block));
             return;
         }
         // Using a block consumes the click, including when a body prevents closing it.

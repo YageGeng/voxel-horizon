@@ -8,6 +8,7 @@ use bevy::prelude::Resource;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
+use voxel_inventory::RecipeBook;
 use voxel_worldgen::TerrainGenerator;
 
 use crate::items::ItemRegistry;
@@ -20,6 +21,10 @@ pub struct Blocks(pub Arc<BlockRegistry>);
 /// The shared item registry of the same content pack as [`Blocks`].
 #[derive(Clone, Debug, Resource)]
 pub struct Items(pub Arc<ItemRegistry>);
+
+/// The crafting recipes of the same content pack as [`Items`], in id order.
+#[derive(Clone, Debug, Default, Resource)]
+pub struct Recipes(pub RecipeBook);
 
 /// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
@@ -100,6 +105,8 @@ pub(crate) struct ContentStats {
     textures: usize,
     animated: usize,
     tags: usize,
+    item_tags: usize,
+    recipes: usize,
     states: usize,
     layers: usize,
 }
@@ -109,7 +116,7 @@ impl std::fmt::Display for ContentStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "namespaces [{}]: {} blocks ({} states), {} other items, {} models, {} textures ({} animated) in {} array layers, {} tags",
+            "namespaces [{}]: {} blocks ({} states), {} other items, {} models, {} textures ({} animated) in {} array layers, {} block tags, {} item tags, {} recipes",
             self.namespaces,
             self.block_files,
             self.states,
@@ -118,7 +125,9 @@ impl std::fmt::Display for ContentStats {
             self.textures,
             self.animated,
             self.layers,
-            self.tags
+            self.tags,
+            self.item_tags,
+            self.recipes
         )
     }
 }
@@ -128,6 +137,7 @@ impl std::fmt::Display for ContentStats {
 pub(crate) struct Content {
     pub(crate) blocks: Blocks,
     pub(crate) items: Items,
+    pub(crate) recipes: Recipes,
     pub(crate) textures: BlockTextures,
     pub(crate) icons: ItemIcons,
     pub(crate) worldgen: Generator,

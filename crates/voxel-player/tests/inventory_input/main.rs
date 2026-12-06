@@ -2,6 +2,7 @@
 mod chest;
 #[path = "../common/mod.rs"]
 mod common;
+mod crafting;
 mod menu;
 mod settings;
 mod throwing;

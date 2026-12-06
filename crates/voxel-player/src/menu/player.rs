@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use voxel_inventory::{ContainerMenu, MenuSlot, TransferAmount};
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader};
 
+use super::MenuBlock;
 use crate::{ItemStack, Look, PhysicsPos, Player};
 
 /// Resolves reach and drop clearance against the same physical player and world view.
@@ -15,19 +16,20 @@ pub(crate) struct InventoryPlayer<'w, 's> {
 }
 
 impl InventoryPlayer<'_, '_> {
-    /// Uses the same selection boxes and reach as a world click, even after the player moves.
-    pub(super) fn can_reach(&self, chest: voxel_world::ChestId) -> bool {
+    /// Whether `block` still stands and is within reach, by the same selection boxes and reach
+    /// as a world click, even after the player moves.
+    pub(super) fn can_reach(&self, block: MenuBlock) -> bool {
         let Ok((player, _)) = self.players.single() else {
             return false;
         };
-        let cell = chest.cell();
+        let cell = block.cell();
         let Some(state) = self.world.block(cell) else {
             return false;
         };
         let registry = self.world.registry();
         let local_eye =
             player.curr + Vec3::Y * Player::EYE_HEIGHT - cell.as_vec3();
-        registry.is_chest(state)
+        block.opened_by(registry, state)
             && registry.state(state).selection.iter().any(|b| {
                 local_eye.distance_squared(local_eye.clamp(b.min, b.max))
                     <= crate::Target::REACH.powi(2)
@@ -61,18 +63,28 @@ impl InventoryPlayer<'_, '_> {
     }
 
     /// Java's drop key over `slot`: throws one item or the whole stack, only with nothing
-    /// carried, and takes them only once they are thrown.
+    /// carried, and takes them only once they are thrown. A crafting result throws whole
+    /// batches; with the whole-stack modifier it keeps crafting and throwing while the result
+    /// stays the same item.
     pub(super) fn throw_from(
         &mut self,
         menu: &mut ContainerMenu<'_>,
         slot: MenuSlot,
         amount: TransferAmount,
     ) {
-        if menu.carried().is_none()
-            && let Some(stack) = menu.stack(slot)
-            && self.throw(amount.portion(stack))
+        let Some(first) = menu.stack(slot).filter(|_| menu.carried().is_none())
+        else {
+            return;
+        };
+        while let Some(portion) = menu
+            .portion(slot, amount)
+            .filter(|portion| portion.item == first.item)
+            && self.throw(portion)
         {
             menu.take(slot, amount);
+            if amount == TransferAmount::One || !menu.is_result(slot) {
+                return;
+            }
         }
     }
 
