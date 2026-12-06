@@ -258,10 +258,7 @@ mod tests {
             world
                 .spawn(
                     DroppedItem::new(
-                        ItemStack {
-                            item: Item::new(1, 64),
-                            count: 1,
-                        },
+                        ItemStack::new(Item::new(1, 64), 1),
                         center,
                         Vec3::ZERO,
                     )
@@ -289,10 +286,7 @@ mod tests {
         let mut world = World::new();
         let item_at = |x| {
             DroppedItem::new(
-                ItemStack {
-                    item: Item::new(1, 64),
-                    count: 1,
-                },
+                ItemStack::new(Item::new(1, 64), 1),
                 Vec3::X * x,
                 Vec3::ZERO,
             )

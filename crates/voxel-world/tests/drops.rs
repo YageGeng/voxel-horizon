@@ -76,7 +76,7 @@ fn load(app: &mut App, pos: ChunkPos, data: Arc<Chunk>) {
 fn spawn(app: &mut App, kind: &str, count: u8, position: Vec3) -> Entity {
     let item = common::item(app, kind);
     let item =
-        DroppedItem::new(ItemStack { item, count }, position, Vec3::ZERO)
+        DroppedItem::new(ItemStack::new(item, count), position, Vec3::ZERO)
             .expect("fixture spawns a valid stack");
     let id = item.spawn(&mut app.world_mut().commands());
     app.world_mut().flush();
@@ -284,10 +284,7 @@ fn edits_find_stacks_across_chunk_boundaries() {
             >= seam + 0.15
     );
     let flying = DroppedItem::new(
-        ItemStack {
-            item: common::item(&app, "stone"),
-            count: 1,
-        },
+        ItemStack::new(common::item(&app, "stone"), 1),
         Vec3::new(seam - 1., 15., 8.5),
         Vec3::X * 12.,
     )
@@ -462,13 +459,7 @@ fn partial_pickup_reopens_a_full_stack_for_neighbor_merges() {
     }
     let mut ground = app.world_mut().get_mut::<DroppedItem>(full).unwrap();
     let mut bag = Container::<1>::default();
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: ground.stack().item,
-            count: 60
-        }),
-        0
-    );
+    assert_eq!(bag.insert(ItemStack::new(ground.stack().item, 60)), 0);
     assert_eq!(ground.collect_into(&mut bag), 4);
     for _ in 0..3 {
         app.update();
@@ -497,10 +488,7 @@ fn a_mutable_stack_replacement_can_be_displaced_in_its_new_chunk() {
     let registry = &app.world().resource::<Blocks>().0;
     let kind = registry.block_by_name("stone").unwrap();
     let stone = registry.default_state(kind);
-    let stack = ItemStack {
-        item: common::item(&app, "stone"),
-        count: 3,
-    };
+    let stack = ItemStack::new(common::item(&app, "stone"), 3);
     let at = |cell: IVec3| {
         DroppedItem::new(stack, cell.as_vec3() + Vec3::splat(0.5), Vec3::ZERO)
             .unwrap()
@@ -623,26 +611,14 @@ fn thrown_pickaxes_stay_separate_and_return_whole() {
         .iter(w)
         .map(DroppedItem::stack)
         .collect();
-    assert_eq!(
-        stacks,
-        [ItemStack {
-            item: pick,
-            count: 1
-        }; 2]
-    );
+    assert_eq!(stacks, [ItemStack::new(pick, 1); 2]);
     let mut bag = Container::<2>::default();
     for id in [a, b] {
         let mut ground = app.world_mut().get_mut::<DroppedItem>(id).unwrap();
         assert_eq!(ground.collect_into(&mut bag), 1);
     }
     for slot in 0..2 {
-        assert_eq!(
-            bag.stack(slot),
-            Some(ItemStack {
-                item: pick,
-                count: 1
-            })
-        );
+        assert_eq!(bag.stack(slot), Some(ItemStack::new(pick, 1)));
     }
 }
 

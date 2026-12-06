@@ -25,14 +25,8 @@ fn scene() -> App {
     ));
     common::place_player(&mut app, SPOT);
     let mut bag = app.world_mut().resource_mut::<Inventory>();
-    bag.slots.insert(ItemStack {
-        item: Item::new(1, 64),
-        count: 1,
-    });
-    bag.slots.insert(ItemStack {
-        item: Item::new(2, 64),
-        count: 8,
-    });
+    bag.slots.insert(ItemStack::new(Item::new(1, 64), 1));
+    bag.slots.insert(ItemStack::new(Item::new(2, 64), 8));
     app
 }
 
@@ -95,13 +89,7 @@ fn throws_one_then_the_selected_stack() {
         );
         let first = drops(&mut app);
         assert_eq!(first.len(), 1);
-        assert_eq!(
-            first[0].stack(),
-            ItemStack {
-                item: Item::new(2, 64),
-                count: 1
-            }
-        );
+        assert_eq!(first[0].stack(), ItemStack::new(Item::new(2, 64), 1));
         let origin = first[0].position();
         app.update();
         let next = drops(&mut app);
@@ -178,10 +166,7 @@ fn inventory_throws_from_hover_with_another_slot_selected() {
     );
     assert_eq!(
         drops(&mut app)[0].stack(),
-        ItemStack {
-            item: Item::new(2, 64),
-            count: 1
-        }
+        ItemStack::new(Item::new(2, 64), 1)
     );
 }
 
@@ -238,13 +223,7 @@ fn wall_throw_round_trips_a_full_inventory() {
     for _ in 0..90 {
         let items = drops(&mut app);
         assert_eq!(items.len(), 1);
-        assert_eq!(
-            items[0].stack(),
-            ItemStack {
-                item: Item::new(2, 64),
-                count: 64
-            }
-        );
+        assert_eq!(items[0].stack(), ItemStack::new(Item::new(2, 64), 64));
         assert!(items[0].position().z >= 6.149);
         assert!(app.world().resource::<Inventory>().stack(1).is_none());
         app.update();
@@ -259,10 +238,7 @@ fn wall_throw_round_trips_a_full_inventory() {
     assert!(drops(&mut app).is_empty());
     assert_eq!(
         app.world().resource::<Inventory>().stack(1),
-        Some(ItemStack {
-            item: Item::new(2, 64),
-            count: 64
-        })
+        Some(ItemStack::new(Item::new(2, 64), 64))
     );
 }
 
@@ -332,18 +308,12 @@ fn throw_modifiers_do_not_survive_the_world() {
     app.world_mut()
         .resource_mut::<Inventory>()
         .slots
-        .insert(ItemStack {
-            item: Item::new(2, 64),
-            count: 3,
-        });
+        .insert(ItemStack::new(Item::new(2, 64), 3));
     key(&mut app, KeyCode::KeyQ, Pressed);
     app.update();
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(ItemStack {
-            item: Item::new(2, 64),
-            count: 2
-        })
+        Some(ItemStack::new(Item::new(2, 64), 2))
     );
 }
 
@@ -383,21 +353,9 @@ fn throws_follow_hotbar_selection_order() {
             app.update();
             let stacks = drops(&mut app);
             let (slot, item) = if select_first {
-                (
-                    1,
-                    ItemStack {
-                        item: Item::new(2, 64),
-                        count: 8,
-                    },
-                )
+                (1, ItemStack::new(Item::new(2, 64), 8))
             } else {
-                (
-                    0,
-                    ItemStack {
-                        item: Item::new(1, 64),
-                        count: 1,
-                    },
-                )
+                (0, ItemStack::new(Item::new(1, 64), 1))
             };
             assert_eq!(stacks.len(), 1);
             assert_eq!(
@@ -482,10 +440,7 @@ fn ctrl_held_during_loading_applies_to_the_first_throw() {
         app.world_mut()
             .resource_mut::<Inventory>()
             .slots
-            .insert(ItemStack {
-                item: Item::new(2, 64),
-                count: 8,
-            });
+            .insert(ItemStack::new(Item::new(2, 64), 8));
         key(&mut app, KeyCode::KeyQ, Pressed);
         app.update();
         let stacks = drops(&mut app);
@@ -523,11 +478,5 @@ fn capturing_click_does_not_mine_the_target() {
     assert_eq!(app.world_mut().run_system_once(move |world: VoxelReader<'_, '_>| world.block(cell)).unwrap(), Some(stone));
     let items = drops(&mut app);
     assert_eq!(items.len(), 1);
-    assert_eq!(
-        items[0].stack(),
-        ItemStack {
-            item: Item::new(1, 64),
-            count: 1
-        }
-    );
+    assert_eq!(items[0].stack(), ItemStack::new(Item::new(1, 64), 1));
 }

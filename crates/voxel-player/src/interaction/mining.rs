@@ -4,13 +4,13 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Items, Tool};
-use voxel_block::{BlockId, BlockRegistry};
+use voxel_block::{BlockId, BlockRegistry, Hardness};
 use voxel_render::{CrackTarget, MiningCracks};
 use voxel_world::{
     DroppedItem, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld,
 };
 
-use super::{Clicks, CurrentAim};
+use super::{Clicks, CurrentAim, HeldBlock};
 use crate::{HandSwing, HotbarSelection, Inventory};
 
 /// Presentation outputs updated alongside eligible input, including taps with no damage stage.
@@ -76,11 +76,11 @@ pub(crate) struct MinedBlock {
 
 impl MinedBlock {
     /// Rechecks reach, occlusion and state before removing the block, then spawns its item
-    /// if it was harvested.
+    /// if it was harvested and wears the tool in hand if the block took time to break.
     pub(crate) fn commit(
         event: On<'_, '_, Self>,
         aim: CurrentAim<'_, '_>,
-        items: Res<'_, Items>,
+        mut held: HeldBlock<'_>,
         mut world: VoxelWorld<'_, '_>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -103,11 +103,15 @@ impl MinedBlock {
                 );
                 if event.drops
                     && let Some(drop) =
-                        items.0.block_drop(kind).and_then(|item| {
+                        held.items.0.block_drop(kind).and_then(|item| {
                             DroppedItem::mined(item, hit.cell, hit.face)
                         })
                 {
                     drop.spawn(&mut commands);
+                }
+                // Blocks that break on contact, like grass, do not wear tools.
+                if registry.block(kind).hardness != Hardness::ZERO {
+                    held.wear_tool();
                 }
                 commands.trigger(MiningDebris::Break {
                     state: old,

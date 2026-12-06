@@ -1,5 +1,6 @@
 {
   "max_stack_size": 1,
+  "max_damage": 131,
   "tool": {
     "mineable": "horizon:mineable/shovel",
     "speed": 4.0

@@ -1,4 +1,5 @@
 //! Pointer decorations above the open inventory: the dragged stack and the hovered item's name.
+use super::slot::{WearBar, WearBars};
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
 use crate::theme::popup;
 use crate::{GameSettings, Inventory, ItemStack};
@@ -9,6 +10,7 @@ use voxel_world::Chests;
 #[derive(Component)]
 pub(crate) struct DragPreview {
     label: Entity,
+    wear: Entity,
     displayed: Option<ItemStack>,
 }
 
@@ -23,11 +25,15 @@ impl DragPreview {
     /// Allocates one pointer decoration for this panel's lifetime.
     pub(super) fn spawn(commands: &mut Commands<'_, '_>, panel: Entity) {
         let label = super::InventoryHud::quantity_label(commands);
-        let preview = commands
-            .spawn((
+        let preview = commands.spawn_empty().id();
+        let wear = WearBar::spawn(commands, preview);
+        commands
+            .entity(preview)
+            .insert((
                 Name::new("Dragged stack"),
                 Self {
                     label,
+                    wear,
                     displayed: None,
                 },
                 ImageNode::default(),
@@ -46,11 +52,15 @@ impl DragPreview {
                 },
                 ChildOf(panel),
             ))
-            .id();
-        commands.entity(preview).add_child(label);
+            .add_child(label);
     }
 
-    /// Moves the decoration independently of layout, resolving its image and text only on stack changes.
+    /// Moves the decoration independently of layout, resolving its image, text and wear bar
+    /// only on stack changes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one view per widget of the dragged stack"
+    )]
     pub(crate) fn refresh(
         menu: Res<'_, InventoryMenu>,
         pointer: Res<'_, InventoryPointer>,
@@ -58,6 +68,7 @@ impl DragPreview {
         icons: Option<Res<'_, ItemIcons>>,
         widgets: Single<'_, '_, PreviewWidgets<'_>>,
         mut labels: Query<'_, '_, &mut Text>,
+        mut wear: WearBars<'_, '_>,
     ) {
         let (mut preview, mut image, mut transform, mut visibility) =
             widgets.into_inner();
@@ -91,6 +102,7 @@ impl DragPreview {
                 String::new()
             }));
         }
+        wear.show(preview.wear, Some(stack));
         preview.displayed = Some(stack);
     }
 }

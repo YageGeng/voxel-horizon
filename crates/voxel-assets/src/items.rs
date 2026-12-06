@@ -86,9 +86,9 @@ impl ItemRegistry {
     /// Registers a block item for every non-air block, then `generated` items by name.
     ///
     /// # Errors
-    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a tool
-    /// with an unknown tag or a bad speed, a block dropping an unknown item, or more items
-    /// than a `u16` numbers.
+    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a
+    /// `max_damage` on a stackable item, a tool with an unknown tag or a bad speed, a block
+    /// dropping an unknown item, or more items than a `u16` numbers.
     pub fn build(
         blocks: &BlockRegistry,
         block_display: ItemDisplay,
@@ -111,7 +111,7 @@ impl ItemRegistry {
                 .build();
             registry.push(
                 blocks.block(block).name.clone(),
-                ItemDataFile::FULL_STACK,
+                &ItemDataFile::BLOCK,
                 Some(block),
                 None,
                 model,
@@ -125,7 +125,7 @@ impl ItemRegistry {
                 .as_ref()
                 .map(|file| Tool::resolve(blocks, &name, file))
                 .transpose()?;
-            registry.push(name, data.max_stack_size, None, tool, model)?;
+            registry.push(name, &data, None, tool, model)?;
         }
         // Drops resolve last, since a block may drop an item registered after it.
         for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
@@ -144,15 +144,16 @@ impl ItemRegistry {
         Ok(registry)
     }
 
-    /// Appends the next item after checking its name and slot limit.
+    /// Appends the next item after checking its name, slot limit and wear limit.
     fn push(
         &mut self,
         name: ResourceLocation,
-        max_stack_size: u8,
+        data: &ItemDataFile,
         block: Option<u16>,
         tool: Option<Tool>,
         model: ItemModel,
     ) -> Result<(), ContentError> {
+        let max_stack_size = data.max_stack_size;
         if self.names.contains_key(&name) {
             return Err(ContentError::item(
                 &name,
@@ -168,10 +169,20 @@ impl ItemRegistry {
                 ),
             ));
         }
+        // Like Java, an item that wears out holds one per slot.
+        if data.max_damage.is_some() && max_stack_size != 1 {
+            return Err(ContentError::item(
+                &name,
+                format_args!(
+                    "an item with max_damage cannot stack, but max_stack_size is {max_stack_size}"
+                ),
+            ));
+        }
         let id = u16::try_from(self.defs.len() + 1).map_err(|err| {
             ContentError::item(&name, format_args!("too many items: {err}"))
         })?;
-        let item = Item::new(id, max_stack_size);
+        let item =
+            Item::new(id, max_stack_size).with_max_damage(data.max_damage);
         self.names.insert(name.clone(), item);
         self.defs.push(
             ItemDef::builder()
@@ -286,6 +297,7 @@ impl ItemBaker<'_> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
+    use std::num::NonZeroU16;
 
     use voxel_block::{
         BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ItemDataFile,
@@ -357,6 +369,7 @@ mod tests {
             ItemDataFile {
                 max_stack_size: max,
                 tool: None,
+                max_damage: None,
             },
             model,
         )
@@ -404,6 +417,28 @@ mod tests {
         assert_eq!((alpha.id(), zeta.id()), (3, 4));
         assert_eq!((alpha.max_stack_size(), zeta.max_stack_size()), (16, 1));
         assert_eq!(items.get(zeta).unwrap().block, None);
+    }
+
+    /// An item that wears out carries its limit; a limit on a stackable item fails the load,
+    /// as Java forbids damageable stacks.
+    #[test]
+    fn max_damage_needs_a_single_item_slot() {
+        let blocks = blocks(None);
+        let wearing = |max: u8| {
+            let mut pick = extra("pick", max);
+            pick.1.max_damage = NonZeroU16::new(131);
+            ItemRegistry::build(&blocks, ItemDisplay::default(), [pick])
+        };
+        let items = wearing(1).unwrap();
+        let pick = items.by_name(&id("pick")).unwrap();
+        assert_eq!(pick.max_damage(), Some(131));
+        let stone = items.by_name(&id("stone")).unwrap();
+        assert_eq!(stone.max_damage(), None);
+        let err = wearing(16).unwrap_err();
+        assert!(
+            matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:pick"),
+            "{err}"
+        );
     }
 
     /// A tool resolves its tag; an unknown tag or a speed that is not positive fails the load.

@@ -37,8 +37,8 @@ fn look(app: &mut App) -> Look {
     *looks.single(world).expect("one player")
 }
 
-/// Position, view, hotbar and inventory survive a new session, without a second set of
-/// starter items.
+/// Position, view, hotbar and inventory, with the pickaxe's wear, survive a new session,
+/// without a second set of starter items.
 #[test]
 fn the_player_comes_back_as_they_left() {
     let dir = std::env::temp_dir()
@@ -48,13 +48,7 @@ fn the_player_comes_back_as_they_left() {
         let mut app = app(&dir);
         let pick = common::item(&app, "stone_pickaxe");
         let inventory = app.world().resource::<Inventory>();
-        assert_eq!(
-            inventory.stack(0),
-            Some(ItemStack {
-                item: pick,
-                count: 1
-            })
-        );
+        assert_eq!(inventory.stack(0), Some(ItemStack::new(pick, 1)));
         common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
         let world = app.world_mut();
         let mut looks = world.query_filtered::<&mut Look, With<Player>>();
@@ -67,13 +61,8 @@ fn the_player_comes_back_as_they_left() {
         *world.resource_mut::<PlayerView>() = PlayerView::Rear;
         let dirt = common::item(&app, "dirt");
         let mut inventory = app.world_mut().resource_mut::<Inventory>();
-        assert_eq!(
-            inventory.slots.insert(ItemStack {
-                item: dirt,
-                count: 7
-            }),
-            0
-        );
+        assert_eq!(inventory.slots.insert(ItemStack::new(dirt, 7)), 0);
+        assert!(!inventory.slots.wear(0, 12));
         app.update();
         let feet = common::feet(&mut app);
         app.world_mut().trigger(SaveWorld { wait: true });
@@ -85,20 +74,9 @@ fn the_player_comes_back_as_they_left() {
         common::item(&app, "dirt"),
     );
     let inventory = app.world().resource::<Inventory>();
-    assert_eq!(
-        inventory.stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
-    );
-    assert_eq!(
-        inventory.stack(1),
-        Some(ItemStack {
-            item: dirt,
-            count: 7
-        })
-    );
+    let worn = inventory.stack(0).expect("the pickaxe came back");
+    assert_eq!((worn.item, worn.components.damage), (pick, 12));
+    assert_eq!(inventory.stack(1), Some(ItemStack::new(dirt, 7)));
     assert!((2..Inventory::SLOTS).all(|slot| inventory.stack(slot).is_none()));
     assert_eq!(app.world().resource::<HotbarSelection>().index(), 4);
     assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);
@@ -152,10 +130,7 @@ fn the_player_leaves_for_the_title_and_returns_once() {
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
+        Some(ItemStack::new(pick, 1))
     );
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }

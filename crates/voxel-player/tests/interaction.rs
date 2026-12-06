@@ -350,10 +350,7 @@ fn pickaxe_does_not_place_blocks() {
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(voxel_player::ItemStack {
-            item: pick,
-            count: 1
-        })
+        Some(voxel_player::ItemStack::new(pick, 1))
     );
 }
 
@@ -407,10 +404,7 @@ fn full_inventory_preserves_the_drop() {
         .unwrap();
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(voxel_player::ItemStack {
-            item: Item::new(stone, 64),
-            count: 1
-        })
+        Some(voxel_player::ItemStack::new(Item::new(stone, 64), 1))
     );
 }
 
@@ -460,20 +454,16 @@ fn partially_collected_stack_keeps_the_remainder() {
     let mut inventory = app.world_mut().resource_mut::<Inventory>();
     for _ in 0..Inventory::SLOTS {
         assert_eq!(
-            inventory.slots.insert(voxel_player::ItemStack {
-                item: Item::new(block, 64),
-                count: 64
-            }),
+            inventory
+                .slots
+                .insert(voxel_player::ItemStack::new(Item::new(block, 64), 64)),
             0
         );
     }
     inventory.slots.take_one(0);
     standing(&mut app, Vec3::new(2.5, 0., 2.5));
     let drop = voxel_world::DroppedItem::new(
-        voxel_player::ItemStack {
-            item: Item::new(block, 64),
-            count: 8,
-        },
+        voxel_player::ItemStack::new(Item::new(block, 64), 8),
         Vec3::new(2.5, 1., 2.5),
         Vec3::ZERO,
     )
@@ -523,10 +513,7 @@ fn distant_and_spectator_drops_wait_for_the_player() {
     standing(&mut app, Vec3::new(2., 0., 2.));
     let distant = Vec3::new(15., 0.8, 15.);
     let id = voxel_world::DroppedItem::new(
-        voxel_player::ItemStack {
-            item: Item::new(block, 64),
-            count: 3,
-        },
+        voxel_player::ItemStack::new(Item::new(block, 64), 3),
         distant,
         Vec3::ZERO,
     )

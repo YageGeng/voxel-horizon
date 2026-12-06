@@ -1,5 +1,9 @@
 //! Shared inventory rules exercised without a world or an ECS.
-use voxel_inventory::{Container, Item, ItemStack, TransferAmount};
+use std::num::NonZeroU16;
+
+use voxel_inventory::{
+    Container, Item, ItemComponents, ItemStack, TransferAmount,
+};
 
 /// A block item, which stacks to 64.
 fn block(id: u16) -> Item {
@@ -24,28 +28,10 @@ fn transfers_between_matching_slot_numbers_in_both_directions() {
     let mut chest = Container::<27>::default();
     assert!(bag.transfer_to(0, &mut chest, 0, TransferAmount::Stack));
     assert_eq!(bag.stack(0), None);
-    assert_eq!(
-        chest.stack(0),
-        Some(ItemStack {
-            item: block(3),
-            count: 8
-        })
-    );
+    assert_eq!(chest.stack(0), Some(ItemStack::new(block(3), 8)));
     assert!(chest.transfer_to(0, &mut bag, 35, TransferAmount::One));
-    assert_eq!(
-        chest.stack(0),
-        Some(ItemStack {
-            item: block(3),
-            count: 7
-        })
-    );
-    assert_eq!(
-        bag.stack(35),
-        Some(ItemStack {
-            item: block(3),
-            count: 1
-        })
-    );
+    assert_eq!(chest.stack(0), Some(ItemStack::new(block(3), 7)));
+    assert_eq!(bag.stack(35), Some(ItemStack::new(block(3), 1)));
 }
 
 /// A full target rejects further transfers and overflow stays in its original container.
@@ -55,20 +41,8 @@ fn cross_container_merge_keeps_the_remainder() {
     let mut barrel = stocked::<1>(&[(2, 60)]);
     assert!(bag.transfer_to(0, &mut barrel, 0, TransferAmount::Stack));
     assert!(!bag.transfer_to(0, &mut barrel, 0, TransferAmount::One));
-    assert_eq!(
-        bag.stack(0),
-        Some(ItemStack {
-            item: block(2),
-            count: 4
-        })
-    );
-    assert_eq!(
-        barrel.stack(0),
-        Some(ItemStack {
-            item: block(2),
-            count: 64
-        })
-    );
+    assert_eq!(bag.stack(0), Some(ItemStack::new(block(2), 4)));
+    assert_eq!(barrel.stack(0), Some(ItemStack::new(block(2), 64)));
 }
 
 /// Moving one item never displaces an unlike stack; moving the whole stack swaps both.
@@ -96,29 +70,6 @@ fn invalid_endpoints_are_noops() {
     assert!(!a.transfer_within(0, 2, TransferAmount::Stack));
     assert_eq!((a.stack(0), b.stack(0)), before);
     assert!(!Container::<0>::default().collect_one(block(4)));
-}
-
-/// Reserving room before a fallible world edit must not add the item until the edit succeeds.
-#[test]
-fn an_uncommitted_pickup_leaves_the_slot_untouched() {
-    let mut bag = stocked::<1>(&[(4, 63)]);
-    assert!(bag.reserve_one(block(4)).is_some());
-    assert_eq!(
-        bag.stack(0),
-        Some(ItemStack {
-            item: block(4),
-            count: 63
-        })
-    );
-    bag.reserve_one(block(4)).unwrap().commit();
-    assert!(bag.reserve_one(block(4)).is_none());
-    assert_eq!(
-        bag.stack(0),
-        Some(ItemStack {
-            item: block(4),
-            count: 64
-        })
-    );
 }
 
 /// Swaps, partial merges and one-at-a-time moves never discard excess items.
@@ -150,13 +101,7 @@ fn taking_items_releases_slots_for_other_kinds() {
     assert!(!storage.collect_one(block(0)));
     assert_eq!(storage.take_one(1), None);
     assert_eq!(storage.take_one(0), Some(block(5)));
-    assert_eq!(
-        storage.stack(0),
-        Some(ItemStack {
-            item: block(5),
-            count: 1
-        })
-    );
+    assert_eq!(storage.stack(0), Some(ItemStack::new(block(5), 1)));
     assert!(!storage.collect_one(block(7)));
     assert_eq!(storage.take_one(0), Some(block(5)));
     assert_eq!(storage.take_one(0), None);
@@ -168,47 +113,23 @@ fn taking_items_releases_slots_for_other_kinds() {
 fn bulk_pickup_conserves_stacks() {
     let mut bag = stocked::<2>(&[(1, 63)]);
     bag.transfer_within(0, 1, TransferAmount::Stack);
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: block(1),
-            count: 8
-        }),
-        0
-    );
+    assert_eq!(bag.insert(ItemStack::new(block(1), 8)), 0);
     assert_eq!(bag.stack(1).unwrap().count, 64);
     assert_eq!(bag.stack(0).unwrap().count, 7);
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: block(1),
-            count: 64
-        }),
-        7
-    );
+    assert_eq!(bag.insert(ItemStack::new(block(1), 64)), 7);
     assert_eq!(bag.stack(0).unwrap().count, 64);
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: block(2),
-            count: 1
-        }),
-        1
-    );
+    assert_eq!(bag.insert(ItemStack::new(block(2), 1)), 1);
 }
 
-/// Reservations, single pickups and bulk insertion all pass earlier empty slots to fill partial stacks.
+/// Single pickups and bulk insertion both pass earlier empty slots to fill partial stacks.
 #[test]
 fn every_pickup_path_uses_the_same_slot_priority() {
     let mut bag = stocked::<4>(&[(3, 64), (3, 12)]);
     assert!(bag.transfer_within(0, 3, TransferAmount::Stack));
     assert!(bag.transfer_within(3, 2, TransferAmount::One));
-    bag.reserve_one(block(3)).unwrap().commit();
     assert!(bag.collect_one(block(3)));
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: block(3),
-            count: 64
-        }),
-        0
-    );
+    assert!(bag.collect_one(block(3)));
+    assert_eq!(bag.insert(ItemStack::new(block(3), 64)), 0);
     assert!(bag.stack(0).is_none());
     assert_eq!(bag.stack(1).unwrap().count, 64);
     assert_eq!(bag.stack(2).unwrap().count, 15);
@@ -219,10 +140,7 @@ fn every_pickup_path_uses_the_same_slot_priority() {
 #[test]
 fn portions_never_exceed_the_source() {
     for count in 0..=64 {
-        let source = ItemStack {
-            item: block(2),
-            count,
-        };
+        let source = ItemStack::new(block(2), count);
         assert_eq!(TransferAmount::Stack.portion(source), source);
         assert_eq!(
             TransferAmount::One.portion(source),
@@ -243,18 +161,8 @@ fn single_item_stacks_never_merge() {
     let mut c = Container::<3>::default();
     assert!(c.collect_one(PICK) && c.collect_one(PICK) && c.collect_one(PICK));
     assert!(!c.collect_one(PICK));
-    assert!((0..3).all(|s| c.stack(s)
-        == Some(ItemStack {
-            item: PICK,
-            count: 1
-        })));
-    assert_eq!(
-        c.insert(ItemStack {
-            item: PICK,
-            count: 2
-        }),
-        2
-    );
+    assert!((0..3).all(|s| c.stack(s) == Some(ItemStack::new(PICK, 1))));
+    assert_eq!(c.insert(ItemStack::new(PICK, 2)), 2);
 }
 
 /// Dropping a pickaxe onto another neither stacks nor swaps them.
@@ -264,73 +172,25 @@ fn dropping_a_pickaxe_onto_a_pickaxe_changes_nothing() {
     assert!(c.collect_one(PICK) && c.collect_one(PICK));
     assert!(!c.transfer_within(0, 1, TransferAmount::Stack));
     assert!(!c.transfer_within(0, 1, TransferAmount::One));
-    assert_eq!(
-        c.stack(0),
-        Some(ItemStack {
-            item: PICK,
-            count: 1
-        })
-    );
-    assert_eq!(
-        c.stack(1),
-        Some(ItemStack {
-            item: PICK,
-            count: 1
-        })
-    );
+    assert_eq!(c.stack(0), Some(ItemStack::new(PICK, 1)));
+    assert_eq!(c.stack(1), Some(ItemStack::new(PICK, 1)));
 }
 
 /// Block items still fill to 64 and report the overflow.
 #[test]
 fn block_items_still_fill_to_64() {
     let mut c = Container::<1>::default();
-    assert_eq!(
-        c.insert(ItemStack {
-            item: block(3),
-            count: 70
-        }),
-        70
-    );
-    assert_eq!(
-        c.insert(ItemStack {
-            item: block(3),
-            count: 64
-        }),
-        0
-    );
-    assert_eq!(
-        c.insert(ItemStack {
-            item: block(3),
-            count: 6
-        }),
-        6
-    );
+    assert_eq!(c.insert(ItemStack::new(block(3), 70)), 70);
+    assert_eq!(c.insert(ItemStack::new(block(3), 64)), 0);
+    assert_eq!(c.insert(ItemStack::new(block(3), 6)), 6);
 }
 
 /// A stack larger than its item allows is not valid anywhere.
 #[test]
 fn oversized_single_item_stacks_are_invalid() {
-    assert!(
-        !ItemStack {
-            item: PICK,
-            count: 2
-        }
-        .is_valid()
-    );
-    assert!(
-        ItemStack {
-            item: PICK,
-            count: 1
-        }
-        .is_valid()
-    );
-    assert!(
-        ItemStack {
-            item: PICK,
-            count: 1
-        }
-        .is_full()
-    );
+    assert!(!ItemStack::new(PICK, 2).is_valid());
+    assert!(ItemStack::new(PICK, 1).is_valid());
+    assert!(ItemStack::new(PICK, 1).is_full());
 }
 
 /// Saved stacks go back into their own slots; invalid stacks and slots past the end are
@@ -340,51 +200,65 @@ fn containers_collect_stacks_into_their_slots() {
     let dirt = Item::new(1, 64);
     let pick = Item::new(2, 1);
     let bag: Container<4> = [
-        (
-            2,
-            ItemStack {
-                item: dirt,
-                count: 5,
-            },
-        ),
-        (
-            0,
-            ItemStack {
-                item: pick,
-                count: 1,
-            },
-        ),
-        (
-            1,
-            ItemStack {
-                item: pick,
-                count: 3,
-            },
-        ),
-        (
-            9,
-            ItemStack {
-                item: dirt,
-                count: 1,
-            },
-        ),
+        (2, ItemStack::new(dirt, 5)),
+        (0, ItemStack::new(pick, 1)),
+        (1, ItemStack::new(pick, 3)),
+        (9, ItemStack::new(dirt, 1)),
     ]
     .into_iter()
     .collect();
-    assert_eq!(
-        bag.stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
-    );
+    assert_eq!(bag.stack(0), Some(ItemStack::new(pick, 1)));
     assert_eq!(bag.stack(1), None);
-    assert_eq!(
-        bag.stack(2),
-        Some(ItemStack {
-            item: dirt,
-            count: 5
-        })
-    );
+    assert_eq!(bag.stack(2), Some(ItemStack::new(dirt, 5)));
     assert_eq!(bag.stack(3), None);
+}
+
+/// `count` of `item` worn by `damage` uses.
+fn worn(item: Item, count: u8, damage: u16) -> ItemStack {
+    ItemStack {
+        components: ItemComponents { damage },
+        ..ItemStack::new(item, count)
+    }
+}
+
+/// Like Java's `isSameItemSameComponents`, only equal wear stacks: a differently worn stack
+/// takes a new slot keeping its wear, and a transfer between the two swaps them.
+#[test]
+fn stacks_with_different_wear_stay_apart() {
+    // Stackable and damageable, which the registry forbids, to reach the merge rule at all.
+    let item = Item::new(9, 64).with_max_damage(NonZeroU16::new(10));
+    let mut bag = Container::<2>::default();
+    assert_eq!(bag.insert(worn(item, 2, 3)), 0);
+    assert_eq!(bag.insert(ItemStack::new(item, 2)), 0);
+    assert_eq!(bag.insert(worn(item, 1, 3)), 0);
+    assert_eq!(bag.stack(0), Some(worn(item, 3, 3)));
+    assert_eq!(bag.stack(1), Some(ItemStack::new(item, 2)));
+    assert_eq!(bag.insert(worn(item, 1, 4)), 1, "no slot holds this wear");
+
+    let mut chest = Container::<1>::default();
+    assert_eq!(chest.insert(ItemStack::new(item, 5)), 0);
+    assert!(bag.transfer_to(0, &mut chest, 0, TransferAmount::Stack));
+    assert_eq!(chest.stack(0), Some(worn(item, 3, 3)));
+    assert_eq!(bag.stack(0), Some(ItemStack::new(item, 5)));
+}
+
+/// A tool wears one use at a time and leaves its slot on the last; items that do not wear
+/// out stay as they are, and a stack can never be worn to its limit or wear without one.
+#[test]
+fn wear_breaks_a_tool_at_its_limit() {
+    let pick = Item::new(7, 1).with_max_damage(NonZeroU16::new(2));
+    let mut bag = Container::<2>::default();
+    assert!(bag.collect_one(pick));
+    assert!(bag.collect_one(block(1)));
+    assert!(!bag.wear(0, 1));
+    assert_eq!(bag.stack(0), Some(worn(pick, 1, 1)));
+    assert!(bag.wear(0, 1));
+    assert_eq!(bag.stack(0), None);
+    assert!(!bag.wear(1, 1));
+    assert_eq!(bag.stack(1), Some(ItemStack::new(block(1), 1)));
+    assert!(!bag.wear(0, 1), "an empty slot has nothing to break");
+
+    assert!(worn(pick, 1, 1).is_valid());
+    assert!(!worn(pick, 1, 2).is_valid());
+    assert!(!worn(block(1), 1, 1).is_valid());
 }

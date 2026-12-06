@@ -4,7 +4,6 @@ mod transfer;
 use crate::Item;
 use crate::stack::ItemStack;
 
-pub use pickup::Pickup;
 pub use transfer::TransferAmount;
 
 /// Inline storage with a capacity chosen by its owner. Slot order determines pickup priority.
@@ -65,5 +64,18 @@ impl<const N: usize> Container<N> {
     /// Removes one item and returns its kind, clearing the slot when the last item is taken.
     pub fn take_one(&mut self, slot: usize) -> Option<Item> {
         self.take(slot, TransferAmount::One).map(|stack| stack.item)
+    }
+
+    /// Wears the stack in `slot` by `amount` uses and clears the slot once it breaks;
+    /// returns whether it broke. Items that do not wear out stay as they are.
+    pub fn wear(&mut self, slot: usize, amount: u16) -> bool {
+        let Some(cell) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let Some(stack) = *cell else {
+            return false;
+        };
+        *cell = stack.worn(amount);
+        cell.is_none()
     }
 }

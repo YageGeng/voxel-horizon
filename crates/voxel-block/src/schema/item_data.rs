@@ -1,5 +1,7 @@
 //! `data/<ns>/item/*.json`: properties of items that are not blocks.
 
+use std::num::NonZeroU16;
+
 use serde::Deserialize;
 
 use crate::ResourceLocation;
@@ -14,6 +16,10 @@ pub struct ItemDataFile {
     /// What the item mines faster and harvests, if it is a tool.
     #[serde(default)]
     pub tool: Option<ToolFile>,
+    /// Uses before the item breaks, like Java's `minecraft:max_damage`; items with it wear
+    /// out and cannot stack.
+    #[serde(default)]
+    pub max_damage: Option<NonZeroU16>,
 }
 
 /// A tool's blocks, named by a block tag, and how many times faster than a bare hand it
@@ -31,6 +37,13 @@ impl ItemDataFile {
     /// Stack size of ordinary items, matching block items.
     pub const FULL_STACK: u8 = 64;
 
+    /// The data of a block's item: a full stack that is no tool and never wears out.
+    pub const BLOCK: Self = Self {
+        max_stack_size: Self::FULL_STACK,
+        tool: None,
+        max_damage: None,
+    };
+
     /// Serde default for [`Self::max_stack_size`].
     const fn full_stack() -> u8 {
         Self::FULL_STACK
@@ -47,7 +60,15 @@ mod tests {
     #[test]
     fn item_data_defaults_and_rejects_unknown_fields() {
         let plain = ItemDataFile::from_json("{}").unwrap();
-        assert_eq!((plain.max_stack_size, plain.tool), (64, None));
+        assert_eq!(plain, ItemDataFile::BLOCK);
+        assert_eq!(
+            ItemDataFile::from_json(r#"{"max_damage":131}"#)
+                .unwrap()
+                .max_damage,
+            NonZeroU16::new(131)
+        );
+        let zero = ItemDataFile::from_json(r#"{"max_damage":0}"#).unwrap_err();
+        assert!(zero.to_string().contains("nonzero"), "{zero}");
         assert_eq!(
             ItemDataFile::from_json(r#"{"max_stack_size":1}"#)
                 .unwrap()

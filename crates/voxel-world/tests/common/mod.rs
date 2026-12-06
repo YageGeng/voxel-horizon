@@ -202,6 +202,7 @@ pub fn pickaxe_items(
         ItemDataFile {
             max_stack_size: 1,
             tool: None,
+            max_damage: std::num::NonZeroU16::new(131),
         },
         model,
     );

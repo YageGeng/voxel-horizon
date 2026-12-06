@@ -27,7 +27,7 @@ use crate::task::TaskOutcome;
 use crate::{ChunkCoord, ChunkData, EditedChunks, GenTask, Generator};
 use codec::ChunkCodec;
 pub(crate) use entities::WorldEntities;
-pub use level::{ItemNames, Level, SavedSlot, SavedStack};
+pub use level::{ItemNames, Level, SavedComponents, SavedSlot, SavedStack};
 use region::{RegionPos, RegionStore};
 pub use root::SaveRoot;
 

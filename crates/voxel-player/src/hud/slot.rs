@@ -8,10 +8,11 @@ use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use voxel_assets::ItemIcons;
 
-/// References to a cell's retained icon and quantity label.
+/// References to a cell's retained icon, quantity label and wear bar.
 struct Widgets {
     icon: Entity,
     count: Entity,
+    wear: Entity,
 }
 
 /// The same inventory index may have a HUD cell and a panel cell at the same time.
@@ -69,6 +70,7 @@ impl InventorySlot {
             ))
             .id();
         let count = super::InventoryHud::quantity_label(commands);
+        let wear = WearBar::spawn(commands, icon);
         let (label, index) = match slot {
             Slot::Player(index) => {
                 (if panel { "Inventory" } else { "Hotbar" }, index)
@@ -81,7 +83,7 @@ impl InventorySlot {
                 Self {
                     slot,
                     panel,
-                    widgets: Widgets { icon, count },
+                    widgets: Widgets { icon, count, wear },
                 },
                 Displayed::default(),
                 Node {
@@ -199,6 +201,7 @@ impl InventorySlot {
                     .map_or_else(String::new, |s| s.count.to_string());
                 text.set_if_neq(Text(amount));
             }
+            content.wear.show(slot.widgets.wear, stack);
             displayed.0 = stack;
         }
     }
@@ -236,4 +239,96 @@ pub(crate) struct SlotContents<'w, 's> {
     icons: Option<Res<'w, ItemIcons>>,
     images: Query<'w, 's, (&'static mut ImageNode, &'static mut Visibility)>,
     labels: Query<'w, 's, &'static mut Text>,
+    wear: WearBars<'w, 's>,
+}
+
+/// A worn stack's bar along the bottom of its icon: a dark track holding a fill as long and
+/// as green as the uses left, like Java's item bar. Hidden while the stack is unworn.
+#[derive(Component)]
+pub(crate) struct WearBar {
+    fill: Entity,
+}
+
+impl WearBar {
+    /// Java's track is 13 texels wide and 2 high at the bottom of a 16-texel icon; its fill
+    /// is 1 texel high and rounded to whole texels.
+    const TEXELS: f32 = 13.;
+
+    /// Spawns a hidden bar inside `icon`, so it hides with the icon.
+    pub(crate) fn spawn(
+        commands: &mut Commands<'_, '_>,
+        icon: Entity,
+    ) -> Entity {
+        let fill = commands
+            .spawn((
+                Pickable::IGNORE,
+                BackgroundColor(Color::NONE),
+                Node {
+                    height: percent(50),
+                    ..default()
+                },
+            ))
+            .id();
+        commands
+            .spawn((
+                Self { fill },
+                Pickable::IGNORE,
+                Visibility::Hidden,
+                BackgroundColor(Color::BLACK),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(12.5),
+                    top: percent(81.25),
+                    width: percent(81.25),
+                    height: percent(12.5),
+                    ..default()
+                },
+                ChildOf(icon),
+            ))
+            .add_child(fill)
+            .id()
+    }
+}
+
+/// Wear bars of the shown stacks, apart from the icons and cells drawing them.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WearBars<'w, 's> {
+    tracks: Query<
+        'w,
+        's,
+        (&'static WearBar, &'static mut Visibility),
+        Without<ImageNode>,
+    >,
+    fills: Query<
+        'w,
+        's,
+        (&'static mut Node, &'static mut BackgroundColor),
+        Without<InventorySlot>,
+    >,
+}
+
+impl WearBars<'_, '_> {
+    /// Sizes and colors `bar` for the uses `stack` has left, like Java's `getBarWidth` and
+    /// `getBarColor`; hides it for empty and unworn stacks.
+    pub(crate) fn show(&mut self, bar: Entity, stack: Option<ItemStack>) {
+        let Ok((track, mut visibility)) = self.tracks.get_mut(bar) else {
+            return;
+        };
+        let worn = stack
+            .and_then(|s| Some((s.components.damage, s.item.max_damage()?)))
+            .filter(|&(damage, _)| damage > 0);
+        let Some((damage, max)) = worn else {
+            visibility.set_if_neq(Visibility::Hidden);
+            return;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        let left = 1. - f32::from(damage) / f32::from(max);
+        if let Ok((mut node, mut color)) = self.fills.get_mut(track.fill) {
+            node.width = percent(
+                (WearBar::TEXELS * left).round() / WearBar::TEXELS * 100.,
+            );
+            // Hue runs from green when new to red when nearly broken.
+            color.0 = Color::hsv(left * 120., 1., 1.);
+        }
+    }
 }

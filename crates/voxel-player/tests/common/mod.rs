@@ -281,6 +281,7 @@ pub fn pickaxe_items(
                 mineable: "mineable/pickaxe".parse().expect("tag id"),
                 speed: 4.0,
             }),
+            max_damage: std::num::NonZeroU16::new(131),
         },
         model(),
     );
@@ -289,6 +290,7 @@ pub fn pickaxe_items(
         ItemDataFile {
             max_stack_size: ItemDataFile::FULL_STACK,
             tool: None,
+            max_damage: None,
         },
         model(),
     );

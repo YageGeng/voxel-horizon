@@ -208,7 +208,7 @@ impl PlacementView<'_, '_> {
     }
 }
 
-/// The item in the selected hotbar slot and the block it places.
+/// The selected hotbar stack: the block it places and the tool it wears.
 #[derive(SystemParam)]
 pub(crate) struct HeldBlock<'w> {
     inventory: ResMut<'w, Inventory>,
@@ -222,5 +222,22 @@ impl HeldBlock<'_> {
     fn block(&self) -> Option<(Item, u16)> {
         let item = self.inventory.stack(self.selection.index())?.item;
         Some((item, self.items.0.get(item)?.block?))
+    }
+
+    /// Wears the selected tool by one use, as mining a block that takes time to break does
+    /// in Java; a worn-out tool leaves its slot empty. Items that are not tools do not wear.
+    fn wear_tool(&mut self) {
+        let slot = self.selection.index();
+        let Some(stack) = self.inventory.stack(slot) else {
+            return;
+        };
+        let Some(def) =
+            self.items.0.get(stack.item).filter(|d| d.tool.is_some())
+        else {
+            return;
+        };
+        if self.inventory.slots.wear(slot, 1) {
+            tracing::info!("{} wore out", def.name);
+        }
     }
 }

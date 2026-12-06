@@ -118,13 +118,7 @@ fn unknown_held_item_shows_nothing() {
     let (mut app, first, _) = scene();
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     bag.slots.take(0, TransferAmount::Stack);
-    assert_eq!(
-        bag.slots.insert(ItemStack {
-            item: Item::new(999, 1),
-            count: 1
-        }),
-        0
-    );
+    assert_eq!(bag.slots.insert(ItemStack::new(Item::new(999, 1), 1)), 0);
     app.update();
     assert!(held(&mut app, first).is_empty());
 }

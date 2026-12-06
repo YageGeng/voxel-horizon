@@ -2,76 +2,32 @@ use super::Container;
 use crate::Item;
 use crate::stack::ItemStack;
 
-/// A compatible destination borrowed across a fallible operation.
-#[must_use = "commit the reservation after the item is acquired"]
-pub struct Pickup<'a> {
-    slot: &'a mut Option<ItemStack>,
-    item: Item,
-}
-
-impl Pickup<'_> {
-    /// Fills this slot up to its limit and leaves any surplus in the source.
-    fn fill(self, source: &mut ItemStack) {
-        self.slot
-            .get_or_insert(ItemStack {
-                item: self.item,
-                count: 0,
-            })
-            .merge(source);
-    }
-
-    /// Adds the reserved item. The exclusive slot borrow keeps its capacity valid.
-    pub fn commit(self) {
-        let mut one = ItemStack {
-            item: self.item,
-            count: 1,
-        };
-        self.fill(&mut one);
-    }
-}
-
 impl<const N: usize> Container<N> {
-    /// Yields compatible partial stacks in slot order, followed by the first empty cell.
-    fn destinations(&mut self, item: Item) -> impl Iterator<Item = Pickup<'_>> {
-        let mut slots = self.slots.iter_mut();
-        let mut empty = None;
-        std::iter::from_fn(move || {
-            for slot in slots.by_ref() {
-                match slot {
-                    Some(stack) if stack.item == item && !stack.is_full() => {
-                        return Some(Pickup { slot, item });
-                    }
-                    None if empty.is_none() => empty = Some(slot),
-                    _ => {}
-                }
-            }
-            empty.take().map(|slot| Pickup { slot, item })
-        })
-    }
-
-    /// Reserves space for one real item without modifying the inventory.
-    pub fn reserve_one(&mut self, item: Item) -> Option<Pickup<'_>> {
-        if !(ItemStack { item, count: 1 }).is_valid() {
-            return None;
-        }
-        self.destinations(item).next()
-    }
-
-    /// Returns only the count that could not fit in the container.
+    /// Returns only the count that could not fit in the container. Partial stacks of the same
+    /// kind fill in slot order, then the first empty slot takes the rest, which always fits
+    /// since a valid stack is within its slot limit. An empty slot keeps the arriving
+    /// components, so worn items stay worn.
     pub fn insert(&mut self, mut stack: ItemStack) -> u8 {
-        if stack.is_valid() {
-            for slot in self.destinations(stack.item) {
-                slot.fill(&mut stack);
-                if stack.count == 0 {
-                    break;
-                }
+        if !stack.is_valid() {
+            return stack.count;
+        }
+        for slot in self.slots.iter_mut().flatten() {
+            slot.merge(&mut stack);
+            if stack.count == 0 {
+                return 0;
             }
         }
-        stack.count
+        match self.slots.iter_mut().find(|slot| slot.is_none()) {
+            Some(empty) => {
+                *empty = Some(stack);
+                0
+            }
+            None => stack.count,
+        }
     }
 
     /// Collects an item immediately if a compatible slot has room.
     pub fn collect_one(&mut self, item: Item) -> bool {
-        self.insert(ItemStack { item, count: 1 }) == 0
+        self.insert(ItemStack::new(item, 1)) == 0
     }
 }

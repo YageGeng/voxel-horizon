@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::ItemRegistry;
-use voxel_inventory::{Container, ItemStack};
+use voxel_inventory::{Container, ItemComponents, ItemStack};
 
 use super::SaveError;
 
@@ -67,6 +67,43 @@ pub struct SavedStack {
     pub item: String,
     /// Number of items.
     pub count: u8,
+    /// The stack's own data; left out while every component keeps its default.
+    #[serde(default, skip_serializing_if = "SavedComponents::is_default")]
+    pub components: SavedComponents,
+}
+
+/// A stack's components as saved, like Java's `components` map.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+)]
+pub struct SavedComponents {
+    /// Wear; see [`ItemComponents::damage`].
+    pub damage: u16,
+}
+
+impl SavedComponents {
+    /// Whether nothing differs from a new stack, so the file can leave it out.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<ItemComponents> for SavedComponents {
+    /// The saved form of a stack's components.
+    fn from(components: ItemComponents) -> Self {
+        Self {
+            damage: components.damage,
+        }
+    }
+}
+
+impl From<SavedComponents> for ItemComponents {
+    /// The components a saved stack had.
+    fn from(saved: SavedComponents) -> Self {
+        Self {
+            damage: saved.damage,
+        }
+    }
 }
 
 /// One occupied slot of a saved container.
@@ -90,11 +127,12 @@ impl ItemNames<'_> {
         Some(SavedStack {
             item: def.name.to_string(),
             count: stack.count,
+            components: stack.components.into(),
         })
     }
 
-    /// The stack `saved` names, `None` with a warning when the pack no longer has the item.
-    /// Counts above the item's current slot limit are cut to it.
+    /// The stack `saved` names, `None` with a warning when the pack no longer has the item,
+    /// and `None` for a stack the item cannot hold.
     #[must_use]
     pub fn load(&self, saved: &SavedStack) -> Option<ItemStack> {
         let item = saved
@@ -111,8 +149,8 @@ impl ItemNames<'_> {
             return None;
         };
         let stack = ItemStack {
-            item,
-            count: saved.count.min(item.max_stack_size()),
+            components: saved.components.into(),
+            ..ItemStack::new(item, saved.count)
         };
         stack.is_valid().then_some(stack)
     }

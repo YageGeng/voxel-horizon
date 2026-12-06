@@ -78,10 +78,7 @@ fn a_held_pickaxe_still_opens_the_chest() {
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
         app.world().resource::<Inventory>().stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
+        Some(ItemStack::new(pick, 1))
     );
 }
 
@@ -251,10 +248,7 @@ fn chest_merge_full_stack_and_swap_conserve_items() {
             .run_system_once(|mut w: VoxelWorld<'_, '_>| w.open_chest(CELL))
             .unwrap()
             .unwrap();
-        let item = |(block, count)| ItemStack {
-            item: Item::new(block, 64),
-            count,
-        };
+        let item = |(block, count)| ItemStack::new(Item::new(block, 64), count);
         assert_eq!(
             app.world_mut()
                 .resource_mut::<Chests>()
@@ -289,14 +283,8 @@ fn breaking_a_stored_chest_drops_the_container_and_all_contents() {
         .unwrap()
         .unwrap();
     let stacks = [
-        ItemStack {
-            item: Item::new(1, 64),
-            count: 12,
-        },
-        ItemStack {
-            item: Item::new(2, 64),
-            count: 32,
-        },
+        ItemStack::new(Item::new(1, 64), 12),
+        ItemStack::new(Item::new(2, 64), 32),
     ];
     for stack in stacks {
         assert_eq!(

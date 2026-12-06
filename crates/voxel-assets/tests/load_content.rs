@@ -249,6 +249,11 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
             .tool
             .expect("stone tools are tools");
         assert!((tool.speed - 4.0).abs() < f64::EPSILON, "{tool_kind}");
+        assert_eq!(
+            item.max_damage(),
+            Some(131),
+            "{tool_kind} wears like Java's"
+        );
         (tool_kind, tool)
     });
     // Every block kind of the pack; kind 0 is air.

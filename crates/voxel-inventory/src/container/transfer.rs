@@ -27,7 +27,7 @@ impl TransferAmount {
         let Some(mut stack) = *source else {
             return false;
         };
-        if target.is_some_and(|other| other.item != stack.item) {
+        if target.is_some_and(|other| !other.stacks_with(stack)) {
             if self == Self::One {
                 return false;
             }

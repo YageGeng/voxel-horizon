@@ -86,13 +86,7 @@ fn chest_edits_preserve_or_release_each_stack_once() {
     let mut storage = app.world_mut().resource_mut::<Chests>();
     let bag = storage.get_mut(id).unwrap();
     for (block, count) in [(2, 17), (3, 64)] {
-        assert_eq!(
-            bag.insert(ItemStack {
-                item: Item::new(block, 64),
-                count
-            }),
-            0
-        );
+        assert_eq!(bag.insert(ItemStack::new(Item::new(block, 64), count)), 0);
     }
     set(&mut app, cell, rotated).unwrap();
     assert_eq!(open(&mut app, cell), Some(id));
@@ -108,10 +102,7 @@ fn chest_edits_preserve_or_release_each_stack_once() {
     );
     assert_eq!(
         app.world().resource::<Chests>().get(id).unwrap().stack(1),
-        Some(ItemStack {
-            item: Item::new(3, 64),
-            count: 64
-        })
+        Some(ItemStack::new(Item::new(3, 64), 64))
     );
 
     // No command flush separates these edits. The first spill already occupies the air cell.
@@ -159,10 +150,7 @@ fn deferred_spill_can_escape_across_a_chunk_boundary_only_once() {
     set(&mut app, escape, BlockId::AIR).unwrap();
     set(&mut app, cell, chest).unwrap();
     let id = open(&mut app, cell).unwrap();
-    let stack = ItemStack {
-        item: Item::new(2, 64),
-        count: 17,
-    };
+    let stack = ItemStack::new(Item::new(2, 64), 17);
     assert_eq!(
         app.world_mut()
             .resource_mut::<Chests>()
@@ -227,10 +215,7 @@ fn chest_inventory_survives_a_chunk_round_trip() {
     );
     assert_eq!(
         app.world().resource::<Chests>().get(id).unwrap().stack(0),
-        Some(ItemStack {
-            item: Item::new(2, 64),
-            count: 1
-        })
+        Some(ItemStack::new(Item::new(2, 64), 1))
     );
     app.world_mut()
         .resource_mut::<NextState<GameState>>()
@@ -254,37 +239,13 @@ fn pickaxe_round_trips_between_inventory_and_chest() {
     let id = open(&mut app, cell).unwrap();
     let mut bag = Container::<36>::default();
     assert!(bag.collect_one(pick));
-    assert_eq!(
-        bag.insert(ItemStack {
-            item: stone,
-            count: 5
-        }),
-        0
-    );
+    assert_eq!(bag.insert(ItemStack::new(stone, 5)), 0);
     let mut chests = app.world_mut().resource_mut::<Chests>();
     let storage = chests.get_mut(id).unwrap();
     assert!(bag.transfer_to(0, storage, 0, TransferAmount::Stack));
-    assert_eq!(
-        storage.stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
-    );
+    assert_eq!(storage.stack(0), Some(ItemStack::new(pick, 1)));
     assert!(storage.transfer_to(0, &mut bag, 0, TransferAmount::Stack));
     assert!((0..27).all(|slot| storage.stack(slot).is_none()));
-    assert_eq!(
-        bag.stack(0),
-        Some(ItemStack {
-            item: pick,
-            count: 1
-        })
-    );
-    assert_eq!(
-        bag.stack(1),
-        Some(ItemStack {
-            item: stone,
-            count: 5
-        })
-    );
+    assert_eq!(bag.stack(0), Some(ItemStack::new(pick, 1)));
+    assert_eq!(bag.stack(1), Some(ItemStack::new(stone, 5)));
 }

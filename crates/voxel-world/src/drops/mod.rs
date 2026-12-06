@@ -61,7 +61,7 @@ impl DroppedItem {
             ^ cell.z.cast_unsigned().wrapping_mul(83_492_791);
         let (x, z) = ((seed % 360) as f32).to_radians().sin_cos();
         Self::new(
-            ItemStack { item, count: 1 },
+            ItemStack::new(item, 1),
             cell.as_vec3() + Vec3::splat(0.5) + normal * 0.22,
             Vec3::new(x * 0.8 + normal.x, 3.6, z * 0.8 + normal.z),
         )

@@ -354,8 +354,8 @@ fn place_use_and_reload_connected_fences() {
     scene.aim(target + Vec3::Z * 2. - Vec3::Y * Player::EYE_HEIGHT, target);
     // A closing gate must move a dropped stack out of its tall collision shape.
     let drop = voxel_world::DroppedItem::new(
-        voxel_player::ItemStack {
-            item: Item::new(
+        voxel_player::ItemStack::new(
+            Item::new(
                 scene
                     .0
                     .world()
@@ -365,8 +365,8 @@ fn place_use_and_reload_connected_fences() {
                     .unwrap(),
                 64,
             ),
-            count: 3,
-        },
+            3,
+        ),
         gate.as_vec3() + Vec3::new(0.5, 1.2, 0.5),
         Vec3::ZERO,
     )

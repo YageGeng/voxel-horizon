@@ -189,6 +189,41 @@ fn ore_drops_only_for_the_pickaxe_and_breaks_at_its_speed() {
     }
 }
 
+/// Each block that takes time to break wears the pickaxe by one use, even dirt, which its tag
+/// does not hold; grass, which breaks on contact, does not. The last use breaks the pickaxe,
+/// like Java's `hurtAndBreak`, and leaves the hand empty.
+#[test]
+fn mining_wears_the_pickaxe_until_it_breaks() {
+    let mut scene = Scene::new(16);
+    scene.hold(0);
+    scene.place(FRONT - IVec3::Y, "dirt");
+    let mine = |scene: &mut Scene, kind: &str| {
+        scene.place(FRONT, kind);
+        scene.press();
+        for _ in 0..16 * 10 {
+            if scene.block(FRONT) == BlockId::AIR {
+                break;
+            }
+            scene.frames(1);
+        }
+        scene.release();
+        assert_eq!(scene.block(FRONT), BlockId::AIR, "{kind} never broke");
+        let inventory = scene.0.world().resource::<Inventory>();
+        inventory.stack(0).map(|stack| stack.components.damage)
+    };
+    assert_eq!(mine(&mut scene, "dirt"), Some(1));
+    assert_eq!(mine(&mut scene, "tall_grass"), Some(1));
+    assert_eq!(mine(&mut scene, "stone"), Some(2));
+    let worn = scene
+        .0
+        .world_mut()
+        .resource_mut::<Inventory>()
+        .slots
+        .wear(0, 128);
+    assert!(!worn, "130 of 131 uses leave one");
+    assert_eq!(mine(&mut scene, "stone"), None);
+}
+
 /// Switching tools mid-way restarts the clock, even when switching straight back.
 #[test]
 fn switching_items_restarts_the_attempt() {

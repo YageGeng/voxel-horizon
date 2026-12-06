@@ -17,7 +17,7 @@ use bevy::time::TimeUpdateStrategy;
 use voxel_assets::{Blocks, GameState};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::ChunkPos;
-use voxel_inventory::ItemStack;
+use voxel_inventory::{ItemComponents, ItemStack};
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
     Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader, VoxelWorld,
@@ -197,7 +197,8 @@ fn edits_during_a_write_stay_unsaved() {
 }
 
 /// A chest's contents, a falling stack and a water tick that had not run yet all come back
-/// in a new session: the water falls only because its tick was restored.
+/// in a new session, worn tools still worn: the water falls only because its tick was
+/// restored.
 #[test]
 fn chests_stacks_and_fluid_ticks_come_back() {
     let folder = Folder::new("entities");
@@ -227,17 +228,9 @@ fn chests_stacks_and_fluid_ticks_come_back() {
         let pick = common::item(&app, "stone_pickaxe");
         let mut chests = app.world_mut().resource_mut::<Chests>();
         let slots = chests.get_mut(id).expect("chest");
-        assert_eq!(
-            slots.insert(ItemStack {
-                item: dirt,
-                count: 5
-            }),
-            0
-        );
-        let stack = ItemStack {
-            item: pick,
-            count: 1,
-        };
+        assert_eq!(slots.insert(ItemStack::new(dirt, 5)), 0);
+        assert_eq!(slots.insert(worn(pick, 40)), 0);
+        let stack = worn(pick, 12);
         let drop =
             DroppedItem::new(stack, Vec3::new(8.5, 61.0, 5.5), Vec3::ZERO)
                 .expect("valid drop");
@@ -260,24 +253,31 @@ fn chests_stacks_and_fluid_ticks_come_back() {
         .expect("chest opens");
     let dirt = common::item(&app, "dirt");
     let chest = app.world().resource::<Chests>().get(id).expect("chest");
-    assert_eq!(
-        chest.stack(0),
-        Some(ItemStack {
-            item: dirt,
-            count: 5
-        })
-    );
+    assert_eq!(chest.stack(0), Some(ItemStack::new(dirt, 5)));
     let pick = common::item(&app, "stone_pickaxe");
+    assert_eq!(
+        chest.stack(1),
+        Some(worn(pick, 40)),
+        "the chest kept the wear"
+    );
     let stacks = common::run_until(&mut app, 5000, |app| {
         let world = app.world_mut();
         let mut drops = world.query::<&DroppedItem>();
-        drops.iter(world).any(|d| d.stack().item == pick)
+        drops.iter(world).any(|d| d.stack() == worn(pick, 12))
     });
     assert!(stacks, "the saved stack never came back");
     let fell = common::run_until(&mut app, 5000, |app| {
         get(app, below).is_some_and(|id| id != BlockId::AIR)
     });
     assert!(fell, "the restored water tick never ran");
+}
+
+/// One pickaxe-like `item` worn by `damage` uses.
+fn worn(item: voxel_inventory::Item, damage: u16) -> ItemStack {
+    ItemStack {
+        components: ItemComponents { damage },
+        ..ItemStack::new(item, 1)
+    }
 }
 
 /// Number of chunk entities in the app.

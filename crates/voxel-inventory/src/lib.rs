@@ -4,6 +4,6 @@ mod container;
 mod item;
 mod stack;
 
-pub use container::{Container, Pickup, TransferAmount};
+pub use container::{Container, TransferAmount};
 pub use item::Item;
-pub use stack::ItemStack;
+pub use stack::{ItemComponents, ItemStack};

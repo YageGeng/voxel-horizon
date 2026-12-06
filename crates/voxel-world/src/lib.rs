@@ -49,8 +49,8 @@ pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
 pub use planner::ChunkPlanner;
 pub use save::{
-    ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedSlot, SavedStack,
-    Unsaved, WorldSave,
+    ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedComponents,
+    SavedSlot, SavedStack, Unsaved, WorldSave,
 };
 pub use stats::{StreamingQueues, StreamingStats};
 pub use task::TaskOutcome;
