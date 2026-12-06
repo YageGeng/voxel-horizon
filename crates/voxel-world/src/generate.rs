@@ -12,7 +12,7 @@ use crate::streaming::Streaming;
 use crate::task::TaskOutcome;
 use crate::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, ChunkPlanner, Edited,
-    GenTask, Generator, NeedsMesh, Retries, StreamingStats,
+    GenTask, Generator, NeedsMesh, Retries, StreamingStats, Unsaved,
 };
 
 impl GenTask {
@@ -62,7 +62,7 @@ impl Streaming<'_> {
     /// Pops the nearest queued positions and spawns their chunk entities
     /// until `in_flight` generations run. Positions already loaded or no
     /// longer in range are skipped; edited chunks come back from
-    /// `EditedChunks` without regenerating.
+    /// `EditedChunks` and saved ones from disk without regenerating.
     fn spawn_queued(
         &mut self,
         commands: &mut Commands<'_, '_>,
@@ -83,9 +83,17 @@ impl Streaming<'_> {
             let at = Transform::from_translation(pos.origin().as_vec3());
             let mut entity = commands.spawn((ChunkEntity, ChunkCoord(pos), at));
             if let Some(data) = self.edited.0.remove(&pos) {
-                entity.insert((ChunkData(data), Edited));
+                // A cached chunk may still be on its way to disk.
+                entity.insert((ChunkData(data), Edited, Unsaved));
+            } else if let Some(save) =
+                self.save.as_deref().filter(|save| save.has(pos))
+            {
+                // Saved data, like an edit, rechecks its borders against new neighbors.
+                entity.insert((save.restore(generator, pos), Edited));
+                in_flight += 1;
             } else {
-                entity.insert(GenTask::spawn(generator, pos));
+                // Generated data has no saved copy yet.
+                entity.insert((GenTask::spawn(generator, pos), Unsaved));
                 in_flight += 1;
             }
             self.map.0.insert(pos, entity.id());

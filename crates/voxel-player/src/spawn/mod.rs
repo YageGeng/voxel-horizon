@@ -8,18 +8,19 @@ use std::collections::HashMap;
 
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
-use voxel_assets::Blocks;
+use voxel_assets::{Blocks, GameState};
 use voxel_block::{BlockId, BlockRegistry, ViewMedium};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_render::{CameraEnvironment, TerrainQuality};
 use voxel_world::{Generator, StreamingAnchor};
 use voxel_worldgen::TerrainGenerator;
 
+use crate::save::SavedPlayer;
 use crate::{PhysicsPos, Player, PlayerCamera, SpectatorCamera};
 
 /// Chosen once at world entry; the streaming camera and all starter sites use this same cell.
 #[derive(Resource)]
-pub(crate) struct SpawnSite(IVec3);
+pub(crate) struct SpawnSite(pub(crate) IVec3);
 
 /// Reuses generated neighboring chunks while testing candidates against their actual geometry.
 struct SpawnSearch<'a> {
@@ -136,22 +137,36 @@ impl Player {
         state
     }
 
-    /// Spawns the player at the selected world-entry site, with its
-    /// first-person camera and an inactive spectator camera.
+    /// Spawns the player at the selected world-entry site, or where a saved player left,
+    /// with its first-person camera and an inactive spectator camera.
     pub(crate) fn spawn(
         mut commands: Commands<'_, '_>,
         site: Res<'_, SpawnSite>,
+        saved: Option<Res<'_, SavedPlayer>>,
         quality: Option<Res<'_, TerrainQuality>>,
     ) {
         let msaa = quality.as_deref().copied().unwrap_or_default().msaa();
-        let feet = site.0.as_vec3() + Vec3::new(0.5, 0., 0.5);
+        let feet = saved.as_deref().map_or_else(
+            || site.0.as_vec3() + Vec3::new(0.5, 0., 0.5),
+            SavedPlayer::position,
+        );
+        let (look, velocity) = saved
+            .as_deref()
+            .map(SavedPlayer::motion)
+            .unwrap_or_default();
+        if saved.is_some() {
+            commands.remove_resource::<SavedPlayer>();
+        }
         commands
             .spawn((
                 Player,
+                DespawnOnExit(GameState::InGame),
                 PhysicsPos {
                     prev: feet,
                     curr: feet,
                 },
+                look,
+                velocity,
                 Transform::from_translation(feet),
                 Visibility::default(),
             ))
@@ -176,6 +191,7 @@ impl Player {
                 ..default()
             },
             SpectatorCamera,
+            DespawnOnExit(GameState::InGame),
             FreeCamera::default(),
             Self::disabled_controller(),
             CameraEnvironment::bundle(),

@@ -17,6 +17,7 @@ use voxel_assets::Translations;
 use voxel_render::TerrainQuality;
 
 pub(crate) use panel::SettingsPanel;
+pub(crate) use skin::Skin;
 
 use crate::{PlayerCamera, SpectatorCamera};
 
@@ -302,7 +303,8 @@ impl Plugin for SettingsUi {
                         resource_changed::<GameSettings>
                             .or_eager(any_match_filter::<Added<PlayerCamera>>),
                     ),
-                    (skin::Skin::paint, options::OptionList::bind)
+                    skin::Skin::paint.run_if(any_with_component::<Skin>),
+                    options::OptionList::bind
                         .run_if(any_with_component::<SettingsPanel>),
                 ),
             )

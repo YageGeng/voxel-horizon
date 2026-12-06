@@ -9,6 +9,9 @@ use voxel_player::{
 };
 use voxel_world::{DroppedItem, VoxelWorld};
 
+/// Where the scene's player stands.
+const SPOT: Vec3 = Vec3::new(4.5, 0., 6.5);
+
 /// Two distinct hotbar stacks make a throw from the wrong cell observable.
 fn scene() -> App {
     let mut app = common::player_app(true);
@@ -20,7 +23,7 @@ fn scene() -> App {
             ..default()
         },
     ));
-    common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
+    common::place_player(&mut app, SPOT);
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     bag.slots.insert(ItemStack {
         item: Item::new(1, 64),
@@ -31,6 +34,21 @@ fn scene() -> App {
         count: 8,
     });
     app
+}
+
+/// Enters the world again: the player left with the old one, so this waits for the new
+/// player and puts them back on the scene's spot.
+fn reenter(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<NextState<voxel_assets::GameState>>()
+        .set(voxel_assets::GameState::InGame);
+    let spawned = (0..10).any(|_| {
+        app.update();
+        let world = app.world_mut();
+        world.query::<&Player>().iter(world).next().is_some()
+    });
+    assert!(spawned, "no player in the entered world");
+    common::place_player(app, SPOT);
 }
 
 /// Reads every live world stack without advancing the simulation.
@@ -310,10 +328,7 @@ fn throw_modifiers_do_not_survive_the_world() {
     for _ in 0..3 {
         app.update();
     }
-    app.world_mut()
-        .resource_mut::<NextState<GameState>>()
-        .set(GameState::InGame);
-    app.update();
+    reenter(&mut app);
     app.world_mut()
         .resource_mut::<Inventory>()
         .slots
@@ -463,9 +478,7 @@ fn ctrl_held_during_loading_applies_to_the_first_throw() {
         for _ in 0..4 {
             app.update();
         }
-        app.world_mut()
-            .resource_mut::<NextState<GameState>>()
-            .set(GameState::InGame);
+        reenter(&mut app);
         app.world_mut()
             .resource_mut::<Inventory>()
             .slots

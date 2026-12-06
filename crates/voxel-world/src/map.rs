@@ -10,7 +10,8 @@ use voxel_chunk::{Chunk, ChunkPos};
 #[derive(Clone, Debug, Default, Resource)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Entity>);
 
-/// Data of edited chunks that are currently unloaded.
+/// Data of edited chunks that are currently unloaded; while a world is saved, unloaded
+/// chunks whose data has not reached the disk yet.
 #[derive(Clone, Debug, Default, Resource)]
 pub struct EditedChunks(pub HashMap<ChunkPos, Arc<Chunk>>);
 

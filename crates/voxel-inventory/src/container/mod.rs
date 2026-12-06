@@ -20,6 +20,25 @@ impl<const N: usize> Default for Container<N> {
     }
 }
 
+impl<const N: usize> FromIterator<(usize, ItemStack)> for Container<N> {
+    /// Puts each stack back into its slot, as when loading a saved container. Invalid
+    /// stacks and slots past the capacity are skipped; a later stack replaces an earlier
+    /// one in the same slot.
+    fn from_iter<I: IntoIterator<Item = (usize, ItemStack)>>(
+        stacks: I,
+    ) -> Self {
+        let mut container = Self::default();
+        for (slot, stack) in stacks {
+            if let Some(cell) = container.slots.get_mut(slot)
+                && stack.is_valid()
+            {
+                *cell = Some(stack);
+            }
+        }
+        container
+    }
+}
+
 impl<const N: usize> Container<N> {
     /// Reads a slot without exposing mutable access to its count.
     pub fn stack(&self, slot: usize) -> Option<ItemStack> {

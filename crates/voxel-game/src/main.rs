@@ -1,10 +1,20 @@
-//! Game executable.
-//! Run `cargo run --release -p voxel-game -- --seed 42` to choose a world.
+//! Game executable: the title screen lists the saved worlds.
+//! Run `cargo run --release -p voxel-game -- --seed 42` to suggest a seed for new worlds.
 
 use bevy::prelude::*;
-use voxel_assets::{GameState, Items};
+use voxel_assets::{AfterLoading, GameState};
 use voxel_game::{GamePlugin, LaunchOptions, SavedSettings};
-use voxel_player::Inventory;
+use voxel_player::StarterItems;
+use voxel_world::SaveRoot;
+
+/// A stone pickaxe, axe and shovel fill the first three hotbar slots of every new world,
+/// with the pickaxe's slot selected. Set here so examples and tests keep their own starting
+/// inventories.
+const STARTER_TOOLS: [&str; 3] = [
+    "horizon:stone_pickaxe",
+    "horizon:stone_axe",
+    "horizon:stone_shovel",
+];
 
 /// Validates launch options before initializing the window or GPU.
 fn main() -> AppExit {
@@ -15,33 +25,20 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     };
-    options
-        .into_app(GamePlugin)
-        .add_plugins(SavedSettings)
-        .add_systems(OnEnter(GameState::InGame), hand_starter_tools)
-        .run()
-}
-
-/// Puts a stone pickaxe, axe and shovel in the first three hotbar slots of every new world,
-/// with the pickaxe's slot selected. Lives in the executable so examples and tests keep
-/// their own starting inventories.
-fn hand_starter_tools(
-    items: Res<'_, Items>,
-    mut inventory: ResMut<'_, Inventory>,
-) {
-    const TOOLS: [&str; 3] = [
-        "horizon:stone_pickaxe",
-        "horizon:stone_axe",
-        "horizon:stone_shovel",
-    ];
-    for name in TOOLS {
-        let Some(item) = name.parse().ok().and_then(|id| items.0.by_name(&id))
-        else {
-            tracing::warn!("content pack has no {}, starting without it", name);
-            continue;
-        };
-        if inventory.collect_one(item) {
-            tracing::info!("starting the world holding {}", name);
+    let mut app = options.into_app(GamePlugin);
+    app.add_plugins(SavedSettings).insert_resource(StarterItems(
+        STARTER_TOOLS.map(str::to_owned).to_vec(),
+    ));
+    match SaveRoot::platform() {
+        Some(root) => {
+            tracing::info!("saved worlds live in {}", root.0.display());
+            app.insert_resource(root)
+                .insert_resource(AfterLoading(GameState::Title));
         }
+        // Without a home folder nothing can be saved; play one world as before.
+        None => tracing::warn!(
+            "no data folder for saved worlds; this world will not be saved"
+        ),
     }
+    app.run()
 }

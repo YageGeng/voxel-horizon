@@ -3,7 +3,8 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, SliderThumb, SliderValue, ValueChange};
-use voxel_assets::Translations;
+use voxel_assets::{GameState, Translations};
+use voxel_world::SaveWorld;
 
 use super::controls::{Gauge, KNOB, SettingControl, THUMB, TRACK, ValueLabel};
 use super::options::{Choice, OptionList, OptionLists};
@@ -80,7 +81,8 @@ impl SettingsView<'_> {
             SettingControl::Font => settings.font.clone(),
             SettingControl::Vsync
             | SettingControl::Quality
-            | SettingControl::Done => String::new(),
+            | SettingControl::Done
+            | SettingControl::Leave => String::new(),
         }
     }
 }
@@ -90,8 +92,12 @@ impl SettingsView<'_> {
 pub(crate) struct SettingsPanel;
 
 impl SettingsPanel {
-    /// Builds the screen; [`SettingsPanel::sync`] and [`Skin::paint`] fill in values and states.
-    pub(crate) fn spawn(commands: &mut Commands<'_, '_>) -> Entity {
+    /// Builds the screen, with a button back to the title screen when `leave`;
+    /// [`SettingsPanel::sync`] and [`Skin::paint`] fill in values and states.
+    pub(crate) fn spawn(
+        commands: &mut Commands<'_, '_>,
+        leave: bool,
+    ) -> Entity {
         let screen = GlassScreen::spawn(
             commands,
             "Settings screen",
@@ -129,8 +135,20 @@ impl SettingsPanel {
                 )],
             ))
             .id();
-        let done = SettingControl::Done.spawn(commands);
-        commands.entity(footer).add_child(done);
+        let buttons = commands
+            .spawn((
+                Node {
+                    column_gap: px(10),
+                    ..default()
+                },
+                ChildOf(footer),
+            ))
+            .id();
+        let leave = leave.then_some(SettingControl::Leave);
+        for control in leave.iter().chain([&SettingControl::Done]) {
+            let button = control.spawn(commands);
+            commands.entity(buttons).add_child(button);
+        }
         screen.overlay
     }
 
@@ -210,6 +228,14 @@ impl SettingsPanel {
                 lists.toggle(control, &settings, &translations);
             }
             SettingControl::Done => lists.commands.trigger(CloseInventory),
+            // Everything is on disk before the exit systems take the world apart.
+            SettingControl::Leave => {
+                tracing::info!(
+                    "settings: saving and returning to the title screen"
+                );
+                lists.commands.trigger(SaveWorld { wait: true });
+                lists.commands.set_state(GameState::Title);
+            }
             SettingControl::Fov
             | SettingControl::RenderDistance
             | SettingControl::FrameLimit

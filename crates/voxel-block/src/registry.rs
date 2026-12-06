@@ -292,6 +292,41 @@ impl BlockRegistry {
             .map(String::as_str)
     }
 
+    /// Name of state `id` that survives renumbering when a pack changes: the block id,
+    /// followed by `[property=value,...]` in property order when the block has properties,
+    /// like `horizon:water[level=3]`.
+    #[must_use]
+    pub fn state_name(&self, id: BlockId) -> String {
+        let def = self.block_of(id);
+        let offset = usize::from(id.0.saturating_sub(def.first_state.0));
+        if def.properties.is_empty() {
+            return def.name.to_string();
+        }
+        let values: Vec<String> = def
+            .state_values(offset)
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        format!("{}[{}]", def.name, values.join(","))
+    }
+
+    /// State named by [`Self::state_name`]. Properties the block lacks and values outside a
+    /// property's list keep the default; `None` for an unknown block or a malformed name.
+    #[must_use]
+    pub fn state_by_name(&self, name: &str) -> Option<BlockId> {
+        let (block, properties) = match name.split_once('[') {
+            Some((block, rest)) => (block, rest.strip_suffix(']')?),
+            None => (name, ""),
+        };
+        let mut id = self.default_state(self.block_by_name(block)?);
+        for (property, value) in properties
+            .split(',')
+            .filter_map(|pair| pair.split_once('='))
+        {
+            id = self.with_property(id, property, value).unwrap_or(id);
+        }
+        Some(id)
+    }
+
     /// State equal to `id` except that property `name` is `value`.
     #[must_use]
     pub fn with_property(

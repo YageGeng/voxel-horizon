@@ -1,0 +1,161 @@
+//! The player's save: a new world hands out the starter items once, and a returning player
+//! stands, looks and carries as they left.
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use voxel_assets::{Blocks, GameState};
+use voxel_player::{
+    HotbarSelection, Inventory, ItemStack, Look, Player, PlayerCamera,
+    PlayerView, SpectatorCamera, StarterItems,
+};
+use voxel_world::{Generator, Level, SaveWorld, WorldSave};
+
+/// A player app in a world folder, created on first use.
+fn app(dir: &Path) -> App {
+    let mut app =
+        common::player_app_unstarted(true, common::registry(), |_| {});
+    let registry = Arc::clone(&app.world().resource::<Blocks>().0);
+    let save = if dir.join("level.json").exists() {
+        WorldSave::open(dir.to_path_buf(), registry)
+    } else {
+        let level = Level::builder().name("player".into()).seed(3).build();
+        WorldSave::create(dir.to_path_buf(), &level, registry)
+    };
+    app.insert_resource(save.expect("world opens"));
+    app.insert_resource(StarterItems(vec!["horizon:stone_pickaxe".into()]));
+    app.update();
+    app
+}
+
+/// The player's view direction.
+fn look(app: &mut App) -> Look {
+    let world = app.world_mut();
+    let mut looks = world.query_filtered::<&Look, With<Player>>();
+    *looks.single(world).expect("one player")
+}
+
+/// Position, view, hotbar and inventory survive a new session, without a second set of
+/// starter items.
+#[test]
+fn the_player_comes_back_as_they_left() {
+    let dir = std::env::temp_dir()
+        .join(format!("voxel-player-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let feet = {
+        let mut app = app(&dir);
+        let pick = common::item(&app, "stone_pickaxe");
+        let inventory = app.world().resource::<Inventory>();
+        assert_eq!(
+            inventory.stack(0),
+            Some(ItemStack {
+                item: pick,
+                count: 1
+            })
+        );
+        common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
+        let world = app.world_mut();
+        let mut looks = world.query_filtered::<&mut Look, With<Player>>();
+        *looks.single_mut(world).expect("one player") = Look {
+            yaw: 1.0,
+            pitch: -0.3,
+        };
+        *world.resource_mut::<HotbarSelection>() =
+            HotbarSelection::new(4).expect("hotbar slot");
+        *world.resource_mut::<PlayerView>() = PlayerView::Rear;
+        let dirt = common::item(&app, "dirt");
+        let mut inventory = app.world_mut().resource_mut::<Inventory>();
+        assert_eq!(
+            inventory.slots.insert(ItemStack {
+                item: dirt,
+                count: 7
+            }),
+            0
+        );
+        app.update();
+        let feet = common::feet(&mut app);
+        app.world_mut().trigger(SaveWorld { wait: true });
+        feet
+    };
+    let mut app = app(&dir);
+    let (pick, dirt) = (
+        common::item(&app, "stone_pickaxe"),
+        common::item(&app, "dirt"),
+    );
+    let inventory = app.world().resource::<Inventory>();
+    assert_eq!(
+        inventory.stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+    assert_eq!(
+        inventory.stack(1),
+        Some(ItemStack {
+            item: dirt,
+            count: 7
+        })
+    );
+    assert!((2..Inventory::SLOTS).all(|slot| inventory.stack(slot).is_none()));
+    assert_eq!(app.world().resource::<HotbarSelection>().index(), 4);
+    assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);
+    assert!(common::feet(&mut app).distance(feet) < 0.01);
+    let look = look(&mut app);
+    assert!((look.yaw - 1.0).abs() < 1e-6 && (look.pitch + 0.3).abs() < 1e-6);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// Number of entities in the app with component `C`.
+fn count<C: Component>(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world.query_filtered::<(), With<C>>().iter(world).count()
+}
+
+/// Leaving for the title screen takes the player and both cameras away and empties the
+/// inventory; entering again brings back one player where they left, with their items.
+#[test]
+fn the_player_leaves_for_the_title_and_returns_once() {
+    let dir = std::env::temp_dir()
+        .join(format!("voxel-player-return-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = app(&dir);
+    common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
+    app.update();
+    let feet = common::feet(&mut app);
+    app.world_mut().trigger(SaveWorld { wait: true });
+    app.world_mut()
+        .resource_mut::<NextState<GameState>>()
+        .set(GameState::Title);
+    app.update();
+    assert_eq!(count::<Player>(&mut app), 0);
+    assert_eq!(count::<PlayerCamera>(&mut app), 0);
+    assert_eq!(count::<SpectatorCamera>(&mut app), 0);
+    let inventory = app.world().resource::<Inventory>();
+    assert!((0..Inventory::SLOTS).all(|slot| inventory.stack(slot).is_none()));
+
+    let registry = Arc::clone(&app.world().resource::<Blocks>().0);
+    let pack = app.world().resource::<Generator>().clone();
+    WorldSave::open(dir.clone(), registry)
+        .expect("world opens")
+        .enter(&mut app.world_mut().commands(), &pack)
+        .expect("world enters");
+    app.world_mut().flush();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(count::<Player>(&mut app), 1);
+    assert_eq!(count::<SpectatorCamera>(&mut app), 1);
+    assert!(common::feet(&mut app).distance(feet) < 0.01);
+    let pick = common::item(&app, "stone_pickaxe");
+    assert_eq!(
+        app.world().resource::<Inventory>().stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

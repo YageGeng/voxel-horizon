@@ -14,6 +14,7 @@ use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
+use voxel_assets::GameState;
 
 pub use fog::TerrainFog;
 pub(crate) use probe::SkyProbePlugin;
@@ -39,17 +40,23 @@ impl CameraEnvironment {
     /// the horizon sky, so terrain fading into it reads as distant haze.
     const GROUND_ALBEDO: Vec3 = Vec3::new(0.40, 0.47, 0.55);
 
-    /// Spawns the sun and the planet atmosphere.
+    /// Spawns the sun and the planet atmosphere for the world being entered.
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,
         quality: Option<Res<'_, TerrainQuality>>,
     ) {
-        commands.spawn(Atmosphere {
-            ground_albedo: Self::GROUND_ALBEDO,
-            ..Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256)))
-        });
         commands.spawn((
+            Atmosphere {
+                ground_albedo: Self::GROUND_ALBEDO,
+                ..Atmosphere::earth(
+                    media.add(ScatteringMedium::earth(256, 256)),
+                )
+            },
+            DespawnOnExit(GameState::InGame),
+        ));
+        commands.spawn((
+            DespawnOnExit(GameState::InGame),
             DirectionalLight {
                 shadow_maps_enabled: true,
                 illuminance: lux::RAW_SUNLIGHT,

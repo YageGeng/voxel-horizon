@@ -356,6 +356,17 @@ pub fn player_app_with_settings(
     registry: BlockRegistry,
     configure: impl FnOnce(&mut WorldgenConfig),
 ) -> App {
+    let mut app = player_app_unstarted(with_floor, registry, configure);
+    app.update();
+    app
+}
+
+/// The player app before its first update, which enters the world and spawns the player.
+pub fn player_app_unstarted(
+    with_floor: bool,
+    registry: BlockRegistry,
+    configure: impl FnOnce(&mut WorldgenConfig),
+) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -409,7 +420,6 @@ pub fn player_app_with_settings(
                 .insert(ChunkPos(pos), e);
         }
     }
-    app.update();
     app
 }
 

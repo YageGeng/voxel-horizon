@@ -16,7 +16,7 @@ use gesture::Gesture;
 pub(crate) use input::InventoryInput;
 pub(crate) use pointer::{InventoryPanel, InventoryPointer};
 pub(crate) use storage::{MenuStorage, Slot};
-use voxel_world::ChestId;
+use voxel_world::{ChestId, WorldSave};
 
 /// Opens the specific world container consumed by a right click.
 #[derive(Event)]
@@ -31,6 +31,8 @@ pub(crate) struct MenuControls<'w, 's> {
     commands: Commands<'w, 's>,
     cursor: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
     players: Query<'w, 's, &'static mut MoveIntent>,
+    /// Present while a saved world is played, which settings can leave for the title.
+    save: Option<Res<'w, WorldSave>>,
 }
 
 /// A screen that takes the pointer away from the world.
@@ -120,7 +122,10 @@ impl InventoryMenu {
             Screen::Inventory(chest) => {
                 InventoryHud::panel(&mut controls.commands, chest.is_some())
             }
-            Screen::Settings => SettingsPanel::spawn(&mut controls.commands),
+            Screen::Settings => SettingsPanel::spawn(
+                &mut controls.commands,
+                controls.save.is_some(),
+            ),
         };
         self.open = Some(
             OpenInventory::builder()

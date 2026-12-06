@@ -39,6 +39,11 @@ impl DropMotion {
         }
     }
 
+    /// Current velocity, zero at rest.
+    pub(super) fn velocity(&self) -> Vec3 {
+        self.velocity.unwrap_or(Vec3::ZERO)
+    }
+
     /// Resting drops can merge without interrupting a visible flight.
     pub(super) fn at_rest(&self) -> bool {
         self.velocity.is_none()

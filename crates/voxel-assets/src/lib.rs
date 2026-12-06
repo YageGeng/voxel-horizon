@@ -26,7 +26,7 @@ pub use icons::ItemIcons;
 pub use items::{ItemDef, ItemRegistry, Tool};
 pub use lang::Translations;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
-pub use state::GameState;
+pub use state::{AfterLoading, GameState};
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
 
 /// Registers content asset types and drives `Loading -> InGame`.

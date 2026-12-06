@@ -26,7 +26,7 @@ use voxel_render::VoxelMaterials;
 use crate::StreamingSet;
 use motion::DropMotion;
 pub use render::{ItemModels, ItemPose, ItemRenderer, ItemVisual};
-use streaming::DormantDrops;
+pub(crate) use streaming::DormantDrops;
 
 /// One collectible stack. Its simulation position is independent of visual rotation and bobbing.
 #[derive(Component, Clone, Copy, Debug)]
@@ -123,6 +123,24 @@ impl DroppedItem {
         self.motion.position
     }
 
+    /// Current velocity, zero at rest.
+    pub(crate) fn velocity(&self) -> Vec3 {
+        self.motion.velocity()
+    }
+
+    /// Seconds left before the stack can be picked up.
+    pub(crate) fn pickup_delay(&self) -> f32 {
+        self.pickup_delay
+    }
+
+    /// The same stack with `delay` seconds left before pickup, as saved.
+    pub(crate) fn with_pickup_delay(self, delay: f32) -> Self {
+        Self {
+            pickup_delay: delay,
+            ..self
+        }
+    }
+
     /// Contents still owned by the ground entity.
     #[must_use]
     pub fn stack(&self) -> ItemStack {
@@ -171,7 +189,9 @@ impl Plugin for DroppedItemPlugin {
             .add_observer(MiningDebris::scatter)
             .add_systems(
                 OnExit(GameState::InGame),
-                (DormantDrops::clear, ItemModels::clear, DebrisModels::clear),
+                // After the chunks leave, whose departure would queue stacks to park.
+                (DormantDrops::clear, ItemModels::clear, DebrisModels::clear)
+                    .after(crate::ChunkMap::leave),
             )
             .add_systems(
                 FixedUpdate,

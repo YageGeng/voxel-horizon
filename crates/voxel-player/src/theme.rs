@@ -39,6 +39,8 @@ pub(crate) const RAIL: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
 pub(crate) const FIELD: Color = Color::srgba(0.55, 0.80, 1.0, 0.06);
 /// Control face or item well under the pointer.
 pub(crate) const FIELD_HOVER: Color = Color::srgba(0.36, 0.86, 1.0, 0.14);
+/// Text reporting a failure.
+pub(crate) const WARNING: Color = Color::srgb(1.0, 0.56, 0.48);
 /// Row face under the pointer.
 pub(crate) const ROW_HOVER: Color = Color::srgba(0.36, 0.86, 1.0, 0.05);
 

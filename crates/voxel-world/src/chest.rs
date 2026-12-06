@@ -91,6 +91,30 @@ impl Chests {
         }
     }
 
+    /// Every chest inventory with its cell, for saving.
+    pub(crate) fn iter(
+        &self,
+    ) -> impl Iterator<Item = (IVec3, &Container<CHEST_SLOTS>)> {
+        self.entries.iter().map(|(cell, (_, slots))| (*cell, slots))
+    }
+
+    /// Installs a saved inventory at `cell` under a fresh identity.
+    pub(crate) fn restore(
+        &mut self,
+        cell: IVec3,
+        slots: Container<CHEST_SLOTS>,
+    ) {
+        let Some(next) = self.generation.checked_add(1) else {
+            tracing::error!(
+                "chest instance IDs exhausted while restoring {}",
+                cell
+            );
+            return;
+        };
+        self.generation = next;
+        self.entries.insert(cell, (next, slots));
+    }
+
     /// Releases all session inventories without recycling any previously issued identities.
     pub(crate) fn clear(mut storage: ResMut<'_, Self>) {
         storage.entries = HashMap::default();

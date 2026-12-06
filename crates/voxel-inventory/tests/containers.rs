@@ -332,3 +332,59 @@ fn oversized_single_item_stacks_are_invalid() {
         .is_full()
     );
 }
+
+/// Saved stacks go back into their own slots; invalid stacks and slots past the end are
+/// dropped.
+#[test]
+fn containers_collect_stacks_into_their_slots() {
+    let dirt = Item::new(1, 64);
+    let pick = Item::new(2, 1);
+    let bag: Container<4> = [
+        (
+            2,
+            ItemStack {
+                item: dirt,
+                count: 5,
+            },
+        ),
+        (
+            0,
+            ItemStack {
+                item: pick,
+                count: 1,
+            },
+        ),
+        (
+            1,
+            ItemStack {
+                item: pick,
+                count: 3,
+            },
+        ),
+        (
+            9,
+            ItemStack {
+                item: dirt,
+                count: 1,
+            },
+        ),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        bag.stack(0),
+        Some(ItemStack {
+            item: pick,
+            count: 1
+        })
+    );
+    assert_eq!(bag.stack(1), None);
+    assert_eq!(
+        bag.stack(2),
+        Some(ItemStack {
+            item: dirt,
+            count: 5
+        })
+    );
+    assert_eq!(bag.stack(3), None);
+}

@@ -30,6 +30,8 @@ pub(super) enum SettingControl {
     Language,
     Font,
     Done,
+    /// Saves the world and returns to the title screen.
+    Leave,
 }
 
 impl SettingControl {
@@ -48,7 +50,7 @@ impl SettingControl {
         ("settings.section.interface", &[Self::Language, Self::Font]),
     ];
 
-    /// Translation key of the row name, or of the button text for Done.
+    /// Translation key of the row name, or of the button text for Done and Leave.
     pub(super) const fn key(self) -> &'static str {
         match self {
             Self::Fov => "settings.fov",
@@ -59,6 +61,7 @@ impl SettingControl {
             Self::Language => "settings.language",
             Self::Font => "settings.font",
             Self::Done => "settings.done",
+            Self::Leave => "settings.leave",
         }
     }
 
@@ -115,7 +118,9 @@ impl SettingControl {
             (_, Some(range)) => self.slider(commands, name, range),
             (Self::Vsync, None) => self.switch(commands, name),
             (Self::Quality, None) => self.segments(commands, name),
-            (Self::Done, None) => self.button(commands, name),
+            (Self::Done | Self::Leave, None) => {
+                Skin::button(commands, self.key()).insert((self, name)).id()
+            }
             (_, None) => self.select(commands, name),
         }
     }
@@ -336,34 +341,6 @@ impl SettingControl {
                         Pickable::IGNORE,
                     ),
                 ],
-            ))
-            .id()
-    }
-
-    /// The glowing main action.
-    fn button(self, commands: &mut Commands<'_, '_>, name: Name) -> Entity {
-        commands
-            .spawn((
-                PressButton,
-                self,
-                name,
-                Skin::Primary,
-                Node {
-                    width: px(132),
-                    height: px(30),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
-                    ..default()
-                },
-                BoxShadow::new(GLOW, px(0), px(0), px(0), px(12)),
-                children![(
-                    LocalizedText(self.key()),
-                    TextFont::from_font_size(15.),
-                    TextColor(TEXT_BRIGHT),
-                    Pickable::IGNORE,
-                )],
             ))
             .id()
     }

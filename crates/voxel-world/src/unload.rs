@@ -6,21 +6,53 @@ use bevy::prelude::*;
 use voxel_chunk::{Chunk, ChunkPos};
 
 use crate::streaming::Streaming;
-use crate::{ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, Edited};
+use crate::{
+    ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, DroppedItem, Edited,
+    EditedChunks, Unsaved, WorldSave,
+};
 
-/// A loaded chunk as the sweep sees it: its data to cache if edited, and its visibility.
+/// A loaded chunk as the sweep sees it: its data to cache if edited or unsaved, and its
+/// visibility.
 type LoadedChunk<'a> = (
     Entity,
     &'a ChunkCoord,
     Option<&'a ChunkData>,
-    Has<Edited>,
+    (Has<Edited>, Has<Unsaved>),
     Option<&'a mut Visibility>,
 );
 
 impl ChunkMap {
+    /// Leaving a world: despawns its chunks and ground stacks at once, so that the hooks and
+    /// observers following them empty the section graph, drop index and stack bins before
+    /// the other exit systems run, then starts the remaining streaming records over. The
+    /// world must have been saved first; unsaved edits are dropped.
+    pub(crate) fn leave(world: &mut World) {
+        let chunks = std::mem::take(&mut world.resource_mut::<Self>().0);
+        let drops: Vec<Entity> = world
+            .query_filtered::<Entity, With<DroppedItem>>()
+            .iter(world)
+            .collect();
+        let (chunk_count, drop_count) = (chunks.len(), drops.len());
+        for entity in chunks.into_values().chain(drops) {
+            world.despawn(entity);
+        }
+        world.insert_resource(EditedChunks::default());
+        world.insert_resource(ChunkPlanner::default());
+        world.insert_resource(crate::sky::SkyColumns::default());
+        let save = world.remove_resource::<WorldSave>();
+        tracing::info!(
+            "left world {}: despawned {} chunks and {} ground stacks",
+            save.as_ref()
+                .map_or("without a save", |save| &save.level().name),
+            chunk_count,
+            drop_count
+        );
+    }
+
     /// Despawns chunks beyond the data radius plus `unload_margin` once the anchor enters
     /// another chunk, cancelling their tasks; edited chunks keep their data in
-    /// `EditedChunks`. Kept chunks beyond the view radius are hidden, so the view ends at the
+    /// `EditedChunks`, and so do unsaved ones while a world is saved, until their write
+    /// finishes. Kept chunks beyond the view radius are hidden, so the view ends at the
     /// chosen distance as soon as it changes.
     pub(crate) fn unload(
         mut commands: Commands<'_, '_>,
@@ -50,7 +82,10 @@ impl ChunkMap {
             + streaming.config.unload_margin as f32;
         let radius = streaming.config.radius as f32;
         let mut unloaded = 0;
-        for (entity, coord, data, was_edited, visibility) in &mut chunks {
+        let saving = streaming.save.is_some();
+        for (entity, coord, data, (was_edited, unsaved), visibility) in
+            &mut chunks
+        {
             // A new radius alone only hides and shows. Unloading waits for the anchor to
             // move, so dragging the slider past its final value drops nothing it reloads.
             if !moved || streaming.planner.within(coord.0, keep) {
@@ -65,9 +100,15 @@ impl ChunkMap {
                 }
                 continue;
             }
-            if was_edited && let Some(data) = data {
+            let cached = if saving { unsaved } else { was_edited };
+            if cached && let Some(data) = data {
                 streaming.edited.0.insert(coord.0, Arc::clone(&data.0));
-                if budget != 0 && matches!(data.0.as_ref(), Chunk::Dense(_)) {
+                // Written entries leave the cache by identity, so a saved world keeps the
+                // snapshot it is writing instead of compacting it.
+                if !saving
+                    && budget != 0
+                    && matches!(data.0.as_ref(), Chunk::Dense(_))
+                {
                     pending.push_back(coord.0);
                 }
             }

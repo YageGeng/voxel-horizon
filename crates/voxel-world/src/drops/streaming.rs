@@ -8,8 +8,9 @@ use voxel_physics::VoxelCollider;
 use super::{DropBin, DropIndex, DroppedItem, MergeSlot};
 use crate::{ChunkCoord, ChunkData, ReadVoxels, VoxelReader, WorldView};
 
+/// Stacks of unloaded chunks, waiting for their chunk to load again.
 #[derive(Resource, Default)]
-pub(super) struct DormantDrops {
+pub(crate) struct DormantDrops {
     parked: HashMap<ChunkPos, Vec<DroppedItem>>,
     departures: HashSet<ChunkPos>,
     unknown_departure: bool,
@@ -35,6 +36,16 @@ pub(super) struct StreamDrops<'w, 's> {
 }
 
 impl DormantDrops {
+    /// Every parked stack, for saving.
+    pub(crate) fn parked(&self) -> impl Iterator<Item = &DroppedItem> {
+        self.parked.values().flatten()
+    }
+
+    /// Parks a saved stack until its chunk loads.
+    pub(crate) fn park_saved(&mut self, item: DroppedItem) {
+        self.parked.entry(item.chunk()).or_default().push(item);
+    }
+
     /// Captures the departing coordinate before its chunk entity or data disappears.
     pub(super) fn departed(
         event: On<'_, '_, Remove<ChunkData>>,

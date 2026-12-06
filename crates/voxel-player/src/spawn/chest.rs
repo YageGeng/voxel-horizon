@@ -64,10 +64,12 @@ impl StarterChest {
         );
     }
 
-    /// Discards pending sites when the player leaves the session before terrain is ready.
+    /// Discards pending sites and an unspawned returning player when the player leaves
+    /// the session before terrain is ready.
     pub(crate) fn clear(mut commands: Commands<'_, '_>) {
         commands.remove_resource::<Self>();
         commands.remove_resource::<SpawnSite>();
+        commands.remove_resource::<crate::save::SavedPlayer>();
     }
 
     /// Waits at the first unknown site so streaming order cannot change the selected position.

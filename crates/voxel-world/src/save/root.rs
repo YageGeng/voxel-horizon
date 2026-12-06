@@ -1,0 +1,181 @@
+//! The folder of saved worlds: listing, naming new world folders and deleting them.
+
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::*;
+
+use super::{Level, SaveError};
+
+/// The folder holding every saved world, one folder each.
+#[derive(Clone, Debug, Resource)]
+pub struct SaveRoot(pub PathBuf);
+
+impl SaveRoot {
+    /// Characters Java's world folders replace, unsafe on some file system.
+    const RESERVED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+    /// `voxel-horizon/worlds` in the user's data folder: `$XDG_DATA_HOME`, else
+    /// `~/.local/share`, on Linux, and Bevy's preferences folder elsewhere.
+    #[must_use]
+    pub fn platform() -> Option<Self> {
+        let data = if cfg!(target_os = "linux") {
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::home_dir().map(|home| home.join(".local/share"))
+                })
+        } else {
+            bevy::platform::dirs::preferences_dir()
+        };
+        Some(Self(data?.join("voxel-horizon").join("worlds")))
+    }
+
+    /// Every world folder with its description, or why it cannot be read: readable worlds
+    /// by last play, newest first, then the unreadable ones by folder name.
+    #[must_use]
+    pub fn worlds(&self) -> Vec<(PathBuf, Result<Level, SaveError>)> {
+        let Ok(entries) = std::fs::read_dir(&self.0) else {
+            return Vec::new();
+        };
+        let mut worlds: Vec<_> = entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                path.is_dir().then(|| {
+                    let level = Level::read(&path);
+                    (path, level)
+                })
+            })
+            .collect();
+        worlds.sort_by(|(a, x), (b, y)| match (x, y) {
+            (Ok(x), Ok(y)) => y.last_played.cmp(&x.last_played),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => a.cmp(b),
+        });
+        worlds
+    }
+
+    /// An unused folder for a world called `name`: the name without reserved and control
+    /// characters, followed by ` (2)`, ` (3)` and so on when taken, like Java.
+    #[must_use]
+    pub fn new_folder(&self, name: &str) -> PathBuf {
+        let clean: String = name
+            .chars()
+            .map(|c| {
+                if c.is_control() || Self::RESERVED.contains(&c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        // Dots alone would name the folder itself or its parent.
+        let clean = match clean.trim() {
+            "" | "." | ".." => "world",
+            clean => clean,
+        };
+        let mut folder = self.0.join(clean);
+        let mut number = 2;
+        while folder.exists() {
+            folder = self.0.join(format!("{clean} ({number})"));
+            number += 1;
+        }
+        folder
+    }
+
+    /// Deletes the world in `dir`, which must be one of this root's world folders.
+    ///
+    /// # Errors
+    /// [`SaveError`] when `dir` lies elsewhere or cannot be removed.
+    pub fn delete(&self, dir: &Path) -> Result<(), SaveError> {
+        if dir.parent() != Some(self.0.as_path()) {
+            return Err(SaveError::Corrupt(format!(
+                "{} is not a world of {}",
+                dir.display(),
+                self.0.display()
+            )));
+        }
+        std::fs::remove_dir_all(dir)?;
+        tracing::info!("deleted world {}", dir.display());
+        Ok(())
+    }
+}
+
+impl Level {
+    /// Java's seed from the create screen's text: a random seed when blank, the number
+    /// itself when it is one, and otherwise the text's `String.hashCode`.
+    #[must_use]
+    pub fn parse_seed(text: &str) -> i32 {
+        let text = text.trim();
+        if text.is_empty() {
+            use std::hash::BuildHasher;
+            let random = std::hash::RandomState::new().hash_one(Self::now());
+            // Any 32 bits of the random hash make a seed.
+            return random as i32;
+        }
+        text.parse().unwrap_or_else(|_e| {
+            text.encode_utf16().fold(0_i32, |hash, unit| {
+                hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers stay themselves; other text hashes like Java's `String.hashCode`.
+    #[test]
+    fn seeds_follow_java() {
+        assert_eq!(Level::parse_seed(" 42 "), 42);
+        assert_eq!(Level::parse_seed("-7"), -7);
+        assert_eq!(Level::parse_seed("hello"), 99_162_322);
+        assert_eq!(
+            Level::parse_seed("Glacier"),
+            "Glacier".encode_utf16().fold(0_i32, |h, u| h
+                .wrapping_mul(31)
+                .wrapping_add(i32::from(u)))
+        );
+    }
+
+    /// Folder names drop reserved characters and number duplicates; deleting stays inside
+    /// the root; the list puts the latest world first.
+    #[test]
+    fn worlds_are_named_listed_and_deleted() {
+        let root = SaveRoot(
+            std::env::temp_dir()
+                .join(format!("voxel-root-test-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&root.0);
+        assert_eq!(root.new_folder("a/b:c"), root.0.join("a_b_c"));
+        assert_eq!(root.new_folder(" .. "), root.0.join("world"));
+        let write = |name: &str, last_played| {
+            let dir = root.new_folder(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let level = Level::builder()
+                .name(name.into())
+                .seed(1)
+                .last_played(last_played)
+                .build();
+            std::fs::write(
+                dir.join(Level::FILE),
+                serde_json::to_vec(&level).unwrap(),
+            )
+            .unwrap();
+            dir
+        };
+        let old = write("Home", 10);
+        let new = write("Home", 20);
+        assert_eq!(new, root.0.join("Home (2)"));
+        std::fs::create_dir_all(root.0.join("broken")).unwrap();
+        let listed: Vec<_> =
+            root.worlds().into_iter().map(|(dir, _)| dir).collect();
+        assert_eq!(listed, [new.clone(), old, root.0.join("broken")]);
+        assert!(root.delete(&root.0).is_err());
+        root.delete(&new).unwrap();
+        assert!(!new.exists());
+        std::fs::remove_dir_all(&root.0).unwrap();
+    }
+}

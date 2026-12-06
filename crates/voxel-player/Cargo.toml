@@ -20,6 +20,9 @@ voxel-worldgen = { workspace = true }
 # Engine
 bevy = { workspace = true }
 
+# Serialization
+serde = { workspace = true }
+
 # Infrastructure
 tracing = { workspace = true }
 typed-builder = { workspace = true }

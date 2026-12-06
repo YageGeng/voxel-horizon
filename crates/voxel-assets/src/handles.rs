@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::assemble::{ContentAssets, LoadStatus};
 use crate::path::ContentKind;
-use crate::{ContentFailure, GameState};
+use crate::{AfterLoading, ContentFailure, GameState};
 
 /// The content folder handle, kept alive while it loads, plus the load
 /// start time.
@@ -31,10 +31,12 @@ impl LoadingHandles {
     }
 
     /// Once everything loaded, assembles content resources and enters
-    /// `InGame`; any failure is logged and exits the app with an error.
+    /// `InGame`, or the state [`AfterLoading`] names; any failure is logged and exits the
+    /// app with an error.
     pub(crate) fn finish(
         mut commands: Commands<'_, '_>,
         handles: Option<Res<'_, LoadingHandles>>,
+        after: Option<Res<'_, AfterLoading>>,
         mut assets: ContentAssets<'_>,
         mut next: ResMut<'_, NextState<GameState>>,
         mut exit: MessageWriter<'_, AppExit>,
@@ -63,7 +65,7 @@ impl LoadingHandles {
                 commands.insert_resource(content.worldgen);
                 commands.insert_resource(content.hotbar);
                 commands.insert_resource(content.translations);
-                next.set(GameState::InGame);
+                next.set(after.map_or(GameState::InGame, |after| after.0));
             }
             Err(err) => {
                 tracing::error!("content loading failed: {}", err);

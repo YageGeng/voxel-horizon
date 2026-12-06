@@ -15,7 +15,7 @@ use voxel_block::{
 use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
-use crate::{ChunkData, ChunkMap, Edited, NeedsMesh};
+use crate::{ChunkData, ChunkMap, Edited, NeedsMesh, Unsaved};
 use propagation::{BlockChange, BlockChanges, ConnectionUpdate};
 
 /// Why a block could not be edited.
@@ -398,6 +398,8 @@ impl VoxelWorld<'_, '_> {
             self.drops.wake(id, offset, &mut self.commands);
         }
         let mut dirty = EntityHashSet::default();
+        // Chunks whose own data changed, including by flow and connections.
+        let mut written = EntityHashSet::default();
         let changed: Vec<IVec3> = changes.keys().copied().collect();
         for (cell, change) in changes {
             let (pos, local) = ChunkPos::from_world(cell);
@@ -413,6 +415,7 @@ impl VoxelWorld<'_, '_> {
             let mut data =
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
             Arc::make_mut(&mut data.0).set(local, change.after);
+            written.insert(entity);
             if explicit == Some(cell) {
                 self.commands.entity(entity).insert(Edited);
                 tracing::debug!(
@@ -474,6 +477,9 @@ impl VoxelWorld<'_, '_> {
         }
         for entity in dirty {
             self.commands.entity(entity).insert(NeedsMesh);
+        }
+        for entity in written {
+            self.commands.entity(entity).insert(Unsaved);
         }
         if let Some(ticks) = self.fluids.as_deref_mut() {
             let view = WorldView {

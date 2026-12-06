@@ -66,6 +66,27 @@ impl FluidTicks {
         }
     }
 
+    /// Pending ticks in due order, each with the time left until it falls due.
+    pub(crate) fn pending(&self) -> impl Iterator<Item = (IVec3, Duration)> {
+        self.queue
+            .iter()
+            .map(|(due, cell)| (*cell, due.saturating_sub(self.clock)))
+    }
+
+    /// Queues saved ticks, given in due order, to fall due their saved time after `now`.
+    pub(crate) fn restore(
+        &mut self,
+        now: Duration,
+        ticks: impl IntoIterator<Item = (IVec3, Duration)>,
+    ) {
+        self.clock = now;
+        for (cell, left) in ticks {
+            if self.scheduled.insert(cell) {
+                self.queue.push_back((now + left, cell));
+            }
+        }
+    }
+
     /// Runs the ticks due at this fixed step against the loaded world.
     pub(crate) fn flow(time: Res<'_, Time>, mut world: VoxelWorld<'_, '_>) {
         world.flow_fluids(time.elapsed());

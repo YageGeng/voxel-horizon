@@ -10,9 +10,11 @@ mod interaction;
 mod inventory;
 mod menu;
 mod physics;
+mod save;
 mod settings;
 mod spawn;
 mod theme;
+mod title;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
@@ -32,6 +34,7 @@ pub use interaction::Target;
 use interaction::{MinedBlock, Mining};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
+pub use save::StarterItems;
 pub use settings::{GameSettings, Graphics, LocalizedText};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
@@ -62,8 +65,10 @@ impl Plugin for VoxelPlayerPlugin {
                 avatar::AvatarPlugin,
                 hud::PerspectiveHud,
                 settings::SettingsUi,
+                title::TitlePlugin,
             ))
             .add_observer(MinedBlock::commit)
+            .add_observer(save::SavedPlayer::save)
             .init_resource::<voxel_render::MiningCracks>()
             .init_resource::<Inventory>()
             .add_message::<inventory::InventoryFull>()
@@ -83,7 +88,10 @@ impl Plugin for VoxelPlayerPlugin {
                     .run_if(in_game.clone()),
             )
             .add_message::<bevy::window::WindowEvent>()
-            .add_systems(OnEnter(GameState::InGame), InventoryHud::spawn)
+            .add_systems(
+                OnEnter(GameState::InGame),
+                (InventoryHud::spawn, save::SavedPlayer::restore),
+            )
             .add_systems(
                 Update,
                 (spawn::SpawnSite::prepare, spawn::StarterChest::prepare)

@@ -82,3 +82,29 @@ fn independent_toggle_properties_remain_usable() {
     let toggled = registry.toggled(panel).expect("declared toggle");
     assert_eq!(registry.property(toggled, "north"), Some("true"));
 }
+
+/// Every state's saved name reads back as the same state; unknown properties and values
+/// keep defaults, and unknown blocks or unclosed brackets are rejected.
+#[test]
+fn state_names_round_trip() {
+    let registry = register_panel("open", false).expect("panel registry");
+    for index in 0..registry.state_count() {
+        let id = BlockId(u16::try_from(index).expect("few states"));
+        let name = registry.state_name(id);
+        assert_eq!(registry.state_by_name(&name), Some(id), "{name}");
+    }
+    let panel = registry.default_state(
+        registry.block_by_name("panel").expect("registered panel"),
+    );
+    assert_eq!(
+        registry.state_name(panel),
+        "horizon:panel[east=false,north=false,open=false,south=false,west=false]"
+    );
+    let open = registry
+        .state_by_name("horizon:panel[open=true,color=red,north=maybe]")
+        .expect("known block");
+    assert_eq!(registry.property(open, "open"), Some("true"));
+    assert_eq!(registry.property(open, "north"), Some("false"));
+    assert_eq!(registry.state_by_name("horizon:missing"), None);
+    assert_eq!(registry.state_by_name("horizon:panel[open=true"), None);
+}

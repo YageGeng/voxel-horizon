@@ -5945,6 +5945,7 @@ name = "voxel-player"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "serde",
  "serde_json",
  "tracing",
  "typed-builder",
@@ -5979,6 +5980,9 @@ name = "voxel-world"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "flate2",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
  "typed-builder",

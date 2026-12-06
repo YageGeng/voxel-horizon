@@ -12,6 +12,7 @@ mod generate;
 mod map;
 mod mesh;
 mod planner;
+mod save;
 mod sky;
 mod stats;
 mod streaming;
@@ -47,6 +48,10 @@ pub use edit::{
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
 pub use planner::ChunkPlanner;
+pub use save::{
+    ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedSlot, SavedStack,
+    Unsaved, WorldSave,
+};
 pub use stats::{StreamingQueues, StreamingStats};
 pub use task::TaskOutcome;
 pub use translucent::{SortTask, TranslucentQuads};
@@ -81,6 +86,8 @@ impl Plugin for VoxelWorldPlugin {
             .init_resource::<FluidTicks>()
             .init_resource::<ChunkPlanner>()
             .init_resource::<StreamingStats>()
+            .add_observer(WorldSave::save)
+            .add_observer(save::WorldEntities::save)
             .configure_sets(
                 Update,
                 (
@@ -93,16 +100,40 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
             )
-            .add_systems(OnEnter(GameState::InGame), WorldFloor::create)
+            .add_systems(
+                OnEnter(GameState::InGame),
+                (
+                    WorldFloor::create,
+                    save::WorldEntities::restore
+                        .run_if(resource_exists::<WorldSave>),
+                ),
+            )
             .add_systems(
                 OnExit(GameState::InGame),
-                (Chests::clear, FluidTicks::clear),
+                (ChunkMap::leave, (Chests::clear, FluidTicks::clear)).chain(),
             )
             .add_systems(
                 FixedUpdate,
                 FluidTicks::flow
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
+            )
+            .add_systems(
+                Update,
+                // After unloading, so chunks leaving this frame start writing at once.
+                (WorldSave::autosave, WorldSave::flush)
+                    .chain()
+                    .after(StreamingSet::Plan)
+                    .run_if(in_state(GameState::InGame))
+                    .run_if(resource_exists::<WorldSave>),
+            )
+            .add_systems(
+                Last,
+                // After the window plugin writes `AppExit`, which ends the app this frame.
+                WorldSave::save_on_exit
+                    .in_set(bevy::app::OnAppExitSystems)
+                    .run_if(in_state(GameState::InGame))
+                    .run_if(resource_exists::<WorldSave>),
             )
             .add_systems(
                 PostUpdate,
