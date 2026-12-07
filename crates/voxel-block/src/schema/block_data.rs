@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
-/// Biome color that replaces a block's fixed tint on terrain, like Java Edition's grass,
+/// Biome color that replaces a block's fixed tint on terrain, like vanilla grass,
 /// foliage and water colors. The discriminant is its code in packed paint entries.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -44,17 +44,17 @@ pub enum ViewMedium {
     Water,
 }
 
-/// Marks a block as a fluid whose `level` property follows Java's water levels.
+/// Marks a block as a fluid whose `level` property follows the vanilla water levels.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FluidFile {
     /// Animated texture of flowing surfaces in the fluid texture array, sampled like
-    /// Java's 32-pixel `water_flow`; still textures are used when absent.
+    /// Vanilla 32-pixel `water_flow`; still textures are used when absent.
     #[serde(default)]
     pub flow_texture: Option<crate::ResourceLocation>,
 }
 
-/// Block light a block emits, like Java's `lightLevel` per state.
+/// Block light a block emits, like vanilla `lightLevel` per state.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum LightEmission {
@@ -80,7 +80,7 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub hardness: crate::Hardness,
-    /// Whether the block drops only when mined with a tool made for it, like Java Edition's
+    /// Whether the block drops only when mined with a tool made for it, like vanilla
     /// `requiresCorrectToolForDrops`.
     #[serde(default)]
     #[builder(default)]

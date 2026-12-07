@@ -98,6 +98,56 @@ fn plants_stand_on_sturdy_tops_and_break_with_them() {
     assert_eq!(drops, [cell]);
 }
 
+/// A torch stands on a full block but not on a bottom slab, hangs only on a wall's whole
+/// side, and drops once the block holding it is mined.
+#[test]
+fn torches_hang_on_sturdy_faces_and_drop_without_them() {
+    let mut app = common::test_app(1);
+    settle(&mut app, &[IVec3::new(0, 1, 0)]);
+    let registry = app.world().resource::<voxel_assets::Blocks>().0.clone();
+    let named = |name: &str| {
+        registry.default_state(registry.block_by_name(name).expect("fixture"))
+    };
+    let (standing, slab, stone) =
+        (named("torch"), named("slab"), named("stone"));
+    let wall = registry
+        .with_property(standing, "facing", "east")
+        .expect("wall torch");
+    // The holder, a torch on top of it, and one hung on its east side over open air.
+    let holder = IVec3::new(3, 40, 5);
+    let (top, side) = (holder + IVec3::Y, holder + IVec3::X);
+    for cell in [top, side, side - IVec3::Y, holder] {
+        set(&mut app, cell, BlockId::AIR).expect("clear the scene");
+    }
+    assert_eq!(set(&mut app, side, wall), Err(EditError::Unsupported(side)));
+    set(&mut app, holder, slab).expect("bottom slab");
+    assert_eq!(
+        set(&mut app, top, standing),
+        Err(EditError::Unsupported(top))
+    );
+    assert_eq!(set(&mut app, side, wall), Err(EditError::Unsupported(side)));
+    set(&mut app, holder, stone).expect("full block");
+    set(&mut app, top, standing).expect("the torch stands on stone");
+    set(&mut app, side, wall).expect("the torch hangs on stone");
+    set(&mut app, holder, BlockId::AIR).expect("mine the holder");
+    assert_eq!(
+        [get(&mut app, top), get(&mut app, side)],
+        [Some(BlockId::AIR); 2]
+    );
+    let item = common::item(&app, "torch");
+    let world = app.world_mut();
+    let mut drops: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .filter(|drop| drop.stack().item == item)
+        .map(|drop| drop.position().floor().as_ivec3())
+        .collect();
+    drops.sort_by_key(|cell| cell.to_array());
+    let mut expected = [top, side];
+    expected.sort_by_key(|cell| cell.to_array());
+    assert_eq!(drops, expected);
+}
+
 #[test]
 fn chunks_get_mesh_children() {
     let mut app = common::test_app(2);
@@ -565,7 +615,7 @@ fn underwater_fog_tracks_each_eye_and_restores_its_air_settings() {
     set(&mut app, cell + IVec3::Y, BlockId::AIR).unwrap();
     set(&mut app, cell + IVec3::X, glass).unwrap();
 
-    // A source stands 8/9 of a cell high, like Java's water.
+    // A source stands 8/9 of a cell high, like vanilla water.
     let wet = GlobalTransform::from_xyz(0.5, 69.888, 0.5);
     let waterline = GlobalTransform::from_xyz(0.5, 69.889, 0.5);
     let air_color = Color::srgb(0.9, 0.3, 0.1);

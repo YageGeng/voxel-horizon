@@ -40,6 +40,6 @@ pub use schema::{
     RotationFile, SmeltingResultFile, TagEntry, TagFile, ToolFile,
     TransformFile, VariantModel, VariantValue, ViewMedium,
 };
-pub use state::{BakedFace, BlockState, TileKey};
+pub use state::{BakedFace, BlockState, SupportType, TileKey};
 pub use tags::{TagExpander, TagId};
 pub use texture::{TextureRef, TextureTable};

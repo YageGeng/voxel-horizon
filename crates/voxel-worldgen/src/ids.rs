@@ -17,7 +17,7 @@ pub(crate) struct WorldgenIds {
     pub(crate) stone: BlockId,
     pub(crate) sand: BlockId,
     pub(crate) snow: BlockId,
-    /// The pack's default tree, shaped like Java's oak.
+    /// The pack's default tree, shaped like vanilla oak.
     pub(crate) oak: TreeBlocks<BlockId>,
     /// Birches mixed into forests, when the pack names them.
     #[builder(default)]

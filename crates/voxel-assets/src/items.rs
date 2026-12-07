@@ -29,17 +29,19 @@ pub struct ItemDef {
     pub tool: Option<Tool>,
 }
 
-/// A tool's blocks and speed, resolved against the block registry.
+/// A tool's blocks, speed and tier, resolved against the block registry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tool {
-    /// Tag of the blocks the tool mines faster and always harvests.
+    /// Tag of the blocks the tool mines faster and harvests.
     pub blocks: TagId,
     /// How many times faster than a bare hand it mines them.
     pub speed: f64,
+    /// Tag of the blocks too hard for the tool's tier: mined at its speed, never harvested.
+    pub incorrect: Option<TagId>,
 }
 
 impl Tool {
-    /// Resolves item `name`'s `file` to a registered tag and checks its speed.
+    /// Resolves item `name`'s `file` to registered tags and checks its speed.
     ///
     /// # Errors
     /// [`ContentError::Item`] for a tag the pack does not define or a speed that is not
@@ -58,15 +60,22 @@ impl Tool {
                 ),
             ));
         }
-        let blocks = blocks.tag(&file.mineable).ok_or_else(|| {
-            ContentError::item(
-                name,
-                format_args!("tool names unknown block tag {}", file.mineable),
-            )
-        })?;
+        let tag = |tag: &ResourceLocation| {
+            blocks.tag(tag).ok_or_else(|| {
+                ContentError::item(
+                    name,
+                    format_args!("tool names unknown block tag {}", tag),
+                )
+            })
+        };
         Ok(Self {
-            blocks,
+            blocks: tag(&file.mineable)?,
             speed: file.speed,
+            incorrect: file
+                .incorrect_for_drops
+                .as_ref()
+                .map(tag)
+                .transpose()?,
         })
     }
 }
@@ -169,7 +178,7 @@ impl ItemRegistry {
                 ),
             ));
         }
-        // Like Java, an item that wears out holds one per slot.
+        // Like vanilla, an item that wears out holds one per slot.
         if data.max_damage.is_some() && max_stack_size != 1 {
             return Err(ContentError::item(
                 &name,
@@ -420,7 +429,7 @@ mod tests {
     }
 
     /// An item that wears out carries its limit; a limit on a stackable item fails the load,
-    /// as Java forbids damageable stacks.
+    /// as the vanilla game forbids damageable stacks.
     #[test]
     fn max_damage_needs_a_single_item_slot() {
         let blocks = blocks(None);
@@ -441,35 +450,52 @@ mod tests {
         );
     }
 
-    /// A tool resolves its tag; an unknown tag or a speed that is not positive fails the load.
+    /// A tool resolves its tags; an unknown tag or a speed that is not positive fails the
+    /// load.
     #[test]
     fn tools_resolve_their_tag_and_reject_bad_data() {
         let blocks = blocks(None);
-        let tool = |mineable: &str, speed: f64| {
+        let tool = |mineable: &str, speed: f64, incorrect: Option<&str>| {
             let mut pick = extra("pick", 1);
             pick.1.tool = Some(ToolFile {
                 mineable: id(mineable),
                 speed,
+                incorrect_for_drops: incorrect.map(id),
             });
             ItemRegistry::build(&blocks, ItemDisplay::default(), [pick])
         };
-        let items = tool("mineable/pickaxe", 4.0).unwrap();
+        let items = tool("mineable/pickaxe", 4.0, None).unwrap();
         let pick = items.by_name(&id("pick")).unwrap();
         let def = items.get(pick).unwrap().tool.unwrap();
         assert_eq!(Some(def.blocks), blocks.tag(&id("mineable/pickaxe")));
         assert!((def.speed - 4.0).abs() < f64::EPSILON);
+        assert_eq!(def.incorrect, None);
         let stone = blocks.block_by_name("stone").unwrap();
         assert!(blocks.has_tag(blocks.default_state(stone), def.blocks));
-        for (mineable, speed, reason) in [
+        let tiered =
+            tool("mineable/pickaxe", 2.0, Some("mineable/pickaxe")).unwrap();
+        let pick = tiered.by_name(&id("pick")).unwrap();
+        assert_eq!(
+            tiered.get(pick).unwrap().tool.unwrap().incorrect,
+            blocks.tag(&id("mineable/pickaxe"))
+        );
+        for (mineable, speed, incorrect, reason) in [
             (
                 "mineable/axe",
                 4.0,
+                None,
                 "unknown block tag horizon:mineable/axe",
             ),
-            ("mineable/pickaxe", 0.0, "tool speed 0"),
-            ("mineable/pickaxe", -1.0, "tool speed -1"),
+            (
+                "mineable/pickaxe",
+                4.0,
+                Some("needs_stone_tool"),
+                "unknown block tag horizon:needs_stone_tool",
+            ),
+            ("mineable/pickaxe", 0.0, None, "tool speed 0"),
+            ("mineable/pickaxe", -1.0, None, "tool speed -1"),
         ] {
-            let err = tool(mineable, speed).unwrap_err();
+            let err = tool(mineable, speed, incorrect).unwrap_err();
             assert!(
                 matches!(&err, ContentError::Item { item, .. } if item.to_string() == "horizon:pick")
                     && err.to_string().contains(reason),

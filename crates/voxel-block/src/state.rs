@@ -296,17 +296,75 @@ impl BlockState {
         self.occludes.iter().all(|o| *o)
     }
 
-    /// Whether one collision box spans the whole top face, so that a block needing support
-    /// can stand on it: full blocks and top slabs, but not bottom slabs, fences or plants.
+    /// Whether one collision box covers `support`'s part of the cell's `face`, so that a
+    /// block hanging on that face holds, like vanilla `isFaceSturdy`: a full block's top
+    /// is sturdy for both, a fence post's only at its center, a bottom slab's for neither.
     #[must_use]
-    pub fn has_sturdy_top(&self) -> bool {
+    pub fn is_face_sturdy(&self, face: Face, support: SupportType) -> bool {
         const EDGE: f32 = 1e-4;
+        let (lo, hi) = match support {
+            SupportType::Full => (0., 1.),
+            SupportType::Center => (7. / 16., 9. / 16.),
+        };
+        // The covered patch: flat at the face's plane, `lo..hi` along the other two axes.
+        let normal = face.normal();
+        let plane = normal.max(IVec3::ZERO).as_vec3();
+        let across = Vec3::ONE - normal.abs().as_vec3();
+        let (min, max) = (plane + across * lo, plane + across * hi);
         self.collision.iter().any(|b| {
-            b.max.y >= 1. - EDGE
-                && b.min.x <= EDGE
-                && b.min.z <= EDGE
-                && b.max.x >= 1. - EDGE
-                && b.max.z >= 1. - EDGE
+            b.min.cmple(min + EDGE).all() && b.max.cmpge(max - EDGE).all()
         })
+    }
+}
+
+/// How much of a face must be sturdy to hold a block, like vanilla `SupportType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportType {
+    /// The whole face, like the wall behind a wall torch or the ground under a plant.
+    Full,
+    /// The middle 2/16 square, like the top of a post under a standing torch.
+    Center,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state that collides with `boxes`, given in 1/16 of a block.
+    fn shaped(boxes: &[([f32; 3], [f32; 3])]) -> BlockState {
+        BlockState::builder()
+            .block(1)
+            .collision(
+                boxes
+                    .iter()
+                    .map(|&(min, max)| Aabb {
+                        min: Vec3::from(min) / 16.,
+                        max: Vec3::from(max) / 16.,
+                    })
+                    .collect(),
+            )
+            .build()
+    }
+
+    /// Like vanilla `isFaceSturdy`: a full block holds on every face, a fence post only at
+    /// the middle of its top, a bottom slab nowhere on top, and nothing without collision.
+    #[test]
+    fn faces_are_sturdy_like_vanilla_support_types() {
+        let full = shaped(&[([0.; 3], [16.; 3])]);
+        let post = shaped(&[([6., 0., 6.], [10., 24., 10.])]);
+        let slab = shaped(&[([0.; 3], [16., 8., 16.])]);
+        let sturdy = |state: &BlockState, face| {
+            [SupportType::Full, SupportType::Center]
+                .map(|support| state.is_face_sturdy(face, support))
+        };
+        for face in Face::ALL {
+            assert_eq!(sturdy(&full, face), [true, true], "{face:?}");
+        }
+        assert_eq!(sturdy(&post, Face::Up), [false, true]);
+        assert_eq!(sturdy(&post, Face::North), [false, false]);
+        assert_eq!(sturdy(&slab, Face::Up), [false, false]);
+        assert_eq!(sturdy(&slab, Face::Down), [true, true]);
+        assert_eq!(sturdy(&slab, Face::East), [false, false]);
+        assert_eq!(sturdy(&shaped(&[]), Face::Up), [false, false]);
     }
 }

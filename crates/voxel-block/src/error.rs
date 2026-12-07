@@ -148,7 +148,7 @@ pub enum RegistryError {
         "block `{block}`: surface_drop {drop} must be in 0..=15 and nonzero values require the translucent render layer"
     )]
     BadSurfaceDrop { block: String, drop: u8 },
-    /// A fluid must declare Java's `level` property with the values 0 to 15 in order.
+    /// A fluid must declare the vanilla `level` property with the values 0 to 15 in order.
     #[error(
         "block `{block}`: a fluid needs a `level` property with the values 0 to 15 in order"
     )]

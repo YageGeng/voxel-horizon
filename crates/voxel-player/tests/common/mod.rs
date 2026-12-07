@@ -121,6 +121,13 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
                 "../../../../assets/content/data/horizon/block/iron_ore.json"
             ),
         ),
+        // The shipped torch, which hangs on whatever holds it.
+        (
+            "torch",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/torch.json"
+            ),
+        ),
     ].into_iter().chain(
         ["short_grass", "tall_grass", "seed_grass", "poppy", "fern", "reed"].map(|name|
             (name, include_str!("../../../../assets/content/data/horizon/block/tall_grass.json")))
@@ -153,7 +160,7 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         id("workbench"),
         BlockStateFile::from_json(cube_state).expect("workbench state"),
     );
-    // The shipped furnace, which burns like Java's.
+    // The shipped furnace, which burns like vanilla.
     states.insert(
         id("furnace"),
         BlockStateFile::from_json(cube_state).expect("furnace state"),
@@ -261,6 +268,16 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             TagFile::from_json(r#"{"values":["horizon:iron_ore"]}"#)
                 .expect("pickaxe tag parses"),
         ),
+        (
+            id("needs_stone_tool"),
+            TagFile::from_json(include_str!("../../../../assets/content/data/horizon/tags/block/needs_stone_tool.json"))
+                .expect("shipped tier tag"),
+        ),
+        (
+            id("incorrect_for_wooden_tool"),
+            TagFile::from_json(include_str!("../../../../assets/content/data/horizon/tags/block/incorrect_for_wooden_tool.json"))
+                .expect("shipped tier tag"),
+        ),
     ]);
     let models = HashMap::from([
         (
@@ -290,7 +307,8 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
 /// Block items plus `horizon:stone_pickaxe`, a single opaque-texel sprite holding one per
 /// slot that mines `mineable/pickaxe` at the shipped speed, the `horizon:raw_iron` the
 /// shipped ore drops, `horizon:planks` and `horizon:stick` to craft with, and
-/// `horizon:iron_ingot` and `horizon:coal` for the furnace.
+/// `horizon:iron_ingot` and `horizon:coal` for the furnace, and the shipped
+/// `horizon:wooden_pickaxe`, too weak for iron ore.
 pub fn pickaxe_items(
     registry: &BlockRegistry,
     display: ItemDisplay,
@@ -310,8 +328,24 @@ pub fn pickaxe_items(
             tool: Some(ToolFile {
                 mineable: "mineable/pickaxe".parse().expect("tag id"),
                 speed: 4.0,
+                incorrect_for_drops: None,
             }),
             max_damage: std::num::NonZeroU16::new(131),
+        },
+        model(),
+    );
+    let wooden = (
+        "wooden_pickaxe".parse().expect("item id"),
+        ItemDataFile {
+            max_stack_size: 1,
+            tool: Some(ToolFile {
+                mineable: "mineable/pickaxe".parse().expect("tag id"),
+                speed: 2.0,
+                incorrect_for_drops: Some(
+                    "incorrect_for_wooden_tool".parse().expect("tag id"),
+                ),
+            }),
+            max_damage: std::num::NonZeroU16::new(59),
         },
         model(),
     );
@@ -328,12 +362,13 @@ pub fn pickaxe_items(
             material("stick"),
             material("iron_ingot"),
             material("coal"),
+            wooden,
         ],
     )
     .expect("test items")
 }
 
-/// Java's recipes over the fixture's items: a log makes four planks, two stacked planks four
+/// Vanilla recipes over the fixture's items: a log makes four planks, two stacked planks four
 /// sticks, and planks over sticks the stone pickaxe, which needs a 3×3 grid. Raw iron
 /// smelts to an iron ingot; coal burns 1600 ticks and planks 300.
 pub fn recipes(items: &ItemRegistry) -> Recipes {

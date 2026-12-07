@@ -20,6 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_render::DayTime;
 
 use voxel_assets::GameState;
 
@@ -118,7 +119,7 @@ pub struct WorldSave {
 }
 
 impl WorldSave {
-    /// Java's autosave interval of 6000 game ticks.
+    /// Vanilla autosave interval of 6000 game ticks.
     const AUTOSAVE: Duration = Duration::from_secs(300);
     /// Wait after a failed write, so that a full disk does not retry every frame.
     const RETRY: Duration = Duration::from_secs(5);
@@ -418,7 +419,12 @@ impl WorldSave {
     }
 
     /// Queues every unsaved loaded chunk; with [`SaveWorld::wait`], also waits for the
-    /// running write and writes everything left before returning.
+    /// running write and writes everything left before returning. `level.json` takes the
+    /// clock's time of day.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an observer gets its context only as parameters: the save, the chunks it queues and the clock whose time it records"
+    )]
     pub(crate) fn save(
         event: On<'_, '_, SaveWorld>,
         save: Option<ResMut<'_, Self>>,
@@ -430,12 +436,16 @@ impl WorldSave {
         >,
         chunks: Query<'_, '_, &ChunkData>,
         mut cache: ResMut<'_, EditedChunks>,
+        day: Option<Res<'_, DayTime>>,
         mut commands: Commands<'_, '_>,
     ) {
         let Some(mut save) = save else {
             return;
         };
         let started = Instant::now();
+        if let Some(day) = day {
+            save.level.day_time = day.ticks;
+        }
         save.requested = unsaved
             .iter()
             .map(|(entity, coord, data)| {
@@ -470,6 +480,19 @@ impl WorldSave {
             count,
             started.elapsed().as_millis()
         );
+    }
+
+    /// Sets the clock to the saved time of day when the world is entered, running.
+    pub(crate) fn resume(save: Res<'_, Self>, mut commands: Commands<'_, '_>) {
+        tracing::info!(
+            "world {} resumes at day time {}",
+            save.level.name,
+            save.level.day_time
+        );
+        commands.insert_resource(DayTime {
+            ticks: save.level.day_time,
+            advance: true,
+        });
     }
 
     /// Saves in the background every [`Self::AUTOSAVE`].

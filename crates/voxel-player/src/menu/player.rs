@@ -62,7 +62,7 @@ impl InventoryPlayer<'_, '_> {
         true
     }
 
-    /// Java's drop key over `slot`: throws one item or the whole stack, only with nothing
+    /// Vanilla drop key over `slot`: throws one item or the whole stack, only with nothing
     /// carried, and takes them only once they are thrown. A crafting result throws whole
     /// batches; with the whole-stack modifier it keeps crafting and throwing while the result
     /// stays the same item.
@@ -88,7 +88,7 @@ impl InventoryPlayer<'_, '_> {
         }
     }
 
-    /// Java's click beyond the panel: throws all or one of the carried stack.
+    /// Vanilla click beyond the panel: throws all or one of the carried stack.
     pub(super) fn throw_carried(
         &mut self,
         menu: &mut ContainerMenu<'_>,

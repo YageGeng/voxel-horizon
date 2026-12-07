@@ -1,4 +1,4 @@
-//! Java Edition's water flow: scheduled fluid ticks that spread, fall, refill and drain.
+//! Vanilla water flow: scheduled fluid ticks that spread, fall, refill and drain.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use voxel_block::{BlockId, BlockRegistry, FluidLevel};
 
 use crate::{ReadVoxels, VoxelWorld};
 
-/// Fluid cells waiting for their tick, in due order, like Java's scheduled fluid ticks.
+/// Fluid cells waiting for their tick, in due order, like vanilla scheduled fluid ticks.
 #[derive(Debug, Default, Resource)]
 pub struct FluidTicks {
     /// Time of the latest flow step; new ticks fall due one delay after it.
@@ -20,13 +20,13 @@ pub struct FluidTicks {
 }
 
 impl FluidTicks {
-    /// Java's water tick delay of 5 game ticks.
+    /// Vanilla water tick delay of 5 game ticks.
     pub const DELAY: Duration = Duration::from_millis(250);
     /// Ticks run per flow step; the rest wait so a flood cannot stall a frame.
     const MAX_PER_STEP: usize = 4096;
 
     /// Schedules every fluid among `cell` and its six neighbors after `cell` changed, as
-    /// Java's neighbor updates and `onPlace` do; `fluid` tells which cells hold one now.
+    /// Vanilla neighbor updates and `onPlace` do; `fluid` tells which cells hold one now.
     pub(crate) fn changed(
         &mut self,
         cell: IVec3,
@@ -113,13 +113,13 @@ impl FlowCell {
         self.fluid.is_some_and(FluidLevel::is_source)
     }
 
-    /// Java's `canPassThrough`: fluid can enter or cross the cell, and it is no source.
+    /// Vanilla `canPassThrough`: fluid can enter or cross the cell, and it is no source.
     fn passable(self) -> bool {
         !self.solid && !self.is_source()
     }
 }
 
-/// One of Java's `FlowingFluid.tick` calls, planned against the loaded world. Reads see
+/// One of the vanilla `FlowingFluid.tick` calls, planned against the loaded world. Reads see
 /// the tick's own earlier writes, and reading an unloaded cell postpones the whole tick.
 pub(crate) struct FlowTick<'a, F> {
     registry: &'a BlockRegistry,
@@ -130,11 +130,11 @@ pub(crate) struct FlowTick<'a, F> {
 }
 
 impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
-    /// Java's water `slopeFindDistance`: how far sideways flow looks for a drop.
+    /// Vanilla water `slopeFindDistance`: how far sideways flow looks for a drop.
     const SLOPE_FIND_DISTANCE: u8 = 4;
-    /// Slope distance meaning no drop in reach, like Java's 1000.
+    /// Slope distance meaning no drop in reach, like vanilla 1000.
     const NO_DROP: u8 = u8::MAX;
-    /// Horizontal neighbors in Java's `Direction.Plane.HORIZONTAL` order.
+    /// Horizontal neighbors in vanilla `Direction.Plane.HORIZONTAL` order.
     const HORIZONTAL: [IVec3; 4] =
         [IVec3::NEG_Z, IVec3::X, IVec3::Z, IVec3::NEG_X];
 
@@ -203,7 +203,7 @@ impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
         self.writes.push((cell, id));
     }
 
-    /// Java's `getNewLiquid`: what `cell` holds given its neighbors. Two sources beside a
+    /// Vanilla `getNewLiquid`: what `cell` holds given its neighbors. Two sources beside a
     /// cell over a solid block or a source refill it, fluid above makes it fall, and
     /// otherwise it holds one less than its fullest horizontal neighbor.
     fn new_liquid(&self, cell: IVec3) -> Option<Option<FluidLevel>> {
@@ -227,12 +227,12 @@ impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
         Some((amount > 1).then(|| FluidLevel::flowing(amount - 1)))
     }
 
-    /// Java's `isWaterHole`: fluid at `cell` can drop into the cell below it.
+    /// Vanilla `isWaterHole`: fluid at `cell` can drop into the cell below it.
     fn hole(&self, cell: IVec3) -> Option<bool> {
         Some(!self.cell(cell - IVec3::Y)?.solid)
     }
 
-    /// Java's `spread`: fall into an open cell below, and spread sideways from a source,
+    /// Vanilla `spread`: fall into an open cell below, and spread sideways from a source,
     /// over a floor, or from a column fed by three sources.
     fn spread(&mut self, cell: IVec3, level: FluidLevel) -> Option<()> {
         let below = cell - IVec3::Y;
@@ -255,7 +255,7 @@ impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
         Some(())
     }
 
-    /// Java's `spreadToSides`: flow into empty neighbors on the way to the nearest drop.
+    /// Vanilla `spreadToSides`: flow into empty neighbors on the way to the nearest drop.
     fn spread_to_sides(
         &mut self,
         cell: IVec3,
@@ -300,7 +300,7 @@ impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
         Some(())
     }
 
-    /// Java's `getSlopeDistance`: steps from `cell` to the nearest drop within reach,
+    /// Vanilla `getSlopeDistance`: steps from `cell` to the nearest drop within reach,
     /// never stepping back through `from`.
     fn slope_distance(
         &self,
@@ -543,7 +543,7 @@ mod tests {
         }
     }
 
-    /// A source on a flat floor settles into Java's diamond of radius 7.
+    /// A source on a flat floor settles into the vanilla diamond of radius 7.
     #[test]
     fn source_on_flat_ground_spreads_seven_cells() {
         let mut pond = Pond::new(12);
@@ -577,7 +577,7 @@ mod tests {
     }
 
     /// A walled source in the air falls as a full column, then spreads seven cells over
-    /// the floor. (An open source would first spill one cell to each side, as in Java.)
+    /// the floor. (An open source would first spill one cell to each side, as in vanilla.)
     #[test]
     fn falling_water_lands_and_spreads() {
         let mut pond = Pond::new(12);

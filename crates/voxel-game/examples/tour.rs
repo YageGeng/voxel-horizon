@@ -42,6 +42,11 @@ fn main() -> AppExit {
     App::new()
         .add_plugins((GamePlugin, FrameTimeDiagnosticsPlugin::default()))
         .insert_resource(OutDir(out))
+        // The sun where the scenery was tuned, so the shots stay comparable.
+        .insert_resource(voxel_render::DayTime {
+            ticks: voxel_render::DayTime::TUNED,
+            advance: false,
+        })
         .add_systems(
             Update,
             // The world it edits exists only in game.
@@ -363,7 +368,7 @@ impl TourInfo<'_, '_> {
             }
             234 => info.right_click(&mut commands, ButtonState::Pressed),
             235 => info.right_click(&mut commands, ButtonState::Released),
-            // Java's wooden pickaxe pattern.
+            // Vanilla wooden pickaxe pattern.
             238 => info.fill_grid(&[
                 (0, "planks"),
                 (1, "planks"),

@@ -43,7 +43,7 @@ impl MenuBlock {
         }
     }
 
-    /// Whether `state` is still a block that opens this menu, like Java's `stillValid`.
+    /// Whether `state` is still a block that opens this menu, like vanilla `stillValid`.
     pub(crate) fn opened_by(
         self,
         registry: &BlockRegistry,
@@ -270,7 +270,7 @@ impl InventoryMenu {
     }
 
     /// Puts what a closed menu left outside the bag, the carried stack and the crafting
-    /// grid's, back into it, like Java's `clearContainer`: what does not fit is thrown, and
+    /// grid's, back into it, like vanilla `clearContainer`: what does not fit is thrown, and
     /// what cannot be thrown from here stays for the next frame.
     pub(crate) fn return_loose(
         menu: Res<'_, Self>,

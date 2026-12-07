@@ -1,6 +1,7 @@
 {
   "hardness": 1.5,
   "requires_tool": true,
+  "drop": "horizon:cobblestone",
   "solid": true,
   "render_layer": "opaque"
 }

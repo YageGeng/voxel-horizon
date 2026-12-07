@@ -1,5 +1,5 @@
-//! Java's crafting recipes: shaped patterns anywhere in the grid and mirrored, shapeless lists
-//! in any order, and the load-time checks with Java's wording.
+//! Vanilla crafting recipes: shaped patterns anywhere in the grid and mirrored, shapeless lists
+//! in any order, and the load-time checks with vanilla wording.
 use voxel_inventory::{
     Ingredient, Item, ItemStack, Recipe, RecipeBook, RecipeError,
 };
@@ -15,7 +15,7 @@ fn one(item: Item) -> Option<ItemStack> {
     Some(ItemStack::new(item, 1))
 }
 
-/// Java's wooden pickaxe: a row of planks over two sticks.
+/// Vanilla wooden pickaxe: a row of planks over two sticks.
 fn pickaxe() -> Recipe {
     Recipe::shaped(
         &["###", " | ", " | "],
@@ -25,17 +25,17 @@ fn pickaxe() -> Recipe {
         ],
         ItemStack::new(PICKAXE, 1),
     )
-    .expect("Java's pickaxe pattern")
+    .expect("vanilla pickaxe pattern")
 }
 
-/// Java's sticks: two planks stacked, a 1×2 pattern.
+/// Vanilla sticks: two planks stacked, a 1×2 pattern.
 fn sticks() -> Recipe {
     Recipe::shaped(
         &["#", "#"],
         [("#", Ingredient::from(PLANKS))],
         ItemStack::new(STICK, 4),
     )
-    .expect("Java's stick pattern")
+    .expect("vanilla stick pattern")
 }
 
 /// A shaped pattern matches wherever it lies in the grid, as drawn or mirrored, and fails with
@@ -152,7 +152,7 @@ fn the_first_matching_recipe_wins() {
     assert_eq!(book.craft(&[one(LOG)], 1), Some(ItemStack::new(PLANKS, 4)));
 }
 
-/// Malformed recipes are refused with Java's messages.
+/// Malformed recipes are refused with vanilla messages.
 #[test]
 fn malformed_recipes_are_refused() {
     let planks = || [("#", Ingredient::from(PLANKS))];

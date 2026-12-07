@@ -3,6 +3,7 @@
   "max_damage": 59,
   "tool": {
     "mineable": "horizon:mineable/axe",
-    "speed": 2.0
+    "speed": 2.0,
+    "incorrect_for_drops": "horizon:incorrect_for_wooden_tool"
   }
 }

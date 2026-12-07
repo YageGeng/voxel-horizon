@@ -99,7 +99,7 @@ impl InputWindow<'_, '_> {
                 selected_by_digit = true;
                 input.hotbar.select(slot);
             }
-            // Java's number keys swap the hovered slot with that hotbar slot.
+            // Vanilla number keys swap the hovered slot with that hotbar slot.
             InventoryEvent::Select(slot) => {
                 if let Some(hovered) = batch.hovered(panel)
                     && let Some(hotbar) = storage.layout.hotbar(slot.index())

@@ -217,20 +217,25 @@ impl Mining {
         feedback.cracks.set_if_neq(MiningCracks(visible));
     }
 
-    /// Mining time of `state` with `tool` in hand, and whether the block then drops. A tool
-    /// whose tag holds the block mines it at its speed and always harvests it; otherwise
-    /// the block mines at hand speed and drops only if it does not require a tool.
+    /// Mining time of `state` with `tool` in hand, and whether the block then drops, like
+    /// Vanilla tool rules. A tool whose tag holds the block mines it at its speed and
+    /// harvests it, unless the block is too hard for the tool's tier; otherwise the block
+    /// mines at hand speed. A block that does not require a tool always drops.
     fn breaking(
         registry: &BlockRegistry,
         state: BlockId,
         tool: Option<Tool>,
     ) -> (Duration, bool) {
         let block = registry.block_of(state);
-        let speed = tool
-            .filter(|tool| registry.has_tag(state, tool.blocks))
-            .map(|tool| tool.speed);
-        let drops = speed.is_some() || !block.requires_tool;
-        (block.hardness.duration(speed.unwrap_or(1.0), drops), drops)
+        let tool = tool.filter(|tool| registry.has_tag(state, tool.blocks));
+        let harvests = tool.is_some_and(|tool| {
+            !tool
+                .incorrect
+                .is_some_and(|tag| registry.has_tag(state, tag))
+        });
+        let drops = harvests || !block.requires_tool;
+        let speed = tool.map_or(1.0, |tool| tool.speed);
+        (block.hardness.duration(speed, drops), drops)
     }
 
     /// Game time between rounds of chips while a block holds.

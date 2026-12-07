@@ -1,5 +1,5 @@
 //! Chunk blocks as saved on disk: a palette of state names, then one palette index per
-//! cell, zlib-compressed like the chunks of Java's region files.
+//! cell, zlib-compressed like the chunks of the vanilla region files.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

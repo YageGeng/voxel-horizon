@@ -47,7 +47,7 @@ impl<'a> RecipeResolver<'a> {
     ///
     /// # Errors
     /// [`ContentError::Recipe`] for the first recipe naming an unknown item or tag, a tag
-    /// inside an item list, or breaking Java's pattern, count and cooking time rules;
+    /// inside an item list, or breaking the vanilla pattern, count and cooking time rules;
     /// [`ContentError::Fuels`] for a fuel map naming an unknown item or tag.
     pub(crate) fn book(
         &self,
@@ -337,7 +337,7 @@ mod tests {
         );
     }
 
-    /// Unknown names, a tag inside an item list and Java's pattern rules fail the load with
+    /// Unknown names, a tag inside an item list and the vanilla pattern rules fail the load with
     /// the recipe's id.
     #[test]
     fn bad_recipes_name_the_recipe() {

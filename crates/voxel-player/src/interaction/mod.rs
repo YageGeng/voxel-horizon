@@ -13,7 +13,7 @@ use voxel_assets::Items;
 use voxel_block::{BlockId, BlockState, TagId};
 use voxel_inventory::Item;
 use voxel_physics::{Ray, RayHit, VoxelCollider};
-use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld, WorldView};
+use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
 
@@ -186,18 +186,31 @@ impl Target {
         };
         let state =
             world.registry().placement_state(block, hit.face, direction);
-        match world
-            .set_block_if(cell, state, |cell, state| view.accepts(cell, state))
-        {
+        // A block that attaches, like a torch, tries each side until one holds it.
+        let clicked = (cell != hit.cell).then_some(hit.face);
+        let candidates =
+            world.registry().attachments(state, clicked, direction);
+        let placed = candidates
+            .into_iter()
+            .map(|state| {
+                world.set_block_if(cell, state, |cell, state| {
+                    view.accepts(cell, state)
+                })
+            })
+            .find(|result| !matches!(result, Err(EditError::Unsupported(_))));
+        match placed {
             // Neighbor rules can resolve a requested state back to the one already present.
-            Ok(old) if world.block(cell) != Some(old) => {
+            Some(Ok(old)) if world.block(cell) != Some(old) => {
                 let slot = held.selection.index();
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));
             }
-            Ok(_) => {}
-            Err(err) => {
+            Some(Ok(_)) => {}
+            Some(Err(err)) => {
                 tracing::debug!("place at {} failed: {}", cell, err)
+            }
+            None => {
+                tracing::debug!("place at {} failed: nothing holds it", cell)
             }
         }
     }
@@ -237,7 +250,7 @@ impl HeldBlock<'_> {
     }
 
     /// Wears the selected tool by one use, as mining a block that takes time to break does
-    /// in Java; a worn-out tool leaves its slot empty. Items that are not tools do not wear.
+    /// in vanilla; a worn-out tool leaves its slot empty. Items that are not tools do not wear.
     fn wear_tool(&mut self) {
         let slot = self.selection.index();
         let Some(stack) = self.inventory.stack(slot) else {

@@ -10,8 +10,8 @@ import super::voxel_fog::apply_fog;
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
-@if(VOXEL_BLEND)
-import bevy_pbr::render::mesh_view_bindings::view;
+import super::voxel_sun::daylight;
+import bevy_pbr::render::mesh_view_bindings::{lights, view};
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::globals,
@@ -27,7 +27,7 @@ var block_sampler: sampler;
 // [frames, frame_ms] per array layer.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<storage, read> animations: array<vec2<u32>>;
-// Flowing water's own array of larger frames, like Java's 32-pixel `water_flow`, and its
+// Flowing water's own array of larger frames, like vanilla 32-pixel `water_flow`, and its
 // [frames, frame_ms] per layer. Only blended surfaces sample it.
 @if(VOXEL_BLEND)
 @group(constants::MATERIAL_BIND_GROUP) @binding(108)
@@ -118,6 +118,14 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
             let backlight = foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
             out.color = vec4(out.color.rgb + backlight, out.color.a);
         }
+    } else {
+        // Faces without directional shading, like vanilla unshaded plants, take the daylight
+        // that reaches them and the night's ambient light, at the 0.45 share Bevy's ambient
+        // term gives the rough faces around them.
+        out.color = vec4(
+                out.color.rgb * (daylight(in.world_position.xyz) + 0.45 * lights.ambient_color.rgb * view.exposure),
+                out.color.a,
+            );
     }
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
     let block_light = level / 15.0;

@@ -1,40 +1,15 @@
-//! Furnaces burn at Java's 20 game ticks a second, counted from the fixed timestep, but only
-//! while their chunk is loaded, like Java's block entity ticks.
-
-use std::time::Duration;
+//! Furnaces burn on the game ticks, but only while their chunk is loaded, like vanilla block
+//! entity ticks.
 
 use bevy::prelude::*;
-use voxel_assets::Recipes;
 use voxel_inventory::RecipeBook;
 
-use crate::{Furnaces, ReadVoxels, VoxelWorld};
-
-impl Furnaces {
-    /// One Java game tick.
-    const TICK: Duration = Duration::from_millis(50);
-
-    /// Runs the game ticks this fixed step completes, carrying the remainder in `clock`.
-    pub(crate) fn burn(
-        time: Res<'_, Time>,
-        mut clock: Local<'_, Duration>,
-        recipes: Option<Res<'_, Recipes>>,
-        mut world: VoxelWorld<'_, '_>,
-    ) {
-        let Some(recipes) = recipes else {
-            return;
-        };
-        *clock += time.delta();
-        while *clock >= Self::TICK {
-            *clock -= Self::TICK;
-            world.tick_furnaces(&recipes.0);
-        }
-    }
-}
+use crate::{ReadVoxels, VoxelWorld};
 
 impl VoxelWorld<'_, '_> {
     /// One game tick of every furnace whose block is loaded; a furnace that lit or went out
     /// switches its block's lit state, which brings its light and lit faces.
-    fn tick_furnaces(&mut self, recipes: &RecipeBook) {
+    pub(crate) fn tick_furnaces(&mut self, recipes: &RecipeBook) {
         let Some(furnaces) = self.furnaces.as_deref() else {
             return;
         };

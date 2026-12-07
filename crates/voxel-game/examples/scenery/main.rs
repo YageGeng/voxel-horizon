@@ -14,7 +14,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
-use voxel_render::TerrainQuality;
+use voxel_render::{DayTime, TerrainQuality};
 use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.
@@ -208,7 +208,9 @@ impl View {
     }
 }
 
-/// Runs the game on the reference seed without the player's avatar in view.
+/// Runs the game on the reference seed without the player's avatar in view: `scenery
+/// [out] [high|performance] [ticks]`, the clock stopped at `ticks`, by default
+/// [`DayTime::TUNED`], when the sun stands where the views were tuned.
 fn main() -> AppExit {
     let mut args = std::env::args().skip(1);
     let out = args
@@ -231,8 +233,20 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     }
+    let ticks = match args.next().map(|ticks| ticks.parse()) {
+        None => DayTime::TUNED,
+        Some(Ok(ticks)) => ticks,
+        Some(Err(error)) => {
+            eprintln!("the time of day must be a tick count: {error}");
+            return AppExit::error();
+        }
+    };
     app.add_plugins(GamePlugin)
         .insert_resource(WorldSeed(View::SEED))
+        .insert_resource(DayTime {
+            ticks,
+            advance: false,
+        })
         .insert_resource(HidePlayerAvatar)
         .insert_resource(OutDir(out))
         // Before input handling, so the F4 press is seen in the frame it is made.

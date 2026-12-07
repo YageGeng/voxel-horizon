@@ -11,7 +11,7 @@ use super::{Level, SaveError};
 pub struct SaveRoot(pub PathBuf);
 
 impl SaveRoot {
-    /// Characters Java's world folders replace, unsafe on some file system.
+    /// Characters the vanilla game's world folders replace, unsafe on some file system.
     const RESERVED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
     /// `voxel-horizon/worlds` in the user's data folder: `$XDG_DATA_HOME`, else
@@ -57,7 +57,7 @@ impl SaveRoot {
     }
 
     /// An unused folder for a world called `name`: the name without reserved and control
-    /// characters, followed by ` (2)`, ` (3)` and so on when taken, like Java.
+    /// characters, followed by ` (2)`, ` (3)` and so on when taken, like vanilla.
     #[must_use]
     pub fn new_folder(&self, name: &str) -> PathBuf {
         let clean: String = name
@@ -103,7 +103,7 @@ impl SaveRoot {
 }
 
 impl Level {
-    /// Java's seed from the create screen's text: a random seed when blank, the number
+    /// Vanilla seed from the create screen's text: a random seed when blank, the number
     /// itself when it is one, and otherwise the text's `String.hashCode`.
     #[must_use]
     pub fn parse_seed(text: &str) -> i32 {
@@ -126,9 +126,9 @@ impl Level {
 mod tests {
     use super::*;
 
-    /// Numbers stay themselves; other text hashes like Java's `String.hashCode`.
+    /// Numbers stay themselves; other text hashes like vanilla `String.hashCode`.
     #[test]
-    fn seeds_follow_java() {
+    fn seeds_follow_vanilla() {
         assert_eq!(Level::parse_seed(" 42 "), 42);
         assert_eq!(Level::parse_seed("-7"), -7);
         assert_eq!(Level::parse_seed("hello"), 99_162_322);

@@ -17,7 +17,7 @@ impl MergeSlot {
     const RADIUS: f32 = 0.75;
 
     /// Full or flying stacks do not need a merge lookup. Floating stacks never rest, so
-    /// they merge while they bob, as Java's items merge in motion.
+    /// they merge while they bob, as vanilla items merge in motion.
     pub(super) fn for_item(item: &DroppedItem) -> Option<Self> {
         ((item.motion.at_rest() || item.motion.floating)
             && item.stack.count > 0

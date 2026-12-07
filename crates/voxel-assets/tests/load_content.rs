@@ -11,7 +11,7 @@ use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
     ItemIcons, Items, Recipes, Translations, VoxelAssetsPlugin, WorldSeed,
 };
-use voxel_block::{BiomeTint, DisplayTransform, Layer};
+use voxel_block::{BiomeTint, DisplayTransform, Face, Layer, SupportType};
 use voxel_inventory::{Item, ItemStack};
 use voxel_worldgen::WorldgenConfig;
 
@@ -65,11 +65,27 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 31);
+    assert_eq!(blocks.0.block_count(), 33);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
     assert_eq!(blocks.0.emissions().level(lamp), 15);
+    // A torch glows like vanilla in every state: standing on a post's top, or hung on the
+    // whole face of the wall behind it.
+    let torch = blocks.0.block_by_name("torch").expect("shipped torch");
+    let standing = blocks.0.default_state(torch);
+    let wall = blocks.0.with_property(standing, "facing", "north").unwrap();
+    assert_eq!(
+        [standing, wall].map(|id| blocks.0.emissions().level(id)),
+        [14, 14]
+    );
+    assert_eq!(
+        [standing, wall].map(|id| blocks.0.support(id)),
+        [
+            Some((Face::Down, SupportType::Center)),
+            Some((Face::South, SupportType::Full))
+        ]
+    );
     assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
     assert_eq!(
         blocks.0.block(slots[5]).name.to_string(),
@@ -97,11 +113,11 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 37 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
+    // 39 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
     // front's two frames and 14 item sprites; the entity chest atlas is only a composite
     // source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 98);
+    assert_eq!(layers, 100);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -178,7 +194,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
 }
 
 /// Grass, its plants, leaves and water take biome colors on their tinted faces, birch
-/// leaves keep Java's fixed birch color, and the shipped worldgen gives every biome its
+/// leaves keep the vanilla fixed birch color, and the shipped worldgen gives every biome its
 /// colors.
 #[test]
 fn shipped_vegetation_and_water_follow_biome_colors() {
@@ -207,7 +223,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         });
         assert!(biomes.contains(&Some(biome as u8)), "{name}: {biomes:?}");
     }
-    // Every birch leaf face, and at least one, keeps Java's birch color.
+    // Every birch leaf face, and at least one, keeps the vanilla birch color.
     let birch = registry.block_by_name("birch_leaves").unwrap();
     let mut paints = std::collections::BTreeSet::new();
     registry
@@ -231,12 +247,12 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
     );
 }
 
-/// The shipped stone pickaxe, axe and shovel cover Java's blocks of their kind at stone
-/// speed. Only stone, ore, the furnace and snow need a tool to drop: Java hardness gives a bare hand the
+/// The shipped stone pickaxe, axe and shovel cover vanilla blocks of their kind at stone
+/// speed. Only stone, ore, the furnace and snow need a tool to drop: vanilla hardness gives a bare hand the
 /// slow no-drop time on them, the usual time elsewhere, and the right tool a quarter of the
 /// harvesting time. Ores yield stackable coal and raw iron; other blocks drop themselves.
 #[test]
-fn shipped_tools_cover_their_blocks_and_mine_like_java() {
+fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let blocks = &app.world().resource::<Blocks>().0;
@@ -254,7 +270,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
         assert_eq!(
             item.max_damage(),
             Some(131),
-            "{tool_kind} wears like Java's"
+            "{tool_kind} wears like vanilla"
         );
         (tool_kind, tool)
     });
@@ -275,7 +291,14 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
         [
             (
                 "pickaxe",
-                vec!["coal_ore", "furnace", "iron_ore", "stone", "stone_slab"]
+                vec![
+                    "coal_ore",
+                    "cobblestone",
+                    "furnace",
+                    "iron_ore",
+                    "stone",
+                    "stone_slab"
+                ]
             ),
             (
                 "axe",
@@ -306,6 +329,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
         needed,
         [
             "coal_ore",
+            "cobblestone",
             "furnace",
             "iron_ore",
             "snow",
@@ -313,8 +337,30 @@ fn shipped_tools_cover_their_blocks_and_mine_like_java() {
             "stone_slab"
         ]
     );
+    // Wooden tools, like vanilla `incorrect_for_wooden_tool`, mine only iron ore without
+    // harvesting it.
+    for tool_kind in ["pickaxe", "axe", "shovel"] {
+        let item = items
+            .by_name(&format!("horizon:wooden_{tool_kind}").parse().unwrap())
+            .unwrap();
+        let incorrect = items
+            .get(item)
+            .unwrap()
+            .tool
+            .and_then(|tool| tool.incorrect)
+            .expect("wooden tools have a tier");
+        let mut too_hard: Vec<_> = kinds()
+            .filter(|&kind| {
+                blocks.has_tag(blocks.default_state(kind), incorrect)
+            })
+            .map(|kind| blocks.block(kind).name.path())
+            .collect();
+        too_hard.sort_unstable();
+        assert_eq!(too_hard, ["iron_ore"], "{tool_kind}");
+    }
     for (name, bare, tooled, drop) in [
-        ("stone", 7.5, 0.5625, "stone"),
+        ("stone", 7.5, 0.5625, "cobblestone"),
+        ("cobblestone", 10.0, 0.75, "cobblestone"),
         ("stone_slab", 10.0, 0.75, "stone_slab"),
         ("coal_ore", 15.0, 1.125, "coal"),
         ("iron_ore", 15.0, 1.125, "raw_iron"),
@@ -540,15 +586,15 @@ fn stone_tools_load_as_unplaceable_single_items() {
 }
 
 /// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
-/// wooden pickaxe that wears like Java's, only in the 3×3 grid.
+/// wooden pickaxe that wears like vanilla, only in the 3×3 grid.
 #[test]
-fn shipped_recipes_craft_smelt_and_burn_like_java() {
+fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    assert_eq!(recipes.len(), 22);
+    assert_eq!(recipes.len(), 24);
     let one = |name: &str| {
         Some(ItemStack::new(
             items
@@ -587,23 +633,40 @@ fn shipped_recipes_craft_smelt_and_burn_like_java() {
     assert_eq!(craft(&pickaxe, 3), Some(("wooden_pickaxe".into(), 1)));
     let stone = [one("stone"); 3];
     assert_eq!(craft(&stone, 3), Some(("stone_slab".into(), 6)));
+    for fuel in ["coal", "charcoal"] {
+        assert_eq!(
+            craft(&[one(fuel), None, one("stick"), None], 2),
+            Some(("torch".into(), 4)),
+            "{fuel}"
+        );
+    }
     let wooden = one("wooden_pickaxe").unwrap().item;
     assert_eq!(wooden.max_damage(), Some(59));
     let tool = items.get(wooden).unwrap().tool.unwrap();
     assert!((tool.speed - 2.0).abs() < f64::EPSILON);
 
-    let ring = [
-        one("stone"),
-        one("stone"),
-        one("stone"),
-        one("stone"),
+    // Like vanilla, the furnace and stone tools take cobblestone, not stone.
+    let ring = |name: &str| {
+        let mut grid = [one(name); 9];
+        if let Some(center) = grid.get_mut(4) {
+            *center = None;
+        }
+        grid
+    };
+    assert_eq!(craft(&ring("cobblestone"), 3), Some(("furnace".into(), 1)));
+    assert_eq!(craft(&ring("stone"), 3), None);
+    let stone_pickaxe = [
+        one("cobblestone"),
+        one("cobblestone"),
+        one("cobblestone"),
         None,
-        one("stone"),
-        one("stone"),
-        one("stone"),
-        one("stone"),
+        one("stick"),
+        None,
+        None,
+        one("stick"),
+        None,
     ];
-    assert_eq!(craft(&ring, 3), Some(("furnace".into(), 1)));
+    assert_eq!(craft(&stone_pickaxe, 3), Some(("stone_pickaxe".into(), 1)));
     let smelted = |name: &str| {
         recipes.smelting(one(name).unwrap()).map(|recipe| {
             let result = recipe.result();
@@ -616,6 +679,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_java() {
     assert_eq!(smelted("raw_iron"), Some(("iron_ingot".into(), 200)));
     assert_eq!(smelted("birch_log"), Some(("charcoal".into(), 200)));
     assert_eq!(smelted("sand"), Some(("glass".into(), 200)));
+    assert_eq!(smelted("cobblestone"), Some(("stone".into(), 200)));
     assert_eq!(smelted("stone"), None);
     let burns = |name: &str| recipes.burn_time(one(name).unwrap().item);
     assert_eq!(
@@ -802,7 +866,7 @@ fn animated_water_stays_translucent_at_every_mip_level() {
         "water must remain visible and let the bed show through"
     );
 
-    // Flowing water samples Java's 32-pixel, 32-frame strip from its own array.
+    // Flowing water samples the vanilla 32-pixel, 32-frame strip from its own array.
     let def = registry.block_of(water);
     assert!((0..16).all(|level| {
         registry.state(voxel_block::BlockId(water.0 + level)).fluid

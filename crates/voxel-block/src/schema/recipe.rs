@@ -1,4 +1,4 @@
-//! `data/<ns>/recipe/*.json`: Java's crafting and smelting recipes, with this engine's
+//! `data/<ns>/recipe/*.json`: vanilla crafting and smelting recipes, with this engine's
 //! `horizon:` types; and `data/<ns>/data_maps/item/furnace_fuels.json`, the fuels that burn
 //! in a furnace.
 
@@ -8,19 +8,19 @@ use serde::Deserialize;
 
 use crate::ResourceLocation;
 
-/// A recipe file. Like Java, fields this engine does not read, such as `category` and
+/// A recipe file. Like vanilla, fields this engine does not read, such as `category` and
 /// `group`, are ignored.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum RecipeFile {
-    /// Java's `crafting_shaped`: rows of key symbols, a space for an empty cell.
+    /// Vanilla `crafting_shaped`: rows of key symbols, a space for an empty cell.
     #[serde(rename = "horizon:crafting_shaped", alias = "crafting_shaped")]
     Shaped {
         pattern: Vec<String>,
         key: BTreeMap<String, IngredientFile>,
         result: RecipeResultFile,
     },
-    /// Java's `crafting_shapeless`: ingredients that may lie anywhere in the grid.
+    /// Vanilla `crafting_shapeless`: ingredients that may lie anywhere in the grid.
     #[serde(
         rename = "horizon:crafting_shapeless",
         alias = "crafting_shapeless"
@@ -29,8 +29,8 @@ pub enum RecipeFile {
         ingredients: Vec<IngredientFile>,
         result: RecipeResultFile,
     },
-    /// Java's `smelting`: a furnace cooks one ingredient into one item in `cookingtime`
-    /// game ticks. Java's `experience` is ignored; this engine has none.
+    /// Vanilla `smelting`: a furnace cooks one ingredient into one item in `cookingtime`
+    /// game ticks. Vanilla `experience` is ignored; this engine has none.
     #[serde(rename = "horizon:smelting", alias = "smelting")]
     Smelting {
         ingredient: IngredientFile,
@@ -41,13 +41,13 @@ pub enum RecipeFile {
 }
 
 impl RecipeFile {
-    /// Serde default for a smelting recipe's cooking time: 200 ticks, like Java's furnace.
+    /// Serde default for a smelting recipe's cooking time: 200 ticks, like vanilla furnace.
     const fn cooking_time() -> u32 {
         200
     }
 }
 
-/// What a smelting recipe makes: always one item, like Java's single-item result.
+/// What a smelting recipe makes: always one item, like vanilla single-item result.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SmeltingResultFile {
     pub id: ResourceLocation,
@@ -72,7 +72,7 @@ pub struct FuelFile {
 pub enum IngredientFile {
     /// An item id, or `#` and an item tag id.
     One(String),
-    /// Any of these item ids; Java allows no tag here.
+    /// Any of these item ids; vanilla allows no tag here.
     AnyOf(Vec<String>),
 }
 
@@ -85,7 +85,7 @@ pub struct RecipeResultFile {
 }
 
 impl RecipeResultFile {
-    /// Serde default for [`Self::count`], one item like Java.
+    /// Serde default for [`Self::count`], one item like vanilla.
     const fn one() -> u8 {
         1
     }
@@ -96,11 +96,11 @@ mod tests {
     use super::*;
     use crate::FromJson;
 
-    /// Every recipe type parses with Java's fields, ignores display-only ones, and defaults
+    /// Every recipe type parses with the vanilla fields, ignores display-only ones, and defaults
     /// the result count to one and the cooking time to 200 ticks; fuel maps parse like
     /// NeoForge's.
     #[test]
-    fn recipes_parse_like_java() {
+    fn recipes_parse_like_vanilla() {
         let shaped = RecipeFile::from_json(
             r##"{"type":"horizon:crafting_shaped","category":"misc",
                 "pattern":["#","#"],"key":{"#":"#horizon:planks"},

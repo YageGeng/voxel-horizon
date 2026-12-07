@@ -26,6 +26,10 @@ pub struct Level {
     /// When the world was last saved, in seconds since the Unix epoch.
     #[builder(default = Level::now())]
     pub last_played: u64,
+    /// The time of day in game ticks, like vanilla `DayTime`; a new world starts at its
+    /// first sunrise.
+    #[builder(default)]
+    pub day_time: u64,
 }
 
 impl Level {
@@ -72,7 +76,7 @@ pub struct SavedStack {
     pub components: SavedComponents,
 }
 
-/// A stack's components as saved, like Java's `components` map.
+/// A stack's components as saved, like vanilla `components` map.
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
 )]

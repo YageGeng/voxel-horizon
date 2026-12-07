@@ -68,7 +68,7 @@ impl TagTable {
     }
 }
 
-/// Expands tag files into the members of every tag, like Java's tag loader. Block tags and
+/// Expands tag files into the members of every tag, like vanilla tag loader. Block tags and
 /// item tags share it; members are numbered by `by_name`.
 #[derive(TypedBuilder)]
 pub struct TagExpander<'a> {

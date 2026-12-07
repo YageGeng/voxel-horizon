@@ -51,19 +51,23 @@ impl ConnectionUpdate<'_, '_> {
         })
     }
 
-    /// Whether `id` at `cell` needs support and the block below cannot give it. An unloaded
-    /// cell below keeps the block, like an unloaded side keeps a connection.
+    /// Whether `id` at `cell` hangs on a neighbor whose face toward it is not sturdy enough.
+    /// An unloaded holder keeps the block, like an unloaded side keeps a connection.
     pub(super) fn unsupported(&self, cell: IVec3, id: BlockId) -> bool {
         let registry = self.view.registry;
-        registry.needs_support(id)
-            && cell
-                .checked_sub(IVec3::Y)
-                .and_then(|below| self.block(below))
-                .is_some_and(|below| !registry.state(below).has_sturdy_top())
+        registry.support(id).is_some_and(|(side, support)| {
+            cell.checked_add(side.normal())
+                .and_then(|holder| self.block(holder))
+                .is_some_and(|holder| {
+                    !registry
+                        .state(holder)
+                        .is_face_sturdy(side.opposite(), support)
+                })
+        })
     }
 
     /// Queues the cells that depend on `cell`'s type: its horizontal sides for connections
-    /// and the cell above for support.
+    /// and wall-hung blocks, and the cell above for blocks standing on it.
     fn notify(&mut self, cell: IVec3) {
         self.pending.extend(
             Face::HORIZONTAL

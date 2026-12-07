@@ -152,7 +152,7 @@ impl InventoryHud {
 
     /// Builds `layout`'s screen on demand on the shared glass screen: each section a grid
     /// under its heading, a crafting result in one row with its grid and an arrow, and a
-    /// furnace's slots in one row with its flame and progress arrow, like Java's screens.
+    /// furnace's slots in one row with its flame and progress arrow, like vanilla screens.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
         layout: &MenuLayout,

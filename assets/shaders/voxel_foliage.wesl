@@ -5,6 +5,7 @@
 import bevy_pbr::render::mesh_view_bindings::{directional_shadow_textures, lights, view};
 import bevy_pbr::render::shadows::{get_cascade_index, world_to_directional_light_local};
 import bevy_render::maths::PI;
+import super::voxel_sun::sunlight;
 
 // Share of the sunlight striking a leaf's far side that it passes on through.
 const FOLIAGE_TRANSMISSION: f32 = 0.5;
@@ -51,5 +52,5 @@ fn foliage_backlight(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>) 
         return vec3(0.0);
     }
     let through = FOLIAGE_TRANSMISSION * exp(-FOLIAGE_DENSITY * foliage_depth(position));
-    return albedo * (*light).color.rgb * (back * through / PI) * view.exposure;
+    return albedo * sunlight(position) * (back * through / PI) * view.exposure;
 }

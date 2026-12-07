@@ -190,7 +190,7 @@ impl MeshBuffers {
         );
     }
 
-    /// Appends a fluid face Java's way: its corners may slope, so the normal comes from
+    /// Appends a fluid face the vanilla way: its corners may slope, so the normal comes from
     /// the geometry. A `fluid_layer` of the fluid texture array replaces the face's own
     /// texture on flowing surfaces.
     pub(crate) fn push_fluid_face(

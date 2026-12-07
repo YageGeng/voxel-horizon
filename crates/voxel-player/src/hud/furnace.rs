@@ -1,5 +1,5 @@
 //! A furnace screen's row and gauges: the flame shows how much of the fuel is left and the
-//! arrow fills as the ingredient cooks, like Java's `AbstractFurnaceScreen`.
+//! arrow fills as the ingredient cooks, like vanilla `AbstractFurnaceScreen`.
 use bevy::prelude::*;
 use voxel_inventory::Section;
 use voxel_world::Furnaces;
@@ -102,7 +102,7 @@ impl FurnaceGauge {
         InventoryHud::grid(commands, row, 2, result, 1);
     }
 
-    /// Fills the open furnace's flame like Java's `getLitProgress`, a whole pixel of its 14
+    /// Fills the open furnace's flame like vanilla `getLitProgress`, a whole pixel of its 14
     /// at least while lit, and its arrow like `getBurnProgress`, in its 24 pixels.
     pub(crate) fn refresh(
         menu: Res<'_, InventoryMenu>,

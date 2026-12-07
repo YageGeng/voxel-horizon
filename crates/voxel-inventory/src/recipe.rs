@@ -1,4 +1,4 @@
-//! Java's crafting recipes: shaped patterns and shapeless ingredient lists, matched against a
+//! Vanilla crafting recipes: shaped patterns and shapeless ingredient lists, matched against a
 //! crafting grid like `ShapedRecipePattern`, `ShapelessRecipe` and `CraftingInput`; and what
 //! a furnace cooks and burns, like `SmeltingRecipe` and `FuelValues`.
 
@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Item, ItemStack};
 
-/// The items one recipe slot accepts, like Java's `Ingredient`. Items compare by id only,
+/// The items one recipe slot accepts, like vanilla `Ingredient`. Items compare by id only,
 /// so a worn tool still counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ingredient(BTreeSet<u16>);
@@ -32,7 +32,7 @@ impl From<Item> for Ingredient {
     }
 }
 
-/// Why a recipe is invalid, worded like Java's recipe codec errors.
+/// Why a recipe is invalid, worded like vanilla recipe codec errors.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RecipeError {
     #[error("Invalid pattern: empty pattern not allowed")]
@@ -73,22 +73,22 @@ pub struct Recipe {
 /// How a recipe's ingredients must lie in the grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shape {
-    /// Java's shaped pattern, trimmed of empty rows and columns: `width` columns of cells,
+    /// Vanilla shaped pattern, trimmed of empty rows and columns: `width` columns of cells,
     /// row by row, `None` for a cell that must stay empty.
     Shaped {
         width: usize,
         cells: Vec<Option<Ingredient>>,
     },
-    /// Java's shapeless list: each ingredient takes one occupied cell, anywhere.
+    /// Vanilla shapeless list: each ingredient takes one occupied cell, anywhere.
     Shapeless(Vec<Ingredient>),
 }
 
 impl Recipe {
-    /// The largest grid side, Java's `ShapedRecipePattern.MAX_SIZE`.
+    /// The largest grid side, vanilla `ShapedRecipePattern.MAX_SIZE`.
     const MAX_SIDE: usize = 3;
 
-    /// Java's `crafting_shaped`: `pattern` rows of symbols, each symbol an ingredient of
-    /// `key` and a space an empty cell, trimmed of empty rows and columns like Java's
+    /// Vanilla `crafting_shaped`: `pattern` rows of symbols, each symbol an ingredient of
+    /// `key` and a space an empty cell, trimmed of empty rows and columns like vanilla
     /// `shrink`.
     ///
     /// # Errors
@@ -124,7 +124,7 @@ impl Recipe {
             }
             symbols.insert(char, ingredient);
         }
-        // Java's shrink: the bounding box of every non-space symbol.
+        // Vanilla shrink: the bounding box of every non-space symbol.
         let filled = |c: &char| *c != ' ';
         let used = |row: &Vec<char>| row.iter().any(filled);
         let top = rows
@@ -165,7 +165,7 @@ impl Recipe {
         Self::checked(Shape::Shaped { width, cells }, result)
     }
 
-    /// Java's `crafting_shapeless`: one to nine ingredients, each taking one occupied cell.
+    /// Vanilla `crafting_shapeless`: one to nine ingredients, each taking one occupied cell.
     ///
     /// # Errors
     /// The ingredient count is outside one to nine, an ingredient accepts nothing, or the
@@ -238,7 +238,7 @@ impl Recipe {
 }
 
 /// Whether every one of `items` can take a different ingredient not yet in `used`, a bit per
-/// ingredient, trying each in turn like Java's `StackedContents`. Items are paired in order,
+/// ingredient, trying each in turn like vanilla `StackedContents`. Items are paired in order,
 /// so `used` alone says which remain; `failed` remembers the sets that left them unpaired,
 /// which bounds the search by the 2⁹ sets instead of the 9! orderings.
 fn pair(
@@ -265,7 +265,7 @@ fn pair(
     paired
 }
 
-/// A crafting grid trimmed to the bounding box of its occupied cells, like Java's
+/// A crafting grid trimmed to the bounding box of its occupied cells, like vanilla
 /// `CraftingInput.ofPositioned`.
 struct Input {
     width: usize,
@@ -299,7 +299,7 @@ impl Input {
     }
 }
 
-/// A furnace recipe, like Java's `SmeltingRecipe`: one ingredient cooks into one item.
+/// A furnace recipe, like vanilla `SmeltingRecipe`: one ingredient cooks into one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Smelting {
     ingredient: Ingredient,
@@ -308,7 +308,7 @@ pub struct Smelting {
 }
 
 impl Smelting {
-    /// Java's `smelting`: `ingredient` cooks into one `result` in `cooking_time` game ticks.
+    /// Vanilla `smelting`: `ingredient` cooks into one `result` in `cooking_time` game ticks.
     ///
     /// # Errors
     /// The ingredient accepts nothing or the cooking time is zero, which would never finish.
@@ -348,7 +348,7 @@ impl Smelting {
 pub struct RecipeBook {
     crafting: Vec<Recipe>,
     smelting: Vec<Smelting>,
-    /// Game ticks one item burns, by item id, like Java's `FuelValues`.
+    /// Game ticks one item burns, by item id, like vanilla `FuelValues`.
     fuels: BTreeMap<u16, u32>,
 }
 
@@ -364,7 +364,7 @@ impl FromIterator<Recipe> for RecipeBook {
 
 impl RecipeBook {
     /// What `grid`, rows of `width` cells, crafts: the result of the first matching recipe,
-    /// like Java's `RecipeManager.getRecipeFor`.
+    /// like vanilla `RecipeManager.getRecipeFor`.
     #[must_use]
     pub fn craft(
         &self,
@@ -399,7 +399,7 @@ impl RecipeBook {
         self
     }
 
-    /// The smelting recipe that cooks `stack`: the first that accepts it, like Java's
+    /// The smelting recipe that cooks `stack`: the first that accepts it, like vanilla
     /// `RecipeManager.getRecipeFor`.
     #[must_use]
     pub fn smelting(&self, stack: ItemStack) -> Option<&Smelting> {

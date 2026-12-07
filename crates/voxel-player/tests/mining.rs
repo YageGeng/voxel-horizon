@@ -162,7 +162,7 @@ fn held_mining_uses_game_time_and_each_new_targets_hardness() {
     }
 }
 
-/// Ore drops only for the pickaxe: a bare hand takes Java's slow no-drop time (3 x 5 s) and
+/// Ore drops only for the pickaxe: a bare hand takes the vanilla slow no-drop time (3 x 5 s) and
 /// leaves nothing; the pickaxe breaks it in a quarter of the harvesting time (3 x 1.5 / 4 s)
 /// and drops raw iron. On dirt, which its tag does not hold, the pickaxe is only a hand.
 #[test]
@@ -189,9 +189,34 @@ fn ore_drops_only_for_the_pickaxe_and_breaks_at_its_speed() {
     }
 }
 
+/// A wooden pickaxe is too weak for iron ore, like vanilla `incorrect_for_wooden_tool`: it
+/// still mines at its own speed, with the slow no-drop time (3 x 5 / 2 s), and leaves
+/// nothing.
+#[test]
+fn a_wooden_pickaxe_mines_iron_ore_without_a_drop() {
+    let hz = 16;
+    let mut scene = Scene::new(hz);
+    let wooden = common::item(&scene.0, "wooden_pickaxe");
+    assert!(
+        scene
+            .0
+            .world_mut()
+            .resource_mut::<Inventory>()
+            .collect_one(wooden)
+    );
+    scene.hold(0);
+    let ore = scene.place(FRONT, "iron_ore");
+    scene.press();
+    scene.frames(hz * 15 / 2 - 1);
+    assert_eq!(scene.block(FRONT), ore);
+    scene.frames(1);
+    assert_eq!(scene.block(FRONT), BlockId::AIR);
+    assert!(scene.drops().is_empty());
+}
+
 /// Each block that takes time to break wears the pickaxe by one use, even dirt, which its tag
 /// does not hold; grass, which breaks on contact, does not. The last use breaks the pickaxe,
-/// like Java's `hurtAndBreak`, and leaves the hand empty.
+/// like vanilla `hurtAndBreak`, and leaves the hand empty.
 #[test]
 fn mining_wears_the_pickaxe_until_it_breaks() {
     let mut scene = Scene::new(16);

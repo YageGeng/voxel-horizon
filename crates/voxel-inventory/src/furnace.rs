@@ -1,9 +1,9 @@
-//! Java's furnace: fuel burns down tick by tick while the ingredient cooks into its result,
+//! Vanilla furnace: fuel burns down tick by tick while the ingredient cooks into its result,
 //! like `AbstractFurnaceBlockEntity.serverTick`.
 
 use crate::{Container, ItemStack, RecipeBook, Smelting, TransferAmount};
 
-/// A furnace's four counters, in game ticks, named like Java's saved fields.
+/// A furnace's four counters, in game ticks, named like vanilla saved fields.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, typed_builder::TypedBuilder,
 )]
@@ -21,7 +21,7 @@ pub struct FurnaceTimers {
 /// One placed furnace: its ingredient, fuel and result slots and its counters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Furnace {
-    /// Java's slot order: [`Self::INGREDIENT`], [`Self::FUEL`], [`Self::RESULT`].
+    /// Vanilla slot order: [`Self::INGREDIENT`], [`Self::FUEL`], [`Self::RESULT`].
     pub slots: Container<3>,
     pub timers: FurnaceTimers,
     /// The ingredient the cooking progress belongs to, as of the last tick.
@@ -35,7 +35,7 @@ impl Furnace {
     pub const FUEL: usize = 1;
     /// Slot the cooked items collect in.
     pub const RESULT: usize = 2;
-    /// Java's cooking time for an ingredient no recipe accepts.
+    /// Vanilla cooking time for an ingredient no recipe accepts.
     const DEFAULT_COOKING_TIME: u32 = 200;
 
     /// A furnace holding `slots` with `timers`, as when loading a saved one; its progress
@@ -55,7 +55,7 @@ impl Furnace {
         self.timers.lit_time_remaining > 0
     }
 
-    /// How much of the current fuel is left, 0 to 1, like Java's `getLitProgress`.
+    /// How much of the current fuel is left, 0 to 1, like vanilla `getLitProgress`.
     #[must_use]
     pub fn lit_progress(&self) -> f32 {
         let total = match self.timers.lit_total_time {
@@ -65,7 +65,7 @@ impl Furnace {
         (self.timers.lit_time_remaining as f32 / total as f32).clamp(0., 1.)
     }
 
-    /// How far the current ingredient has cooked, 0 to 1, like Java's `getBurnProgress`.
+    /// How far the current ingredient has cooked, 0 to 1, like vanilla `getBurnProgress`.
     #[must_use]
     pub fn cooking_progress(&self) -> f32 {
         let FurnaceTimers {
@@ -79,9 +79,9 @@ impl Furnace {
         (spent as f32 / total as f32).clamp(0., 1.)
     }
 
-    /// One game tick of Java's `serverTick`: the fuel burns down, a fresh item lights the
+    /// One game tick of the vanilla `serverTick`: the fuel burns down, a fresh item lights the
     /// furnace when it is out and can cook, the ingredient cooks while lit, and the progress
-    /// falls back two ticks at a time while it is out. Java restarts the progress the moment
+    /// falls back two ticks at a time while it is out. Vanilla restarts the progress the moment
     /// the ingredient slot takes a different stack; this checks once a tick.
     pub fn tick(&mut self, recipes: &RecipeBook) {
         let ingredient = self.slots.stack(Self::INGREDIENT);
@@ -145,14 +145,14 @@ impl Furnace {
             .map_or(Self::DEFAULT_COOKING_TIME, Smelting::cooking_time)
     }
 
-    /// Java's `canBurn`: the result slot is empty, or holds the recipe's result with room.
+    /// Vanilla `canBurn`: the result slot is empty, or holds the recipe's result with room.
     fn can_burn(&self, recipe: &Smelting) -> bool {
         self.slots.stack(Self::RESULT).is_none_or(|held| {
             held.stacks_with(recipe.result()) && !held.is_full()
         })
     }
 
-    /// Java's `burn`: one result into the result slot for one ingredient.
+    /// Vanilla `burn`: one result into the result slot for one ingredient.
     fn burn(&mut self, recipe: &Smelting) {
         let result = recipe.result();
         if let Some(cell) = self.slots.slots.get_mut(Self::RESULT) {
@@ -166,7 +166,7 @@ impl Furnace {
 }
 
 impl AsRef<[Option<ItemStack>]> for Furnace {
-    /// The three slots in Java's order, as spilled when the furnace breaks.
+    /// The three slots in vanilla order, as spilled when the furnace breaks.
     fn as_ref(&self) -> &[Option<ItemStack>] {
         self.slots.as_ref()
     }

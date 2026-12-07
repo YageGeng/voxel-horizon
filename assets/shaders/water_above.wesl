@@ -10,6 +10,7 @@ import bevy_pbr::render::shadows::fetch_directional_shadow;
 import bevy_pbr::render::view_transformations::{frag_coord_to_ndc, position_ndc_to_world};
 import bevy_render::maths::PI;
 import super::voxel_fog::sky_color;
+import super::voxel_sun::sunlight;
 import super::water_optics::{transmission, water_scatter, water_tint};
 
 // Reflectance of water seen head-on.
@@ -72,7 +73,7 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
         let view_z = (view.view_from_world * vec4(position, 1.0)).z;
         glint *= fetch_directional_shadow(0u, vec4(position, 1.0), normal, view_z, frag_coord.xy);
     }
-    return (*light).color.rgb * glint * view.exposure;
+    return sunlight(position) * glint * view.exposure;
 }
 
 // What the eye sees at the front side of a water face at `position` with face normal

@@ -132,7 +132,7 @@ fn chest_clicks_move_stacks_across_matching_slot_numbers() {
     assert_eq!(app.world().resource::<Inventory>().carried, None);
 }
 
-/// Like Java, a shift-click out of the chest fills the hotbar from its right end first.
+/// Like vanilla, a shift-click out of the chest fills the hotbar from its right end first.
 #[test]
 fn chest_shift_clicks_fill_the_hotbar_from_the_right() {
     let mut app = scene();

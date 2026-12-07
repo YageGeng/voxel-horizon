@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
-pub use environment::{CameraEnvironment, TerrainFog, TerrainQuality};
+pub use environment::{CameraEnvironment, DayTime, TerrainFog, TerrainQuality};
 pub use material::{DebugView, VoxelExt, VoxelMaterial, VoxelMaterials};
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
@@ -40,10 +40,28 @@ impl Plugin for VoxelRenderPlugin {
             water::WaterPlugin,
             environment::SkyProbePlugin,
         ))
+        .init_resource::<DayTime>()
         .add_systems(
             OnEnter(GameState::InGame),
-            (VoxelMaterials::create, CameraEnvironment::spawn_sky)
+            (
+                VoxelMaterials::create,
+                CameraEnvironment::spawn_sky,
+                environment::SkyDome::spawn,
+            )
                 .in_set(RenderSet::Materials),
+        )
+        .add_systems(
+            PostUpdate,
+            // After the cameras move and before transforms propagate, so the sky keeps up.
+            (
+                DayTime::light.run_if(
+                    resource_changed::<DayTime>
+                        .or_eager(any_match_filter::<Added<DirectionalLight>>),
+                ),
+                environment::SkyDome::follow,
+            )
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(in_state(GameState::InGame)),
         )
         .add_systems(
             Update,

@@ -60,10 +60,10 @@ impl PlayerBodyItem<'_, '_> {
         let wish = (yaw
             * Vec3::new(self.intent.wish.x, 0.0, -self.intent.wish.y))
         .normalize_or_zero();
-        // Java jumps from the ground in water up to 0.4 deep, and swims up anywhere deeper.
+        // Vanilla jumps from the ground in water up to 0.4 deep, and swims up anywhere deeper.
         let wading = self.on_ground.0 && water.depth <= Player::WADE_DEPTH;
         if water.wet {
-            // Java's travel in water: a 0.8 drag per tick pulls the velocity toward a slow
+            // Vanilla travel in water: a 0.8 drag per tick pulls the velocity toward a slow
             // stroke, a gentle sink or a rise while jumping, plus the current.
             let rise = if self.intent.jump && !wading {
                 Player::SWIM_UP_SPEED
@@ -123,7 +123,7 @@ impl PlayerBodyItem<'_, '_> {
         if sweep.blocked.z {
             v.z = 0.0;
         }
-        // Java hops a swimmer pressing into a wall when the space a step higher is clear
+        // Vanilla hops a swimmer pressing into a wall when the space a step higher is clear
         // of blocks and water, which lifts it onto a one-block shore.
         if water.wet && (sweep.blocked.x || sweep.blocked.z) {
             let raised = body.translated(Vec3::new(

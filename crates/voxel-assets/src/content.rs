@@ -41,7 +41,7 @@ pub struct BlockTextures {
     /// Base-level opacity of every layer, for effects that show single texels.
     #[builder(default)]
     pub opaque: OpaqueTexels,
-    /// Flowing fluid surfaces, Java's 32-pixel `fluid/` textures kept apart from the
+    /// Flowing fluid surfaces, vanilla 32-pixel `fluid/` textures kept apart from the
     /// 16-pixel block array.
     #[builder(default)]
     pub fluid_array: Handle<Image>,

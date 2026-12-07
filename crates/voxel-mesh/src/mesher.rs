@@ -355,7 +355,7 @@ impl FaceEmitter<'_> {
         u16::from(u8::from(LightLevels::new(sky_level, block_level))) << 2
     }
 
-    /// Draws the fluid state `id` like Java's `LiquidBlockRenderer` and returns its own
+    /// Draws the fluid state `id` like vanilla `LiquidBlockRenderer` and returns its own
     /// height, which bounds its optical volume.
     // Kept out of `emit`, whose solid-block path is hot: inlined, this rarely taken branch
     // slowed meshing chunks without water by about 5%.
@@ -382,7 +382,7 @@ impl FaceEmitter<'_> {
                 else {
                     continue;
                 };
-                // Java draws fluids without ambient occlusion.
+                // Vanilla draws fluids without ambient occlusion.
                 let shade = self.light_bits(cell, face.boundary, emission) | 3;
                 data.translucent.push_fluid_face(
                     origin,
@@ -1054,10 +1054,10 @@ mod tests {
         quads.to_vec()
     }
 
-    /// Corners average the four cells around them with Java's weights, so neighboring
+    /// Corners average the four cells around them with vanilla weights, so neighboring
     /// surfaces meet without cracks and water hides every face it shares with water.
     #[test]
-    fn fluid_corners_average_neighbors_like_java() {
+    fn fluid_corners_average_neighbors_like_vanilla() {
         let r = registry();
         let source = water_level(&r, 0);
         let m = mesh(
@@ -1137,7 +1137,7 @@ mod tests {
             let top = code == face([0.0, 1.0, 0.0])
                 || code == crate::PackedVertex::TILTED;
             let bottom = code == face([0.0, -1.0, 0.0]);
-            // Java draws every side with the flow texture, even beside still water.
+            // Vanilla draws every side with the flow texture, even beside still water.
             if bottom || (still && top) {
                 assert!(quad.iter().all(|v| !v.flowing && v.layer == 3));
             } else if top {

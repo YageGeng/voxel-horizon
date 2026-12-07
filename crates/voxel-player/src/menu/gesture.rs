@@ -1,4 +1,4 @@
-//! The mouse over an open menu: Java's clicks, double clicks and left drag, and Mouse Tweaks'
+//! The mouse over an open menu: vanilla clicks, double clicks and left drag, and Mouse Tweaks'
 //! drags, each applied to the menu at its place in the window event stream.
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ enum Gesture {
     /// Left held after a press with nothing carried: Mouse Tweaks gathers matching stacks onto
     /// what the press picked up, or shift-clicks each slot entered with Shift held.
     Sweep,
-    /// Left held while carrying: Java's even split over the painted slots, with its plan for
+    /// Left held while carrying: vanilla even split over the painted slots, with its plan for
     /// display.
     Spread { spread: Spread, plan: SpreadPlan },
     /// Right held while carrying: Mouse Tweaks puts one item into the pressed slot once the
@@ -67,7 +67,7 @@ pub(super) struct MenuMouse {
 }
 
 impl MenuMouse {
-    /// Java's double-click window.
+    /// Vanilla double-click window.
     const DOUBLE_CLICK: Duration = Duration::from_millis(250);
 
     /// The planned split while a left drag spreads the carried stack.
@@ -96,7 +96,7 @@ impl MenuMouse {
         }
     }
 
-    /// A press of `button` over `pointed` at `at`, like Java's `mouseClicked`. With an item
+    /// A press of `button` over `pointed` at `at`, like vanilla `mouseClicked`. With an item
     /// carried, a press only starts a gesture, which its release finishes.
     pub(super) fn press(
         &mut self,
@@ -106,7 +106,7 @@ impl MenuMouse {
         shift: bool,
         at: Duration,
     ) {
-        // Like Java, a held drag ignores the other button.
+        // Like vanilla, a held drag ignores the other button.
         if !self.is_idle() {
             return;
         }
@@ -173,7 +173,7 @@ impl MenuMouse {
         );
     }
 
-    /// A release of `button` over `pointed`, like Java's `mouseReleased`: ends the gesture
+    /// A release of `button` over `pointed`, like vanilla `mouseReleased`: ends the gesture
     /// that button holds. A spread over several slots splits the carried stack; over one or
     /// none, and a drip that never left its slot, it is a plain click, or a shift-click with
     /// Shift held. Returns how much of the carried stack to throw when such a click lands

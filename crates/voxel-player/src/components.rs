@@ -41,31 +41,31 @@ impl Player {
     /// Radians of view rotation per pixel of mouse motion.
     pub const MOUSE_SENSITIVITY: f32 = 0.002;
 
-    /// Java's 0.8-per-tick water drag as a continuous decay rate: -ln(0.8) × 20 per second.
+    /// Vanilla 0.8-per-tick water drag as a continuous decay rate: -ln(0.8) × 20 per second.
     pub const WATER_DRAG: f32 = 4.463;
 
-    /// Steady swimming speed: Java moves before its drag, so the 0.02-per-tick stroke on a
+    /// Steady swimming speed: vanilla moves before its drag, so the 0.02-per-tick stroke on a
     /// 0.98 input settles at 0.098 blocks per tick.
     pub const SWIM_SPEED: f32 = 1.96;
 
-    /// Steady rise while jumping in water: Java's 0.04 per tick, less its 0.005 gravity,
+    /// Steady rise while jumping in water: vanilla 0.04 per tick, less its 0.005 gravity,
     /// settles at 0.175 blocks moved per tick.
     pub const SWIM_UP_SPEED: f32 = 3.5;
 
-    /// Steady sinking speed under Java's 0.005-per-tick water gravity.
+    /// Steady sinking speed under the vanilla 0.005-per-tick water gravity.
     pub const SINK_SPEED: f32 = 0.5;
 
-    /// Steady drift of Java's 0.014-per-tick current along a full-strength flow, 0.07
+    /// Steady drift of the vanilla 0.014-per-tick current along a full-strength flow, 0.07
     /// blocks moved per tick.
     pub const CURRENT_SPEED: f32 = 1.4;
 
-    /// Deepest water a grounded player still jumps out of normally, Java's 0.4.
+    /// Deepest water a grounded player still jumps out of normally, vanilla 0.4.
     pub const WADE_DEPTH: f32 = 0.4;
 
     /// How far above a swimmer the way must be clear for a hop onto the shore.
     pub const SHORE_HOP_HEIGHT: f32 = 0.6;
 
-    /// Upward speed of a hop out of water against a wall, Java's 0.3 per tick.
+    /// Upward speed of a hop out of water against a wall, vanilla 0.3 per tick.
     pub const SHORE_HOP_SPEED: f32 = 6.0;
 }
 

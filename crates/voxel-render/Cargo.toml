@@ -16,6 +16,9 @@ voxel-mesh = { workspace = true }
 bevy = { workspace = true }
 wgpu-types = { workspace = true }
 
+# Math
+fastrand = { workspace = true }
+
 # Infrastructure
 indexmap = { workspace = true }
 thiserror = { workspace = true }

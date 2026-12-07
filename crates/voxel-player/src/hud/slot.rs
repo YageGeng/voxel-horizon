@@ -250,14 +250,14 @@ pub(crate) struct SlotContents<'w, 's> {
 }
 
 /// A worn stack's bar along the bottom of its icon: a dark track holding a fill as long and
-/// as green as the uses left, like Java's item bar. Hidden while the stack is unworn.
+/// as green as the uses left, like vanilla item bar. Hidden while the stack is unworn.
 #[derive(Component)]
 pub(crate) struct WearBar {
     fill: Entity,
 }
 
 impl WearBar {
-    /// Java's track is 13 texels wide and 2 high at the bottom of a 16-texel icon; its fill
+    /// Vanilla track is 13 texels wide and 2 high at the bottom of a 16-texel icon; its fill
     /// is 1 texel high and rounded to whole texels.
     const TEXELS: f32 = 13.;
 
@@ -315,7 +315,7 @@ pub(crate) struct WearBars<'w, 's> {
 }
 
 impl WearBars<'_, '_> {
-    /// Sizes and colors `bar` for the uses `stack` has left, like Java's `getBarWidth` and
+    /// Sizes and colors `bar` for the uses `stack` has left, like vanilla `getBarWidth` and
     /// `getBarColor`; hides it for empty and unworn stacks.
     pub(crate) fn show(&mut self, bar: Entity, stack: Option<ItemStack>) {
         let Ok((track, mut visibility)) = self.tracks.get_mut(bar) else {

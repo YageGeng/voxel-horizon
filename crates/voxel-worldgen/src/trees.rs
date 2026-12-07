@@ -81,7 +81,7 @@ impl TerrainGenerator {
 
 impl Tree {
     pub(crate) const CROWN: i32 = 2;
-    /// Share of forest trees that are birches, as in Java's forest biome.
+    /// Share of forest trees that are birches, as in the vanilla forest biome.
     const FOREST_BIRCH: f32 = 0.2;
 
     /// Places roots according to local canopy density, picks the species from the root's
@@ -116,7 +116,7 @@ impl Tree {
                 && ColumnHash::new(g.config.seed, x, z, 0xb12c).unit()
                     < Self::FOREST_BIRCH
         });
-        // Java grows oak trunks of 4 to 6 blocks and birch trunks of 5 to 7.
+        // Vanilla grows oak trunks of 4 to 6 blocks and birch trunks of 5 to 7.
         let (blocks, shortest) =
             birch.map_or((g.ids.oak, 4), |birch| (birch, 5));
         let trunk = shortest + (hash.0 >> 32).rem_euclid(3) as i32;

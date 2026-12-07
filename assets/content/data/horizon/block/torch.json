@@ -1,0 +1,18 @@
+{
+  "hardness": 0,
+  "properties": {
+    "facing": [
+      "up",
+      "north",
+      "east",
+      "south",
+      "west"
+    ]
+  },
+  "solid": false,
+  "render_layer": "cutout",
+  "light_emission": 14,
+  "behaviors": {
+    "attach": "facing"
+  }
+}

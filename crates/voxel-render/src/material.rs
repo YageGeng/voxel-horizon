@@ -93,7 +93,7 @@ pub struct VoxelExt {
     #[uniform(107)]
     #[builder(default)]
     pub fog: TerrainFog,
-    /// Flowing water frames, Java's 32-pixel flowing sprite kept apart from the block array;
+    /// Flowing water frames, vanilla 32-pixel flowing sprite kept apart from the block array;
     /// sampled with the block sampler.
     #[texture(108, dimension = "2d_array")]
     #[builder(default)]

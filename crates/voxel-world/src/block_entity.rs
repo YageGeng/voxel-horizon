@@ -1,4 +1,4 @@
-//! Session-owned storage of placed blocks that hold items, like Java's block entities:
+//! Session-owned storage of placed blocks that hold items, like vanilla block entities:
 //! chests and furnaces, independent of chunk entity lifetimes.
 
 use bevy::platform::collections::{HashMap, hash_map::Entry};

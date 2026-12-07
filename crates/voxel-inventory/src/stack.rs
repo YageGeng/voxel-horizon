@@ -1,10 +1,10 @@
 use crate::Item;
 
-/// What one stack carries beyond its item, like Java's data component patch: the values in
+/// What one stack carries beyond its item, like vanilla data component patch: the values in
 /// which it differs from its item's defaults. Stacks merge only when these match.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct ItemComponents {
-    /// Wear, like Java's `minecraft:damage`; the stack breaks when it reaches the item's
+    /// Wear, like vanilla `minecraft:damage`; the stack breaks when it reaches the item's
     /// `max_damage`.
     pub damage: u16,
 }
@@ -44,13 +44,13 @@ impl ItemStack {
     }
 
     /// Whether `other` is the same item with the same components, so the two can merge, like
-    /// Java's `isSameItemSameComponents`.
+    /// Vanilla `isSameItemSameComponents`.
     #[must_use]
     pub fn stacks_with(self, other: Self) -> bool {
         self.item == other.item && self.components == other.components
     }
 
-    /// This stack worn by `amount` uses, like Java's `hurtAndBreak`; `None` once it breaks.
+    /// This stack worn by `amount` uses, like vanilla `hurtAndBreak`; `None` once it breaks.
     /// Items that do not wear out come back unchanged.
     #[must_use]
     pub fn worn(mut self, amount: u16) -> Option<Self> {

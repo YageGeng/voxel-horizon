@@ -1,8 +1,10 @@
-//! Sun, atmosphere and fog.
+//! Sun, atmosphere, the night sky, the time of day and fog.
 
+mod daytime;
 mod fog;
 mod probe;
 mod quality;
+mod sky;
 
 use bevy::camera::Exposure;
 use bevy::core_pipeline::prepass::DepthPrepass;
@@ -16,10 +18,12 @@ use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 use voxel_assets::GameState;
 
+pub use daytime::DayTime;
 pub use fog::TerrainFog;
 pub(crate) use probe::SkyProbePlugin;
 use probe::{InactiveSkyView, SkyProbeLuts};
 pub use quality::TerrainQuality;
+pub(crate) use sky::SkyDome;
 
 /// Components a world camera needs for sky, exposure and distance fog.
 ///
@@ -40,7 +44,8 @@ impl CameraEnvironment {
     /// the horizon sky, so terrain fading into it reads as distant haze.
     const GROUND_ALBEDO: Vec3 = Vec3::new(0.40, 0.47, 0.55);
 
-    /// Spawns the sun and the planet atmosphere for the world being entered.
+    /// Spawns the sun and the planet atmosphere for the world being entered; the sun turns
+    /// with the time of day in [`DayTime::light`].
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,
@@ -67,7 +72,6 @@ impl CameraEnvironment {
                 .copied()
                 .unwrap_or_default()
                 .sun_shadows(),
-            Transform::from_xyz(0.4, 1.0, 0.3).looking_at(Vec3::ZERO, Vec3::Y),
         ));
         tracing::info!("environment spawned: sun and atmosphere");
     }

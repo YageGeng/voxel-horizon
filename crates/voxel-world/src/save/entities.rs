@@ -39,7 +39,7 @@ struct SavedChest {
     slots: Vec<SavedSlot>,
 }
 
-/// A furnace's slots and counters at its cell; the counters keep Java's NBT names.
+/// A furnace's slots and counters at its cell; the counters keep vanilla NBT names.
 #[derive(Deserialize, Serialize, TypedBuilder)]
 struct SavedFurnace {
     cell: [i32; 3],

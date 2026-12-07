@@ -108,6 +108,21 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
             (id(n), data.expect("test data parses"))
         })
         .collect();
+    // The shipped torch, which hangs on the block that holds it.
+    states.insert(
+        id("torch"),
+        BlockStateFile::from_json(
+            r#"{"variants":{"":{"model":"block/cube"}}}"#,
+        )
+        .expect("torch state"),
+    );
+    data.insert(
+        id("torch"),
+        BlockDataFile::from_json(include_str!(
+            "../../../../assets/content/data/horizon/block/torch.json"
+        ))
+        .expect("shipped torch data"),
+    );
     if chests {
         states.insert(
             id("chest"),

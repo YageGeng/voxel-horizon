@@ -144,7 +144,7 @@ fn worn(item: Item, count: u8, damage: u16) -> ItemStack {
     }
 }
 
-/// Like Java's `isSameItemSameComponents`, only equal wear stacks: a differently worn stack
+/// Like vanilla `isSameItemSameComponents`, only equal wear stacks: a differently worn stack
 /// takes a new slot keeping its wear.
 #[test]
 fn stacks_with_different_wear_stay_apart() {

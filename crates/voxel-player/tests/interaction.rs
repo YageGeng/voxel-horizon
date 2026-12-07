@@ -148,6 +148,39 @@ fn placing_log_on_east_face_sets_axis_x() {
     assert!(app.world().resource::<Inventory>().stack(0).is_none());
 }
 
+/// Like vanilla, a torch hangs on the side of the block it is placed against, pointing away,
+/// and stands up on the top of the floor, even in the player's own cell.
+#[test]
+fn torches_hang_on_clicked_sides_and_stand_on_clicked_tops() {
+    let mut app = common::player_app(true);
+    equip(&mut app, "torch");
+    equip(&mut app, "torch");
+    let stone = common::id(&app, "stone");
+    app.world_mut()
+        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+            w.set_block(IVec3::new(2, 1, 0), stone)
+        })
+        .expect("system runs")
+        .expect("edit applies");
+    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
+    // Yaw +90 degrees looks along -X, at the stone's east face.
+    look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
+    app.update();
+    click(&mut app, MouseButton::Right);
+    look(&mut app, 0.0, -1.5);
+    app.update();
+    click(&mut app, MouseButton::Right);
+    let hung = block(&mut app, IVec3::new(3, 1, 0)).expect("loaded");
+    let stood = block(&mut app, IVec3::new(4, 0, 0)).expect("loaded");
+    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
+    assert_eq!(registry.block_of(hung).name.path(), "torch");
+    assert_eq!(
+        [hung, stood].map(|id| registry.property(id, "facing")),
+        [Some("east"), Some("up")]
+    );
+    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+}
+
 /// Places the held kind against the east face of stone at (2,1,0) while the cell
 /// in front, (3,1,0), holds `occupant` on a stone below; returns that cell afterwards.
 fn place_into(occupant: &str, held: &str) -> (App, BlockId) {

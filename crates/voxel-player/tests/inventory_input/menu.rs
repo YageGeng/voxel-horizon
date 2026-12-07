@@ -1,4 +1,4 @@
-//! Java's clicks and drags and Mouse Tweaks' gestures through the native input stream.
+//! Vanilla clicks and drags and Mouse Tweaks' gestures through the native input stream.
 use super::{
     button, center, click_slot, common, key, layout, pause, pointer, primary,
 };
@@ -149,7 +149,7 @@ fn left_drag_splits_the_carried_stack_evenly() {
 }
 
 /// A quick second click on the emptied slot gathers matching stacks, partial ones first, up
-/// to a full stack; after Java's 250 ms the second click puts the stack down instead.
+/// to a full stack; after the vanilla 250 ms the second click puts the stack down instead.
 #[test]
 fn double_click_collects_matching_stacks() {
     let mut app = menu_scene(&[
@@ -297,7 +297,7 @@ fn right_press_without_leaving_is_a_plain_click() {
     );
 }
 
-/// Like Java, a shift-click while carrying starts a spread like a plain press, and its release
+/// Like vanilla, a shift-click while carrying starts a spread like a plain press, and its release
 /// shift-clicks the slot's own stack.
 #[test]
 fn shift_click_while_carrying_moves_the_slot_on_release() {

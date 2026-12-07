@@ -127,7 +127,7 @@ impl RegistryBuilder<'_> {
                     block: id.to_string(),
                 });
             }
-            // Flow rules and fluid rendering read Java's sixteen levels by index.
+            // Flow rules and fluid rendering read the vanilla sixteen levels by index.
             if data.fluid.is_some()
                 && !data.properties.get("level").is_some_and(|values| {
                     values.len() == usize::from(crate::FluidLevel::VALUES)
@@ -672,8 +672,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Aabb, BakedFace, BlockId, Face, FromJson, Layer, TextureRef,
-        TextureTable, TileKey,
+        Aabb, BakedFace, BlockId, Face, FromJson, Layer, SupportType,
+        TextureRef, TextureTable, TileKey,
     };
 
     /// A full cube with outward cullfaces and a shared texture.
@@ -1934,7 +1934,7 @@ mod tests {
         }
     }
 
-    /// Fluid states carry Java's level from their `level` property, which must list 0 to 15.
+    /// Fluid states carry the vanilla level from their `level` property, which must list 0 to 15.
     #[test]
     fn fluids_bake_their_level_and_require_all_sixteen() {
         let levels: Vec<String> =
@@ -2134,5 +2134,72 @@ mod tests {
         let r = Fixture::new().build().unwrap();
         assert!(r.state(BlockId(999)).single_face_group().is_empty());
         assert!(r.same_block(BlockId(999), BlockId::AIR));
+    }
+
+    /// A torch-like block stands on the middle of the top below or hangs on the whole wall
+    /// behind it, and placement tries its sides in the order of vanilla
+    /// `StandingAndWallBlockItem`; other blocks offer only their own state.
+    #[test]
+    fn attached_blocks_hang_on_their_holder_in_vanilla_order() {
+        let r = Fixture::new()
+            .simple(
+                "torch",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"properties":{"facing":["up","north","east","south","west"]},
+                    "solid":false,"render_layer":"cutout","behaviors":{"attach":"facing"}}"#,
+            )
+            .simple(
+                "stone",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"solid":true,"render_layer":"opaque"}"#,
+            )
+            .build()
+            .unwrap();
+        let torch = r.default_state(r.block_by_name("torch").unwrap());
+        let facing = |ids: Vec<BlockId>| {
+            ids.into_iter()
+                .map(|id| r.property(id, "facing").unwrap())
+                .collect::<Vec<_>>()
+        };
+        let all =
+            |facing: &str| r.with_property(torch, "facing", facing).unwrap();
+        assert_eq!(
+            ["up", "north", "east"].map(|f| r.support(all(f))),
+            [
+                Some((Face::Down, SupportType::Center)),
+                Some((Face::South, SupportType::Full)),
+                Some((Face::West, SupportType::Full)),
+            ]
+        );
+        // On top of a block, looking down and north: standing, then the walls by the look.
+        let down_north = Vec3::new(0., -0.8, -0.6);
+        assert_eq!(
+            facing(r.attachments(torch, Some(Face::Up), down_north)),
+            ["up", "south", "west", "east", "north"]
+        );
+        // On a block's east face: that wall first; standing comes after every wall.
+        let down_west = Vec3::new(-0.8, -0.6, 0.);
+        assert_eq!(
+            facing(r.attachments(torch, Some(Face::East), down_west)),
+            ["east", "south", "north", "west", "up"]
+        );
+        // Replacing a plant keeps the look's order, and walls come first once a side
+        // precedes below, even though below is second.
+        let ahead_north = Vec3::new(0., -0.4, -0.9);
+        assert_eq!(
+            facing(r.attachments(torch, None, ahead_north)),
+            ["south", "west", "east", "north", "up"]
+        );
+        // Under a block, looking up and north: above never holds it, so the walls lead.
+        let up_north = Vec3::new(0., 0.6, -0.8);
+        assert_eq!(
+            facing(r.attachments(torch, Some(Face::Down), up_north)),
+            ["south", "west", "east", "north", "up"]
+        );
+        let stone = r.default_state(r.block_by_name("stone").unwrap());
+        assert_eq!(r.attachments(stone, Some(Face::Up), down_north), [stone]);
+        assert_eq!(r.support(stone), None);
     }
 }

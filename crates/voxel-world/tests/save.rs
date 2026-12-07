@@ -18,6 +18,7 @@ use voxel_assets::{Blocks, GameState};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::ChunkPos;
 use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
+use voxel_render::DayTime;
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
     Furnaces, Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader,
@@ -323,6 +324,47 @@ fn furnaces_come_back_mid_burn() {
         assert_eq!(furnace.slots.stack(slot), Some(stack), "slot {slot}");
     }
     assert_eq!(furnace.timers, timers);
+}
+
+/// The clock runs on the game ticks, 20 a second, and stands still while stopped; the time
+/// of day is saved with the world, and the clock runs on from there when it comes back.
+#[test]
+fn the_time_of_day_runs_and_comes_back() {
+    let folder = Folder::new("daytime");
+    let saved = {
+        let mut app = folder.app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(250),
+        ));
+        app.update();
+        assert_eq!(app.world().resource::<DayTime>().ticks, 0);
+        app.insert_resource(DayTime {
+            ticks: 30_000,
+            advance: true,
+        });
+        for _ in 0..8 {
+            app.update();
+        }
+        // Two seconds, give or take the fixed steps the frames split them into.
+        let ticks = app.world().resource::<DayTime>().ticks;
+        assert!((30_036..=30_044).contains(&ticks), "{ticks}");
+        app.world_mut().resource_mut::<DayTime>().advance = false;
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<DayTime>().ticks, ticks);
+        app.world_mut().trigger(SaveWorld { wait: true });
+        ticks
+    };
+    let mut app = folder.app();
+    app.update();
+    assert_eq!(
+        *app.world().resource::<DayTime>(),
+        DayTime {
+            ticks: saved,
+            advance: true
+        }
+    );
 }
 
 /// One pickaxe-like `item` worn by `damage` uses.

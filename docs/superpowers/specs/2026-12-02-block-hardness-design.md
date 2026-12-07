@@ -10,7 +10,7 @@
 
 ## 内置方块的徒手用时
 
-内置方块的硬度参考 [Minecraft Java 版 1.21.4 方块数据](https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.4/blocks.json)。表中的秒数按本项目的徒手公式计算，未引入原版的工具速度或采收等级。
+内置方块的硬度参考 [Minecraft 1.21.4 方块数据](https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.4/blocks.json)。表中的秒数按本项目的徒手公式计算，未引入原版的工具速度或采收等级。
 
 | 方块 | 硬度 | 挖掘时间（秒） |
 | --- | ---: | ---: |

@@ -141,7 +141,7 @@ impl ItemTooltip {
         ));
     }
 
-    /// Names the hovered stack beside the pointer, like Java only with nothing carried.
+    /// Names the hovered stack beside the pointer, like vanilla only with nothing carried.
     #[expect(
         clippy::too_many_arguments,
         reason = "one read-only view per source of the name"

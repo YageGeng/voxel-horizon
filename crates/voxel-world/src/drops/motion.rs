@@ -19,11 +19,11 @@ pub(super) struct DropMotion {
 
 impl DropMotion {
     const SIZE: f32 = 0.30;
-    /// Java's `ItemEntity` floats once water reaches this far above its bottom.
+    /// Vanilla `ItemEntity` floats once water reaches this far above its bottom.
     const FLOAT_DEPTH: f32 = 0.1;
-    /// Steady rise of Java's 0.0005-per-tick lift against its 0.98 drag, per second.
+    /// Steady rise of the vanilla 0.0005-per-tick lift against its 0.98 drag, per second.
     const RISE_SPEED: f32 = 0.49;
-    /// Steady speeds Java's 0.014-per-tick current reaches against the horizontal
+    /// Steady speeds the vanilla 0.014-per-tick current reaches against the horizontal
     /// (0.99 × 0.98) and vertical (0.98) per-tick drags, per second.
     const CURRENT_SPEED: Vec3 = Vec3::new(9.12, 13.72, 9.12);
     /// Those per-tick drags as continuous decay rates: -ln(drag) × 20 ticks per second.
@@ -50,7 +50,7 @@ impl DropMotion {
     }
 
     /// Sweeps against the same block shapes as the player, including slabs and fences.
-    /// In `water` deeper than Java's float depth the stack drifts up and downstream
+    /// In `water` deeper than the vanilla float depth the stack drifts up and downstream
     /// instead of falling.
     fn advance(
         &mut self,
@@ -64,7 +64,7 @@ impl DropMotion {
         self.previous = self.position;
         self.floating = water.depth > Self::FLOAT_DEPTH;
         if self.floating {
-            // Items follow the normalized flow, unlike players, as in Java.
+            // Items follow the normalized flow, unlike players, as in vanilla.
             let current = water.flow.normalize_or_zero() * Self::CURRENT_SPEED;
             let target = current + Vec3::Y * Self::RISE_SPEED;
             velocity += (target - velocity)

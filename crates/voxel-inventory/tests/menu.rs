@@ -1,4 +1,4 @@
-//! Java's container clicks and Mouse Tweaks gestures over the player's inventory and a chest,
+//! Vanilla container clicks and Mouse Tweaks gestures over the player's inventory and a chest,
 //! laid out like the game's screens.
 use std::num::NonZeroU16;
 
@@ -254,7 +254,7 @@ fn shift_click_tops_up_then_fills_the_first_empty_slot() {
 /// From a chest, a shift-click fills the hotbar from its right end, then main storage from
 /// its last slot; from the player, it fills the chest from its first slot.
 #[test]
-fn chest_shift_clicks_follow_javas_order() {
+fn chest_shift_clicks_follow_vanilla_order() {
     let mut scene = Scene {
         bag: (0..8).map(|slot| (slot, stone(64))).collect(),
         chest: [(0, stone(5)), (1, ItemStack::new(DIRT, 3))]

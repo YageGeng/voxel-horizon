@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use crate::tags::TagTable;
 use crate::{
     Aabb, BlockDataFile, BlockDef, BlockId, BlockRegistry, Face, RegistryError,
-    ResourceLocation, TagId,
+    ResourceLocation, SupportType, TagId,
 };
 
 /// Movement shape for a block. Selection always comes from the visual model.
@@ -33,14 +33,14 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub chest: bool,
-    /// Opens a 3×3 crafting grid, like Java's crafting table; the block stores nothing.
+    /// Opens a 3×3 crafting grid, like vanilla crafting table; the block stores nothing.
     #[serde(default)]
     #[builder(default)]
     pub crafting_table: bool,
     /// Boolean property switched by using the block.
     #[builder(default)]
     pub toggle: Option<String>,
-    /// Opens a furnace, like Java's `FurnaceBlock`; the named boolean property shows
+    /// Opens a furnace, like vanilla `FurnaceBlock`; the named boolean property shows
     /// whether it burns.
     #[builder(default)]
     pub furnace: Option<String>,
@@ -52,10 +52,16 @@ pub struct BehaviorFile {
     #[builder(default)]
     pub collision: CollisionShape,
     /// Stands on the block below: it cannot be placed without a sturdy top there, and
-    /// breaks into its drop once that support goes away, like Java's plants.
+    /// breaks into its drop once that support goes away, like vanilla plants.
     #[serde(default)]
     #[builder(default)]
     pub needs_support: bool,
+    /// Property (`up`, `north`, `east`, `south`, `west`) naming the way the block points
+    /// away from what holds it, like vanilla torch and wall torch: `up` stands on the
+    /// middle of the top below, a side hangs on the whole face behind it. Placement tries
+    /// the sides in vanilla order, and the block breaks into its drop once its holder goes.
+    #[builder(default)]
+    pub attach: Option<String>,
 }
 
 /// A mixed-radix property digit. Indices map semantic values to the file's order.
@@ -135,6 +141,9 @@ pub(crate) struct BlockBehavior {
     furnace: Option<Property<2>>,
     #[builder(default)]
     links: Option<FenceLinks>,
+    /// The attached side's property, in [`BlockBehavior::ATTACH`] order.
+    #[builder(default)]
+    attach: Option<Property<5>>,
     shape: CollisionShape,
     chest: bool,
     crafting_table: bool,
@@ -144,6 +153,11 @@ pub(crate) struct BlockBehavior {
 impl BlockBehavior {
     /// Horizontal state values in the same order as Face::HORIZONTAL.
     const DIRECTIONS: [&'static str; 4] = ["north", "east", "south", "west"];
+    /// Values of an attach property, pointing away from the holder.
+    const ATTACH: [&'static str; 5] = ["up", "north", "east", "south", "west"];
+    /// The directions the [`Self::ATTACH`] values name.
+    const ATTACH_SIDES: [Face; 5] =
+        [Face::Up, Face::North, Face::East, Face::South, Face::West];
 
     /// Resolves content references while the registry is still being built.
     fn compile(
@@ -161,6 +175,11 @@ impl BlockBehavior {
             .transpose()?;
         let toggle = file.toggle.as_deref().map(boolean).transpose()?;
         let furnace = file.furnace.as_deref().map(boolean).transpose()?;
+        let attach = file
+            .attach
+            .as_deref()
+            .map(|name| Property::resolve(def, name, Self::ATTACH))
+            .transpose()?;
         let links = if let Some(tag) = &file.connects_to {
             // Neighbor updates rewrite every side, so a user toggle needs its own property.
             if let Some(property) = file.toggle.as_deref()
@@ -212,6 +231,7 @@ impl BlockBehavior {
             .toggle(toggle)
             .furnace(furnace)
             .links(links)
+            .attach(attach)
             .shape(file.collision)
             .chest(file.chest)
             .crafting_table(file.crafting_table)
@@ -359,13 +379,83 @@ impl BlockRegistry {
         Some(p.set(id, if lit { on } else { off }))
     }
 
-    /// Whether this state stands on the block below and breaks without it.
+    /// Whether this state hangs on a neighbor and breaks without it.
     #[must_use]
     pub fn needs_support(&self, id: BlockId) -> bool {
-        self.block_of(id)
+        self.support(id).is_some()
+    }
+
+    /// The side of the cell whose neighbor holds this state, and how much of that
+    /// neighbor's face toward it must be sturdy; `None` for states that need no holder.
+    #[must_use]
+    pub fn support(&self, id: BlockId) -> Option<(Face, SupportType)> {
+        let behavior = self.block_of(id).behavior.as_ref()?;
+        let Some(p) = &behavior.attach else {
+            return behavior
+                .needs_support
+                .then_some((Face::Down, SupportType::Full));
+        };
+        let value = p.indices.iter().position(|&i| i == p.digit(id))?;
+        Some(match BlockBehavior::ATTACH_SIDES.get(value)? {
+            Face::Up => (Face::Down, SupportType::Center),
+            facing => (facing.opposite(), SupportType::Full),
+        })
+    }
+
+    /// States to try, best first, when placing `id` against the face `clicked`, or into a
+    /// replaced block for `None`, while looking along `look`. A block with an attach
+    /// property follows vanilla `StandingAndWallBlockItem`: sides nearest the look first,
+    /// the clicked block's side ahead of them; below stands it up and above never holds
+    /// it. Vanilla tries every wall at the first wall side, so it stands first only when
+    /// below comes before all walls. Any other block has just its own state.
+    #[must_use]
+    pub fn attachments(
+        &self,
+        id: BlockId,
+        clicked: Option<Face>,
+        look: Vec3,
+    ) -> Vec<BlockId> {
+        let Some(p) = self
+            .block_of(id)
             .behavior
             .as_ref()
-            .is_some_and(|behavior| behavior.needs_support)
+            .and_then(|b| b.attach.as_ref())
+        else {
+            return vec![id];
+        };
+        // Vanilla `BlockPlaceContext.getNearestLookingDirections`.
+        let mut order = Face::ALL;
+        // `partial_cmp`, unlike `total_cmp`, ties -0 with 0 for sides across the look.
+        order.sort_by(|a, b| {
+            look.dot(b.normal().as_vec3())
+                .partial_cmp(&look.dot(a.normal().as_vec3()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if let Some(face) = clicked
+            && let Some(at) = order.iter().position(|&s| s == face.opposite())
+            && let Some(ahead) = order.get_mut(..=at)
+        {
+            ahead.rotate_right(1);
+        }
+        let pointing = |facing: Face| {
+            let value = BlockBehavior::ATTACH_SIDES
+                .iter()
+                .position(|&side| side == facing)?;
+            Some(p.set(id, *p.indices.get(value)?))
+        };
+        let horizontal = |side: &Face| Face::HORIZONTAL.contains(side);
+        let walls = order
+            .iter()
+            .filter(|side| horizontal(side))
+            .filter_map(|side| pointing(side.opposite()));
+        let standing = pointing(Face::Up);
+        if order.iter().position(|&side| side == Face::Down)
+            < order.iter().position(horizontal)
+        {
+            standing.into_iter().chain(walls).collect()
+        } else {
+            walls.chain(standing).collect()
+        }
     }
 
     /// State reached on use, or None if a right click should place the held block.

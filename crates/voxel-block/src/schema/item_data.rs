@@ -16,14 +16,15 @@ pub struct ItemDataFile {
     /// What the item mines faster and harvests, if it is a tool.
     #[serde(default)]
     pub tool: Option<ToolFile>,
-    /// Uses before the item breaks, like Java's `minecraft:max_damage`; items with it wear
+    /// Uses before the item breaks, like vanilla `minecraft:max_damage`; items with it wear
     /// out and cannot stack.
     #[serde(default)]
     pub max_damage: Option<NonZeroU16>,
 }
 
 /// A tool's blocks, named by a block tag, and how many times faster than a bare hand it
-/// mines them. It harvests every block of the tag.
+/// mines them. It harvests every block of the tag except those of its tier's
+/// `incorrect_for_drops` tag, like vanilla `ToolMaterial`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ToolFile {
@@ -31,6 +32,10 @@ pub struct ToolFile {
     pub mineable: ResourceLocation,
     /// Mining speed multiplier on those blocks; a finite positive number.
     pub speed: f64,
+    /// Block tag of the blocks too hard for the tool's tier, which it still mines at its
+    /// speed but never harvests, e.g. `horizon:incorrect_for_wooden_tool`.
+    #[serde(default)]
+    pub incorrect_for_drops: Option<ResourceLocation>,
 }
 
 impl ItemDataFile {

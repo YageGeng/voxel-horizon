@@ -1,6 +1,7 @@
 {
   "values": [
     "horizon:stone",
+    "horizon:cobblestone",
     "horizon:stone_slab",
     "horizon:coal_ore",
     "horizon:iron_ore",

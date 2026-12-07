@@ -67,7 +67,7 @@ fn stack(app: &App, name: &str, count: u8) -> ItemStack {
     ItemStack::new(common::item(app, name), count)
 }
 
-/// Like Java's furnace menu, a shift-click sends what smelts to the ingredient, other fuel
+/// Like vanilla furnace menu, a shift-click sends what smelts to the ingredient, other fuel
 /// to the fuel slot and anything else across the bag; fuel that does not fit stays put.
 /// The result comes out to the hotbar's right end.
 #[test]
@@ -116,7 +116,7 @@ fn shift_clicks_sort_stacks_by_kind() {
     );
 }
 
-/// The flame shows the fuel left like Java's screen, a pixel at least while lit, and the
+/// The flame shows the fuel left like vanilla screen, a pixel at least while lit, and the
 /// arrow the cooking progress; an unlit furnace shows no flame.
 #[test]
 fn the_flame_and_arrow_follow_the_furnace() {

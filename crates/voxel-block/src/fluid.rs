@@ -1,10 +1,10 @@
-//! Java Edition's fluid levels: how much water a state holds and how high it stands.
+//! Vanilla fluid levels: how much water a state holds and how high it stands.
 
 use glam::{IVec3, Vec3};
 
 use crate::Face;
 
-/// The `level` property of a fluid state, as in Java's `LiquidBlock.LEVEL`: 0 is a source,
+/// The `level` property of a fluid state, as in vanilla `LiquidBlock.LEVEL`: 0 is a source,
 /// 1 to 7 hold less fluid the higher they are, and 8 or more is falling fluid.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FluidLevel(u8);
@@ -43,7 +43,7 @@ impl FluidLevel {
         self.0 >= Self::FULL
     }
 
-    /// Java's amount: 8 for sources and falling fluid, `8 - level` for flowing fluid.
+    /// Vanilla amount: 8 for sources and falling fluid, `8 - level` for flowing fluid.
     #[must_use]
     pub const fn amount(self) -> u8 {
         if self.is_source() || self.is_falling() {
@@ -53,7 +53,7 @@ impl FluidLevel {
         }
     }
 
-    /// Surface height in cell units when no fluid lies above, Java's `amount / 9`.
+    /// Surface height in cell units when no fluid lies above, vanilla `amount / 9`.
     #[must_use]
     pub fn height(self) -> f32 {
         f32::from(self.amount()) / 9.0
@@ -61,7 +61,7 @@ impl FluidLevel {
 }
 
 impl crate::BlockRegistry {
-    /// Java's `FlowingFluid.getFlow` for the fluid in the cell `sample` reads at the origin
+    /// Vanilla `FlowingFluid.getFlow` for the fluid in the cell `sample` reads at the origin
     /// (other cells by offset): a unit vector downhill toward lower neighbors, bent down
     /// along walls while falling. Zero for still fluid or a cell holding none.
     #[must_use]
@@ -70,7 +70,7 @@ impl crate::BlockRegistry {
         let Some(level) = state.fluid else {
             return Vec3::ZERO;
         };
-        // Java's own height: the same fluid's level, 0 for any other cell.
+        // Vanilla own height: the same fluid's level, 0 for any other cell.
         let own = |offset| {
             let other = self.state(sample(offset));
             (other.block == state.block)
@@ -120,7 +120,7 @@ impl crate::BlockRegistry {
 impl TryFrom<u8> for FluidLevel {
     type Error = u8;
 
-    /// Accepts the sixteen values of Java's `level` property.
+    /// Accepts the sixteen values of the vanilla `level` property.
     fn try_from(level: u8) -> Result<Self, u8> {
         (level < Self::VALUES).then_some(Self(level)).ok_or(level)
     }
@@ -130,9 +130,9 @@ impl TryFrom<u8> for FluidLevel {
 mod tests {
     use super::*;
 
-    /// Levels map to Java's amounts and heights, and flowing levels round-trip.
+    /// Levels map to the vanilla amounts and heights, and flowing levels round-trip.
     #[test]
-    fn levels_match_java_amounts() {
+    fn levels_match_vanilla_amounts() {
         assert_eq!(FluidLevel::SOURCE.amount(), 8);
         assert!((FluidLevel::SOURCE.height() - 8.0 / 9.0).abs() < 1e-6);
         for amount in 1..=7 {

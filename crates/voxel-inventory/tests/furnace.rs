@@ -1,4 +1,4 @@
-//! Java's furnace ticks: lighting from fuel, cooking while lit, and how the progress falls
+//! Vanilla furnace ticks: lighting from fuel, cooking while lit, and how the progress falls
 //! back or restarts.
 use voxel_inventory::{
     Furnace, FurnaceTimers, Ingredient, Item, ItemStack, RecipeBook, Smelting,

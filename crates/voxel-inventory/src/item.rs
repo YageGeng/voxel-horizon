@@ -22,7 +22,7 @@ impl Item {
         }
     }
 
-    /// The same item wearing out after `max_damage` uses, like Java's `minecraft:max_damage`;
+    /// The same item wearing out after `max_damage` uses, like vanilla `minecraft:max_damage`;
     /// `None` keeps it from wearing out.
     #[must_use]
     pub const fn with_max_damage(self, max_damage: Option<NonZeroU16>) -> Self {

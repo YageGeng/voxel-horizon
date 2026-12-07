@@ -19,7 +19,7 @@ pub(crate) struct MenuLayout {
     /// Translation key of the heading above each section, if it has one.
     pub(crate) headings: &'static [Option<&'static str>],
     /// Whether the first three sections are a furnace's ingredient, fuel and result, which
-    /// the panel draws in one row with the flame and the progress arrow, like Java's
+    /// the panel draws in one row with the flame and the progress arrow, like vanilla
     /// furnace screen.
     pub(crate) furnace: bool,
 }
@@ -32,7 +32,7 @@ impl MenuLayout {
     /// A block's menu borrows the block's container third.
     pub(crate) const BLOCK: usize = 2;
 
-    /// The inventory screen, like Java's `InventoryMenu`: the 2×2 crafting result and grid,
+    /// The inventory screen, like vanilla `InventoryMenu`: the 2×2 crafting result and grid,
     /// main storage and the hotbar. The result fills the hotbar from its right end and then
     /// main storage from its last slot; the grid empties into main storage and then the
     /// hotbar; main storage and the hotbar shift-click into each other.
@@ -74,7 +74,7 @@ impl MenuLayout {
         furnace: false,
     };
 
-    /// A crafting table's screen, like Java's `CraftingMenu`: the inventory screen with a 3×3
+    /// A crafting table's screen, like vanilla `CraftingMenu`: the inventory screen with a 3×3
     /// grid, where main storage and the hotbar shift-click into the grid first and into each
     /// other only when the grid takes nothing.
     pub(crate) const CRAFTING: Self = Self {
@@ -121,7 +121,7 @@ impl MenuLayout {
         furnace: false,
     };
 
-    /// A chest's screen, like Java's `ChestMenu`: the chest shift-clicks into the hotbar from
+    /// A chest's screen, like vanilla `ChestMenu`: the chest shift-clicks into the hotbar from
     /// its right end and then main storage from its last slot, and both fill the chest from
     /// its first slot.
     pub(crate) const CHEST: Self = Self {
@@ -153,7 +153,7 @@ impl MenuLayout {
         furnace: false,
     };
 
-    /// A furnace's screen, like Java's `FurnaceMenu`: the ingredient, the fuel slot that
+    /// A furnace's screen, like vanilla `FurnaceMenu`: the ingredient, the fuel slot that
     /// takes only fuel and the result that only gives, then main storage and the hotbar. The
     /// furnace's slots shift-click into main storage and then the hotbar, the result into the
     /// hotbar from its right end first. The player's stacks go by kind: what smelts only to

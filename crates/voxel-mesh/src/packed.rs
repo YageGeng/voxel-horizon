@@ -131,7 +131,7 @@ pub struct PackedVertex {
     /// Registry paint palette index.
     #[builder(default)]
     pub paint: u16,
-    /// Samples `layer` of the fluid texture array, Java's flowing-water sprite.
+    /// Samples `layer` of the fluid texture array, vanilla flowing-water sprite.
     #[builder(default)]
     pub flowing: bool,
 }

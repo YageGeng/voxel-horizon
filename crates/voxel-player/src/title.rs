@@ -560,7 +560,7 @@ impl TitleBuilder<'_, '_, '_> {
             field,
             TextInput,
             EditableText {
-                // Java's limit on world names.
+                // Vanilla limit on world names.
                 max_characters: Some(32),
                 ..EditableText::new(value)
             },

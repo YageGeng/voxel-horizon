@@ -115,7 +115,7 @@ fn run(app: &mut App, steps: usize) -> f32 {
     })
 }
 
-/// In deep water the player sinks at Java's slow pace, swims up while jumping and
+/// In deep water the player sinks at the vanilla slow pace, swims up while jumping and
 /// then bobs at the surface instead of flying out.
 #[test]
 fn water_slows_sinking_and_jumping_swims_up() {
@@ -140,7 +140,7 @@ fn water_slows_sinking_and_jumping_swims_up() {
     assert!((3.5..4.5).contains(&high), "{high}");
 }
 
-/// A current carries a standing player downstream at Java's drift speed.
+/// A current carries a standing player downstream at the vanilla drift speed.
 #[test]
 fn current_pushes_swimmers_downstream() {
     let mut app = common::player_app(true);

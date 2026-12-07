@@ -1,4 +1,4 @@
-//! Java's `LiquidBlockRenderer`: fluid surfaces sloped by per-corner averaged heights.
+//! Vanilla `LiquidBlockRenderer`: fluid surfaces sloped by per-corner averaged heights.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -14,17 +14,17 @@ pub(crate) struct FluidSurface<'a, F> {
     registry: &'a BlockRegistry,
     state: &'a BlockState,
     sample: F,
-    /// Java's `getHeight` of the cell itself.
+    /// Vanilla `getHeight` of the cell itself.
     height: f32,
     /// Top corner heights, indexed by `x + 2 * z` of the corner.
     corners: [f32; 4],
 }
 
 impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
-    /// Weight Java gives heights of at least 0.8 when averaging a corner.
+    /// Weight the vanilla game gives heights of at least 0.8 when averaging a corner.
     const FULL_WEIGHT: f32 = 10.0;
 
-    /// Averages each top corner over the four cells that share it, like Java.
+    /// Averages each top corner over the four cells that share it, like vanilla.
     pub(crate) fn new(
         registry: &'a BlockRegistry,
         state: &'a BlockState,
@@ -57,7 +57,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         self.height
     }
 
-    /// Java's `getHeight` at `offset`: the fluid's height there, 0 for an open cell and -1
+    /// Vanilla `getHeight` at `offset`: the fluid's height there, 0 for an open cell and -1
     /// for a solid one, which corner averages skip.
     fn neighbor_height(&self, offset: IVec3) -> f32 {
         let id = (self.sample)(offset);
@@ -73,7 +73,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         }
     }
 
-    /// Java's `calculateAverageHeight` of the corner shared with side neighbors `a` and `b`
+    /// Vanilla `calculateAverageHeight` of the corner shared with side neighbors `a` and `b`
     /// and the cell at `diagonal`: any full cell lifts it to the top, and heights of at
     /// least 0.8 weigh ten times as much as lower ones.
     fn corner(&self, a: f32, b: f32, diagonal: IVec3) -> f32 {
@@ -104,7 +104,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         self.corners.get(index).copied().unwrap_or(1.0)
     }
 
-    /// Java's shape of one face of the fluid's cube model, or `None` when hidden: the
+    /// Vanilla shape of one face of the fluid's cube model, or `None` when hidden: the
     /// same fluid or a full face beside it hides it, the top slopes through the corner
     /// heights and sides rise to them. Sides and a flowing top sample `flow_texture`
     /// when it exists, whose fluid array layer the second value gives.
@@ -139,7 +139,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
                 if flow_texture.is_none() || (flow.x == 0.0 && flow.z == 0.0) {
                     return Some((SurfaceQuad { corners, uvs }, None));
                 }
-                // Java turns the middle half of the flow sprite to face downstream.
+                // Vanilla turns the middle half of the flow sprite to face downstream.
                 let angle = flow.z.atan2(flow.x) - FRAC_PI_2;
                 let (sin, cos) = angle.sin_cos();
                 let (s, c) = (sin * 0.25, cos * 0.25);
@@ -156,7 +156,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
                     let top = corner.y > 0.5;
                     let height =
                         if top { self.corner_at(*corner) } else { 0.0 };
-                    // Java samples the flow sprite's top-left quarter, down to the surface.
+                    // Vanilla samples the flow sprite's top-left quarter, down to the surface.
                     *uv = if flow_texture.is_some() {
                         Vec2::new(
                             uv.x * 0.5,

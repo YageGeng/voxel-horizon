@@ -1,14 +1,14 @@
 # 熔炉与烧炼
 
-世界里能挖到铁矿石（掉粗铁）和煤，但粗铁现在没有任何用处。这一轮加上**原版 Java 版的熔炉**：用燃料把原料一个个烧成产物，界面关着也继续烧。烧炼配方和燃料表都是数据文件。
+世界里能挖到铁矿石（掉粗铁）和煤，但粗铁现在没有任何用处。这一轮加上**原版的熔炉**：用燃料把原料一个个烧成产物，界面关着也继续烧。烧炼配方和燃料表都是数据文件。
 
-这一轮也是通用容器界面的第二次扩展：熔炉是第三个容器方块，带来两种新格子——只收燃料的燃料格、只能拿不能放的产物格，以及“按物品种类决定 Shift 点击去向”的规则。规则逐条对照了原版 1.21.11 的反编译源码（`AbstractFurnaceBlockEntity`、`AbstractFurnaceMenu`、`FurnaceFuelSlot`、`FurnaceResultSlot`、`FuelValues`、`AbstractCookingRecipe`、`AbstractFurnaceBlock`、`AbstractContainerMenu`、`Slot`）和 Mouse Tweaks 的源码（`Main.java`、`GuiContainerHandler.java`，默认设置）。
+这一轮也是通用容器界面的第二次扩展：熔炉是第三个容器方块，带来两种新格子——只收燃料的燃料格、只能拿不能放的产物格，以及“按物品种类决定 Shift 点击去向”的规则。规则逐条对照了原版 1.21.11 的反编译源码（`AbstractFurnaceBlockEntity`、`AbstractFurnaceMenu`、`FurnaceFuelSlot`、`FurnaceResultSlot`、`FuelValues`、`AbstractCookingRecipe`、`AbstractFurnaceBlock`、`AbstractContainerMenu`、`Slot`）和 Mouse Tweaks 的源码（默认设置）。
 
 不做：经验值（引擎没有经验系统，配方里的 `experience` 读进来但不用）、配方书、烟熏炉和高炉、漏斗、燃烧的粒子和声音、熔岩桶和湿海绵这类会留下容器物品的燃料。
 
 ## 烧炼配方
 
-放在 `data/<命名空间>/recipe/<名字>.json`，和合成配方同一个目录，格式照 Java：
+放在 `data/<命名空间>/recipe/<名字>.json`，和合成配方同一个目录，格式照原版：
 
 ```json
 {
@@ -21,7 +21,7 @@
 ```
 
 - `ingredient`：一个物品 id、`#物品标签`，或物品 id 列表，写法和合成配方的原料一样。
-- `result`：只写 `id`，数量固定为 1（Java 的 `STRICT_SINGLE_ITEM_CODEC`）。
+- `result`：只写 `id`，数量固定为 1（原版的 `STRICT_SINGLE_ITEM_CODEC`）。
 - `cookingtime`：烧一个要多少游戏刻，默认 200（10 秒）。`experience` 默认 0，读进来不用；`category`、`group` 忽略。
 - 一个原料能被几条配方接受时，按配方 id 排序取第一条，和合成一样。
 

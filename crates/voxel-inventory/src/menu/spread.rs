@@ -1,4 +1,4 @@
-//! Java's quick craft: a held left button paints slots while carrying a stack, and its
+//! Vanilla quick craft: a held left button paints slots while carrying a stack, and its
 //! release splits the stack evenly over them.
 
 use super::{ContainerMenu, MenuSlot};
@@ -17,7 +17,7 @@ pub struct SpreadPlan {
 }
 
 impl Spread {
-    /// Paints `slot` if the carried stack can still share into it, like Java's drag rules:
+    /// Paints `slot` if the carried stack can still share into it, like vanilla drag rules:
     /// an empty or matching slot that accepts the stack, not painted yet, while fewer slots
     /// than carried items are painted. Returns whether it was painted.
     pub fn paint(&mut self, menu: &ContainerMenu<'_>, slot: MenuSlot) -> bool {
@@ -46,7 +46,7 @@ impl Spread {
 }
 
 impl ContainerMenu<'_> {
-    /// The even split of the carried stack over `spread`, like Java's quick craft: each
+    /// The even split of the carried stack over `spread`, like vanilla quick craft: each
     /// painted slot gets `carried ÷ slots` more, rounded down, up to a full stack. A slot that
     /// took a different item since it was painted gets nothing.
     #[must_use]

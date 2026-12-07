@@ -202,7 +202,7 @@ fn trees_match_across_chunk_border() {
 }
 
 /// Both grassland biomes grow trees and the forest has distinctly denser cover. About one
-/// forest tree in five is a birch with Java's longer trunk; plains grow none.
+/// forest tree in five is a birch with the vanilla longer trunk; plains grow none.
 #[test]
 fn forest_has_denser_cover_and_mixes_in_birches() {
     let (g, r) = generator_with_seed(5);

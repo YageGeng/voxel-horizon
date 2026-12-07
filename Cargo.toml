@@ -81,10 +81,12 @@ bevy = { version = "0.20.1", features = [
 wgpu-types = "30"
 
 # Math
+# Seeds the night sky's star layout; already in Bevy's dependency tree.
+fastrand = "2"
 glam = "=0.33"
 
 # Serialization
-# Saved chunks are zlib-compressed like Java's region files; already in Bevy's dependency tree.
+# Saved chunks are zlib-compressed like vanilla region files; already in Bevy's dependency tree.
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

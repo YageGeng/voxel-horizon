@@ -1,0 +1,18 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "X",
+    "#"
+  ],
+  "key": {
+    "#": "horizon:stick",
+    "X": [
+      "horizon:coal",
+      "horizon:charcoal"
+    ]
+  },
+  "result": {
+    "id": "horizon:torch",
+    "count": 4
+  }
+}

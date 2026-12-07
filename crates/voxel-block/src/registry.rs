@@ -262,7 +262,7 @@ impl BlockRegistry {
         self.state(a).block == self.state(b).block
     }
 
-    /// Surface height of fluid state `id` in cell units with `above` on top, like Java's
+    /// Surface height of fluid state `id` in cell units with `above` on top, like vanilla
     /// `LiquidBlockRenderer.getHeight`: a full cell under the same fluid, `amount / 9`
     /// otherwise. `None` when `id` is not a fluid.
     #[must_use]

@@ -1,4 +1,4 @@
-//! A furnace's screen, like Java's `FurnaceMenu`: the fuel slot takes only fuel, the result
+//! A furnace's screen, like vanilla `FurnaceMenu`: the fuel slot takes only fuel, the result
 //! slot only gives, shift-clicks go by the item's kind, and Mouse Tweaks treats the result
 //! like a crafting result.
 use voxel_inventory::{
@@ -274,7 +274,7 @@ fn the_wheel_moves_the_result_whole() {
     assert_eq!(scene.furnace.stack(0), Some(stack(COAL, 1)));
 }
 
-/// Shift-clicks go by kind like Java's furnace: what smelts only into the ingredient slot,
+/// Shift-clicks go by kind like vanilla furnace: what smelts only into the ingredient slot,
 /// other fuel only into the fuel slot, anything else between main storage and the hotbar.
 /// The furnace's slots go to main storage first, the result to the hotbar's right end.
 #[test]

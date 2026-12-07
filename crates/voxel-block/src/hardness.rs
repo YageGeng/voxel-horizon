@@ -13,7 +13,7 @@ impl Hardness {
     /// Blocks with zero hardness break on contact.
     pub const ZERO: Self = Self(0.0);
 
-    /// Seconds per unit of hardness for a bare hand on a block that drops, matching Java
+    /// Seconds per unit of hardness for a bare hand on a block that drops, matching vanilla
     /// Edition's progress of speed / hardness / 30 per tick.
     const HARVEST_SECONDS: f64 = 1.5;
     /// Seconds per unit of hardness when the block will not drop: 100 ticks instead of 30.

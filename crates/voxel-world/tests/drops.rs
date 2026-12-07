@@ -779,7 +779,7 @@ fn flood(app: &mut App, depth: i32) {
 }
 
 /// A stack resting on a stone bed wakes when water covers it and floats up to the
-/// surface, as Java's items do.
+/// surface, as vanilla items do.
 #[test]
 fn stacks_float_up_through_water() {
     let mut app = scene();
@@ -792,7 +792,7 @@ fn stacks_float_up_through_water() {
     assert!((resting.y - 1.15).abs() < 0.002, "{resting}");
     // Water fills y 1..=3 under its surface at 3 + 8/9.
     flood(&mut app, 3);
-    // Java's lift and drag rise at about half a block per second.
+    // Vanilla lift and drag rise at about half a block per second.
     for _ in 0..64 * 4 {
         app.update();
     }

@@ -143,7 +143,7 @@ fn inventory_throws_at_the_key_event_position() {
     );
 }
 
-/// Like Java, releasing a click beyond the panel throws one carried item with the right
+/// Like vanilla, releasing a click beyond the panel throws one carried item with the right
 /// button and the rest with the left; the press alone throws nothing.
 #[test]
 fn clicks_beyond_the_panel_throw_the_carried_stack() {
@@ -169,7 +169,7 @@ fn clicks_beyond_the_panel_throw_the_carried_stack() {
     assert_eq!(thrown, [1, 7]);
 }
 
-/// Like Java, a click on the panel between its slots does nothing, even while carrying.
+/// Like vanilla, a click on the panel between its slots does nothing, even while carrying.
 #[test]
 fn clicks_between_slots_keep_the_carried_stack() {
     let mut app = scene();

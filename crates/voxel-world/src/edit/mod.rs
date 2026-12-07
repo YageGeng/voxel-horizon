@@ -38,7 +38,7 @@ pub enum EditError {
     Unsupported(IVec3),
 }
 
-/// Fluid touching a body, as Java's `updateFluidHeightAndDoFluidPushing` measures it.
+/// Fluid touching a body, as vanilla `updateFluidHeightAndDoFluidPushing` measures it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FluidContact {
     /// Whether a fluid surface reaches the body's bottom.
@@ -92,7 +92,7 @@ impl WorldView<'_, '_> {
                 >= fluid.map_or(block.exposed_height, FluidLevel::height)
         {
             let above = self.block(cell + IVec3::Y).unwrap_or(BlockId::AIR);
-            // A fluid fills its cell only under the same fluid, like Java's fluid height.
+            // A fluid fills its cell only under the same fluid, like vanilla fluid height.
             let open = if fluid.is_some() {
                 !self.registry.same_block(id, above)
             } else {
@@ -105,12 +105,12 @@ impl WorldView<'_, '_> {
         block.view_medium
     }
 
-    /// Fluid cells overlapping `body` whose surface reaches its bottom, Java-style: the
+    /// Fluid cells overlapping `body` whose surface reaches its bottom, vanilla-style: the
     /// deepest sets the depth, and their flows average, each scaled by the depth found so
     /// far while it is below 0.4. Unloaded cells count as dry.
     #[must_use]
     pub fn fluid_contact(&self, body: Aabb) -> FluidContact {
-        // Java shrinks the box slightly so touching faces do not count.
+        // Vanilla shrinks the box slightly so touching faces do not count.
         let inset = Vec3::splat(0.001);
         let (min, max) = (body.min + inset, body.max - inset);
         let (lo, hi) = (min.floor().as_ivec3(), max.ceil().as_ivec3());
@@ -135,7 +135,7 @@ impl WorldView<'_, '_> {
                     contact.depth = contact.depth.max(surface - min.y);
                     let flow =
                         self.registry.fluid_flow(|offset| read(cell + offset));
-                    // Java weakens the push in water shallower than 0.4.
+                    // Vanilla weakens the push in water shallower than 0.4.
                     contact.flow += if contact.depth < 0.4 {
                         flow * contact.depth
                     } else {

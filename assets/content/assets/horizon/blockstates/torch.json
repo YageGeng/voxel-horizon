@@ -1,0 +1,22 @@
+{
+  "variants": {
+    "facing=up": {
+      "model": "horizon:block/torch"
+    },
+    "facing=east": {
+      "model": "horizon:block/wall_torch"
+    },
+    "facing=north": {
+      "model": "horizon:block/wall_torch",
+      "y": 270
+    },
+    "facing=south": {
+      "model": "horizon:block/wall_torch",
+      "y": 90
+    },
+    "facing=west": {
+      "model": "horizon:block/wall_torch",
+      "y": 180
+    }
+  }
+}

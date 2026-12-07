@@ -186,7 +186,7 @@ fn pointer(app: &mut App, position: Vec2) {
         }));
 }
 
-/// Lets more than Java's 250 ms double-click window pass in one frame, so the next click on
+/// Lets more than the vanilla 250 ms double-click window pass in one frame, so the next click on
 /// the same slot is a single one.
 fn pause(app: &mut App) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(

@@ -18,6 +18,7 @@ mod sky;
 mod stats;
 mod streaming;
 mod task;
+mod tick;
 mod translucent;
 mod underwater;
 mod unload;
@@ -108,7 +109,7 @@ impl Plugin for VoxelWorldPlugin {
                 OnEnter(GameState::InGame),
                 (
                     WorldFloor::create,
-                    save::WorldEntities::restore
+                    (save::WorldEntities::restore, WorldSave::resume)
                         .run_if(resource_exists::<WorldSave>),
                 ),
             )
@@ -122,7 +123,7 @@ impl Plugin for VoxelWorldPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (FluidTicks::flow, Furnaces::burn)
+                (FluidTicks::flow, VoxelWorld::run_ticks)
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
             )
