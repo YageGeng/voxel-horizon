@@ -1,4 +1,5 @@
 """Wooden textures: planks, logs, leaves, the crafting table, the chest and tool parts."""
+import itertools
 import math
 import random
 
@@ -139,7 +140,7 @@ def framed(img, ramp, width=2):
 
 def tool_silhouette(img, pts, ramp, width=1):
     """Draws a small hanging tool as a lit polyline over the board."""
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+    for (x0, y0), (x1, y1) in itertools.pairwise(pts):
         for w in range(width):
             line(img, x0 + w, y0, x1 + w, y1, lambda t, w=w: ramp.at(.85 - .5 * w / max(1, width - 1) - .2 * t),
                  put=True)

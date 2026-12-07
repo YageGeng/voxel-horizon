@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts/setup-wesl.py"
 
 
@@ -37,10 +36,10 @@ class SetupWeslTests(unittest.TestCase):
             source = crate / ("constants/shaders" if name == "bevy" else "src")
             source.mkdir(parents=True)
             packages.append(
-                dict(name=name, id=version + name, manifest_path=str(crate / "Cargo.toml"))
+                {"name": name, "id": version + name, "manifest_path": str(crate / "Cargo.toml")}
             )
-            nodes.append(dict(id=version + name, deps=[dict(pkg=version + dep) for dep in deps]))
-        return dict(workspace_members=[version + "game"], packages=packages, resolve=dict(nodes=nodes))
+            nodes.append({"id": version + name, "deps": [{"pkg": version + dep} for dep in deps]})
+        return {"workspace_members": [version + "game"], "packages": packages, "resolve": {"nodes": nodes}}
 
     def test_follows_package_ids_and_skips_unchanged_files(self):
         """An unrelated version must not override the workspace's actual dependency."""
