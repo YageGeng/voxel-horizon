@@ -1,7 +1,10 @@
 //! Bakes block data, blockstate, model and texture files into a
 //! [`BlockRegistry`].
 
+mod item;
 mod rules;
+
+pub use item::ItemElementBaker;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,7 +21,7 @@ use crate::schema::{
 use crate::tags::{TagExpander, TagTable};
 use crate::{
     Aabb, Axis, BakedFace, BlockDef, BlockId, BlockRegistry, BlockState, Face,
-    InvalidQuarter, Layer, LightEmission, Quarter, RegistryError,
+    FacePaint, InvalidQuarter, Layer, LightEmission, Quarter, RegistryError,
     ResourceLocation, TextureRef, TextureTable, TileKey,
 };
 
@@ -311,19 +314,6 @@ impl BlockBaker<'_> {
         })
     }
 
-    /// Texture array location of a resolved face's texture.
-    fn texture(
-        &self,
-        texture: &ResourceLocation,
-    ) -> Result<TextureRef, RegistryError> {
-        self.builder.textures.get(texture).ok_or_else(|| {
-            RegistryError::MissingTexture {
-                block: self.id.to_string(),
-                texture: texture.to_string(),
-            }
-        })
-    }
-
     /// Fluid texture array location of the block's flowing-surface texture, if it names one.
     fn flow_texture(&self) -> Result<Option<TextureRef>, RegistryError> {
         let Some(texture) = self
@@ -340,7 +330,7 @@ impl BlockBaker<'_> {
         };
         table.get(texture).map(Some).ok_or_else(|| {
             RegistryError::MissingTexture {
-                block: self.id.to_string(),
+                owner: self.id.to_string(),
                 texture: texture.to_string(),
             }
         })
@@ -373,7 +363,7 @@ impl BlockBaker<'_> {
         for element in &model.elements {
             // Errors name the model that defines the element.
             let owner = model.source.as_ref().unwrap_or(&variant.model);
-            let shape = ElementShape::new(element, pose, owner)?;
+            let shape = ElementShape::new(element, pose, owner, self)?;
             for face in &element.faces {
                 let (baked, hides) = shape.bake_face(face, self)?;
                 if let Some(side) = hides
@@ -391,6 +381,83 @@ impl BlockBaker<'_> {
     }
 }
 
+/// What baking a face needs from the owner of the model: texture slots, paints, and whether
+/// its faces may hide a neighbour's.
+trait FaceOwner {
+    /// Id named in errors about the owner's faces.
+    fn name(&self) -> &ResourceLocation;
+
+    /// Texture array locations the owner's faces resolve against.
+    fn textures(&self) -> &TextureTable;
+
+    /// Texture array location of a resolved face's texture.
+    ///
+    /// # Errors
+    /// [`RegistryError::MissingTexture`] when the array lacks it.
+    fn texture(
+        &self,
+        texture: &ResourceLocation,
+    ) -> Result<TextureRef, RegistryError> {
+        self.textures().get(texture).ok_or_else(|| {
+            RegistryError::MissingTexture {
+                owner: self.name().to_string(),
+                texture: texture.to_string(),
+            }
+        })
+    }
+
+    /// Palette index of the face's tint and lighting.
+    ///
+    /// # Errors
+    /// Paints the owner cannot draw and a full palette.
+    fn paint(
+        &mut self,
+        face: &ResolvedFace,
+    ) -> Result<FacePaint, RegistryError>;
+
+    /// Whether the owner's grid-aligned faces may hide the neighbouring cell's.
+    fn hides_neighbours(&self) -> bool;
+
+    /// Whether the owner accepts an element turned by `rotation`.
+    fn accepts(&self, rotation: &RotationFile) -> bool;
+}
+
+impl FaceOwner for BlockBaker<'_> {
+    fn name(&self) -> &ResourceLocation {
+        self.id
+    }
+
+    fn textures(&self) -> &TextureTable {
+        self.builder.textures
+    }
+
+    fn paint(
+        &mut self,
+        face: &ResolvedFace,
+    ) -> Result<FacePaint, RegistryError> {
+        let tint = face
+            .tint
+            .and_then(|index| self.data.tints.get(index))
+            .copied()
+            .unwrap_or([255; 3]);
+        self.paints.intern(crate::Paint {
+            tint,
+            shade: face.shade,
+            // Only faces that take a tint follow the biome, like the grass block's overlay.
+            biome: face.tint.and(self.data.biome_tint),
+        })
+    }
+
+    fn hides_neighbours(&self) -> bool {
+        self.data.render_layer == Layer::Opaque
+    }
+
+    /// Block elements sit in the world grid, so they keep MC's five angles.
+    fn accepts(&self, rotation: &RotationFile) -> bool {
+        rotation.is_valid()
+    }
+}
+
 /// One element placed in the cell: its box, rotation and the state pose.
 struct ElementShape<'a> {
     /// Unrotated box in cell units.
@@ -402,14 +469,16 @@ struct ElementShape<'a> {
 }
 
 impl<'a> ElementShape<'a> {
-    /// Prepares `element` of `model` for baking under `pose`.
+    /// Prepares `element` of `model` for baking under `pose`, when `owner` accepts its
+    /// rotation.
     fn new(
         element: &'a ResolvedElement,
         pose: Pose,
         model: &ResourceLocation,
+        owner: &impl FaceOwner,
     ) -> Result<Self, RegistryError> {
         if let Some(rotation) = &element.rotation
-            && !rotation.is_valid()
+            && !owner.accepts(rotation)
         {
             return Err(RegistryError::BadElementRotation {
                 model: model.to_string(),
@@ -436,24 +505,14 @@ impl<'a> ElementShape<'a> {
     fn bake_face(
         &self,
         face: &ResolvedFace,
-        baker: &mut BlockBaker<'_>,
+        owner: &mut impl FaceOwner,
     ) -> Result<(BakedFace, Option<Face>), RegistryError> {
         let quad = FaceQuad::new(face.side, &self.cell);
         let corners = quad.corners.map(|c| self.place(c));
-        let texture = baker.texture(&face.texture)?;
+        let texture = owner.texture(&face.texture)?;
         let turned = face.side.rotated(self.pose.rotate_x, self.pose.rotate_y);
-        let uvs = self.pose.texture_coordinates(face, turned, baker.id)?;
-        let tint = face
-            .tint
-            .and_then(|index| baker.data.tints.get(index))
-            .copied()
-            .unwrap_or([255; 3]);
-        let paint = baker.paints.intern(crate::Paint {
-            tint,
-            shade: face.shade,
-            // Only faces that take a tint follow the biome, like the grass block's overlay.
-            biome: face.tint.and(baker.data.biome_tint),
-        })?;
+        let uvs = self.pose.texture_coordinates(face, turned, owner.name())?;
+        let paint = owner.paint(face)?;
         let cull = face
             .cullface
             .map(|c| c.rotated(self.pose.rotate_x, self.pose.rotate_y));
@@ -481,8 +540,7 @@ impl<'a> ElementShape<'a> {
         } else {
             None
         };
-        let hides = (baker.data.render_layer == Layer::Opaque && aligned)
-            .then_some(turned);
+        let hides = (owner.hides_neighbours() && aligned).then_some(turned);
         let baked = BakedFace::builder()
             .corners(corners)
             .uvs(uvs)
@@ -518,8 +576,9 @@ impl<'a> ElementShape<'a> {
     }
 }
 
-/// Right-angle rotation applied to a model around the cell centre.
-#[derive(Clone, Copy)]
+/// Right-angle rotation applied to a model around the cell centre; the default leaves it
+/// unturned.
+#[derive(Clone, Copy, Default)]
 struct Pose {
     rotate_x: Quarter,
     rotate_y: Quarter,
@@ -1286,7 +1345,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "block `horizon:grass`: texture `horizon:block/grass_top` not found"
+            "`horizon:grass`: texture `horizon:block/grass_top` not found"
         );
     }
 

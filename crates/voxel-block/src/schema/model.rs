@@ -29,7 +29,7 @@ pub struct ModelFile {
     pub display: Option<DisplayFile>,
 }
 
-/// The `display` contexts this engine draws; other MC contexts such as `gui` are ignored.
+/// The `display` contexts this engine draws; other MC contexts such as `fixed` are ignored.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 pub struct DisplayFile {
     /// Held in the first-person right hand.
@@ -41,6 +41,9 @@ pub struct DisplayFile {
     /// Lying on the ground as a dropped item.
     #[serde(default)]
     pub ground: Option<TransformFile>,
+    /// Shown as an inventory icon.
+    #[serde(default)]
+    pub gui: Option<TransformFile>,
 }
 
 /// One display pose in MC units: degrees, 1/16 block and a scale factor.
@@ -69,6 +72,7 @@ impl DisplayFile {
                 .thirdperson_righthand
                 .or(parent.thirdperson_righthand),
             ground: self.ground.or(parent.ground),
+            gui: self.gui.or(parent.gui),
         }
     }
 }

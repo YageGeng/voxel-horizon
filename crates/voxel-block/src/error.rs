@@ -24,11 +24,21 @@ pub enum RegistryError {
         /// Model whose chain is too long.
         model: String,
     },
-    /// An item model must derive from `builtin/generated` to be extruded from its sprite.
-    #[error("item model `{model}` does not derive from builtin/generated")]
+    /// An item model needs elements or a chain ending in `builtin/generated`.
+    #[error(
+        "item model `{model}` defines no elements and does not derive from builtin/generated"
+    )]
     NotGenerated {
         /// Model being resolved.
         model: String,
+    },
+    /// An item model face asks for a tint or for no shading, which only blocks support.
+    #[error("item model `{model}`: face {side:?} uses a tint or shade false")]
+    ItemFacePaint {
+        /// Item model holding the face.
+        model: String,
+        /// Side of the offending face.
+        side: crate::Face,
     },
     /// A `#variable` is bound nowhere in the model's chain.
     #[error("model `{model}`: texture variable `#{variable}` is not defined")]
@@ -54,11 +64,11 @@ pub enum RegistryError {
         /// What is wrong with the id.
         source: crate::LocationError,
     },
-    /// A model face uses a texture that is not in the texture array.
-    #[error("block `{block}`: texture `{texture}` not found")]
+    /// A block or item model face uses a texture that is not in the texture array.
+    #[error("`{owner}`: texture `{texture}` not found")]
     MissingTexture {
-        /// Block id.
-        block: String,
+        /// Block or item model naming the texture.
+        owner: String,
         /// Missing texture name.
         texture: String,
     },

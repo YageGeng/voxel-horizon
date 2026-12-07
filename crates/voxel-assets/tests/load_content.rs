@@ -114,10 +114,10 @@ fn real_content_reaches_in_game() {
         .get(&textures.array)
         .unwrap();
     // 39 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
-    // front's two frames and 14 item sprites; the entity chest atlas is only a composite
-    // source.
+    // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
+    // only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 100);
+    assert_eq!(layers, 96);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -194,7 +194,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
 }
 
 /// Grass, its plants, leaves and water take biome colors on their tinted faces, birch
-/// leaves keep the vanilla fixed birch color, and the shipped worldgen gives every biome its
+/// leaves keep the vanilla fixed birch color, reeds keep their painted colors, and the shipped worldgen gives every biome its
 /// colors.
 #[test]
 fn shipped_vegetation_and_water_follow_biome_colors() {
@@ -206,7 +206,6 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         ("short_grass", BiomeTint::Grass),
         ("tall_grass", BiomeTint::Grass),
         ("fern", BiomeTint::Grass),
-        ("reed", BiomeTint::Grass),
         ("leaves", BiomeTint::Foliage),
         ("water", BiomeTint::Water),
     ] {
@@ -547,8 +546,8 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     assert!(named("water").iter().all(|p| p[3] <= 64));
 }
 
-/// The shipped stone pickaxe, axe and shovel are single, unplaceable, extruded items with
-/// sprite icons, all held like the pickaxe.
+/// The shipped stone pickaxe, axe and shovel are single, unplaceable items built from boxes,
+/// with rendered icons, all held like the pickaxe.
 #[test]
 fn stone_tools_load_as_unplaceable_single_items() {
     let mut app = app_for("../../assets");
@@ -566,8 +565,14 @@ fn stone_tools_load_as_unplaceable_single_items() {
         let def = items.get(tool).unwrap();
         assert_eq!((tool.max_stack_size(), def.block), (1, None), "{name}");
         assert_eq!(def.model.layer, Layer::Cutout, "{name}");
+        // Five or more boxes of six faces each: haft, head parts and lashing.
         assert!(
-            def.model.sprite.is_some() && def.model.faces.len() > 2,
+            def.model.sprite.is_none() && def.model.faces.len() >= 30,
+            "{name}"
+        );
+        assert_ne!(
+            def.model.display.gui,
+            DisplayTransform::default(),
             "{name}"
         );
         assert_ne!(
@@ -577,7 +582,11 @@ fn stone_tools_load_as_unplaceable_single_items() {
         );
         held.push(def.model.display);
         let icon = images.get(icons.get(tool).unwrap()).unwrap();
-        assert_eq!(icon.size(), UVec2::splat(16), "{name}");
+        assert_eq!(icon.size(), UVec2::splat(64), "{name}");
+        assert!(
+            icon.data.as_ref().unwrap().chunks(4).any(|p| p[3] != 0),
+            "{name} icon draws the model"
+        );
     }
     assert!(held.windows(2).all(|pair| pair[0] == pair[1]));
     let stone = blocks.block_by_name("horizon:stone").unwrap();
@@ -866,7 +875,7 @@ fn animated_water_stays_translucent_at_every_mip_level() {
         "water must remain visible and let the bed show through"
     );
 
-    // Flowing water samples the vanilla 32-pixel, 32-frame strip from its own array.
+    // Flowing water samples a doubled 64-pixel, 32-frame strip from its own array, like vanilla's.
     let def = registry.block_of(water);
     assert!((0..16).all(|level| {
         registry.state(voxel_block::BlockId(water.0 + level)).fluid
@@ -877,7 +886,7 @@ fn animated_water_stays_translucent_at_every_mip_level() {
         .resource::<Assets<Image>>()
         .get(&world.resource::<BlockTextures>().fluid_array)
         .expect("fluid texture array");
-    assert_eq!(fluid.width(), 32);
+    assert_eq!(fluid.width(), 64);
     assert_eq!(fluid.texture_descriptor.size.depth_or_array_layers, 32);
     let data = fluid.data.as_deref().expect("packed RGBA");
     let layer_bytes = data.len() / 32;
@@ -1043,7 +1052,7 @@ fn broken_content_exits_with_error() {
     let failure = app.world().resource::<ContentFailure>();
     assert_eq!(
         failure.0,
-        "block `horizon:granite`: texture `horizon:block/granite` not found"
+        "`horizon:granite`: texture `horizon:block/granite` not found"
     );
     assert_eq!(
         *app.world().resource::<State<GameState>>().get(),

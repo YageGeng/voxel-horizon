@@ -220,7 +220,9 @@ impl Frame {
             Ok(sum * 0.25)
         };
         let center = patch(8.)?.distance(patch(70.)?);
-        if center < 0.20 {
+        // The grainy 32-texel stone alone differs by about 0.11 between the two patches; the
+        // avatar's dark head over it measured 0.198.
+        if center < 0.15 {
             return Err(io::Error::other(format!(
                 "avatar absent from the rear reticle (color distance from wall {center:.3})"
             )));

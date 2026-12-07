@@ -211,7 +211,7 @@ impl DebrisSpawner<'_, '_> {
 }
 
 impl Debris {
-    /// Edge length in blocks before the final shrink: one pixel of a 16-pixel block texture.
+    /// Edge length in blocks before the final shrink: a sixteenth of a block, vanilla's particle size.
     const SIZE: f32 = 1. / 16.;
     /// Downward acceleration in blocks per second squared, matching dropped items.
     const GRAVITY: f32 = 16.;

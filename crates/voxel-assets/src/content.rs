@@ -41,8 +41,8 @@ pub struct BlockTextures {
     /// Base-level opacity of every layer, for effects that show single texels.
     #[builder(default)]
     pub opaque: OpaqueTexels,
-    /// Flowing fluid surfaces, vanilla 32-pixel `fluid/` textures kept apart from the
-    /// 16-pixel block array.
+    /// Flowing fluid surfaces: `fluid/` textures at twice the block edge, like vanilla's,
+    /// kept apart from the block array.
     #[builder(default)]
     pub fluid_array: Handle<Image>,
     /// `[frames, frame_ms]` per fluid array layer.

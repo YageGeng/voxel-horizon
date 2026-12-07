@@ -1,4 +1,4 @@
 {
-  "parent": "horizon:item/handheld",
-  "textures": { "layer0": "horizon:item/wooden_pickaxe" }
+  "parent": "horizon:item/template_pickaxe",
+  "textures": {"head": "horizon:item/wooden_tool_head"}
 }

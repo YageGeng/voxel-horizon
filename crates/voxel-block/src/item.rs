@@ -49,6 +49,8 @@ pub struct ItemDisplay {
     pub third_person: DisplayTransform,
     /// Dropped on the ground, relative to the drop's own size.
     pub ground: DisplayTransform,
+    /// Inventory icon of an element model, seen from the front.
+    pub gui: DisplayTransform,
 }
 
 impl From<DisplayFile> for ItemDisplay {
@@ -61,6 +63,7 @@ impl From<DisplayFile> for ItemDisplay {
             first_person: pose(file.firstperson_righthand).unwrap_or_default(),
             third_person: pose(file.thirdperson_righthand).unwrap_or_default(),
             ground: pose(file.ground).unwrap_or_default(),
+            gui: pose(file.gui).unwrap_or_default(),
         }
     }
 }
@@ -74,7 +77,7 @@ pub struct ItemModel {
     pub layer: Layer,
     /// Poses per context.
     pub display: ItemDisplay,
-    /// Sprite of an extruded model, also its inventory icon; `None` for block models.
+    /// Sprite of an extruded model, also its inventory icon; `None` for element models.
     #[builder(default)]
     pub sprite: Option<TextureRef>,
 }

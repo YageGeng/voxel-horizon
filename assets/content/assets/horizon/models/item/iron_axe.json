@@ -1,6 +1,4 @@
 {
-  "parent": "horizon:item/handheld",
-  "textures": {
-    "layer0": "horizon:item/iron_axe"
-  }
+  "parent": "horizon:item/template_axe",
+  "textures": {"head": "horizon:item/iron_tool_head"}
 }

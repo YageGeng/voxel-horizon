@@ -48,8 +48,8 @@ pub enum ViewMedium {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FluidFile {
-    /// Animated texture of flowing surfaces in the fluid texture array, sampled like
-    /// Vanilla 32-pixel `water_flow`; still textures are used when absent.
+    /// Animated texture of flowing surfaces in the fluid texture array, twice the block edge
+    /// like vanilla's `water_flow`; still textures are used when absent.
     #[serde(default)]
     pub flow_texture: Option<crate::ResourceLocation>,
 }

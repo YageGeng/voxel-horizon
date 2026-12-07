@@ -1,5 +1,5 @@
 //! Inventory images shared by every slot holding the same item: sprites as drawn, blocks
-//! rendered isometrically.
+//! rendered isometrically, and element items such as tools in their `gui` pose.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{BakedFace, BlockRegistry, BlockState, TextureRef};
+use voxel_block::{BakedFace, BlockRegistry, DisplayTransform, TextureRef};
 use voxel_inventory::Item;
 
 use crate::{ItemRegistry, TextureArray};
@@ -26,8 +26,8 @@ impl ItemIcons {
         (*issued == item).then_some(icon.as_ref()?)
     }
 
-    /// Shows sprites as they are and renders one stable pose per block item, while the packed
-    /// texture array is still on the CPU.
+    /// Shows sprites as they are and renders one stable pose per block or element item, while
+    /// the packed texture array is still on the CPU.
     pub(crate) fn bake(
         blocks: &BlockRegistry,
         items: &ItemRegistry,
@@ -39,16 +39,20 @@ impl ItemIcons {
             .map(|def| {
                 let image = match (def.model.sprite, def.block) {
                     (Some(sprite), _) => Self::sprite(textures, sprite),
-                    (None, Some(block)) => Some(
+                    (None, block) => Some(
                         IconCanvas::builder()
                             .textures(textures)
                             .registry(blocks)
+                            .view(if block.is_some() {
+                                IconView::Block
+                            } else {
+                                IconView::Posed(def.model.display.gui)
+                            })
                             .pixels(vec![[0; 4]; IconCanvas::PIXELS])
                             .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
                             .build()
-                            .render(blocks.item_model(block)),
+                            .render(&def.model.faces),
                     ),
-                    (None, None) => None,
                 };
                 (def.item, image.map(|image| images.add(image)))
             })
@@ -81,49 +85,83 @@ impl ItemIcons {
     }
 }
 
+/// How an icon looks at its model.
+#[derive(Clone, Copy)]
+enum IconView {
+    /// The fixed isometric view of block items, top and two sides showing.
+    Block,
+    /// An element item turned by its `gui` pose, then seen from the front (+Z).
+    Posed(DisplayTransform),
+}
+
+impl IconView {
+    /// Maps a model point (cell units) to icon x right, y down, and depth toward the viewer.
+    fn project(self, p: Vec3) -> Vec3 {
+        match self {
+            // 2:1 pixel diagonals.
+            Self::Block => {
+                Vec3::new(p.x - p.z, 0.5 * (p.x + p.z) - p.y, p.element_sum())
+            }
+            // Display poses act on the model centered on the origin.
+            Self::Posed(pose) => {
+                let q =
+                    pose.rotation * ((p - 0.5) * pose.scale) + pose.translation;
+                Vec3::new(q.x, -q.y, q.z)
+            }
+        }
+    }
+
+    /// A face normal in the viewer's frame, where +Z points at the viewer.
+    fn normal(self, n: Vec3) -> Vec3 {
+        match self {
+            Self::Block => n,
+            Self::Posed(pose) => pose.rotation * n,
+        }
+    }
+
+    /// Whether a face with model normal `n` turns toward the viewer.
+    fn faces_viewer(self, n: Vec3) -> bool {
+        match self {
+            Self::Block => n.element_sum() > f32::EPSILON,
+            Self::Posed(_) => self.normal(n).z > f32::EPSILON,
+        }
+    }
+}
+
 /// A small orthographic rasterizer over the packed RGBA8 texture layers.
 #[derive(typed_builder::TypedBuilder)]
 struct IconCanvas<'a> {
     textures: &'a TextureArray,
     /// Resolves each face's paint index to its tint and lighting.
     registry: &'a BlockRegistry,
+    view: IconView,
     pixels: Vec<[u8; 4]>,
     depths: Vec<f32>,
 }
 
 impl IconCanvas<'_> {
-    const EDGE: usize = 32;
+    const EDGE: usize = 64;
     const PIXELS: usize = Self::EDGE * Self::EDGE;
 
-    /// Projects model coordinates onto 2:1 pixel diagonals, keeping depth for overlapping quads.
-    fn project(p: Vec3) -> Vec3 {
-        Vec3::new(p.x - p.z, 0.5 * (p.x + p.z) - p.y, p.element_sum())
-    }
-
-    /// Centers the model in the icon and paints a deterministic choice from each baked part.
-    fn render(mut self, state: &BlockState) -> Image {
-        let mut bounds = Rect::EMPTY;
-        state.for_each_face_group(IVec3::ZERO, |group| {
-            for face in group {
-                for point in face.corners {
-                    bounds =
-                        bounds.union_point(Self::project(point).truncate());
-                }
-            }
-        });
+    /// Centers the model's faces in the icon and paints those turned toward the viewer.
+    fn render(mut self, faces: &[BakedFace]) -> Image {
+        let bounds = faces.iter().flat_map(|face| face.corners).fold(
+            Rect::EMPTY,
+            |bounds, point| {
+                bounds.union_point(self.view.project(point).truncate())
+            },
+        );
         let extent = bounds.size().max_element();
         if extent > f32::EPSILON {
             // Fit the longer axis with a one-pixel gutter, preserving the model's aspect ratio.
             let scale = (Self::EDGE as f32 - 2.0) / extent;
             let offset =
                 Vec2::splat(Self::EDGE as f32 * 0.5) - bounds.center() * scale;
-            state.for_each_face_group(IVec3::ZERO, |group| {
-                for face in group {
-                    if face.normal.element_sum() > f32::EPSILON {
-                        self.draw(face, scale, offset);
-                    }
+            for face in faces {
+                if self.view.faces_viewer(face.normal) {
+                    self.draw(face, scale, offset);
                 }
-            });
+            }
         }
         let mut image = Image::new(
             Extent3d {
@@ -142,7 +180,7 @@ impl IconCanvas<'_> {
 
     /// Samples each covered pixel through the baked quad's affine UV and depth gradients.
     fn draw(&mut self, face: &BakedFace, scale: f32, offset: Vec2) {
-        let [p0, p1, _, p3] = face.corners.map(Self::project);
+        let [p0, p1, _, p3] = face.corners.map(|p| self.view.project(p));
         let right = p1 - p0;
         let up = p3 - p0;
         let basis =
@@ -161,8 +199,9 @@ impl IconCanvas<'_> {
 
         // A brighter top and two differently lit sides make equally textured cube faces legible.
         let paint = self.registry.paint(face.paint);
+        let normal = self.view.normal(face.normal);
         let light = if paint.shade {
-            (face.normal * face.normal).dot(Vec3::new(0.72, 1.0, 0.86))
+            (normal * normal).dot(Vec3::new(0.72, 1.0, 0.86))
         } else {
             1.0
         };

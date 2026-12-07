@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use bevy::math::IVec3;
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    BlockRegistry, ItemDataFile, ItemDisplay, ItemModel, ModelResolver,
-    ResourceLocation, TagId, TextureTable, ToolFile,
+    BlockRegistry, ItemDataFile, ItemDisplay, ItemElementBaker, ItemModel,
+    ItemShape, ModelResolver, ResourceLocation, TagId, TextureTable, ToolFile,
 };
 use voxel_inventory::Item;
 
@@ -250,11 +250,12 @@ pub(crate) struct ItemBaker<'a> {
 }
 
 impl ItemBaker<'_> {
-    /// Extrudes the `layer0` sprite of `<ns>:item/<name>` with its display poses.
+    /// Bakes `<ns>:item/<name>` with its display poses: its elements when its chain defines
+    /// any, otherwise its extruded `layer0` sprite.
     ///
     /// # Errors
-    /// [`ContentError::Item`] naming the item when its model is missing or invalid, or its
-    /// sprite is not a loaded texture.
+    /// [`ContentError::Item`] naming the item when its model is missing or invalid, or a
+    /// texture it uses is not loaded.
     pub(crate) fn model(
         &self,
         name: &ResourceLocation,
@@ -270,11 +271,40 @@ impl ItemBaker<'_> {
                 format_args!("missing model `{id}`"),
             ));
         }
-        let (layer, display) = self
+        let (shape, display) = self
             .resolver
-            .generated(&id)
+            .item(&id)
             .map_err(|err| ContentError::item(name, err))?;
-        let sprite = self.table.get(&layer).ok_or_else(|| {
+        match shape {
+            ItemShape::Sprite(layer) => self.extrude(name, &layer, display),
+            ItemShape::Elements(resolved) => {
+                let model = ItemElementBaker {
+                    model: &id,
+                    textures: self.table,
+                }
+                .bake(&resolved, display)
+                .map_err(|err| ContentError::item(name, err))?;
+                tracing::debug!(
+                    "baked element model of item {} into {} faces",
+                    name,
+                    model.faces.len()
+                );
+                Ok(model)
+            }
+        }
+    }
+
+    /// Extrudes item `name`'s sprite `layer` into a slab one texel thick.
+    ///
+    /// # Errors
+    /// [`ContentError::Item`] when the sprite is not a loaded texture.
+    fn extrude(
+        &self,
+        name: &ResourceLocation,
+        layer: &ResourceLocation,
+        display: ItemDisplay,
+    ) -> Result<ItemModel, ContentError> {
+        let sprite = self.table.get(layer).ok_or_else(|| {
             ContentError::item(
                 name,
                 format_args!("texture `{layer}` not found"),

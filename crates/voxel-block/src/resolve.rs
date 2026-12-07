@@ -83,6 +83,15 @@ impl ResolvedFace {
     }
 }
 
+/// What an item model is made of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemShape {
+    /// A sprite extruded into a slab one texel thick.
+    Sprite(ResourceLocation),
+    /// Boxes, baked like a block model's.
+    Elements(ResolvedModel),
+}
+
 /// Resolves models against a table of model files.
 pub struct ModelResolver<'a> {
     /// Every model file by id.
@@ -114,17 +123,22 @@ impl ModelResolver<'_> {
         Ok(Self::merged_display(&self.chain(id)?))
     }
 
-    /// The `layer0` sprite and display poses of an item model deriving from
-    /// [`Self::GENERATED`], from one walk of its parent chain.
+    /// What an item model draws, with its display poses: the elements of the nearest model in
+    /// its chain that defines any, otherwise the `layer0` sprite of a chain ending in
+    /// [`Self::GENERATED`].
     ///
     /// # Errors
-    /// [`RegistryError::NotGenerated`] for other models, an unbound `layer0`, and the chain
-    /// errors of [`Self::display`].
-    pub fn generated(
+    /// [`RegistryError::NotGenerated`] for a chain with neither, an unbound `layer0`, and the
+    /// errors of [`Self::resolve`].
+    pub fn item(
         &self,
         id: &ResourceLocation,
-    ) -> Result<(ResourceLocation, ItemDisplay), RegistryError> {
+    ) -> Result<(ItemShape, ItemDisplay), RegistryError> {
         let chain = self.chain(id)?;
+        let display = Self::merged_display(&chain);
+        if chain.iter().any(|(_, model)| model.elements.is_some()) {
+            return Ok((ItemShape::Elements(self.resolve(id)?), display));
+        }
         let generated = chain
             .last()
             .and_then(|(_, root)| root.parent.as_ref())
@@ -135,7 +149,7 @@ impl ModelResolver<'_> {
             });
         }
         let layer = TextureBinding::new(id, &chain).resolve("#layer0")?;
-        Ok((layer, Self::merged_display(&chain)))
+        Ok((ItemShape::Sprite(layer), display))
     }
 
     /// Folds a leaf-first chain's display files, each child overriding its parents per context.
@@ -563,18 +577,40 @@ mod tests {
         let resolver = ModelResolver { models: &table };
         let pick = "item/pick".parse().unwrap();
         assert!(resolver.resolve(&pick).unwrap().elements.is_empty());
-        let (layer, display) = resolver.generated(&pick).unwrap();
-        assert_eq!(layer.to_string(), "horizon:item/pick");
+        let (shape, display) = resolver.item(&pick).unwrap();
+        assert_eq!(
+            shape,
+            ItemShape::Sprite("horizon:item/pick".parse().unwrap())
+        );
         assert_eq!(display, resolver.display(&pick).unwrap());
     }
 
-    /// Element models are not extruded sprites.
+    /// Elements anywhere in the chain win over an extruded sprite, as in MC; a chain with
+    /// neither is not an item model.
     #[test]
-    fn generated_requires_the_builtin_parent() {
-        let table = item_models();
+    fn item_models_are_elements_or_sprites() {
+        let mut table = item_models();
+        table.extend(models(&[
+            (
+                "item/boxed",
+                r##"{"parent":"item/pick","elements":[{"from":[0,0,0],"to":[1,1,1],
+                    "faces":{"up":{"texture":"#layer0"}}}]}"##,
+            ),
+            ("item/bare", r#"{"textures":{"layer0":"item/bare"}}"#),
+        ]));
         let resolver = ModelResolver { models: &table };
+        let (shape, display) =
+            resolver.item(&"item/boxed".parse().unwrap()).unwrap();
+        let ItemShape::Elements(model) = shape else {
+            panic!("expected elements, got {shape:?}");
+        };
+        assert_eq!(
+            model.elements[0].faces[0].texture.to_string(),
+            "horizon:item/pick"
+        );
+        assert_eq!(display.ground.scale, Vec3::splat(2.));
         assert!(matches!(
-            resolver.generated(&"block/cube".parse().unwrap()),
+            resolver.item(&"item/bare".parse().unwrap()),
             Err(RegistryError::NotGenerated { .. })
         ));
     }

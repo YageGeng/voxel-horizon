@@ -1,4 +1,4 @@
 {
-  "parent": "horizon:item/handheld",
-  "textures": { "layer0": "horizon:item/stone_shovel" }
+  "parent": "horizon:item/template_shovel",
+  "textures": {"head": "horizon:item/stone_tool_head"}
 }

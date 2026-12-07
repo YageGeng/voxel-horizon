@@ -20,7 +20,7 @@ mod tags;
 mod texture;
 
 pub use aabb::Aabb;
-pub use bake::RegistryBuilder;
+pub use bake::{ItemElementBaker, RegistryBuilder};
 pub use behavior::{BehaviorFile, CollisionShape};
 pub use error::RegistryError;
 pub use face::{Axis, Face, InvalidQuarter, Quarter};
@@ -31,7 +31,7 @@ pub use item::{DisplayTransform, ItemDisplay, ItemModel};
 pub use location::{LocationError, ResourceLocation};
 pub use paint::{FacePaint, Paint, PaintPalette};
 pub use registry::{BlockDef, BlockRegistry, EmissionTable};
-pub use resolve::ModelResolver;
+pub use resolve::{ItemShape, ModelResolver};
 pub use schema::{
     AnimationMeta, BadVariant, BiomeTint, BlockDataFile, BlockStateFile,
     CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile, FaceFile,

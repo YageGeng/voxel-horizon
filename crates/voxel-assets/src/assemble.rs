@@ -247,7 +247,7 @@ impl ContentAssets<'_> {
         let mut files = self.collect(handles)?;
 
         let mut array = TextureArrayBuilder::default();
-        // Fluid textures keep their own edge, like vanilla 32-pixel flowing water.
+        // Fluid textures keep their own edge: flowing water is twice the block edge, like vanilla's.
         let mut fluids = TextureArrayBuilder::default();
         let mut animated = 0;
         // Only block, item and fluid textures become layers; others, such as entity
