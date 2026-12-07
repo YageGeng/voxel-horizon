@@ -15,6 +15,7 @@ use voxel_inventory::Item;
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
+use crate::avatar::{Gesture, Gestures};
 use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
 
 /// The block under the crosshair.
@@ -117,7 +118,7 @@ impl Target {
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_>,
-        view: PlacementView<'_, '_>,
+        mut view: PlacementView<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
         mut replaceable: Local<'_, Option<Option<TagId>>>,
         mut commands: Commands<'_, '_>,
@@ -143,10 +144,12 @@ impl Target {
         };
         if let Some(block) = block {
             commands.trigger(OpenBlockMenu(block));
+            view.gestures.play(Gesture::Interact);
             return;
         }
         // Using a block consumes the click, including when a body prevents closing it.
         if let Some(state) = world.registry().toggled(target) {
+            view.gestures.play(Gesture::Interact);
             if let Err(err) =
                 world.set_block_if(hit.cell, state, |cell, state| {
                     view.accepts(cell, state)
@@ -204,6 +207,7 @@ impl Target {
                 let slot = held.selection.index();
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));
+                view.gestures.play(Gesture::Place);
             }
             Some(Ok(_)) => {}
             Some(Err(err)) => {
@@ -221,6 +225,8 @@ impl Target {
 pub(crate) struct PlacementView<'w, 's> {
     players: Query<'w, 's, &'static PhysicsPos, With<Player>>,
     aim: CurrentAim<'w, 's>,
+    /// The hand gesture the avatar plays for a placement or a use.
+    gestures: Gestures<'w>,
 }
 
 impl PlacementView<'_, '_> {
@@ -245,7 +251,7 @@ impl HeldBlock<'_> {
     /// Selected item and the block index it places; `None` for an empty slot and for items,
     /// such as tools, that place nothing.
     fn block(&self) -> Option<(Item, u16)> {
-        let item = self.inventory.stack(self.selection.index())?.item;
+        let item = self.inventory.selected(&self.selection)?;
         Some((item, self.items.0.get(item)?.block?))
     }
 

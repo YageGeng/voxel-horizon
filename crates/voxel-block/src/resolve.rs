@@ -562,12 +562,12 @@ mod tests {
         let resolver = ModelResolver { models: &table };
         let d = resolver.display(&"item/pick".parse().unwrap()).unwrap();
         assert_eq!(d.ground.scale, Vec3::splat(2.));
-        assert_eq!(d.third_person.translation, Vec3::X);
-        assert!(d.third_person.rotation.abs_diff_eq(
+        assert_eq!(d.hand.translation, Vec3::X);
+        assert!(d.hand.rotation.abs_diff_eq(
             glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
             1e-6
         ));
-        assert_eq!(d.first_person, crate::DisplayTransform::default());
+        assert_eq!(d.gui, crate::DisplayTransform::default());
     }
 
     /// The builtin parent ends a chain without a model file and names the sprite layer.

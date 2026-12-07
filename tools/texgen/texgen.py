@@ -1,4 +1,4 @@
-"""Generates every Voxel Horizon texture, the player skin and the tool template models (standard library only).
+"""Generates every Voxel Horizon texture, the player skin and shape, and the tool template models (standard library only).
 
 Usage: python3 tools/texgen/texgen.py
 
@@ -6,15 +6,17 @@ All textures are 32 texels per block edge; flowing water is 64 like vanilla's do
 texture, and the moon has eight 64-texel phase cells. Output is deterministic: every
 texture draws from its own fixed seed, so rerunning rewrites identical files.
 """
+import json
 import os
 
 import avatar
-from canvas import Image
 import misc
 import models
 import plants
+import poses
 import terrain
 import wood
+from canvas import Image
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../assets")
 PACK = os.path.join(ASSETS, "content/assets/horizon")
@@ -38,6 +40,11 @@ def main():
         print(f"wrote {len(images)} textures to {folder}/")
     avatar.player().write(os.path.join(ASSETS, "textures", "player.png"))
     print("wrote the player skin to textures/player.png")
+    os.makedirs(os.path.join(ASSETS, "shapes"), exist_ok=True)
+    with open(os.path.join(ASSETS, "shapes", "player.shape.json"), "w") as out:
+        json.dump(avatar.shape(poses.animations()), out, indent=1)
+        out.write("\n")
+    print("wrote the player shape to shapes/player.shape.json")
     models.write(os.path.join(PACK, "models", "item"))
     print("wrote the tool template models to models/item/")
 

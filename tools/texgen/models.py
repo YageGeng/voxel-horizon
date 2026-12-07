@@ -5,6 +5,7 @@ Tools lie in the XY plane centred on z = 8 with the haft along 45 degrees, so th
 cannot edit the arbitrary angles, so change shapes here and rerun.
 """
 import functools
+import itertools
 import json
 import math
 import os
@@ -28,11 +29,16 @@ def r(v):
 GRIP_SHIFT = 4.0
 _SHIFT = GRIP_SHIFT * math.sqrt(.5)  # the shift's X and Y, along the 45 degree haft
 GROUND_SCALE = .8
+HAND_SCALE = .42
+# The grip sits 6.4 units behind the model centre along the haft; the pose slides it onto the
+# fist (the hand's origin).
+HAND_GRIP = {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * HAND_SCALE)], "scale": [HAND_SCALE] * 3}
 DISPLAY = {
     "gui": {"rotation": [-20, 35, 0]},
-    # Raised on the right like a tool ready to swing: the haft steeper than a flat item's and
-    # the whole tool a little larger, the head over the hand.
-    "firstperson_righthand": {"rotation": [75, 0, 205], "translation": [0, 0, -2.6], "scale": [0.4] * 3},
+    # Gripped in the avatar's fist near the butt: the haft leaves the fist on the thumb side
+    # (the forearm's -Z) and the head's edge faces the fingers (-Y), so a stroke leads with it.
+    # First person looks at the same hand from the avatar's eyes, so this is the only grip.
+    "thirdperson_righthand": HAND_GRIP,
     # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
     # the engine already lifts the box by half the scale change, the rest drops it to the floor.
     "ground": {"rotation": [90, 0, 0], "translation": [r(-_SHIFT * GROUND_SCALE), -5.4, r(-_SHIFT * GROUND_SCALE)],
@@ -79,7 +85,7 @@ class Template:
     def curve(self, points, width, depth, tex):
         """Boxes joining consecutive points; `width` and `depth` are functions of t in [0, 1]."""
         n = len(points) - 1
-        for i, (a, b) in enumerate(zip(points, points[1:])):
+        for i, (a, b) in enumerate(itertools.pairwise(points)):
             t = (i + .5) / n
             theta = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
             mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
@@ -96,8 +102,8 @@ class Template:
         """The model file, one element per block of lines and one face per line."""
         c = functools.partial(json.dumps, separators=(", ", ": "))
         lines = ["{", '  "parent": "horizon:item/handheld",',
-                 '  "textures": {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", '
-                 '"particle": "#head"},',
+                 ('  "textures": {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", '
+                 '"particle": "#head"},'),
                  f'  "display": {c(DISPLAY)},', '  "elements": [']
         for k, el in enumerate(self.elements):
             lines += ["    {", f'      "from": {c(el["from"])},', f'      "to": {c(el["to"])},']

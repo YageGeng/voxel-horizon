@@ -32,7 +32,7 @@ pub(crate) struct MiningHand<'w> {
 impl MiningHand<'_> {
     /// The tool in hand; `None` for an empty hand and for items that are not tools.
     fn tool(&self) -> Option<Tool> {
-        let item = self.inventory.stack(self.selection.index())?.item;
+        let item = self.inventory.selected(&self.selection)?;
         self.items.0.get(item)?.tool
     }
 }

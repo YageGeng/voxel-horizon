@@ -6,7 +6,9 @@ use voxel_block::Aabb;
 use voxel_physics::VoxelCollider;
 use voxel_world::{ReadVoxels, VoxelReader, WorldView};
 
-use crate::{Look, MoveIntent, OnGround, PhysicsPos, Player, Velocity};
+use crate::{
+    InWater, Look, MoveIntent, OnGround, PhysicsPos, Player, Velocity,
+};
 
 impl PhysicsPos {
     /// The player's collision box at the latest step.
@@ -38,6 +40,7 @@ impl PhysicsPos {
 pub(crate) struct PlayerBody {
     velocity: &'static mut Velocity,
     on_ground: &'static mut OnGround,
+    in_water: &'static mut InWater,
     pos: &'static mut PhysicsPos,
     intent: &'static MoveIntent,
     look: &'static Look,
@@ -55,6 +58,7 @@ impl PlayerBodyItem<'_, '_> {
     ) {
         let body = self.pos.body();
         let water = view.fluid_contact(body);
+        self.in_water.set_if_neq(InWater(water.wet));
         let v = &mut self.velocity.0;
         let yaw = Quat::from_rotation_y(self.look.yaw);
         let wish = (yaw

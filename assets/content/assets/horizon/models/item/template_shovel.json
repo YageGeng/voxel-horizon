@@ -1,7 +1,7 @@
 {
   "parent": "horizon:item/handheld",
   "textures": {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", "particle": "#head"},
-  "display": {"gui": {"rotation": [-20, 35, 0]}, "firstperson_righthand": {"rotation": [75, 0, 205], "translation": [0, 0, -2.6], "scale": [0.4, 0.4, 0.4]}, "ground": {"rotation": [90, 0, 0], "translation": [-2.263, -5.4, -2.263], "scale": [0.8, 0.8, 0.8]}},
+  "display": {"gui": {"rotation": [-20, 35, 0]}, "thirdperson_righthand": {"rotation": [-125, -90, 10], "translation": [0, 0, -2.688], "scale": [0.42, 0.42, 0.42]}, "ground": {"rotation": [90, 0, 0], "translation": [-2.263, -5.4, -2.263], "scale": [0.8, 0.8, 0.8]}},
   "elements": [
     {
       "from": [-1.672, 8.078, 7.25],

@@ -22,8 +22,10 @@ bevy = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 # Infrastructure
+thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
 

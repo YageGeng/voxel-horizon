@@ -1,4 +1,4 @@
-//! The selected hotbar item shown under both right-hand grips.
+//! The selected hotbar item shown in the avatar's right hand, the same in every view.
 
 mod common;
 
@@ -8,20 +8,16 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, Items};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_player::{
-    HeldModel, HotbarSelection, Inventory, Item, ItemStack, RightHandGrip,
-    TransferAmount,
+    CameraMode, HeldModel, HotbarSelection, Inventory, Item, ItemStack,
+    PlayerView, RightHandGrip, TransferAmount,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::ItemPose;
 
-/// Poses that tell the two hands apart.
+/// The hand's pose, recognisable by its translation.
 fn display() -> ItemDisplay {
     ItemDisplay {
-        first_person: DisplayTransform {
-            scale: Vec3::splat(0.5),
-            ..default()
-        },
-        third_person: DisplayTransform {
+        hand: DisplayTransform {
             translation: Vec3::X,
             ..default()
         },
@@ -29,8 +25,8 @@ fn display() -> ItemDisplay {
     }
 }
 
-/// A headless player with renderable items, a pickaxe in slot 0, stone in slot 1 and both grips.
-fn scene() -> (App, Entity, Entity) {
+/// A headless player with renderable items, a pickaxe in slot 0, stone in slot 1 and a grip.
+fn scene() -> (App, Entity) {
     let mut app = common::player_app(true);
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
     app.insert_resource(VoxelMaterials {
@@ -49,10 +45,9 @@ fn scene() -> (App, Entity, Entity) {
     );
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     assert!(bag.collect_one(pick) && bag.collect_one(stone));
-    let first = app.world_mut().spawn(RightHandGrip::FirstPerson).id();
-    let third = app.world_mut().spawn(RightHandGrip::ThirdPerson).id();
+    let grip = app.world_mut().spawn(RightHandGrip).id();
     app.update();
-    (app, first, third)
+    (app, grip)
 }
 
 /// Held models under `grip`, with their local transforms.
@@ -73,34 +68,56 @@ fn select(app: &mut App, index: usize) {
     app.update();
 }
 
-/// Each grip shows the selected item in its own pose and empties with an empty slot.
+/// Sets the player's perspective and advances one frame.
+fn view(app: &mut App, view: PlayerView) {
+    *app.world_mut().resource_mut::<PlayerView>() = view;
+    app.update();
+}
+
+/// The grip shows the selected item in the view's pose and empties with an empty slot.
 #[test]
-fn grips_follow_the_selected_hotbar_item() {
-    let (mut app, first, third) = scene();
+fn grip_follows_the_selected_hotbar_item() {
+    let (mut app, grip) = scene();
     let (pick, stone) = (
         common::item(&app, "stone_pickaxe"),
         common::item(&app, "stone"),
     );
-    assert_eq!(
-        held(&mut app, first),
-        [(pick, display().first_person.pose())]
-    );
-    assert_eq!(
-        held(&mut app, third),
-        [(pick, display().third_person.pose())]
-    );
+    assert_eq!(held(&mut app, grip), [(pick, display().hand.pose())]);
     select(&mut app, 1);
-    assert_eq!(held(&mut app, first).first().map(|h| h.0), Some(stone));
-    assert_eq!(held(&mut app, third).len(), 1);
+    assert_eq!(held(&mut app, grip).first().map(|h| h.0), Some(stone));
     select(&mut app, 2);
-    assert!(held(&mut app, first).is_empty());
-    assert!(held(&mut app, third).is_empty());
+    assert!(held(&mut app, grip).is_empty());
 }
 
-/// Removing the selected stack, as a throw or drag does, empties both hands at once.
+/// First person looks at the same hand, so every view and camera shows the one hand pose.
+#[test]
+fn grip_pose_ignores_the_view() {
+    let (mut app, grip) = scene();
+    let pick = common::item(&app, "stone_pickaxe");
+    let pose = display().hand.pose();
+    for target in [PlayerView::Rear, PlayerView::First] {
+        view(&mut app, target);
+        assert_eq!(held(&mut app, grip), [(pick, pose)], "{target:?}");
+    }
+    *app.world_mut().resource_mut::<CameraMode>() = CameraMode::Spectator;
+    app.update();
+    assert_eq!(held(&mut app, grip), [(pick, pose)]);
+}
+
+/// Toggling the view on consecutive frames never duplicates or loses the held model.
+#[test]
+fn rapid_view_toggles_keep_one_model() {
+    let (mut app, grip) = scene();
+    for target in [PlayerView::Rear, PlayerView::First, PlayerView::Rear] {
+        view(&mut app, target);
+        assert_eq!(held(&mut app, grip).len(), 1, "{target:?}");
+    }
+}
+
+/// Removing the selected stack, as a throw or drag does, empties the hand.
 #[test]
 fn throwing_the_selected_pickaxe_empties_the_hand() {
-    let (mut app, first, third) = scene();
+    let (mut app, grip) = scene();
     let thrown = app
         .world_mut()
         .resource_mut::<Inventory>()
@@ -108,17 +125,16 @@ fn throwing_the_selected_pickaxe_empties_the_hand() {
         .take(0, TransferAmount::Stack);
     assert!(thrown.is_some());
     app.update();
-    assert!(held(&mut app, first).is_empty());
-    assert!(held(&mut app, third).is_empty());
+    assert!(held(&mut app, grip).is_empty());
 }
 
 /// A stack the loaded pack does not know shows nothing instead of failing.
 #[test]
 fn unknown_held_item_shows_nothing() {
-    let (mut app, first, _) = scene();
+    let (mut app, grip) = scene();
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     bag.slots.take(0, TransferAmount::Stack);
     assert_eq!(bag.slots.insert(ItemStack::new(Item::new(999, 1), 1)), 0);
     app.update();
-    assert!(held(&mut app, first).is_empty());
+    assert!(held(&mut app, grip).is_empty());
 }

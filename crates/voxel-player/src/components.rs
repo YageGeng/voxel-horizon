@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 /// The player body; its transform is at the feet.
 #[derive(Clone, Copy, Component, Debug, Default)]
-#[require(Velocity, OnGround, PhysicsPos, MoveIntent, Look)]
+#[require(Velocity, OnGround, InWater, PhysicsPos, MoveIntent, Look)]
 pub struct Player;
 
 impl Player {
@@ -77,6 +77,10 @@ pub struct Velocity(pub Vec3);
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct OnGround(pub bool);
 
+/// Whether the last physics step touched water, for the swimming animations.
+#[derive(Clone, Copy, Component, Debug, Default, PartialEq, Eq)]
+pub struct InWater(pub bool);
+
 /// Feet position at the previous and the latest fixed step, for
 /// interpolating the rendered position between steps.
 #[derive(Clone, Copy, Component, Debug, Default)]
@@ -124,11 +128,20 @@ impl Look {
 /// Perspective of the player-controlled camera, retained during spectator mode.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
 pub enum PlayerView {
-    /// Eye-level camera with the local right arm.
+    /// Eye-level camera, looking out through the avatar's eyes.
     #[default]
     First,
     /// Follow the player from behind, shortening the distance near solid terrain.
     Rear,
+}
+
+impl PlayerView {
+    /// Whether the player camera looks through the avatar's eyes: first person while the
+    /// player camera, not the spectator, is in control.
+    #[must_use]
+    pub fn through_eyes(self, mode: CameraMode) -> bool {
+        self == Self::First && mode == CameraMode::Player
+    }
 }
 
 /// The player-controlled world camera (child of the player).

@@ -1,9 +1,9 @@
-//! Presentation clocks for distance-driven walking and a single local player's hand swing.
+//! Presentation clocks of the local player's hand: the mining swing and short gestures.
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 
-/// Shared visual swing, independent of block hardness and both camera representations.
+/// The hand's visual swing, independent of block hardness; every view sees the same one.
 #[derive(Default, Resource)]
 pub struct HandSwing(Option<Duration>);
 
@@ -43,45 +43,49 @@ impl HandSwing {
     }
 }
 
-/// The last rendered feet exclude blocked motion and account for multiple fixed ticks per frame.
-#[derive(Default)]
-pub(super) struct Gait {
-    last: Option<Vec3>,
-    phase: f32,
-    weight: f32,
+/// A short hand gesture that is not a swing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Gesture {
+    /// A block was placed.
+    Place,
+    /// A block was used: a menu opened or a door, trapdoor or gate toggled.
+    Interact,
 }
 
-impl Gait {
-    /// Advances by distance only when supported and blends the stride away at rest. Returns
-    /// the leg swing (the sine of the cycle) and its rate (the cosine), both scaled by the blend.
-    pub(super) fn advance(
-        &mut self,
-        feet: Vec3,
-        grounded: bool,
-        dt: f32,
-    ) -> Vec2 {
-        let distance = self
-            .last
-            .replace(feet)
-            .map_or(0., |last| feet.xz().distance(last.xz()));
-        // Drop discontinuities from spawn and benchmark teleports.
-        let step = if grounded && distance <= 2. && dt > 0. {
-            distance
-        } else {
-            0.
-        };
-        self.phase = (self.phase + step * 3.6) % std::f32::consts::TAU;
-        let target = if dt > 0. {
-            (step / dt / 5.).min(1.)
-        } else {
-            0.
-        };
-        self.weight += (target - self.weight) * (1. - (-14. * dt).exp());
-        // Finish the blend once the remaining limb displacement is imperceptible.
-        if step == 0. && self.weight < 1e-5 {
-            self.weight = 0.;
-        }
-        Vec2::from(self.phase.sin_cos()) * self.weight
+/// The latest gesture and when it started; a new gesture restarts the clock.
+#[derive(Default, Resource)]
+pub struct HandGesture(Option<(Gesture, Duration)>);
+
+impl HandGesture {
+    /// How long a gesture plays.
+    pub const PERIOD: Duration = Duration::from_millis(250);
+
+    /// Starts `kind` at `now`.
+    pub(crate) fn gesture(&mut self, kind: Gesture, now: Duration) {
+        self.0 = Some((kind, now));
+    }
+
+    /// The gesture under way at `now` and its fraction, or `None` once it has finished.
+    #[must_use]
+    pub fn phase(&self, now: Duration) -> Option<(Gesture, f32)> {
+        let (kind, start) = self.0?;
+        let elapsed = now.checked_sub(start)?;
+        (elapsed < Self::PERIOD)
+            .then(|| (kind, elapsed.div_duration_f32(Self::PERIOD)))
+    }
+}
+
+/// Starts gestures at the current virtual time from gameplay systems.
+#[derive(SystemParam)]
+pub(crate) struct Gestures<'w> {
+    clock: ResMut<'w, HandGesture>,
+    time: Res<'w, Time<Virtual>>,
+}
+
+impl Gestures<'_> {
+    /// Starts `kind` now.
+    pub(crate) fn play(&mut self, kind: Gesture) {
+        self.clock.gesture(kind, self.time.elapsed());
     }
 }
 
@@ -89,19 +93,17 @@ impl Gait {
 mod tests {
     use super::*;
 
-    /// Blocked input contributes no stride and airborne displacements never advance the cycle.
+    /// A gesture reports its kind and phase until its period has passed.
     #[test]
-    fn gait_uses_ground_distance_only() {
-        let mut gait = Gait::default();
-        gait.advance(Vec3::ZERO, true, 0.1);
-        assert!(gait.advance(Vec3::X * 0.4, true, 0.1).x > 0.1);
-        let phase = gait.phase;
-        gait.advance(Vec3::ONE, false, 0.1);
-        assert_eq!(gait.phase, phase);
-        for _ in 0..10 {
-            gait.advance(Vec3::ONE, true, 0.1);
-        }
-        assert_eq!(gait.weight, 0., "resting legs must stop changing");
-        assert_eq!(gait.phase, phase);
+    fn gesture_phase_expires() {
+        let mut clock = HandGesture::default();
+        let start = Duration::from_secs(3);
+        clock.gesture(Gesture::Place, start);
+        assert_eq!(clock.phase(start), Some((Gesture::Place, 0.)));
+        let half = start + HandGesture::PERIOD / 2;
+        assert_eq!(clock.phase(half), Some((Gesture::Place, 0.5)));
+        assert_eq!(clock.phase(start + HandGesture::PERIOD), None);
+        clock.gesture(Gesture::Interact, start);
+        assert_eq!(clock.phase(start).map(|g| g.0), Some(Gesture::Interact));
     }
 }

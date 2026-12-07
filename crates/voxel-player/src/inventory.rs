@@ -29,6 +29,12 @@ impl Inventory {
         self.slots.stack(slot)
     }
 
+    /// The item in the selected hotbar slot, if any.
+    #[must_use]
+    pub fn selected(&self, selection: &crate::HotbarSelection) -> Option<Item> {
+        self.stack(selection.index()).map(|stack| stack.item)
+    }
+
     /// Fills existing stacks first, preferring hotbar cells within each pickup pass.
     pub fn collect_one(&mut self, item: Item) -> bool {
         self.slots.collect_one(item)

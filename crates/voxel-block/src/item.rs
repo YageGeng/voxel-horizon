@@ -43,10 +43,8 @@ impl From<&TransformFile> for DisplayTransform {
 /// Poses of an item in each context this engine draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ItemDisplay {
-    /// Held in the first-person right hand.
-    pub first_person: DisplayTransform,
-    /// Held in the avatar's right hand.
-    pub third_person: DisplayTransform,
+    /// Held in the avatar's right hand (`thirdperson_righthand`), seen the same from every view.
+    pub hand: DisplayTransform,
     /// Dropped on the ground, relative to the drop's own size.
     pub ground: DisplayTransform,
     /// Inventory icon of an element model, seen from the front.
@@ -60,8 +58,7 @@ impl From<DisplayFile> for ItemDisplay {
             context.as_ref().map(DisplayTransform::from)
         };
         Self {
-            first_person: pose(file.firstperson_righthand).unwrap_or_default(),
-            third_person: pose(file.thirdperson_righthand).unwrap_or_default(),
+            hand: pose(file.thirdperson_righthand).unwrap_or_default(),
             ground: pose(file.ground).unwrap_or_default(),
             gui: pose(file.gui).unwrap_or_default(),
         }

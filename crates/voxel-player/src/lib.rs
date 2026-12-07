@@ -21,10 +21,12 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
-pub use avatar::{HandSwing, HeldModel, HidePlayerAvatar, RightHandGrip};
+pub use avatar::{
+    Gesture, HandGesture, HandSwing, HeldModel, HidePlayerAvatar, RightHandGrip,
+};
 pub use components::{
-    CameraMode, Look, MoveIntent, OnGround, PhysicsPos, Player, PlayerCamera,
-    PlayerView, SpectatorCamera, Velocity,
+    CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,
+    PlayerCamera, PlayerView, SpectatorCamera, Velocity,
 };
 use debug_hud::DebugHud;
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};

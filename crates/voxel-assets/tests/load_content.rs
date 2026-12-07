@@ -576,7 +576,7 @@ fn stone_tools_load_as_unplaceable_single_items() {
             "{name}"
         );
         assert_ne!(
-            def.model.display.third_person,
+            def.model.display.hand,
             DisplayTransform::default(),
             "{name}"
         );

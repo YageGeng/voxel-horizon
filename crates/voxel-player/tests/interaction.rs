@@ -8,7 +8,9 @@ use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_block::BlockId;
 use voxel_player::Item;
-use voxel_player::{HotbarSelection, Inventory, Look, Player};
+use voxel_player::{
+    Gesture, HandGesture, HotbarSelection, Inventory, Look, Player,
+};
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
 fn look(app: &mut App, yaw: f32, pitch: f32) {
@@ -123,6 +125,16 @@ fn placing_inside_player_is_rejected() {
         app.world().resource::<Inventory>().stack(0).unwrap().count,
         1
     );
+    assert_eq!(gesture(&app), None, "a rejected placement does not gesture");
+}
+
+/// The hand gesture under way, if any.
+fn gesture(app: &App) -> Option<Gesture> {
+    let now = app.world().resource::<Time<Virtual>>().elapsed();
+    app.world()
+        .resource::<HandGesture>()
+        .phase(now)
+        .map(|(kind, _)| kind)
 }
 
 #[test]
@@ -146,6 +158,7 @@ fn placing_log_on_east_face_sets_axis_x() {
     assert_eq!(registry.block_of(placed).name.to_string(), "horizon:log");
     assert_eq!(registry.property(placed, "axis"), Some("x"));
     assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    assert_eq!(gesture(&app), Some(Gesture::Place), "placing gestures");
 }
 
 /// Like vanilla, a torch hangs on the side of the block it is placed against, pointing away,

@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use voxel_assets::Blocks;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
-use voxel_player::{Look, OnGround, Player, Velocity};
+use voxel_player::{InWater, Look, OnGround, Player, Velocity};
 use voxel_world::{ChunkData, ChunkMap};
 
 fn on_ground(app: &mut App) -> bool {
@@ -129,6 +129,13 @@ fn water_slows_sinking_and_jumping_swims_up() {
     let sinking = velocity(&mut app).y;
     assert!((-0.55..-0.45).contains(&sinking), "{sinking}");
     assert!(common::feet(&mut app).y > 1.0);
+    let world = app.world_mut();
+    let wet = world
+        .query::<&InWater>()
+        .single(world)
+        .expect("one player")
+        .0;
+    assert!(wet, "the swimmer is in water");
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::Space);

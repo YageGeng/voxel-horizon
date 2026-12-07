@@ -29,13 +29,11 @@ pub struct ModelFile {
     pub display: Option<DisplayFile>,
 }
 
-/// The `display` contexts this engine draws; other MC contexts such as `fixed` are ignored.
+/// The `display` contexts this engine draws; other MC contexts such as `fixed` and the
+/// first-person ones are ignored, since first person sees the avatar's own hand.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 pub struct DisplayFile {
-    /// Held in the first-person right hand.
-    #[serde(default)]
-    pub firstperson_righthand: Option<TransformFile>,
-    /// Held in the right hand of the visible avatar.
+    /// Held in the avatar's right hand, in every view.
     #[serde(default)]
     pub thirdperson_righthand: Option<TransformFile>,
     /// Lying on the ground as a dropped item.
@@ -65,9 +63,6 @@ impl DisplayFile {
     #[must_use]
     pub fn or(self, parent: Self) -> Self {
         Self {
-            firstperson_righthand: self
-                .firstperson_righthand
-                .or(parent.firstperson_righthand),
             thirdperson_righthand: self
                 .thirdperson_righthand
                 .or(parent.thirdperson_righthand),
