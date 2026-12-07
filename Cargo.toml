@@ -78,7 +78,7 @@ bevy = { version = "0.20.1", features = [
     "free_camera",
     "system_font_discovery",
 ] }
-wgpu-types = "30"
+wgpu-types = "=30"
 
 # Math
 # Seeds the night sky's star layout; already in Bevy's dependency tree.
