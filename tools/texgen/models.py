@@ -17,12 +17,27 @@ UV_PER_UNIT = TEXELS_PER_UNIT * 16 / EDGE
 SIDES = ("north", "east", "south", "west", "up", "down")
 HAFT = 45.0             # haft direction, degrees counter-clockwise from +X
 ACROSS = HAFT + 90.0    # across the haft, toward the upper left
-GUI = {"rotation": [-20, 35, 0]}
 
 
 def r(v):
     """Rounds a coordinate for tidy JSON, turning -0.0 into 0.0."""
     return round(v, 3) + 0.0
+
+
+# Slides every tool along the haft so the hand of the inherited poses grips the butt end.
+GRIP_SHIFT = 4.0
+_SHIFT = GRIP_SHIFT * math.sqrt(.5)  # the shift's X and Y, along the 45 degree haft
+GROUND_SCALE = .8
+DISPLAY = {
+    "gui": {"rotation": [-20, 35, 0]},
+    # Raised on the right like a tool ready to swing: the haft steeper than a flat item's and
+    # the whole tool a little larger, the head over the hand.
+    "firstperson_righthand": {"rotation": [75, 0, 205], "translation": [0, 0, -2.6], "scale": [0.4] * 3},
+    # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
+    # the engine already lifts the box by half the scale change, the rest drops it to the floor.
+    "ground": {"rotation": [90, 0, 0], "translation": [r(-_SHIFT * GROUND_SCALE), -5.4, r(-_SHIFT * GROUND_SCALE)],
+               "scale": [GROUND_SCALE] * 3},
+}
 
 
 def at(p, theta, d):
@@ -40,6 +55,7 @@ class Template:
 
     def part(self, c, theta, length, thick, depth, tex, z=8.0):
         """A box centred at `c` whose long axis points `theta` degrees from +X, turned about Z."""
+        c = at(c, HAFT, GRIP_SHIFT)
         lo = [c[0] - length / 2, c[1] - thick / 2, z - depth / 2]
         hi = [c[0] + length / 2, c[1] + thick / 2, z + depth / 2]
         dims = {"north": (length, thick), "south": (length, thick), "east": (depth, thick),
@@ -82,7 +98,7 @@ class Template:
         lines = ["{", '  "parent": "horizon:item/handheld",',
                  '  "textures": {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", '
                  '"particle": "#head"},',
-                 f'  "display": {c({"gui": GUI})},', '  "elements": [']
+                 f'  "display": {c(DISPLAY)},', '  "elements": [']
         for k, el in enumerate(self.elements):
             lines += ["    {", f'      "from": {c(el["from"])},', f'      "to": {c(el["to"])},']
             if "rotation" in el:

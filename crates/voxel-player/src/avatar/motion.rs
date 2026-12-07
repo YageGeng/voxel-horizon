@@ -52,13 +52,14 @@ pub(super) struct Gait {
 }
 
 impl Gait {
-    /// Advances by distance only when supported and blends the stride away at rest.
+    /// Advances by distance only when supported and blends the stride away at rest. Returns
+    /// the leg swing (the sine of the cycle) and its rate (the cosine), both scaled by the blend.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
         grounded: bool,
         dt: f32,
-    ) -> f32 {
+    ) -> Vec2 {
         let distance = self
             .last
             .replace(feet)
@@ -80,7 +81,7 @@ impl Gait {
         if step == 0. && self.weight < 1e-5 {
             self.weight = 0.;
         }
-        self.weight * self.phase.sin()
+        Vec2::from(self.phase.sin_cos()) * self.weight
     }
 }
 
@@ -93,7 +94,7 @@ mod tests {
     fn gait_uses_ground_distance_only() {
         let mut gait = Gait::default();
         gait.advance(Vec3::ZERO, true, 0.1);
-        assert!(gait.advance(Vec3::X * 0.4, true, 0.1) > 0.1);
+        assert!(gait.advance(Vec3::X * 0.4, true, 0.1).x > 0.1);
         let phase = gait.phase;
         gait.advance(Vec3::ONE, false, 0.1);
         assert_eq!(gait.phase, phase);

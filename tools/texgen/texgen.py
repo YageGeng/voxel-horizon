@@ -1,4 +1,4 @@
-"""Generates every Voxel Horizon texture and the tool template models (standard library only).
+"""Generates every Voxel Horizon texture, the player skin and the tool template models (standard library only).
 
 Usage: python3 tools/texgen/texgen.py
 
@@ -8,6 +8,7 @@ texture draws from its own fixed seed, so rerunning rewrites identical files.
 """
 import os
 
+import avatar
 from canvas import Image
 import misc
 import models
@@ -15,7 +16,8 @@ import plants
 import terrain
 import wood
 
-PACK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../assets/content/assets/horizon")
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../assets")
+PACK = os.path.join(ASSETS, "content/assets/horizon")
 ROOT = os.path.join(PACK, "textures")
 
 
@@ -34,6 +36,8 @@ def main():
         for name, img in images.items():
             img.write(os.path.join(ROOT, folder, name + ".png"))
         print(f"wrote {len(images)} textures to {folder}/")
+    avatar.player().write(os.path.join(ASSETS, "textures", "player.png"))
+    print("wrote the player skin to textures/player.png")
     models.write(os.path.join(PACK, "models", "item"))
     print("wrote the tool template models to models/item/")
 
