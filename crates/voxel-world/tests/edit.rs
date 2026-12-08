@@ -266,14 +266,14 @@ fn distant_lamp_does_not_dirty_adjacent_mesh() {
     }
 }
 
-/// An edited empty sky chunk sheds its dense storage only when it enters the unload cache.
+/// An edited sky chunk can return to a four-bit palette when it enters the unload cache.
 #[test]
-fn unload_compacts_an_edited_dense_chunk() {
+fn unload_compacts_an_edited_wide_palette() {
     let mut app = common::test_app(1);
     let pos = ChunkPos(IVec3::new(0, 6, 0));
     settle(&mut app, &[pos.0]);
     // Raw state IDs are permitted by the edit API; unknown IDs resolve to air in the registry.
-    // Plants cannot float in the sky, so sixteen other states fill the row.
+    // Sixteen other states plus air require byte indices. Keep one edit when thinning the row.
     let registry = std::sync::Arc::clone(
         &app.world().resource::<voxel_assets::Blocks>().0,
     );
@@ -284,21 +284,25 @@ fn unload_compacts_an_edited_dense_chunk() {
     for (x, state) in (1..).zip(states) {
         set(&mut app, pos.origin() + IVec3::X * x, state).unwrap();
     }
-    for x in 1..=16 {
+    let kept = get(&mut app, pos.origin() + IVec3::X).unwrap();
+    for x in 2..=16 {
         set(&mut app, pos.origin() + IVec3::X * x, BlockId::AIR).unwrap();
     }
     let loaded = app
         .world()
         .get::<ChunkData>(entity(&app, pos.0).unwrap())
         .unwrap();
-    assert!(matches!(loaded.0.as_ref(), voxel_chunk::Chunk::Dense(_)));
+    assert!(loaded.0.may_compact_for_cache());
     common::move_anchor(&mut app, Vec3::X * 5000.);
     assert!(
         common::run_until(&mut app, 3000, |app| entity(app, pos.0).is_none())
     );
     assert!(common::run_until(&mut app, 10, |app| {
-        app.world().resource::<voxel_world::EditedChunks>().0[&pos].uniform()
-            == Some(BlockId::AIR)
+        let chunk =
+            &app.world().resource::<voxel_world::EditedChunks>().0[&pos];
+        !chunk.may_compact_for_cache()
+            && chunk.get(ChunkPos::from_world(pos.origin() + IVec3::X).1)
+                == kept
     }));
 }
 

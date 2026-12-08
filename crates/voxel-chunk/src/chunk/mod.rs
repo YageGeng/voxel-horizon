@@ -1,5 +1,8 @@
 //! Block storage of one chunk.
 
+mod palette;
+
+use palette::ChunkPalette;
 use std::sync::{Arc, OnceLock};
 
 use voxel_block::{BlockId, EmissionTable};
@@ -31,9 +34,9 @@ type DenseCells = Box<[BlockId; Chunk::VOLUME]>;
 pub enum Chunk {
     /// Every cell holds the same state.
     Uniform(BlockId),
-    /// Two four-bit palette indices per byte for up to sixteen live states.
+    /// Local indices use four bits for up to sixteen states or eight bits for up to 256.
     Paletted(Box<IndexedStorage<ChunkPalette>>),
-    /// One full-width state per cell for chunks with more than sixteen states.
+    /// One full-width state per cell for chunks that exceed the local palette.
     Dense(Box<IndexedStorage<DenseCells>>),
 }
 
@@ -58,9 +61,7 @@ impl Chunk {
     pub(crate) fn at_index(&self, index: usize) -> BlockId {
         match self {
             Self::Uniform(id) => *id,
-            Self::Paletted(storage) => {
-                storage.data.states[storage.data.slot(index)]
-            }
+            Self::Paletted(storage) => storage.data.cell(index).1,
             Self::Dense(storage) => storage.data[index],
         }
     }
@@ -68,7 +69,7 @@ impl Chunk {
     /// Writes `id` at `p` and returns the previous state.
     #[expect(
         clippy::indexing_slicing,
-        reason = "local positions and four-bit slots are bounded"
+        reason = "local positions and palette slots are bounded"
     )]
     pub fn set(&mut self, p: LocalPos, id: BlockId) -> BlockId {
         let index = p.index();
@@ -76,43 +77,29 @@ impl Chunk {
             if id == current {
                 return current;
             }
-            *self = Self::Paletted(ChunkPalette::filled(current));
+            *self = Self::from(ChunkPalette::filled(current));
         }
         match self {
             Self::Paletted(storage) => {
                 let palette = &mut storage.data;
-                let old_slot = palette.slot(index);
-                let old = palette.states[old_slot];
+                let (old_slot, old) = palette.cell(index);
                 if old == id {
                     return old;
                 }
                 if let Some(lights) = storage.lights.get_mut() {
                     lights.replace(p, old, id);
                 }
-                // Release first: replacing the only cell of a state can reuse its slot
-                // even when all sixteen slots were occupied before this edit.
-                palette.counts[old_slot] -= 1;
-                if let Some(slot) = palette.slot_for_write(id) {
-                    palette.states[slot] = id;
-                    palette.counts[slot] += 1;
-                    if usize::from(palette.counts[slot]) == Self::VOLUME {
-                        *self = Self::Uniform(id);
-                    } else {
-                        let byte = &mut palette.pairs[index / 2];
-                        let shift = (index % 2) * 4;
-                        *byte =
-                            (*byte & !(15 << shift)) | ((slot as u8) << shift);
-                    }
-                } else {
-                    // High-diversity edits pay a single expansion; subsequent reads and
-                    // writes use the full-width array directly.
+                if !palette.replace(index, old_slot, id) {
+                    // The 257th live state needs a full-width cell array.
                     let mut cells = Box::new([BlockId::AIR; Self::VOLUME]);
-                    palette.decode(&palette.pairs, cells.as_mut_slice());
+                    palette.decode(0, cells.as_mut());
                     cells[index] = id;
                     *self = Self::Dense(Box::new(IndexedStorage {
                         data: cells,
                         lights: std::mem::take(&mut storage.lights),
                     }));
+                } else if palette.uniform() {
+                    *self = Self::Uniform(id);
                 }
                 old
             }
@@ -168,14 +155,24 @@ impl Chunk {
             .sources(table, collect)
     }
 
+    /// Checks whether a cache entry could shrink without scanning individual cells.
+    #[must_use]
+    pub fn may_compact_for_cache(&self) -> bool {
+        match self {
+            Self::Uniform(_) => false,
+            Self::Paletted(storage) => storage.data.can_narrow(),
+            Self::Dense(_) => true,
+        }
+    }
+
     /// Returns a compact cache entry while any in-flight readers retain their original snapshot.
     pub fn compact_for_cache(self: &Arc<Self>) -> Arc<Self> {
-        if let Self::Dense(storage) = self.as_ref()
-            && let Some(compact) = Self::compact_cells(&storage.data)
-        {
-            return Arc::new(compact);
-        }
-        Arc::clone(self)
+        let compact = match self.as_ref() {
+            Self::Dense(storage) => Self::compact_cells(&storage.data),
+            Self::Paletted(storage) => storage.data.narrowed().map(Self::from),
+            Self::Uniform(_) => None,
+        };
+        compact.map_or_else(|| Arc::clone(self), Arc::new)
     }
 
     /// Selects uniform or palette storage when the dense cells fit either representation.
@@ -184,7 +181,7 @@ impl Chunk {
         if cells.iter().all(|id| *id == first) {
             return Some(Self::Uniform(first));
         }
-        ChunkPalette::encode(cells).map(Self::Paletted)
+        ChunkPalette::encode(cells).map(Self::from)
     }
 
     /// Returns whether a resident state satisfies `matches`, probing only live palette entries.
@@ -194,21 +191,12 @@ impl Chunk {
     ) -> bool {
         match self {
             Self::Uniform(id) => matches(*id),
-            Self::Paletted(storage) => storage
-                .data
-                .states
-                .iter()
-                .zip(storage.data.counts.iter())
-                .any(|(&id, &count)| count != 0 && matches(id)),
+            Self::Paletted(storage) => storage.data.any_matching(matches),
             Self::Dense(storage) => storage.data.iter().copied().any(matches),
         }
     }
 
     /// Visits matching cells in storage order, classifying paletted states once per call.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "four-bit indices address sixteen aligned slots"
-    )]
     pub fn for_each_matching(
         &self,
         mut matches: impl FnMut(BlockId) -> bool,
@@ -228,29 +216,7 @@ impl Chunk {
                 }
             }
             Self::Paletted(storage) => {
-                let palette = &storage.data;
-                // A chunk without a matching palette entry skips its entire index buffer.
-                let mut accepted = [false; 16];
-                for ((&id, &count), keep) in palette
-                    .states
-                    .iter()
-                    .zip(&palette.counts)
-                    .zip(&mut accepted)
-                {
-                    *keep = count != 0 && matches(id);
-                }
-                if accepted.contains(&true) {
-                    for (i, byte) in palette.pairs.iter().copied().enumerate() {
-                        for (offset, slot) in
-                            [byte & 15, byte >> 4].into_iter().enumerate()
-                        {
-                            let slot = usize::from(slot);
-                            if accepted[slot] {
-                                emit(i * 2 + offset, palette.states[slot]);
-                            }
-                        }
-                    }
-                }
+                storage.data.for_each_matching(matches, emit)
             }
             Self::Dense(storage) => {
                 for (i, &id) in storage.data.iter().enumerate() {
@@ -266,13 +232,7 @@ impl Chunk {
     pub(crate) fn copy_row(&self, start: usize, out: &mut [BlockId; 32]) {
         match self {
             Self::Uniform(id) => out.fill(*id),
-            Self::Paletted(storage) => {
-                let palette = &storage.data;
-                if let Some(row) = palette.pairs.get(start / 2..start / 2 + 16)
-                {
-                    palette.decode(row, out);
-                }
-            }
+            Self::Paletted(storage) => storage.data.decode(start, out),
             Self::Dense(storage) => {
                 if let Some(row) = storage.data.get(start..start + 32) {
                     out.copy_from_slice(row);
@@ -282,8 +242,15 @@ impl Chunk {
     }
 }
 
+impl From<ChunkPalette> for Chunk {
+    /// A new palette builds its own light index lazily.
+    fn from(palette: ChunkPalette) -> Self {
+        Self::Paletted(Box::new(IndexedStorage::from(palette)))
+    }
+}
+
 impl From<Box<[BlockId; Chunk::VOLUME]>> for Chunk {
-    /// Keeps an already-filled dense allocation if it cannot fit a four-bit local palette.
+    /// Keeps an already-filled dense allocation if it cannot fit a local palette.
     fn from(cells: Box<[BlockId; Chunk::VOLUME]>) -> Self {
         Self::compact_cells(&cells).unwrap_or_else(|| {
             Self::Dense(Box::new(IndexedStorage::from(cells)))
@@ -305,120 +272,6 @@ impl PartialEq for Chunk {
 }
 
 impl Eq for Chunk {}
-
-/// A chunk-local state table, its live reference counts and paired four-bit indices.
-#[derive(Clone, Debug)]
-pub struct ChunkPalette {
-    states: [BlockId; 16],
-    counts: [u16; 16],
-    pairs: [u8; Chunk::VOLUME / 2],
-}
-
-impl ChunkPalette {
-    /// Creates a first palette with every cell referencing slot zero.
-    fn filled(id: BlockId) -> Box<IndexedStorage<Self>> {
-        let mut counts = [0; 16];
-        counts[0] = Chunk::VOLUME as u16;
-        Box::new(IndexedStorage::from(Self {
-            states: [id; 16],
-            counts,
-            pairs: [0; Chunk::VOLUME / 2],
-        }))
-    }
-
-    /// Extracts the low or high nibble of the byte that owns this cell.
-    #[inline]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the caller supplies an in-chunk index"
-    )]
-    fn slot(&self, index: usize) -> usize {
-        usize::from((self.pairs[index / 2] >> ((index % 2) * 4)) & 15)
-    }
-
-    /// Finds an existing live state first so that a free slot never duplicates it.
-    fn slot_for_write(&self, id: BlockId) -> Option<usize> {
-        self.states
-            .iter()
-            .zip(&self.counts)
-            .position(|(&state, &count)| count != 0 && state == id)
-            .or_else(|| self.counts.iter().position(|count| *count == 0))
-    }
-
-    /// Encodes consecutive pairs, abandoning the palette when the seventeenth state appears.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "cached slots are allocated below sixteen"
-    )]
-    fn encode(
-        cells: &[BlockId; Chunk::VOLUME],
-    ) -> Option<Box<IndexedStorage<Self>>> {
-        let mut storage = Self::filled(cells[0]);
-        let palette = &mut storage.data;
-        palette.counts[0] = 0;
-        let mut used = 1;
-        // Cache by the low byte, verifying the full ID on every hit. This handles
-        // arbitrary u16 states while keeping common terrain palettes on the fast path.
-        let mut cache = [0_u8; 256];
-        let ChunkPalette {
-            states,
-            counts,
-            pairs,
-        } = palette;
-        let mut encode = |id: BlockId, count| {
-            let entry = &mut cache[usize::from(id.0 as u8)];
-            if states[usize::from(*entry)] != id {
-                let slot = states[..used]
-                    .iter()
-                    .position(|&state| state == id)
-                    .unwrap_or(used);
-                if slot == 16 {
-                    return None;
-                }
-                states[slot] = id;
-                used = used.max(slot + 1);
-                *entry = slot as u8;
-            }
-            counts[usize::from(*entry)] += count;
-            Some(*entry)
-        };
-        // Eight-cell runs are common in rock, open air and sea. Classify and
-        // count the whole run once, using the paired path near a material boundary.
-        for (bytes, group) in pairs
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(cells.as_chunks::<8>().0)
-        {
-            let [first, ..] = *group;
-            if group == &[first; 8] {
-                bytes.fill(0x11 * encode(first, 8)?);
-            } else {
-                for (byte, &[lo, hi]) in
-                    bytes.iter_mut().zip(group.as_chunks::<2>().0)
-                {
-                    *byte = encode(lo, 1)? | (encode(hi, 1)? << 4);
-                }
-            }
-        }
-        Some(storage)
-    }
-
-    /// Expands consecutive packed indices into full-width pairs for row copying or promotion.
-    #[inline]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "both nibbles address the sixteen-state palette"
-    )]
-    fn decode(&self, packed: &[u8], out: &mut [BlockId]) {
-        for (&byte, pair) in packed.iter().zip(out.as_chunks_mut::<2>().0) {
-            *pair = [
-                self.states[usize::from(byte & 15)],
-                self.states[usize::from(byte >> 4)],
-            ];
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -503,7 +356,7 @@ mod tests {
             Arc::make_mut(&mut chunk).set(last, BlockId(u16::MAX)),
             BlockId(50015)
         );
-        assert!(matches!(chunk.as_ref(), Chunk::Dense(_)));
+        assert!(matches!(chunk.as_ref(), Chunk::Paletted(_)));
         for i in 0..Chunk::VOLUME {
             let p = LocalPos::from_index(i).unwrap();
             assert_eq!(snapshot.get(p), BlockId(50000 + (i % 16) as u16));
@@ -515,6 +368,52 @@ mod tests {
                     snapshot.get(p)
                 }
             );
+        }
+    }
+
+    /// Full byte palettes preserve edits, row copies and sparse queries even when IDs share low bytes.
+    #[test]
+    fn byte_palettes_keep_all_256_slots_until_another_live_state_is_added() {
+        let id = |slot: usize| BlockId((slot as u16) << 8);
+        let mut chunk = Chunk::from_fn(|p| id(p.index() % 256));
+        assert!(matches!(chunk, Chunk::Paletted(_)));
+        let last = LocalPos::from_index(Chunk::VOLUME - 1).unwrap();
+        let mut row = [BlockId::AIR; 32];
+        chunk.copy_row(224, &mut row);
+        assert_eq!(row, std::array::from_fn(|i| id(224 + i)));
+        let mut classified = 0;
+        let mut found = Vec::new();
+        chunk.for_each_matching(
+            |state| {
+                classified += 1;
+                state == id(255)
+            },
+            |p, _| found.push(p.index()),
+        );
+        assert_eq!(classified, 256);
+        assert_eq!(
+            found,
+            (255..Chunk::VOLUME).step_by(256).collect::<Vec<_>>()
+        );
+        // A genuinely new state exhausts every slot and the previous row must survive expansion.
+        assert_eq!(chunk.set(last, BlockId(u16::MAX)), id(255));
+        assert!(matches!(chunk, Chunk::Dense(_)));
+        chunk.copy_row(224, &mut row);
+        assert_eq!(row, std::array::from_fn(|i| id(224 + i)));
+        assert_eq!(chunk.get(last), BlockId(u16::MAX));
+    }
+
+    /// Replacing the last occurrence in a full byte palette reuses its slot without promoting.
+    #[test]
+    fn full_byte_palette_reuses_a_singleton_slot() {
+        let mut chunk = Chunk::from_fn(|p| BlockId(p.index().min(255) as u16));
+        let at = LocalPos::from_index(127).unwrap();
+        for next in [310, 40000, u16::MAX] {
+            let old = chunk.get(at);
+            assert_eq!(chunk.set(at, BlockId(next)), old);
+            assert!(matches!(chunk, Chunk::Paletted(_)));
+            assert!(!chunk.any_matching(|state| state == old));
+            assert!(chunk.any_matching(|state| state == BlockId(next)));
         }
     }
 
@@ -543,6 +442,11 @@ mod tests {
         Arc::make_mut(&mut chunk).set(at(16), BlockId(16));
         Arc::make_mut(&mut chunk).set(at(17), BlockId(15));
         Arc::make_mut(&mut chunk).set(at(15), BlockId::AIR);
+        // Grow through the byte tier as well; neither promotion should lose the cached lamp.
+        for n in 17..=256 {
+            Arc::make_mut(&mut chunk).set(at(n + 1), BlockId(n as u16));
+        }
+        assert!(matches!(chunk.as_ref(), Chunk::Dense(_)));
         let LightSources::Sparse(Cow::Borrowed(sources)) =
             chunk.light_sources(&table)
         else {
@@ -598,11 +502,11 @@ mod tests {
     #[test]
     fn cache_compaction_preserves_live_states_and_shares_unchanged_storage() {
         let mut chunk =
-            Arc::new(Chunk::from_fn(|p| BlockId((p.index() % 17) as u16)));
+            Arc::new(Chunk::from_fn(|p| BlockId((p.index() % 257) as u16)));
         assert!(matches!(chunk.as_ref(), Chunk::Dense(_)));
         assert!(Arc::ptr_eq(&chunk.compact_for_cache(), &chunk));
         let snapshot = Arc::clone(&chunk);
-        for i in (16..Chunk::VOLUME).step_by(17) {
+        for i in (256..Chunk::VOLUME).step_by(257) {
             Arc::make_mut(&mut chunk)
                 .set(LocalPos::from_index(i).unwrap(), BlockId::AIR);
         }
@@ -610,9 +514,24 @@ mod tests {
         assert!(matches!(cached.as_ref(), Chunk::Paletted(_)));
         assert_eq!(cached, chunk);
         assert!(Arc::ptr_eq(&cached.compact_for_cache(), &cached));
+        assert!(!cached.may_compact_for_cache());
+
+        // Leave holes between the first and the last fifteen live slots before unloading again.
+        let mut edited = Arc::clone(&cached);
+        for i in 0..Chunk::VOLUME {
+            if (1..=240).contains(&(i % 257)) {
+                Arc::make_mut(&mut edited)
+                    .set(LocalPos::from_index(i).unwrap(), BlockId::AIR);
+            }
+        }
+        assert!(edited.may_compact_for_cache());
+        let small = edited.compact_for_cache();
+        assert_eq!(small, edited);
+        assert!(!Arc::ptr_eq(&small, &edited));
+        assert!(!small.may_compact_for_cache());
         assert_eq!(
-            snapshot.get(LocalPos::from_index(16).unwrap()),
-            BlockId(16)
+            snapshot.get(LocalPos::from_index(256).unwrap()),
+            BlockId(256)
         );
     }
 

@@ -1,4 +1,4 @@
-//! `assets/<ns>/textures/**/*.png.mcmeta`: texture animation.
+//! Texture animation, opacity and mip filtering from optional `*.png.mcmeta` files.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +12,9 @@ pub struct McMeta {
     /// Optional alpha multiplier in 255ths, applied before building mipmaps.
     #[serde(rename = "horizon:opacity")]
     pub opacity: Option<u8>,
+    /// Preserves the silhouette at the renderer's half-alpha cutoff when filtering this texture.
+    #[serde(default, rename = "horizon:preserve_alpha_coverage")]
+    pub preserve_alpha_coverage: bool,
 }
 
 /// Animation settings of a vertical frame strip.

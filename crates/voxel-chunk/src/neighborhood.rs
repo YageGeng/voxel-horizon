@@ -280,12 +280,16 @@ mod tests {
     #[test]
     fn materialization_preserves_every_axis_across_mixed_storage() {
         let sample = |chunk: IVec3, local: IVec3| {
-            let distinct = if chunk.z == 1 { 17 } else { 13 };
+            // Both local palettes mix IDs sharing a low byte; the third plane really exceeds 256.
+            let (distinct, stride) = match chunk.z {
+                -1 => (257, 128),
+                0 => (13, 256),
+                _ => (17, 256),
+            };
             let value =
                 (local.x + 3 * local.y + 5 * local.z).rem_euclid(distinct);
-            // All IDs in one palette share a low byte to exercise full-width state lookups.
             let key = chunk.x + 1 + 3 * (chunk.y + 1) + 9 * (chunk.z + 1);
-            BlockId(u16::try_from(key + 256 * value).unwrap())
+            BlockId(u16::try_from(key + stride * value).unwrap())
         };
         let build =
             |chunk| Arc::new(Chunk::from_fn(|p| sample(chunk, p.as_ivec3())));

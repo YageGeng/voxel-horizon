@@ -1,4 +1,4 @@
-"""Cross-model plants: grass, ferns, reeds, seed grass and poppies.
+"""Cross-model plants for meadows, woodland and riverbanks.
 
 Plants follow Vintage Story's dense look: many overlapping curved blades of varied length,
 drawn back to front so near blades are brighter, dark at the root and lit toward the tip.
@@ -9,7 +9,7 @@ model samples only rows 8..32, so short plants stay inside that band.
 import math
 import random
 
-from canvas import EDGE, Image, Ramp, clamp01, shade
+from canvas import EDGE, Image, Ramp, clamp01, line, shade
 from terrain import GRASS_TINT
 
 N = EDGE
@@ -23,6 +23,8 @@ STRAW = Ramp("#5e4a2c", "#735b35", "#89703f", "#9f854b", "#b39a5a", "#c6ae6c", "
 SEED = Ramp("#4e3a20", "#664c29", "#7e6034", "#977441", "#ad8a52")
 STEM = Ramp("#24391b", "#2f4a22", "#3b5a29", "#4a6c31", "#5a7e3a", "#6b8f45")
 PETAL = Ramp("#5a0f10", "#7a1615", "#9a1f1a", "#b82c22", "#d0402c", "#e2603e", "#ef8a5c")
+CLOVER = Ramp("#263d28", "#354e32", "#466344", "#58794f", "#718b5c", "#8d9f73", "#a4b588")
+FLORETS = Ramp("#837960", "#ac997a", "#c8b99a", "#dfd0b0", "#ebe3c9")
 
 
 class Blade:
@@ -158,6 +160,78 @@ def poppy(seed=43):
     return img
 
 
+def clover(seed, flowering=False):
+    """Paints low, overlapping three-leaf fans, with occasional white blooms above the leaves."""
+    rng = random.Random(seed)
+    img = Image()
+    # Each fan has three round leaflets and a pale V along each folded blade.
+    leaf = ("   343   ", "   251   ", "243 2 342", "254121452", " 2212122 ", "   111   ")
+    for x in (3, 16, 26, 10, 22, 6, 17, 28):
+        x += rng.randint(-1, 1)
+        y = rng.randint(18, 25)
+        root = x + rng.randint(-4, 4)
+        line(img, root, N - 1, x, y + 4, lambda t: CLOVER.at(.1 + .25 * t), put=True)
+        lift = rng.uniform(-.08, .12)
+        for dy, row in enumerate(leaf):
+            for dx, value in enumerate(row):
+                if value != " ":
+                    img.put(x + dx - 4, y + dy, CLOVER.at(int(value) / 7 + lift))
+    if flowering:
+        x, y = 20, 16
+        line(img, x - 3, N - 1, x, y + 3, lambda t: CLOVER.at(.3 + .4 * t), put=True)
+        for dy, row in enumerate((" 34 ", "2433", "3242", " 11 ")):
+            for dx, value in enumerate(row):
+                if value != " ":
+                    img.put(x + dx - 2, y + dy, FLORETS.at(int(value) / 4))
+    return img
+
+
+def yarrow(seed=55):
+    """Flat-topped ivory flower heads on branching stalks above feathery basal leaves."""
+    rng = random.Random(seed)
+    img = Image()
+    for dx in (-12, -7, 9, -2, 12, 5):
+        blade = Blade((16, N - 1), rng.uniform(7, 12), dx, dx * .3, 1)
+        blade.draw(img, STEM, .4, rng)
+        for k in range(1, 6):
+            x, y = blade.point(k / 7)
+            # Short, opposed divisions make the leaves read as fern-like at close range.
+            for side in (-1, 1):
+                img.put(round(x) + side, round(y) - 1, STEM.at(.38 + k * .06))
+                if k < 4:
+                    img.put(round(x) + 2 * side, round(y) - 2, STEM.at(.51 + k * .06))
+    for x, top in ((7, 14), (21, 12), (15, 9)):
+        stem = Blade((16, N - 1), N - 5 - top, x - 16, rng.uniform(-3, 3), 1)
+        stem.draw(img, STEM, .65, rng)
+        for dx in (-3, 0, 3):
+            y = top + int(dx != 0) + rng.randint(0, 1)
+            line(img, x, top + 4, x + dx, y, lambda t: STEM.at(.47 + .35 * t), put=True)
+            for ox, oy, light in ((-1, 0, .85), (0, -1, 1.), (0, 0, .65), (1, 0, .8), (0, 1, .35)):
+                img.put(x + dx + ox, y + oy, FLORETS.at(light - rng.uniform(0, .18)))
+    return img
+
+
+def tussock(seed=56):
+    """A fan of fine hairgrass blades that arch back down on the outside of the tussock."""
+    rng = random.Random(seed)
+    img = Image()
+    for blade in range(32):
+        depth = blade / 31
+        root = rng.uniform(10, 21)
+        lean = rng.uniform(-15, 15)
+        height = rng.uniform(11, 28) - .15 * abs(lean)
+        droop = abs(lean) * rng.uniform(.5, .85)
+        for step in range(55):
+            t = step / 54
+            x = round(root + lean * t ** 1.7)
+            y = round(N - 1 - height * t * (2 - t) + droop * t ** 3)
+            light = .1 + .35 * depth + .38 * t
+            img.put(x, y, GREY.at(light))
+            if t < .58:
+                img.put(x + 1, y, GREY.at(light - .13))
+    return img
+
+
 def textures():
     """Every plant texture by block texture name."""
     return {
@@ -165,6 +239,10 @@ def textures():
         "grass_plant_bent": meadow(45, 4, 34, (5, 11)),
         "short_grass": meadow(46, 9, 26, (-3, 3)),
         "short_grass_bent": meadow(47, 11, 26, (4, 8)),
+        "meadow_clover": clover(53),
+        "meadow_clover_bloom": clover(54, flowering=True),
+        "meadow_yarrow": yarrow(),
+        "meadow_tussock": tussock(),
         "fern": fern(),
         "reed": reed(),
         "seed_grass": seed_grass(),

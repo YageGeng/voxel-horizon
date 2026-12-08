@@ -60,13 +60,27 @@ fn starter_chest_waits_for_clearance_and_is_not_replaced_after_breaking() {
     common::place_player(&mut app, spawn);
     app.update();
     load_terrain(&mut app, spawn.floor().as_ivec3());
-    // Aim the real eye above the sloping foreground and open the chest through the gameplay click.
+    // Approach the chest along its near side so tall plants on the slope do not intercept the click.
+    let near_z = cell.z + 1;
+    let ground = app
+        .world()
+        .resource::<Generator>()
+        .0
+        .surface_height(cell.x, near_z);
+    let feet = Vec3::new(
+        cell.x as f32 + 0.5,
+        (ground + 1) as f32,
+        near_z as f32 + 0.5,
+    );
+    common::place_player(&mut app, feet);
+    let chest_centre = cell.as_vec3() + Vec3::splat(0.5);
+    let eye = feet + Player::EYE_HEIGHT * Vec3::Y;
     let world = app.world_mut();
     world
         .query_filtered::<&mut Look, With<Player>>()
         .single_mut(world)
         .unwrap()
-        .pitch = 23_f32.to_radians();
+        .pitch = (chest_centre.y - eye.y).atan2(eye.z - chest_centre.z);
     app.update();
     app.update();
     assert_eq!(
@@ -114,13 +128,11 @@ fn starter_chest_waits_for_clearance_and_is_not_replaced_after_breaking() {
 /// A meadow plant at the preferred site does not displace the starter chest, but water is preserved.
 #[test]
 fn starter_chest_replaces_ground_cover_without_draining_water() {
-    for (name, should_replace) in [
-        ("tall_grass", true),
-        ("poppy", true),
-        ("fern", true),
-        ("reed", true),
-        ("water", false),
-    ] {
+    for (name, should_replace) in common::GROUND_COVER
+        .map(|plant| (plant, true))
+        .into_iter()
+        .chain([("water", false)])
+    {
         let mut app = common::player_app_with_registry(
             false,
             common::registry_with_chest("chest"),

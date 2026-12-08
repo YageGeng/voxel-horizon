@@ -24,7 +24,12 @@
     "seed_grass": "horizon:seed_grass",
     "fern": "horizon:fern",
     "fallen_branch": "horizon:fallen_branch",
-    "reed": "horizon:reed"
+    "reed": "horizon:reed",
+    "meadow": {
+      "clover": "horizon:meadow_clover",
+      "yarrow": "horizon:meadow_yarrow",
+      "tussock": "horizon:meadow_tussock"
+    }
   },
   "loose": {
     "rock": "horizon:rock",

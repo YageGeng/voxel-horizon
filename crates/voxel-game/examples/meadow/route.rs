@@ -94,27 +94,34 @@ impl Route {
     ) {
         let mut counts = BTreeMap::new();
         let view = voxels.view();
+        let registry = voxels.registry();
+        let Some(cover) = registry.tag(
+            &"horizon:ground_cover"
+                .parse()
+                .expect("valid ground cover tag"),
+        ) else {
+            tracing::warn!("Meadow route survey needs the ground cover tag");
+            return;
+        };
         for x in Route::START_X..=Route::RIVER_X {
             for z in Route::Z - 12..=Route::Z + 12 {
                 let ground = terrain.0.surface_height(x, z);
                 let cell = IVec3::new(x, ground + 1, z);
-                if let Some(id) = view.block(cell) {
-                    let block = voxels.registry().block_of(id).name.path();
-                    if matches!(
-                        block,
-                        "short_grass"
-                            | "tall_grass"
-                            | "seed_grass"
-                            | "fern"
-                            | "reed"
-                            | "poppy"
-                    ) {
-                        *counts.entry(block).or_insert(0_usize) += 1;
-                    }
+                if let Some(id) = view.block(cell)
+                    && registry.has_tag(id, cover)
+                {
+                    *counts
+                        .entry(&registry.block_of(id).name)
+                        .or_insert(0_usize) += 1;
                 }
             }
         }
-        tracing::info!("Meadow route survey found {counts:?}");
+        let counts = counts
+            .into_iter()
+            .map(|(name, count)| format!("{name}={count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::info!("Meadow route survey found {counts}");
     }
 
     /// Waits for settled geometry at the spawn and after the one-time move to the route.

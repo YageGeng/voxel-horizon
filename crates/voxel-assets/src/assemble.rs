@@ -12,9 +12,9 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile,
-    FuelMapFile, ItemDataFile, KnappingFile, McMeta, ModelFile, ModelResolver,
-    RecipeFile, RegistryBuilder, ResourceLocation, TagFile,
+    BlockDataFile, BlockStateFile, CompositeTextureFile, FuelMapFile,
+    ItemDataFile, KnappingFile, McMeta, ModelFile, ModelResolver, RecipeFile,
+    RegistryBuilder, ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -273,12 +273,9 @@ impl ContentAssets<'_> {
                     reason: "image not loaded".to_owned(),
                 })?;
             let meta = files.metadata(id);
-            let frame_ms = meta
-                .and_then(|m| m.animation.as_ref())
-                .map(AnimationMeta::frame_ms);
-            let opacity = meta.and_then(|m| m.opacity).unwrap_or(u8::MAX);
-            animated += usize::from(frame_ms.is_some());
-            target.push_with_opacity(id, image, frame_ms, opacity)?;
+            animated +=
+                usize::from(meta.is_some_and(|m| m.animation.is_some()));
+            target.push_with_metadata(id, image, meta)?;
         }
         for (id, file) in &files.composites {
             array.push_composite(id, file, |source| {

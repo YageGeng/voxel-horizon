@@ -12,10 +12,13 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
 use voxel_block::{
-    BlockState, CompositeTextureFile, ResourceLocation, TextureRef,
-    TextureTable,
+    AnimationMeta, BlockState, CompositeTextureFile, McMeta, ResourceLocation,
+    TextureRef, TextureTable,
 };
 
+mod mips;
+
+use self::mips::TextureLayer;
 use crate::ContentError;
 
 /// Collects square texture layers of one size.
@@ -23,8 +26,8 @@ use crate::ContentError;
 pub struct TextureArrayBuilder {
     /// Edge length shared by every layer, set by the first texture.
     size: Option<u32>,
-    /// RGBA8 pixels of each layer with its `[frames, frame_ms]`.
-    layers: Vec<(Vec<u8>, [u32; 2])>,
+    /// One independently filtered image per animation frame.
+    layers: Vec<TextureLayer>,
     /// Texture id to array location.
     table: HashMap<ResourceLocation, TextureRef>,
 }
@@ -44,16 +47,34 @@ impl TextureArrayBuilder {
         image: &Image,
         frame_ms: Option<u32>,
     ) -> Result<(), ContentError> {
-        self.push_with_opacity(id, image, frame_ms, u8::MAX)
+        self.push_frames(id, image, frame_ms, u8::MAX, false)
     }
 
-    /// Packs the authored RGB and scales alpha once for all frames before mip generation.
-    pub(crate) fn push_with_opacity(
+    /// Packs the texture using the animation, opacity and mip policy declared by its content pack.
+    pub(crate) fn push_with_metadata(
+        &mut self,
+        id: &ResourceLocation,
+        image: &Image,
+        meta: Option<&McMeta>,
+    ) -> Result<(), ContentError> {
+        self.push_frames(
+            id,
+            image,
+            meta.and_then(|m| m.animation.as_ref())
+                .map(AnimationMeta::frame_ms),
+            meta.and_then(|m| m.opacity).unwrap_or(u8::MAX),
+            meta.is_some_and(|m| m.preserve_alpha_coverage),
+        )
+    }
+
+    /// Applies the authored opacity before splitting the vertical strip into individual layers.
+    fn push_frames(
         &mut self,
         id: &ResourceLocation,
         image: &Image,
         frame_ms: Option<u32>,
         opacity: u8,
+        preserve_coverage: bool,
     ) -> Result<(), ContentError> {
         // Names are built only on the error paths.
         let name = || id.to_string();
@@ -96,13 +117,18 @@ impl TextureArrayBuilder {
         // Every frame layer carries its animation's parameters; still
         // textures are one frame lasting 1 ms (never advances).
         let animation = [u32::from(frame_count), u32::from(frame_ms).max(1)];
+        let layer = |pixels| TextureLayer {
+            pixels,
+            animation,
+            preserve_coverage,
+        };
         if frames == 1 {
             // A still texture is one layer: keep its pixels without a copy.
-            self.layers.push((rgba, animation));
+            self.layers.push(layer(rgba));
         } else {
             self.layers.extend(
                 rgba.chunks_exact(frame_bytes)
-                    .map(|frame| (frame.to_vec(), animation)),
+                    .map(|frame| layer(frame.to_vec())),
             );
         }
         self.table.insert(id.clone(), TextureRef { base_layer });
@@ -216,33 +242,6 @@ impl TextureArrayBuilder {
         self.push(id, &image, None)
     }
 
-    /// Halves a square RGBA8 level of edge `edge` with a 2×2 box filter.
-    ///
-    /// ponytail: averages in sRGB space and does not preserve alpha
-    /// coverage, so distant leaves thin out; use linear-space,
-    /// coverage-preserving mips if that becomes visible.
-    fn downsample(level: &[u8], edge: u32) -> Vec<u8> {
-        let half = (edge / 2).max(1) as usize;
-        let edge = edge as usize;
-        let mut out =
-            Vec::with_capacity(half * half * TextureArrayBuilder::TEXEL);
-        for y in 0..half {
-            for x in 0..half {
-                for c in 0..TextureArrayBuilder::TEXEL {
-                    let at = |dx: usize, dy: usize| {
-                        let i = ((y * 2 + dy) * edge + (x * 2 + dx))
-                            * TextureArrayBuilder::TEXEL
-                            + c;
-                        u32::from(level.get(i).copied().unwrap_or(0))
-                    };
-                    let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
-                    out.push(u8::try_from(sum / 4).unwrap_or(u8::MAX));
-                }
-            }
-        }
-        out
-    }
-
     /// Builds the array image (with a full mip chain), the name table and
     /// the per-layer animation table.
     #[must_use]
@@ -252,24 +251,19 @@ impl TextureArrayBuilder {
         let mip_levels = size.ilog2() + 1;
         // wgpu's default layer-major order: every mip of layer 0, then
         // every mip of layer 1, and so on.
+        let mut layers = self.layers;
+        if layers.is_empty() {
+            layers.push(TextureLayer {
+                pixels: vec![0u8; (size * size) as usize * Self::TEXEL],
+                animation: [1, 1],
+                preserve_coverage: false,
+            });
+        }
         let mut data = Vec::new();
-        let blank =
-            vec![0u8; (size * size) as usize * TextureArrayBuilder::TEXEL];
-        let layers = if self.layers.is_empty() {
-            vec![(blank, [1, 1])]
-        } else {
-            self.layers
-        };
-        let animations = layers.iter().map(|(_, anim)| *anim).collect();
-        for (layer, _) in &layers {
-            let mut level = layer.clone();
-            let mut edge = size;
-            data.extend_from_slice(&level);
-            while edge > 1 {
-                level = Self::downsample(&level, edge);
-                edge /= 2;
-                data.extend_from_slice(&level);
-            }
+        let mut animations = Vec::with_capacity(layers.len());
+        for layer in layers {
+            animations.push(layer.animation);
+            layer.append_mips(size as usize, &mut data);
         }
         let mut image = Image::new_uninit(
             Extent3d {

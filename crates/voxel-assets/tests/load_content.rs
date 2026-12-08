@@ -65,7 +65,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 36);
+    assert_eq!(blocks.0.block_count(), 39);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -113,11 +113,11 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 39 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
+    // 43 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
     // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
     // only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 98);
+    assert_eq!(layers, 102);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -149,6 +149,9 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
         ("fern", 16),
         ("reed", 16),
         ("poppy", 12),
+        ("meadow_clover", 8),
+        ("meadow_yarrow", 12),
+        ("meadow_tussock", 16),
     ] {
         let kind = registry
             .block_by_name(name)
@@ -175,8 +178,8 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
             (top - f32::from(height) / 16.).abs() < 0.001,
             "{name}: {top}"
         );
-        // The common grass heights have more than one baked silhouette on this fixed transect.
-        if matches!(name, "short_grass" | "tall_grass") {
+        // Weighted plants expose more than one baked silhouette on this fixed transect.
+        if matches!(name, "short_grass" | "tall_grass" | "meadow_clover") {
             let mut textures = std::collections::BTreeSet::new();
             for x in -16..16 {
                 state.for_each_face_group(IVec3::new(x, 50, -1), |faces| {
@@ -206,6 +209,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         ("short_grass", BiomeTint::Grass),
         ("tall_grass", BiomeTint::Grass),
         ("fern", BiomeTint::Grass),
+        ("meadow_tussock", BiomeTint::Grass),
         ("leaves", BiomeTint::Foliage),
         ("water", BiomeTint::Water),
     ] {
@@ -997,8 +1001,21 @@ fn watershed_generation_reproduces_the_reference_chunks() {
         fingerprints,
         [
             0xa36d_6362_57d1_6bbc,
+            0x6b96_23b9_3642_597f,
+            0xf93c_12ed_1d2e_f011,
+            0x692f_2dd0_dfd9_2325
+        ]
+    );
+    // Packs that omit the optional meadow still generate their original plants and pickups.
+    let mut previous = serial.config().clone();
+    previous.habitats.as_mut().expect("shipped habitats").meadow = None;
+    let previous = TerrainGenerator::new(previous, registry).unwrap();
+    assert_eq!(
+        positions.map(|pos| digest(&previous.generate(pos), true)),
+        [
+            0xa36d_6362_57d1_6bbc,
             0x603b_cb15_ec4d_b6f0,
-            0x345c_1a4f_3aa7_ab90, // Three previously empty forest-floor cells hold branches.
+            0x345c_1a4f_3aa7_ab90,
             0x692f_2dd0_dfd9_2325
         ]
     );
@@ -1014,6 +1031,40 @@ fn watershed_generation_reproduces_the_reference_chunks() {
             assert_eq!(digest(&job.join().unwrap(), true), *expected);
         }
     });
+}
+
+/// Low and flowering clover and yarrow still present a silhouette to the far cutout pass.
+#[test]
+fn meadow_flowers_keep_coverage_in_the_two_texel_mip() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let textures = world.resource::<BlockTextures>();
+    let array = world
+        .resource::<Assets<Image>>()
+        .get(&textures.array)
+        .expect("shipped block texture array");
+    let bytes = array.data.as_deref().unwrap();
+    let stride = bytes.len()
+        / array.texture_descriptor.size.depth_or_array_layers as usize;
+    for name in ["meadow_clover", "meadow_clover_bloom", "meadow_yarrow"] {
+        let texture = textures
+            .table
+            .get(&format!("horizon:block/{name}").parse().unwrap())
+            .unwrap();
+        // Layer-major tails end in four RGBA8 texels at 2x2, then one at 1x1.
+        let end = (usize::from(texture.base_layer) + 1) * stride;
+        let far = &bytes[end - 20..end - 4];
+        assert_eq!(
+            far.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[3] >= 128)
+                .count(),
+            1,
+            "{name} should cover about one quarter of a distant quad"
+        );
+    }
 }
 
 /// Each shipped water frame and its mips retain enough transparency to see the bed.

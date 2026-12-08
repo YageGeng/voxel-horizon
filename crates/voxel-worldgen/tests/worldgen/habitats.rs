@@ -64,16 +64,7 @@ fn real_freshwater_route_has_distinct_plant_communities() {
             if block == "air" && ground == "grass" {
                 open_banks += usize::from(beside_freshwater());
             }
-            if !matches!(
-                block,
-                "short_grass"
-                    | "tall_grass"
-                    | "seed_grass"
-                    | "poppy"
-                    | "fern"
-                    | "fallen_branch"
-                    | "reed"
-            ) {
+            if !super::meadow::is_habitat_decoration(block) {
                 continue;
             }
             *counts.entry(block).or_insert(0) += 1;

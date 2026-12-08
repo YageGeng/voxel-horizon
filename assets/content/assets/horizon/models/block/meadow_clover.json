@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/low_cross",
+  "textures": {
+    "cross": "horizon:block/meadow_clover"
+  }
+}

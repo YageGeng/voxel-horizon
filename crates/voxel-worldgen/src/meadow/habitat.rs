@@ -4,7 +4,7 @@ use voxel_block::BlockId;
 
 use super::Meadow;
 use crate::{
-    HabitatBlocks, TerrainGenerator, WaterBody, hash::ColumnHash,
+    HabitatBlocks, MeadowBlocks, TerrainGenerator, WaterBody, hash::ColumnHash,
     surface::Column, trees::Tree,
 };
 
@@ -58,7 +58,7 @@ impl Footprint {
     }
 }
 
-/// Samples sparse cover with borrowed tile data; the footprint masks disappear after generation.
+/// Samples ground cover with borrowed tile data; the footprint masks disappear after generation.
 #[derive(typed_builder::TypedBuilder)]
 pub(crate) struct HabitatTile<'a> {
     g: &'a TerrainGenerator,
@@ -122,8 +122,17 @@ impl HabitatTile<'_> {
                 protected.insert(index);
                 continue;
             }
+            if !shaded
+                && !column.land.shore
+                && let Some(flora) = &self.roles.meadow
+            {
+                if let Some(plant) = self.open_meadow(cell, hash, flora) {
+                    meadow.record(cell, plant);
+                }
+                continue;
+            }
 
-            // Cover is clamped to one. Rolls above the maximum chance need no noise sample.
+            // Crown shade, banks and packs without a mixed meadow keep their sparse cover.
             let (base, gain) =
                 if shaded { (0.07, 0.13) } else { (0.018, 0.22) };
             if roll >= base + gain {
@@ -150,6 +159,50 @@ impl HabitatTile<'_> {
             meadow.record(cell, plant);
         }
         protected
+    }
+
+    /// Broad openings and finer stands vary independently, leaving bare soil between drifts of flowers.
+    fn open_meadow(
+        &self,
+        cell: IVec3,
+        hash: ColumnHash,
+        flora: &MeadowBlocks<BlockId>,
+    ) -> Option<BlockId> {
+        let [x, z] = [cell.x, cell.z].map(Self::meadow_axis);
+        let cover = self.g.noise.meadow(x, z);
+        let chance = (0.96 + 0.70 * cover).clamp(0.18, 0.97);
+        if hash.unit() >= chance {
+            return None;
+        }
+        // Low hash bits choose individuals without coupling their height to the occupancy roll.
+        let shape = hash.0 & 15;
+        Some(match shape {
+            0..=5 => self.roles.short_grass,
+            6..=7 => self.roles.tall_grass,
+            8 if cover > 0. => self.roles.seed_grass,
+            _ => {
+                let stand = self.g.noise.meadow_stands(x, z);
+                if stand > 0.48 && shape >= 13 {
+                    flora.yarrow
+                } else if stand > 0. {
+                    flora.clover
+                } else if stand < -0.34 {
+                    flora.tussock
+                } else {
+                    self.roles.short_grass
+                }
+            }
+        })
+    }
+
+    /// Mirrors the two grassland noise fields before their f32 inputs lose block-scale detail.
+    fn meadow_axis(world: i32) -> i32 {
+        const RADIUS: i64 = 1 << 20;
+        // The central interval maps identically. Neighboring intervals share their endpoint,
+        // so patches continue through folds. Only the fields repeat every 4 * RADIUS blocks;
+        // individual plants and reserved sites still use the original world coordinates.
+        let phase = (i64::from(world) + RADIUS).rem_euclid(4 * RADIUS);
+        (RADIUS - (phase - 2 * RADIUS).abs()) as i32
     }
 
     /// Projects the inner crown onto nearby terrain, including trees rooted in neighboring tiles.
@@ -301,5 +354,34 @@ impl HabitatTile<'_> {
     fn index(p: IVec2) -> Option<usize> {
         ((0..32).contains(&p.x) && (0..32).contains(&p.y))
             .then(|| (p.x + p.y * 32).cast_unsigned() as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HabitatTile;
+
+    /// Adjacent world columns must stay adjacent in both noise fields even at a fold or wrap.
+    #[test]
+    fn meadow_noise_stays_continuous_at_folds_and_world_edges() {
+        let radius = 1 << 20;
+        for origin in [
+            i32::MIN,
+            -4 * radius - 1,
+            -3 * radius - 1,
+            -radius - 1,
+            radius - 1,
+            3 * radius - 1,
+            4 * radius - 1,
+            i32::MAX - 2,
+        ] {
+            let [left, center, right] =
+                [origin, origin + 1, origin + 2].map(HabitatTile::meadow_axis);
+            assert_eq!(
+                (left.abs_diff(center), center.abs_diff(right)),
+                (1, 1),
+                "{origin}"
+            );
+        }
     }
 }

@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use bevy::prelude::*;
-use voxel_chunk::{Chunk, ChunkPos};
+use voxel_chunk::ChunkPos;
 
 use crate::streaming::Streaming;
 use crate::{
@@ -105,10 +105,7 @@ impl ChunkMap {
                 streaming.edited.0.insert(coord.0, Arc::clone(&data.0));
                 // Written entries leave the cache by identity, so a saved world keeps the
                 // snapshot it is writing instead of compacting it.
-                if !saving
-                    && budget != 0
-                    && matches!(data.0.as_ref(), Chunk::Dense(_))
-                {
+                if !saving && budget != 0 && data.0.may_compact_for_cache() {
                     pending.push_back(coord.0);
                 }
             }
@@ -214,10 +211,11 @@ mod tests {
         app.world_mut().resource_mut::<ChunkPlanner>().anchor =
             Some(ChunkPos::default());
         let mut dense = Chunk::Uniform(BlockId::AIR);
-        for i in 1..=16 {
+        // Exceed even the byte palette to exercise deferred work for dense snapshots.
+        for i in 1..=256 {
             dense.set(LocalPos::from_index(i).unwrap(), BlockId(i as u16));
         }
-        for i in 1..=16 {
+        for i in 1..=256 {
             dense.set(LocalPos::from_index(i).unwrap(), BlockId::AIR);
         }
         let snapshot = Arc::new(dense);

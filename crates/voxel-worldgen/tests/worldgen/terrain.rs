@@ -30,7 +30,12 @@ fn different_seed_differs() {
 /// The surface height separates soil and rock from the water or air above.
 #[test]
 fn column_layers_follow_surface() {
-    let (g, r) = generator_with_seed(7);
+    let r = registry();
+    let mut config = settings(7);
+    // Check the soil profile before any surface decoration can occupy the dry cell.
+    config.habitats = None;
+    config.loose = None;
+    let g = TerrainGenerator::new(config, &r).unwrap();
     let config = g.config();
     for (x, z, top, above) in [
         (10, 10, "grass", "air"),

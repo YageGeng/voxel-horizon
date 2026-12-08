@@ -10,7 +10,7 @@ use voxel_block::BlockId;
 use voxel_player::Item;
 use voxel_player::{
     Gesture, Hand, HandGesture, HotbarSelection, Inventory, ItemStack, Look,
-    Player,
+    Player, Target,
 };
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
@@ -324,19 +324,55 @@ fn placement_replaces_only_tagged_blocks() {
 /// A direct hit replaces each selectable ground cover in place using the clicked face.
 #[test]
 fn placement_replaces_the_targeted_plant() {
-    for plant in [
-        "short_grass",
-        "tall_grass",
-        "seed_grass",
-        "fern",
-        "poppy",
-        "reed",
-    ] {
-        let (mut app, placed) = place_into(plant, "log");
+    let mut app = common::shipped::player_app(voxel_assets::WorldSeed(65));
+    common::load_floor(&mut app);
+    let cell = IVec3::new(3, 1, 0);
+    let behind = cell - IVec3::X;
+    let stone = common::id(&app, "stone");
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(behind, stone)?;
+            world.set_block(cell - IVec3::Y, stone)
+        })
+        .unwrap()
+        .unwrap();
+    let feet = Vec3::new(5.5, 0., 0.5);
+    standing(&mut app, feet);
+    // Aim through the east face of even the lowest plant, one quarter block above its base.
+    let aim = cell.as_vec3() + Vec3::new(0.5, 0.25, 0.5)
+        - (feet + Vec3::Y * Player::EYE_HEIGHT);
+    let pitch = aim.y.atan2(-aim.x);
+    for plant in common::GROUND_COVER {
+        let id = common::id(&app, plant);
+        app.world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, id)
+            })
+            .unwrap()
+            .unwrap();
+        equip(&mut app, "log");
+        if plant == "meadow_clover" {
+            // The level ray passes above the real half-height model and reaches the backstop.
+            look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
+            app.update();
+            assert_eq!(
+                app.world().resource::<Target>().0.unwrap().cell,
+                behind
+            );
+        }
+        look(&mut app, std::f32::consts::FRAC_PI_2, pitch);
+        app.update();
+        assert_eq!(
+            app.world().resource::<Target>().0.unwrap().cell,
+            cell,
+            "{plant}"
+        );
+        click(&mut app, MouseButton::Right);
+        let placed = block(&mut app, cell).unwrap();
         let registry = &app.world().resource::<voxel_assets::Blocks>().0;
         assert_eq!(registry.block_of(placed).name.path(), "log", "{plant}");
         assert_eq!(registry.property(placed, "axis"), Some("x"));
-        assert_eq!(block(&mut app, IVec3::new(4, 1, 0)), Some(BlockId::AIR));
+        assert_eq!(block(&mut app, cell + IVec3::X), Some(BlockId::AIR));
         assert!(app.world().resource::<Inventory>().stack(0).is_none());
     }
 }

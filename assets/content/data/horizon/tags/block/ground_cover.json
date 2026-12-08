@@ -5,6 +5,9 @@
     "horizon:short_grass",
     "horizon:seed_grass",
     "horizon:fern",
-    "horizon:reed"
+    "horizon:reed",
+    "horizon:meadow_clover",
+    "horizon:meadow_yarrow",
+    "horizon:meadow_tussock"
   ]
 }

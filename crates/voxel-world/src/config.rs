@@ -21,7 +21,7 @@ pub struct StreamingConfig {
     /// Background tasks allowed at once (generation and meshing each).
     #[builder(default = StreamingConfig::default_in_flight())]
     pub max_in_flight: usize,
-    /// Dense cache entries inspected per frame. Zero disables queuing and processing.
+    /// Cached chunks inspected for smaller storage per frame. Zero disables compaction.
     #[builder(default = 8)]
     pub cache_compactions_per_frame: usize,
     /// Finished meshes swapped in per frame, to avoid frame spikes.

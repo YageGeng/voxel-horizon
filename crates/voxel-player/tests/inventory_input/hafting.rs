@@ -1,22 +1,13 @@
 //! A fresh survival session with the shipped pack, from gathering a fallen branch to harvesting a log.
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
-use bevy::input::InputPlugin;
-use bevy::render::storage::ShaderBuffer;
-use bevy::state::app::StatesPlugin;
-use voxel_assets::{
-    Blocks, ContentFailure, GameState, Generator, KnappingRecipes,
-    VoxelAssetsPlugin, WorldSeed,
-};
+use voxel_assets::{Blocks, Generator, KnappingRecipes, WorldSeed};
 use voxel_block::BlockId;
 use voxel_chunk::ChunkPos;
 use voxel_physics::{Ray, VoxelCollider};
-use voxel_player::{KnapCell, Knapping, Target, VoxelPlayerPlugin};
+use voxel_player::{KnapCell, Knapping, Target};
 use voxel_world::{
-    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, DroppedItem,
-    DroppedItemPlugin, VoxelWorld,
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, DroppedItem, VoxelWorld,
 };
 
 use super::crafting::{RESULT, crafting_layout, grid};
@@ -27,45 +18,7 @@ const FALLEN_BRANCH: IVec3 = IVec3::new(-8, 50, 19);
 
 /// Loads the shipped pack and a naturally generated forested riverbank near spawn.
 fn survival_scene() -> App {
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        AssetPlugin {
-            file_path: format!("{}/../../assets", env!("CARGO_MANIFEST_DIR")),
-            ..default()
-        },
-        ImagePlugin::default(),
-        StatesPlugin,
-        InputPlugin,
-        TransformPlugin,
-        VoxelAssetsPlugin,
-        DroppedItemPlugin,
-        VoxelPlayerPlugin,
-    ))
-    .init_asset::<ShaderBuffer>()
-    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
-    .init_resource::<ChunkMap>()
-    .insert_resource(WorldSeed(65))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(
-        Duration::from_millis(100),
-    ));
-    app.finish();
-    app.cleanup();
-    let start = Instant::now();
-    while *app.world().resource::<State<GameState>>().get() != GameState::InGame
-    {
-        app.update();
-        assert!(
-            app.world().get_resource::<ContentFailure>().is_none(),
-            "shipped content failed to load: {:?}",
-            app.world().get_resource::<ContentFailure>()
-        );
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "content load timed out"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut app = common::shipped::player_app(WorldSeed(65));
     // This one chunk contains two riverbank flints, a fallen branch and an oak trunk.
     let pos = ChunkPos(IVec3::new(-1, 1, 0));
     let terrain = app.world().resource::<Generator>().0.generate(pos);
@@ -78,16 +31,6 @@ fn survival_scene() -> App {
         .0
         .insert(pos, chunk);
     common::place_player(&mut app, Vec3::new(-6.5, 50., 17.5));
-    // Only the ECS window exists; no display, window backend or renderer is launched.
-    app.world_mut().spawn((
-        Window::default(),
-        PrimaryWindow,
-        CursorOptions {
-            grab_mode: CursorGrabMode::Locked,
-            visible: false,
-            ..default()
-        },
-    ));
     app.update();
     app
 }
@@ -165,6 +108,9 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
         Some(BlockId::AIR)
     );
 
+    // Approach the two flints on the bank, where the hillside grass no longer crosses the pick ray.
+    common::place_player(&mut app, near.as_vec3() + Vec3::new(0.5, 0., 0.5));
+    app.update();
     // Keep the gathered stick in slot zero and pick up one flint for each hand.
     tap(&mut app, KeyCode::Digit2);
     for cell in [near, far] {

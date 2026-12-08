@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/short_cross",
+  "textures": {
+    "cross": "horizon:block/meadow_yarrow"
+  }
+}

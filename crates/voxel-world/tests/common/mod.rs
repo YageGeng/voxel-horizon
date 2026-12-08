@@ -191,10 +191,11 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     ))
     .expect("worldgen settings parse");
     config.seed = 20_261_128;
-    // This synthetic block registry omits the loose stones and forest branches.
+    // This synthetic block registry only defines the base habitat plants.
     config.loose = None;
     if let Some(habitats) = &mut config.habitats {
         habitats.fallen_branch = None;
+        habitats.meadow = None;
     }
     let terrain = voxel_worldgen::TerrainGenerator::new(config, &registry)
         .expect("test terrain");

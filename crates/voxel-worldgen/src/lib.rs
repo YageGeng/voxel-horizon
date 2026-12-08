@@ -16,8 +16,8 @@ mod trees;
 
 pub use climate::{BiomeColors, BiomePalette};
 pub use config::{
-    GeneratorVersion, HabitatBlocks, LooseBlocks, OreConfig, TreeBlocks,
-    WorldgenBlocks, WorldgenConfig,
+    GeneratorVersion, HabitatBlocks, LooseBlocks, MeadowBlocks, OreConfig,
+    TreeBlocks, WorldgenBlocks, WorldgenConfig,
 };
 pub use error::WorldgenError;
 pub use generator::{Biome, TerrainGenerator};

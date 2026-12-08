@@ -203,6 +203,21 @@ pub struct HabitatBlocks<T = ResourceLocation> {
     pub fallen_branch: Option<T>,
     /// Tall vegetation at exposed freshwater margins.
     pub reed: T,
+    /// Enables dense mixed ground cover on sunlit inland grass when supplied by the pack.
+    #[builder(default)]
+    pub meadow: Option<MeadowBlocks<T>>,
+}
+
+/// Plants that form distinct low and tall stands among the common grasses.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MeadowBlocks<T = ResourceLocation> {
+    /// Low broad-leaf ground cover.
+    pub clover: T,
+    /// Flat-topped wildflowers scattered through patches of clover.
+    pub yarrow: T,
+    /// Coarse upright grass growing in clumps.
+    pub tussock: T,
 }
 
 /// Loose stones lying on dry ground, named in content and resolved at load: rocks anywhere,

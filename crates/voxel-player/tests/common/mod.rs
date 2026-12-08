@@ -1,6 +1,8 @@
 //! Headless player fixture: a stone floor below y=0 and air above.
 #![allow(dead_code, reason = "each test binary uses a subset of the helpers")]
 
+pub mod shipped;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +46,19 @@ const NAMES: &[&str] = &[
     "snow",
     "snowy_grass",
     "stone",
+];
+
+/// Shipped ground cover represented by selectable, non-solid blocks in the player fixture.
+pub const GROUND_COVER: [&str; 9] = [
+    "short_grass",
+    "tall_grass",
+    "seed_grass",
+    "poppy",
+    "fern",
+    "reed",
+    "meadow_clover",
+    "meadow_yarrow",
+    "meadow_tussock",
 ];
 
 /// Full cube with one dummy texture on every side.
@@ -145,10 +160,16 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
                 "../../../../assets/content/data/horizon/block/flint.json"
             ),
         ),
-    ].into_iter().chain(
-        ["short_grass", "tall_grass", "seed_grass", "poppy", "fern", "reed"].map(|name|
-            (name, include_str!("../../../../assets/content/data/horizon/block/tall_grass.json")))
-    ) {
+    ]
+    .into_iter()
+    .chain(GROUND_COVER.map(|name| {
+        (
+            name,
+            include_str!(
+                "../../../../assets/content/data/horizon/block/tall_grass.json"
+            ),
+        )
+    })) {
         data.insert(
             id(name),
             BlockDataFile::from_json(source).expect("shipped mining data"),

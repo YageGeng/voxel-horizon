@@ -1,4 +1,4 @@
-//! Sparse grassland plants cached alongside the finished terrain columns.
+//! Grassland plants and loose stones cached alongside the finished terrain columns.
 mod habitat;
 mod loose;
 

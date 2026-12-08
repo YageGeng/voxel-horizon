@@ -9,7 +9,8 @@ use voxel_chunk::ChunkPos;
 use crate::generator::Sea;
 use crate::ores::OreRule;
 use crate::{
-    HabitatBlocks, LooseBlocks, TreeBlocks, WorldgenConfig, WorldgenError,
+    HabitatBlocks, LooseBlocks, MeadowBlocks, TreeBlocks, WorldgenConfig,
+    WorldgenError,
 };
 
 /// Default states of every block the generator places.
@@ -134,6 +135,28 @@ impl WorldgenIds {
                             .transpose()?,
                     )
                     .reed(terrain("habitats.reed", &names.reed)?)
+                    .meadow(
+                        names
+                            .meadow
+                            .as_ref()
+                            .map(|flora| -> Result<_, WorldgenError> {
+                                Ok(MeadowBlocks {
+                                    clover: terrain(
+                                        "habitats.meadow.clover",
+                                        &flora.clover,
+                                    )?,
+                                    yarrow: terrain(
+                                        "habitats.meadow.yarrow",
+                                        &flora.yarrow,
+                                    )?,
+                                    tussock: terrain(
+                                        "habitats.meadow.tussock",
+                                        &flora.tussock,
+                                    )?,
+                                })
+                            })
+                            .transpose()?,
+                    )
                     .build())
             })
             .transpose()?;

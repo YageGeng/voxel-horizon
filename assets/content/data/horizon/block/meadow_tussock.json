@@ -1,0 +1,16 @@
+{
+  "hardness": 0,
+  "solid": false,
+  "render_layer": "cutout",
+  "tints": [
+    [
+      145,
+      189,
+      89
+    ]
+  ],
+  "biome_tint": "grass",
+  "behaviors": {
+    "needs_support": true
+  }
+}

@@ -10,6 +10,8 @@ fn inland_depressions_are_not_automatically_flooded() {
     config.height_spline = vec![[-1., 42.], [1., 42.]];
     config.detail_frequency = 0.;
     config.tree_chance = 0.;
+    config.habitats = None;
+    config.loose = None;
     let registry = registry();
     let generator = TerrainGenerator::new(config, &registry).unwrap();
     let mut world = World::from(&generator);

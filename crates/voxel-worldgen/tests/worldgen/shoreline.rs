@@ -104,6 +104,8 @@ fn shoreline_surface_follows_water_cover() {
     config.blocks.gravel = None;
     config.detail_frequency = 0.;
     config.tree_chance = 0.;
+    config.habitats = None;
+    config.loose = None;
     let g = TerrainGenerator::new(config, &registry).unwrap();
     let mut w = World::from(&g);
     // Every column lies at least 32 blocks inside its biome, clear of the band where edge
@@ -315,6 +317,8 @@ fn omitted_sea_level_keeps_lowlands_dry() {
     config.height_spline = vec![[-1., 12.], [1., 12.]];
     config.detail_frequency = 0.;
     config.tree_chance = 0.;
+    config.habitats = None;
+    config.loose = None;
     for mapping in [None, Some("lake:unregistered".parse().unwrap())] {
         config.blocks.water = mapping;
 
