@@ -2,7 +2,7 @@
 // per-layer frame animation), hands the result to Bevy's PBR lighting and fogs it.
 
 @if(VOXEL_BLEND)
-import super::water_surface::surface_color;
+import voxel_render::water_surface::surface_color;
 @if(VOXEL_BLEND)
 import super::water_above::water_above;
 import super::voxel_fog::apply_fog;
@@ -11,6 +11,7 @@ import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
 import super::voxel_sun::daylight;
+import voxel_render::cell_light::illuminate_cell;
 import bevy_pbr::render::mesh_view_bindings::{lights, view};
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
@@ -130,8 +131,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
     let block_light = level / 15.0;
     out.color = vec4(
-            out.color.rgb * (sky_light * sky_light)
-            + pbr_input.material.base_color.rgb * vec3(1.0, 0.73, 0.40) * block_light * block_light,
+            illuminate_cell(out.color.rgb, pbr_input.material.base_color.rgb, sky_light, block_light),
             out.color.a,
         );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

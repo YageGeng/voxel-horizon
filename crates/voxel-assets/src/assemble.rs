@@ -387,6 +387,7 @@ impl ContentAssets<'_> {
             .textures(
                 BlockTextures::builder()
                     .array(self.images.add(built.image))
+                    .layer_animations(built.animations.clone())
                     .animations(self.shader_buffers.add(ShaderBuffer::new(
                         built.animations,
                         RenderAssetUsages::RENDER_WORLD,

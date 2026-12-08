@@ -2,6 +2,7 @@
 
 import runpy
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,8 @@ class SetupWeslTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.output = self.root / "target/wesl"
+        self.local_shaders = self.root / "crates/voxel-render/src"
+        self.local_shaders.mkdir(parents=True)
         self.configure = runpy.run_path(str(SCRIPT))["configure"]
 
     def metadata(self, version):
@@ -55,6 +58,25 @@ class SetupWeslTests(unittest.TestCase):
         with patch.object(Path, "replace", side_effect=AssertionError("unexpected rewrite")):
             self.configure(self.root, data)
 
+    def test_generates_workspace_and_local_library_manifests(self):
+        """A clean checkout and a stale root manifest both resolve to the generated library."""
+        data = self.metadata("active")
+        manifest = self.root / "wesl.toml"
+        self.configure(self.root, data)
+        expected = manifest.read_bytes()
+        self.assertEqual(expected, (SCRIPT.parents[1] / "wesl.toml").read_bytes())
+        project = tomllib.loads(expected.decode())
+        self.assertEqual(project["root"], "assets/shaders")
+        for dependency in project["dependencies"].values():
+            self.assertTrue((self.root / dependency["path"] / "wesl.toml").is_file())
+        library = self.root / project["dependencies"]["voxel_render"]["path"]
+        config = tomllib.loads((library / "wesl.toml").read_text())
+        self.assertEqual((library / config["root"]).resolve(), self.local_shaders)
+        self.assertIn("bevy_render", config["dependencies"])
+        manifest.write_text("stale")
+        self.assertEqual(self.configure(self.root, data), 1)
+        self.assertEqual(manifest.read_bytes(), expected)
+
     def test_ambiguous_workspace_dependencies_are_rejected(self):
         """Two directly used Bevy versions need an explicit choice."""
         data = self.metadata("first")
@@ -73,9 +95,9 @@ class SetupWeslTests(unittest.TestCase):
         (self.root / "new/bevy_pbr/src").rmdir()
         with self.assertRaises(OSError):
             self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 4)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
         for link in self.output.glob("*/shaders"):
-            self.assertTrue(link.resolve().is_relative_to(self.root / "old"))
+            self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "old"))
 
     def test_failed_replacement_rolls_back_and_can_retry(self):
         """Simulate an I/O error after a successful link replacement."""
@@ -94,13 +116,13 @@ class SetupWeslTests(unittest.TestCase):
 
         with patch.object(Path, "replace", fail_second), self.assertRaisesRegex(OSError, "injected"):
             self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 4)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
         for link in self.output.glob("*/shaders"):
-            self.assertTrue(link.resolve().is_relative_to(self.root / "old"))
+            self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "old"))
         self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 4)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
         for link in self.output.glob("*/shaders"):
-            self.assertTrue(link.resolve().is_relative_to(self.root / "new"))
+            self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "new"))
 
     def test_existing_directory_is_preserved(self):
         """A conflicting output directory must never be removed or overwritten."""

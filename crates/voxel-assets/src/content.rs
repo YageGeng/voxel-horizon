@@ -51,6 +51,9 @@ pub struct BlockTextures {
     pub array: Handle<Image>,
     /// `[frames, frame_ms]` per layer, read by the voxel shader.
     pub animations: Handle<ShaderBuffer>,
+    /// Frame count and duration per texture layer for particle material tables.
+    #[builder(default)]
+    pub layer_animations: Vec<[u32; 2]>,
     /// Packed `FacePaint` entries indexed by a packed vertex's palette field.
     pub paints: Handle<ShaderBuffer>,
     /// Texture id to layer, for effects that sample the array outside block models.

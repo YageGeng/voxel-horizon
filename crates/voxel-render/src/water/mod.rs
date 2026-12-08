@@ -22,7 +22,7 @@ use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewDepthStencilTexture;
 use pipeline::WaterPipeline;
-pub use pipeline::WaterPixelEstimates;
+pub use pipeline::{WaterPixelEstimates, WaterSceneBindings};
 use scene::WaterScene;
 use voxel_mesh::WaterVolume;
 

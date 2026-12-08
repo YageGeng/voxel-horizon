@@ -11,7 +11,7 @@ import bevy_pbr::render::view_transformations::{frag_coord_to_ndc, position_ndc_
 import bevy_render::maths::PI;
 import super::voxel_fog::sky_color;
 import super::voxel_sun::sunlight;
-import super::water_optics::{transmission, water_scatter, water_tint};
+import voxel_render::water_optics::{transmission, water_scatter, water_tint};
 
 // Reflectance of water seen head-on.
 const WATER_F0: f32 = 0.02;

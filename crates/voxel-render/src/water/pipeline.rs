@@ -229,10 +229,25 @@ struct WaterResources<'w> {
     variants: ResMut<'w, SpecializedRenderPipelines<WaterPipeline>>,
     uniforms: Res<'w, ViewUniforms>,
     pipeline: Res<'w, WaterPipeline>,
+    water: WaterSceneBindings<'w>,
+}
+
+/// Shared optical bounds, per-view water switch and biome tint used by all submerged draws.
+#[derive(SystemParam)]
+pub struct WaterSceneBindings<'w> {
     scene: Option<Res<'w, WaterScene>>,
     buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
     biome: Option<Res<'w, BiomeMap>>,
     images: Res<'w, RenderAssets<GpuImage>>,
+}
+
+impl WaterSceneBindings<'_> {
+    /// Borrows the GPU resources when the content pack and its water hierarchy are ready to draw.
+    pub fn bindings(&self) -> Option<(&Buffer, &TextureView, &Sampler)> {
+        let scene = self.buffers.get(&self.scene.as_ref()?.0)?;
+        let biome = self.images.get(&self.biome.as_ref()?.image)?;
+        Some((&scene.buffer, &biome.texture_view, &biome.sampler))
+    }
 }
 
 type ViewInputs<'a> = (
@@ -266,16 +281,7 @@ impl WaterBindings {
         else {
             return;
         };
-        let Some(scene) =
-            gpu.scene.as_deref().and_then(|s| gpu.buffers.get(&s.0))
-        else {
-            return;
-        };
-        let scene = scene.buffer.clone();
-        // Water takes the tint of the biome around the eye.
-        let Some(biome) =
-            gpu.biome.as_deref().and_then(|b| gpu.images.get(&b.image))
-        else {
+        let Some((scene, biome, sampler)) = gpu.water.bindings() else {
             return;
         };
         for (entity, target, depth, msaa, environment, previous, estimates) in
@@ -299,8 +305,7 @@ impl WaterBindings {
             else {
                 continue;
             };
-            let sources =
-                (depth.id(), buffer, scene.id(), biome.texture_view.id());
+            let sources = (depth.id(), buffer, scene.id(), biome.id());
             let stage = if *msaa == Msaa::Sample4 {
                 WaterStage::Resolve
             } else {
@@ -323,8 +328,8 @@ impl WaterBindings {
                     (0, &gpu.uniforms.uniforms),
                     (1, depth),
                     (2, scene.as_entire_binding()),
-                    (105, &biome.texture_view),
-                    (106, &biome.sampler),
+                    (105, biome),
+                    (106, sampler),
                 )),
             );
             let estimate = (*msaa == Msaa::Sample4).then(|| {

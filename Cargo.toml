@@ -78,6 +78,7 @@ bevy = { version = "0.20.1", features = [
     "free_camera",
     "system_font_discovery",
 ] }
+bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
 wgpu-types = "=30"
 
 # Math

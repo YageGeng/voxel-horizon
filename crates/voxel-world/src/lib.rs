@@ -10,8 +10,10 @@ mod edit;
 mod fluid;
 mod furnace;
 mod generate;
+mod lighting;
 mod map;
 mod mesh;
+mod particles;
 mod planner;
 mod save;
 mod sky;
@@ -43,14 +45,15 @@ pub use components::{
 };
 pub use config::StreamingConfig;
 pub use drops::{
-    Debris, DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
-    ItemRenderer, ItemVisual, LightFrom, MiningDebris,
+    DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
+    ItemRenderer, ItemVisual, LightFrom,
 };
 pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
 };
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
+pub use particles::{Debris, MiningDebris};
 pub use planner::ChunkPlanner;
 pub use save::{
     ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedComponents,
@@ -81,7 +84,7 @@ pub struct VoxelWorldPlugin;
 
 impl Plugin for VoxelWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(DroppedItemPlugin)
+        app.add_plugins((lighting::ChunkLightingPlugin, DroppedItemPlugin))
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
             .init_resource::<Chests>()

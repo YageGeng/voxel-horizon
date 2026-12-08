@@ -91,7 +91,7 @@ impl DayTime {
     /// sRGB color and 0.49 in blue. Blue is 2.6 times red, that ratio in linear light;
     /// the level puts mid-toned ground near the vanilla game's after ACES tone mapping, whose toe
     /// darkens dark ground more and leaves light ground brighter.
-    const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
+    pub const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
 
     /// Advances one game tick, unless the clock is stopped.
     pub fn tick(&mut self) {

@@ -37,3 +37,10 @@ fn ray_origin(camera: View, end: vec3<f32>) -> vec3<f32> {
     }
     return camera.world_position;
 }
+
+// Reconstruct a world-space endpoint at the fragment depth for the active camera viewport.
+fn surface_position(camera: View, pixel: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = ((pixel - camera.main_pass_viewport.xy) / camera.main_pass_viewport.zw - 0.5) * vec2(2.0, -2.0);
+    let hit = camera.world_from_clip * vec4(ndc, depth, 1.0);
+    return hit.xyz / hit.w;
+}

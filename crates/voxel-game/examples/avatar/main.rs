@@ -20,7 +20,7 @@ use voxel_player::{
     PlayerSet, PlayerView, Target, Velocity,
 };
 use voxel_render::CameraEnvironment;
-use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
+use voxel_world::{ReadVoxels, StreamingConfig, StreamingStats, VoxelWorld};
 
 /// Runs normal gameplay with fixed frame deltas so environmental load cannot change the poses.
 fn main() -> AppExit {
@@ -58,6 +58,9 @@ fn main() -> AppExit {
                 .before(PlayerSet::Input),
         )
         .add_systems(Last, Output::finish.after(bevy::window::ExitSystems));
+    // Both strike cameras stay on the showcase platform. Keep distant terrain generation
+    // out of the timed framebuffer test, including when it runs on a software adapter.
+    app.world_mut().resource_mut::<StreamingConfig>().radius = 4;
     app.add_systems(
         Update,
         Scene::wet_lens

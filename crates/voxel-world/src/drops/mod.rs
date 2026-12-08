@@ -1,5 +1,4 @@
-//! Active ground stacks and their in-memory streaming lifecycle, plus visual mining debris.
-mod debris;
+//! Active ground stacks and their in-memory streaming lifecycle.
 mod index;
 mod lighting;
 mod merge;
@@ -7,10 +6,7 @@ mod motion;
 mod render;
 mod streaming;
 
-use debris::DebrisModels;
-pub use debris::{Debris, MiningDebris};
 pub(crate) use index::{DropBin, DropIndex};
-pub(crate) use lighting::ChunkIllumination;
 use lighting::ItemLight;
 pub use lighting::LightFrom;
 use merge::GroundStacks;
@@ -24,7 +20,7 @@ use voxel_inventory::{Container, Item, ItemStack};
 use voxel_physics::SolidQuery;
 use voxel_render::VoxelMaterials;
 
-use crate::StreamingSet;
+use crate::{StreamingSet, lighting::ChunkLightingPlugin};
 use motion::DropMotion;
 pub use render::{ItemModels, ItemPose, ItemRenderer, ItemVisual};
 pub(crate) use streaming::DormantDrops;
@@ -189,18 +185,21 @@ pub struct DroppedItemPlugin;
 impl Plugin for DroppedItemPlugin {
     /// Wires fixed physics, chunk streaming and shared item models into the game.
     fn build(&self, app: &mut App) {
-        app.init_resource::<DropIndex>()
+        // Standalone users retain the same lighting and mining effects as the full world.
+        if !app.is_plugin_added::<ChunkLightingPlugin>() {
+            app.add_plugins(ChunkLightingPlugin);
+        }
+        app.add_plugins(crate::particles::WorldParticlePlugin)
+            .init_resource::<DropIndex>()
             .init_resource::<GroundStacks>()
             .add_observer(GroundStacks::unregister)
             .init_resource::<DormantDrops>()
             .add_observer(DormantDrops::departed)
             .init_resource::<ItemModels>()
-            .init_resource::<DebrisModels>()
-            .add_observer(MiningDebris::scatter)
             .add_systems(
                 OnExit(GameState::InGame),
                 // After the chunks leave, whose departure would queue stacks to park.
-                (DormantDrops::clear, ItemModels::clear, DebrisModels::clear)
+                (DormantDrops::clear, ItemModels::clear)
                     .after(crate::ChunkMap::leave),
             )
             .add_systems(
@@ -213,13 +212,9 @@ impl Plugin for DroppedItemPlugin {
             )
             .add_systems(
                 Update,
-                (
-                    Debris::step.run_if(any_with_component::<Debris>),
-                    ItemLight::sample
-                        .after(StreamingSet::Apply)
-                        .after(ItemModels::attach),
-                )
-                    .chain()
+                ItemLight::sample
+                    .after(StreamingSet::Apply)
+                    .after(ItemModels::attach)
                     .run_if(in_state(GameState::InGame)),
             )
             .add_systems(

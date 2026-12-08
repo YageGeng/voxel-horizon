@@ -19,6 +19,7 @@ voxel-worldgen = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
+bevy_hanabi = { workspace = true }
 
 # Serialization
 flate2 = { workspace = true }

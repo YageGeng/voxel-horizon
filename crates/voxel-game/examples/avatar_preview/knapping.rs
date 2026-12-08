@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use bevy::diagnostic::FrameCount;
 use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
@@ -13,9 +14,26 @@ use voxel_inventory::{Item, ItemStack};
 use voxel_player::{
     Blow, Inventory, KnapCore, KnapHover, Knapping, PlayerCamera, PlayerView,
 };
-use voxel_world::Debris;
+use voxel_world::MiningDebris;
 
 use super::{Act, LOOSE, PreviewCamera};
+
+/// Frame of the last knapping request emitted by the real input path.
+#[derive(Default, Resource)]
+pub(super) struct ChipFrame(Option<u32>);
+
+impl ChipFrame {
+    /// Records only successful strikes so an old effect cannot satisfy the exposure check.
+    pub(super) fn observe(
+        event: On<'_, '_, MiningDebris>,
+        frame: Res<'_, FrameCount>,
+        mut last: ResMut<'_, Self>,
+    ) {
+        if matches!(*event, MiningDebris::Chips { .. }) {
+            last.0 = Some(frame.0);
+        }
+    }
+}
 
 /// Writes the cursor position and the two input streams normally supplied by winit.
 #[derive(SystemParam)]
@@ -79,7 +97,8 @@ pub(super) struct KnapDriver<'w, 's> {
         With<PlayerCamera>,
     >,
     core: Query<'w, 's, &'static GlobalTransform, With<KnapCore>>,
-    chips: Query<'w, 's, (), Added<Debris>>,
+    chips: Res<'w, ChipFrame>,
+    frame: Res<'w, FrameCount>,
     orbit: Query<'w, 's, &'static Camera, With<PreviewCamera>>,
 }
 
@@ -346,7 +365,10 @@ impl KnapDriver<'_, '_> {
             }
             if matches!(act, Act::KnapStrike)
                 && (!matches!(work.blow, Some((_, Blow::Follow)))
-                    || self.chips.is_empty())
+                    || !self
+                        .chips
+                        .0
+                        .is_some_and(|f| self.frame.0.wrapping_sub(f) <= 1))
             {
                 return Err(
                     "impact frame has no follow-through or newly spawned debris".into()

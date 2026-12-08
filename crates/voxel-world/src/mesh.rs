@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::drops::ChunkIllumination;
+use crate::lighting::ChunkIllumination;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;

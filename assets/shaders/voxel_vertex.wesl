@@ -1,6 +1,6 @@
 // Shared vertex entry for forward rendering, depth prepasses and shadows.
 
-import super::voxel_biome::biome_color;
+import voxel_render::voxel_biome::biome_color;
 import super::voxel_io::VoxelOutput;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};

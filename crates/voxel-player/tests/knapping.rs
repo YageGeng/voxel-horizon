@@ -217,17 +217,20 @@ fn rendered_scene() -> App {
 #[test]
 fn finishing_hit_sheds_chips() {
     let mut app = rendered_scene();
+    #[derive(Resource, Default)]
+    struct Flakes(u32);
+    app.init_resource::<Flakes>().add_observer(
+        |event: On<'_, '_, voxel_world::MiningDebris>,
+         mut flakes: ResMut<'_, Flakes>| {
+            if matches!(*event, voxel_world::MiningDebris::Chips { .. }) {
+                flakes.0 += 1;
+            }
+        },
+    );
     knap(&mut app, 1);
     strike(&mut app, 99, 12);
     assert!(!state(&app).is_active());
-    let world = app.world_mut();
-    assert!(
-        world
-            .query::<&voxel_world::Debris>()
-            .iter(world)
-            .next()
-            .is_some()
-    );
+    assert_eq!(app.world().resource::<Flakes>().0, 1);
 }
 
 /// The flake samples terrain light at the player, exactly as an ordinary held item does.

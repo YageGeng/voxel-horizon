@@ -23,6 +23,7 @@ struct Scene(App);
 struct Thrown {
     hits: u32,
     breaks: u32,
+    last: Option<MiningDebris>,
 }
 
 impl Scene {
@@ -115,6 +116,7 @@ impl Scene {
         self.0.init_resource::<Thrown>().add_observer(
             |event: On<'_, '_, MiningDebris>,
              mut thrown: ResMut<'_, Thrown>| {
+                thrown.last = Some(*event);
                 match *event {
                     MiningDebris::Hit { .. } => thrown.hits += 1,
                     MiningDebris::Break { .. } => thrown.breaks += 1,
@@ -130,14 +132,13 @@ impl Scene {
         (thrown.hits, thrown.breaks)
     }
 
-    /// Centers of the fragments still alive.
-    fn debris(&mut self) -> Vec<Vec3> {
-        let world = self.0.world_mut();
-        world
-            .query_filtered::<&Transform, With<Debris>>()
-            .iter(world)
-            .map(|transform| transform.translation)
-            .collect()
+    /// The last request sent by gameplay, before render-specific processing.
+    fn last_request(&self) -> MiningDebris {
+        self.0
+            .world()
+            .resource::<Thrown>()
+            .last
+            .expect("expected a mining event")
     }
 }
 
@@ -270,7 +271,7 @@ fn switching_items_restarts_the_attempt() {
     assert_eq!(scene.drops(), [common::item(&scene.0, "raw_iron")]);
 }
 
-/// Holding throws a round of chips every 0.2 s of game time; releasing stops new rounds and old chips expire.
+/// Holding throws a round of chips every 0.2 s of game time; releasing stops new rounds until the next press.
 #[test]
 fn held_mining_throws_chips_until_release() {
     let mut scene = Scene::new(64);
@@ -278,72 +279,59 @@ fn held_mining_throws_chips_until_release() {
     scene.place(FRONT, "stone");
     scene.press();
     assert_eq!(scene.thrown(), (1, 0));
-    assert_eq!(scene.debris().len(), 2);
+    let world = scene.0.world_mut();
+    assert_eq!(
+        world.query::<&Debris>().iter(world).count(),
+        0,
+        "headless mining only emits a visual request"
+    );
     // Rounds follow at 13 and 26 frames of 1/64 s; the next is due at 39.
     scene.frames(31);
     assert_eq!(scene.thrown(), (3, 0));
     scene.release();
     scene.frames(64);
     assert_eq!(scene.thrown(), (3, 0));
-    assert!(scene.debris().is_empty());
 }
 
-/// A broken block bursts into 64 fragments that land on the floor instead of passing through it, then expire.
+/// An instantly broken block emits its original state and cell exactly once.
 #[test]
-fn breaking_bursts_fragments_that_land_and_expire() {
+fn breaking_requests_one_burst_for_the_removed_state() {
     let mut scene = Scene::new(64);
     scene.count_debris();
-    // Zero hardness breaks on the press itself, without a round of chips. The grass stands
-    // on dirt, so fragments land on its top or on the floor around it.
     scene.place(FRONT - IVec3::Y, "dirt");
-    scene.place(FRONT, "tall_grass");
+    let grass = scene.place(FRONT, "tall_grass");
     scene.press();
-    assert_eq!(scene.thrown(), (0, 1));
-    assert_eq!(scene.debris().len(), 64);
     scene.release();
-    scene.frames(40);
-    let alive = scene.debris();
-    // The floor's top is y = 0, and every fragment is one 1/16-block texel across.
-    assert!(alive.iter().all(|p| p.y >= 0.031), "{alive:?}");
-    assert!(alive.iter().any(|p| p.y < 0.1), "none landed: {alive:?}");
-    scene.frames(48);
-    assert!(scene.debris().is_empty());
+    scene.frames(64);
+    assert_eq!(scene.thrown(), (0, 1));
+    assert!(matches!(scene.last_request(),
+        MiningDebris::Break { state, cell } if state == grass && cell == FRONT));
 }
 
-/// Chips leave from the struck point, and a broken slab bursts only where the slab was.
+/// Mining forwards the actual sub-block ray hit and preserves the slab state for the GPU burst.
 #[test]
 fn debris_follows_the_struck_point_and_block_outline() {
     let mut scene = Scene::new(64);
     scene.count_debris();
-    // The eye-level ray meets the slab's south side at z = 3, above its open lower half.
-    scene.place(FRONT, "slab");
+    let slab = scene.place(FRONT, "slab");
     scene.press();
-    let point = scene
+    let target = scene
         .0
         .world()
         .resource::<Target>()
         .0
-        .expect("slab in reach")
-        .point;
-    let chips = scene.debris();
-    // Within the spread along the face, after at most one frame of flight.
-    assert!(
-        chips.iter().all(|p| p.distance(point) < 0.25),
-        "{point} {chips:?}"
-    );
+        .expect("slab in reach");
+    assert!(matches!(scene.last_request(),
+        MiningDebris::Hit { state, point, face }
+            if state == slab && point == target.point && face == target.face));
     for _ in 0..64 {
         if scene.thrown().1 == 1 {
             break;
         }
         scene.frames(1);
     }
-    assert_eq!(scene.thrown().1, 1, "the slab breaks within a second");
-    // Chips fly south of the face; fragments start inside the emptied cell.
-    let fragments: Vec<Vec3> =
-        scene.debris().into_iter().filter(|p| p.z < 3.).collect();
-    assert_eq!(fragments.len(), 64);
-    // The upper half spans y = 1.5..2; one frame of flight moves a fragment under 0.1 blocks.
-    assert!(fragments.iter().all(|p| p.y > 1.4), "{fragments:?}");
+    assert!(matches!(scene.last_request(),
+        MiningDebris::Break { state, cell } if state == slab && cell == FRONT));
 }
 
 /// Retargeting, even to an identical block, and editing the held cell both restart damage.

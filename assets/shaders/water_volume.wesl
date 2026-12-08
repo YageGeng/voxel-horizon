@@ -1,8 +1,8 @@
 // Composite submerged opaque geometry and sky before Bevy draws transparent surfaces.
 import bevy_render::view::View;
 import super::water_sharing::smooth_overlay;
-import super::water_optics::ray_origin;
-import super::water_surface::{sky_distance, surface_overlay, water_overlay};
+import voxel_render::water_optics::{ray_origin, surface_position};
+import voxel_render::water_surface::{sky_distance, surface_overlay, water_overlay};
 
 @group(0) @binding(0)
 var<uniform> view: View;
@@ -27,10 +27,7 @@ fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 // Reconstruct the finite camera ray, including the space before an orthographic near plane.
 fn overlay(position: vec2<f32>, depth: f32) -> vec4<f32> {
-    let ndc = ((position - view.main_pass_viewport.xy) / view.main_pass_viewport.zw - 0.5)
-        * vec2(2.0, -2.0);
-    let hit = view.world_from_clip * vec4(ndc, select(1.0, depth, depth > 0.0), 1.0);
-    let end = hit.xyz / hit.w;
+    let end = surface_position(view, position, select(1.0, depth, depth > 0.0));
     if depth > 0.0 {
         return surface_overlay(view, end);
     }

@@ -375,7 +375,9 @@ fn main() -> AppExit {
         }
     }
     let mut app = App::new();
-    app.add_plugins(GamePlugin);
+    app.add_plugins(GamePlugin)
+        .init_resource::<knapping::ChipFrame>()
+        .add_observer(knapping::ChipFrame::observe);
     if !shots.is_empty() && shots.iter().all(|shot| shot.act.knaps()) {
         // The close-up stage and its surrounding landscape fit inside the smallest game view.
         app.world_mut()

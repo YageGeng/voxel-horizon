@@ -177,7 +177,7 @@ mod tests {
     /// Shaders address the map on the same grid as [`BiomeMap::follow`] writes.
     #[test]
     fn shader_samples_the_map_grid() {
-        let shader = include_str!("../../../assets/shaders/voxel_biome.wesl");
+        let shader = include_str!("voxel_biome.wesl");
         for (name, value) in [
             ("BIOME_SPACING", BiomeMap::SPACING as f32),
             ("BIOME_SIZE", BiomeMap::SIZE as f32),
