@@ -1,5 +1,5 @@
 """Element models of the tool templates (smooth curves from any-angle segments and cord lashing)
-and of the loose stones lying on the ground.
+and of hafted flint tools and loose stones.
 
 Tools lie in the XY plane centred on z = 8 with the haft along 45 degrees, so the inherited
 `item/handheld` poses still fit. Units are 1/16 block. Blockbench can open the output but
@@ -11,6 +11,7 @@ import json
 import math
 import os
 
+import knapping
 from canvas import EDGE
 
 # Texels per model unit; a UV unit is EDGE / 16 texels, and UVs beyond 16 tile.
@@ -30,16 +31,19 @@ def r(v):
 GRIP_SHIFT = 4.0
 _SHIFT = GRIP_SHIFT * math.sqrt(.5)  # the shift's X and Y, along the 45 degree haft
 GROUND_SCALE = .8
-HAND_SCALE = .42
-# The grip sits 6.4 units behind the model centre along the haft; the pose slides it onto the
-# fist (the hand's origin).
-HAND_GRIP = {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * HAND_SCALE)], "scale": [HAND_SCALE] * 3}
+
+
+def hand_grip(scale):
+    """Keeps the butt, 6.4 units behind the model centre, in the fist at any hand scale."""
+    return {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * scale)], "scale": [scale] * 3}
+
+
 DISPLAY = {
     "gui": {"rotation": [-20, 35, 0]},
     # Gripped in the avatar's fist near the butt: the haft leaves the fist on the thumb side
     # (the forearm's -Z) and the head's edge faces the fingers (-Y), so a stroke leads with it.
     # First person looks at the same hand from the avatar's eyes, so this is the only grip.
-    "thirdperson_righthand": HAND_GRIP,
+    "thirdperson_righthand": hand_grip(.42),
     # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
     # the engine already lifts the box by half the scale change, the rest drops it to the floor.
     "ground": {"rotation": [90, 0, 0], "translation": [r(-_SHIFT * GROUND_SCALE), -5.4, r(-_SHIFT * GROUND_SCALE)],
@@ -99,13 +103,28 @@ class Template:
         for o in wraps:
             self.part(at(j, HAFT, o), HAFT, .45, wrap_size, wrap_size, "binding")
 
-    def to_json(self):
+    def flake(self, part, joint, socket, scale, turn):
+        """Fits the original knapped surface at its socket and rotates the whole flake about the joint."""
+        x, y = at(joint, HAFT, GRIP_SHIFT)
+        for strip in knapping.flake_elements(part, "#head"):
+            # The socket is measured on the original ten-cell grid, from its lower left.
+            for bound in ("from", "to"):
+                u, v, z = strip[bound]
+                strip[bound] = [r(x + (u - socket[0] * knapping.CELL) * scale),
+                                r(y + (v - socket[1] * knapping.CELL) * scale), r(8 + (z - 8) * scale)]
+            if turn:
+                strip["rotation"] = {"origin": [r(x), r(y), 8], "axis": "z", "angle": turn}
+            self.elements.append(strip)
+
+    def to_json(self, head=None, display=DISPLAY):
         """The model file, one element per block of lines and one face per line."""
         c = functools.partial(json.dumps, separators=(", ", ": "))
+        textures = {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", "particle": "#head"}
+        if head:
+            textures["head"] = head
         lines = ["{", '  "parent": "horizon:item/handheld",',
-                 ('  "textures": {"handle": "horizon:item/tool_handle", "binding": "horizon:item/tool_binding", '
-                 '"particle": "#head"},'),
-                 f'  "display": {c(DISPLAY)},', '  "elements": [']
+                 f'  "textures": {c(textures)},',
+                 f'  "display": {c(display)},', '  "elements": [']
         for k, el in enumerate(self.elements):
             lines += ["    {", f'      "from": {c(el["from"])},', f'      "to": {c(el["to"])},']
             if "rotation" in el:
@@ -162,6 +181,37 @@ def shovel():
     return t
 
 
+# Each socket sits on a retained cell of its knapping pattern. Length is the
+# haft up to the socket; turn orients the cutting edge relative to the grip.
+FLINT_MOUNTS = {
+    # part             length, socket X/Y, flake scale, turn about the socket
+    "axe_head":        (18.0, (3.5, 5.0), .69, ACROSS),
+    "pickaxe_head":    (19.5, (5.0, 7.5), .90, HAFT - 90),
+    "shovel_head":     (16.0, (5.0, 2.0), .76, HAFT - 90),
+    "knife_blade":     (8.2, (2.3, 2.2), .67, 0),
+    "hoe_head":        (17.5, (7.4, 3.6), .76, HAFT - 90),
+}
+
+# These two tools are carried in a raised fist. Tilt the knife forward about its short
+# grip so its tip clears the eyes; the hoe's broad, sideways head fits at a smaller scale.
+FLINT_GRIPS = {
+    "knife_blade": {"rotation": [-177, -90, 10], "translation": [0, -2.6, -2.0], "scale": [.42] * 3},
+    "hoe_head": hand_grip(.26),
+}
+
+
+def hafted(part):
+    """Joins a knapped part and a wooden haft, keeping every tool's butt in the same grip."""
+    length, socket, scale, turn = FLINT_MOUNTS[part]
+    butt = (-1.0, -1.0)
+    joint = at(butt, HAFT, length)
+    t = Template()
+    t.haft(length, at(butt, HAFT, length / 2))
+    t.flake(part, joint, socket, scale, turn)
+    t.lashing(joint, 3.2, 1.9, (-1.6, -2.3), 1.85)
+    return t
+
+
 # Loose stones on the ground: (from, to, turn about Y) per stone, in block units. Block
 # elements keep Minecraft's angles, so the stones are set apart by 22.5 degree turns.
 LOOSE = {
@@ -195,11 +245,16 @@ def loose(name):
 
 
 def write(items, blocks):
-    """Writes `template_<tool>.json` for every tool into `items` and the loose stones'
-    models into `blocks`."""
+    """Writes the tool templates, hafted tools and loose stone block models."""
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
         with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())
+    for part in FLINT_MOUNTS:
+        tool = part.partition("_")[0]
+        grip = FLINT_GRIPS.get(part, DISPLAY["thirdperson_righthand"])
+        display = {**DISPLAY, "thirdperson_righthand": grip}
+        with open(os.path.join(items, f"flint_{tool}.json"), "w") as out:
+            out.write(hafted(part).to_json("horizon:block/flint", display))
     for name in LOOSE:
         with open(os.path.join(blocks, f"{name}.json"), "w") as out:
             json.dump(loose(name), out, indent=2)

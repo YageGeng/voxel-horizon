@@ -1,5 +1,5 @@
-"""Generates every Voxel Horizon texture, the player skin and shape, the tool template models and
-the loose stone models (standard library only).
+"""Generates Voxel Horizon's textures, player skin and shape, tools, knapping parts and loose
+stone models (standard library only).
 
 Usage: python3 tools/texgen/texgen.py
 
@@ -57,7 +57,7 @@ def main():
         with open(os.path.join(PACK, "models", "item", f"flint_{name}.json"), "w") as out:
             out.write(knapping.dumps(knapping.model(name)))
     print(f"wrote {len(knapping.PATTERNS)} knapping recipes and their part models")
-    print("wrote the tool template models to models/item/ and the loose stones to models/block/")
+    print("wrote the tool templates and hafted flint tools to models/item/ and the loose stones to models/block/")
 
 
 if __name__ == "__main__":

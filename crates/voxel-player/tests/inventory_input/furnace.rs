@@ -1,6 +1,5 @@
 //! A furnace opened by right-clicking it: shift-clicks sort the player's stacks by kind, and
 //! its flame and arrow show the furnace's state.
-use super::chest::click_at;
 use super::*;
 use voxel_inventory::{Furnace, FurnaceTimers, ItemStack};
 use voxel_world::{BlockEntityId, Furnaces, VoxelWorld};

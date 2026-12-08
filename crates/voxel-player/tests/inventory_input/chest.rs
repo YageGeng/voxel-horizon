@@ -87,15 +87,6 @@ const CHEST_SLOT: Vec2 = Vec2::splat(30.);
 /// Where the test layout draws the bag's first slot.
 const BAG_SLOT: Vec2 = Vec2::new(30., 150.);
 
-/// Presses and releases `mouse` at `point`, one frame each.
-pub(super) fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
-    pointer(app, point);
-    for state in [ButtonState::Pressed, ButtonState::Released] {
-        button(app, mouse, state);
-        app.update();
-    }
-}
-
 /// The chest the scene opened.
 fn chest_id(app: &mut App) -> voxel_world::BlockEntityId {
     app.world_mut()

@@ -546,10 +546,10 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     assert!(named("water").iter().all(|p| p[3] <= 64));
 }
 
-/// The shipped stone pickaxe, axe and shovel are single, unplaceable items built from boxes,
-/// with rendered icons, all held like the pickaxe.
+/// Legacy stone tools keep their shared pose; every hafted flint tool also has a
+/// three-dimensional model, a hand pose and a visible inventory icon.
 #[test]
-fn stone_tools_load_as_unplaceable_single_items() {
+fn stone_and_flint_tools_load_as_unplaceable_single_items() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -557,11 +557,20 @@ fn stone_tools_load_as_unplaceable_single_items() {
     let items = &world.resource::<Items>().0;
     let icons = world.resource::<ItemIcons>();
     let images = world.resource::<Assets<Image>>();
-    let mut held = Vec::new();
-    for name in ["stone_pickaxe", "stone_axe", "stone_shovel"] {
+    let mut stone_poses = Vec::new();
+    for name in [
+        "stone_pickaxe",
+        "stone_axe",
+        "stone_shovel",
+        "flint_axe",
+        "flint_pickaxe",
+        "flint_shovel",
+        "flint_knife",
+        "flint_hoe",
+    ] {
         let tool = items
             .by_name(&format!("horizon:{name}").parse().unwrap())
-            .expect("shipped stone tool");
+            .expect("shipped tool");
         let def = items.get(tool).unwrap();
         assert_eq!((tool.max_stack_size(), def.block), (1, None), "{name}");
         assert_eq!(def.model.layer, Layer::Cutout, "{name}");
@@ -580,7 +589,9 @@ fn stone_tools_load_as_unplaceable_single_items() {
             DisplayTransform::default(),
             "{name}"
         );
-        held.push(def.model.display);
+        if name.starts_with("stone_") {
+            stone_poses.push(def.model.display);
+        }
         let icon = images.get(icons.get(tool).unwrap()).unwrap();
         assert_eq!(icon.size(), UVec2::splat(64), "{name}");
         assert!(
@@ -588,7 +599,7 @@ fn stone_tools_load_as_unplaceable_single_items() {
             "{name} icon draws the model"
         );
     }
-    assert!(held.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(stone_poses.windows(2).all(|pair| pair[0] == pair[1]));
     let stone = blocks.block_by_name("horizon:stone").unwrap();
     let item = items.block_item(stone).unwrap();
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
@@ -656,6 +667,53 @@ fn shipped_knapping_recipes_load() {
     }
 }
 
+/// Every knapped part fits a stick in the player's grid. Mining tools retain their stone
+/// tier, while the knife and hoe are carried as individual items until they get actions.
+#[test]
+fn knapped_heads_haft_into_working_tools_in_the_inventory() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let items = &world.resource::<Items>().0;
+    let recipes = &world.resource::<Recipes>().0;
+    let item = |name: &str| {
+        let id = format!("horizon:{name}").parse().unwrap();
+        items.by_name(&id).unwrap()
+    };
+    let stick = Some(ItemStack::new(item("stick"), 1));
+    for (part, name, counterpart) in [
+        ("flint_axe_head", "flint_axe", Some("stone_axe")),
+        ("flint_pickaxe_head", "flint_pickaxe", Some("stone_pickaxe")),
+        ("flint_shovel_head", "flint_shovel", Some("stone_shovel")),
+        ("flint_knife_blade", "flint_knife", None),
+        ("flint_hoe_head", "flint_hoe", None),
+    ] {
+        let head = Some(ItemStack::new(item(part), 1));
+        let grid = [head, None, None, stick];
+        let result = recipes
+            .craft(&grid, 2)
+            .unwrap_or_else(|| panic!("no hafting recipe for {part}"));
+        assert_eq!(recipes.craft(&[None, stick, head, None], 2), Some(result));
+        assert_eq!(recipes.craft(&[head, None, None, None], 2), None);
+        let def = items.get(result.item).unwrap();
+        assert_eq!(def.name.path(), name);
+        assert_eq!(result.count, 1);
+        assert_eq!(result.item.max_stack_size(), 1);
+        // The stone tools' block coverage is checked against the full content pack.
+        let stone = counterpart.map(item);
+        assert_eq!(
+            def.tool,
+            stone.and_then(|id| items.get(id).unwrap().tool),
+            "{name} mining rules"
+        );
+        assert_eq!(
+            result.item.max_damage(),
+            stone.and_then(Item::max_damage),
+            "{name} durability"
+        );
+    }
+}
+
 /// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
 /// wooden pickaxe that wears like vanilla, only in the 3×3 grid.
 #[test]
@@ -665,7 +723,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    assert_eq!(recipes.len(), 24);
+    assert_eq!(recipes.len(), 26);
     let one = |name: &str| {
         Some(ItemStack::new(
             items
@@ -690,18 +748,34 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
         craft(&[one("planks"), None, one("planks"), None], 2),
         Some(("stick".into(), 4))
     );
-    let pickaxe = [
-        one("planks"),
-        one("planks"),
-        one("planks"),
-        None,
-        one("stick"),
-        None,
-        None,
-        one("stick"),
-        None,
-    ];
-    assert_eq!(craft(&pickaxe, 3), Some(("wooden_pickaxe".into(), 1)));
+    // The workbench still makes wooden and iron tools, while flint heads replace
+    // the three former cobblestone-and-stick recipes.
+    for (tool, pattern) in [
+        ("pickaxe", ["XXX", " # ", " # "]),
+        ("axe", ["XX ", "X# ", " # "]),
+        ("shovel", [" X ", " # ", " # "]),
+    ] {
+        for (material, tier) in [
+            ("planks", Some("wooden")),
+            ("iron_ingot", Some("iron")),
+            ("cobblestone", None),
+        ] {
+            let grid: Vec<_> = pattern
+                .into_iter()
+                .flat_map(str::bytes)
+                .map(|cell| match cell {
+                    b'X' => one(material),
+                    b'#' => one("stick"),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                craft(&grid, 3),
+                tier.map(|tier| (format!("{tier}_{tool}"), 1)),
+                "{material} {tool}"
+            );
+        }
+    }
     let stone = [one("stone"); 3];
     assert_eq!(craft(&stone, 3), Some(("stone_slab".into(), 6)));
     for fuel in ["coal", "charcoal"] {
@@ -716,7 +790,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let tool = items.get(wooden).unwrap().tool.unwrap();
     assert!((tool.speed - 2.0).abs() < f64::EPSILON);
 
-    // Like vanilla, the furnace and stone tools take cobblestone, not stone.
+    // The furnace still takes cobblestone.
     let ring = |name: &str| {
         let mut grid = [one(name); 9];
         if let Some(center) = grid.get_mut(4) {
@@ -726,18 +800,6 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     };
     assert_eq!(craft(&ring("cobblestone"), 3), Some(("furnace".into(), 1)));
     assert_eq!(craft(&ring("stone"), 3), None);
-    let stone_pickaxe = [
-        one("cobblestone"),
-        one("cobblestone"),
-        one("cobblestone"),
-        None,
-        one("stick"),
-        None,
-        None,
-        one("stick"),
-        None,
-    ];
-    assert_eq!(craft(&stone_pickaxe, 3), Some(("stone_pickaxe".into(), 1)));
     let smelted = |name: &str| {
         recipes.smelting(one(name).unwrap()).map(|recipe| {
             let result = recipe.result();

@@ -4,6 +4,7 @@ mod chest;
 mod common;
 mod crafting;
 mod furnace;
+mod hafting;
 mod menu;
 mod offhand;
 mod settings;
@@ -39,6 +40,14 @@ fn button(app: &mut App, button: MouseButton, state: ButtonState) {
     };
     app.world_mut().write_message(event);
     app.world_mut().write_message(WindowEvent::from(event));
+}
+
+/// Presses and releases the same mouse button on two successive frames.
+fn click(app: &mut App, mouse: MouseButton) {
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        button(app, mouse, state);
+        app.update();
+    }
 }
 
 /// Advances one frame with a physical wheel or touchpad gesture.
@@ -183,13 +192,15 @@ fn pause(app: &mut App) {
     ));
 }
 
+/// Presses and releases `mouse` at `point`, one frame each.
+fn click_at(app: &mut App, point: Vec2, mouse: MouseButton) {
+    pointer(app, point);
+    click(app, mouse);
+}
+
 /// Presses and releases `mouse` over a panel cell, one frame each.
 fn click_slot(app: &mut App, index: usize, mouse: MouseButton) {
-    pointer(app, center(index));
-    for state in [ButtonState::Pressed, ButtonState::Released] {
-        button(app, mouse, state);
-        app.update();
-    }
+    click_at(app, center(index), mouse);
 }
 
 /// The modal consumes clicks on open and close, restores the captured cursor and conserves

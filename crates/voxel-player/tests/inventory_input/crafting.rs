@@ -1,13 +1,13 @@
 //! Crafting through ordinary window input: the inventory's 2×2 grid and a crafting table's
 //! 3×3 one opened by right-clicking it.
-use super::chest::click_at;
 use super::*;
 use voxel_inventory::{Container, ItemStack};
+use voxel_player::GameSettings;
 use voxel_world::VoxelWorld;
 
 const CELL: IVec3 = IVec3::new(2, 1, 1);
 /// Where the test layout draws the crafting result.
-const RESULT: Vec2 = Vec2::new(660., 60.);
+pub(super) const RESULT: Vec2 = Vec2::new(660., 60.);
 
 /// A focused window over a world with the player facing [`CELL`] and holding `bag`.
 fn scene(bag: &[(usize, ItemStack)]) -> App {
@@ -65,7 +65,7 @@ fn stack(app: &App, name: &str, count: u8) -> ItemStack {
 
 /// Lays the bag out like [`layout`] and, to its right, the crafting grid in rows of `width`
 /// with its result. Returns how many grid cells the panel shows.
-fn crafting_layout(app: &mut App, width: usize) -> usize {
+pub(super) fn crafting_layout(app: &mut App, width: usize) -> usize {
     layout(app);
     let world = app.world_mut();
     let mut cells = 0;
@@ -90,7 +90,7 @@ fn crafting_layout(app: &mut App, width: usize) -> usize {
 }
 
 /// Where the test layout draws grid cell `index` of a grid `width` cells wide.
-fn grid(index: usize, width: usize) -> Vec2 {
+pub(super) fn grid(index: usize, width: usize) -> Vec2 {
     Vec2::new(
         500. + (index % width) as f32 * 40.,
         20. + (index / width) as f32 * 40.,
@@ -117,6 +117,40 @@ fn result_label(app: &mut App) -> String {
 /// The player's bag, crafting grid and carried stack.
 fn bag(app: &App) -> &Inventory {
     app.world().resource::<Inventory>()
+}
+
+/// The name over either crafting result follows the displayed stack and language while
+/// the pointer stays still, including when editing the grid clears the result.
+#[test]
+fn hovering_a_crafting_result_tracks_the_displayed_stack() {
+    for (mut app, width) in [(inventory(&[]), 2), (table(&[]), 3)] {
+        let planks = stack(&app, "planks", 1);
+        app.world_mut().resource_mut::<GameSettings>().language =
+            "en_us".into();
+        app.world_mut().resource_mut::<Inventory>().crafting =
+            [(0, planks), (width, planks)].into_iter().collect();
+        pointer(&mut app, RESULT);
+        let tooltip = named(&mut app, "Item name").expect("panel tooltip");
+        let assert_tooltip = |app: &App, expected: Option<&str>| {
+            let world = app.world();
+            let shown = (*world.get::<Visibility>(tooltip).unwrap()
+                != Visibility::Hidden)
+                .then(|| world.get::<Text>(tooltip).unwrap().0.as_str());
+            assert_eq!(shown, expected);
+        };
+        for _ in 0..3 {
+            app.update();
+            assert_tooltip(&app, Some("Stick"));
+        }
+        app.world_mut().resource_mut::<GameSettings>().language =
+            "zh_cn".into();
+        app.update();
+        assert_tooltip(&app, Some("木棍"));
+        app.world_mut().resource_mut::<Inventory>().crafting =
+            Container::default();
+        app.update();
+        assert_tooltip(&app, None);
+    }
 }
 
 /// A log placed in the inventory's 2×2 grid shows four planks in the result, which a click

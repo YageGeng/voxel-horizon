@@ -1,13 +1,13 @@
 //! Resolves pointer gestures against the last presented menu layout.
 use super::gesture::{MenuMouse, Pointed};
-use super::{InventoryMenu, MenuLayout, MenuStorage, Slot};
+use super::{InventoryMenu, MenuLayout, MenuStorage};
 use crate::hud::{InventorySlot, MenuFrame};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{
     PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged,
 };
-use voxel_inventory::{Button, TransferAmount};
+use voxel_inventory::{Button, MenuSlot, TransferAmount};
 
 /// Last pointer position in logical window pixels, independent of inventory change detection.
 #[derive(Resource, Default)]
@@ -40,6 +40,7 @@ pub(crate) struct InventoryPanel<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static InventorySlot,
             &'static ComputedNode,
             &'static UiGlobalTransform,
@@ -54,18 +55,21 @@ pub(crate) struct InventoryPanel<'w, 's> {
 }
 
 impl InventoryPanel<'_, '_> {
-    /// The panel cell under a logical pointer position in the last presented geometry.
-    fn cell(&self, point: Vec2) -> Option<&InventorySlot> {
+    /// The visible cell and its menu slot at a logical position in the last presented geometry.
+    fn cell(&self, point: Vec2) -> Option<(Entity, MenuSlot)> {
         let physical = point * self.pointer.layout_scale;
-        self.slots.iter().find_map(|(cell, node, transform)| {
-            (cell.menu.is_some() && node.contains_point(*transform, physical))
-                .then_some(cell)
-        })
+        self.slots
+            .iter()
+            .find_map(|(entity, cell, node, transform)| {
+                let slot = cell.menu?;
+                node.contains_point(*transform, physical)
+                    .then_some((entity, slot))
+            })
     }
 
     /// What lies under a logical pointer position: a menu slot, the panel or the world.
     fn pointed(&self, point: Vec2) -> Pointed {
-        if let Some(slot) = self.cell(point).and_then(|cell| cell.menu) {
+        if let Some((_, slot)) = self.cell(point) {
             return Pointed::Slot(slot);
         }
         let physical = point * self.pointer.layout_scale;
@@ -91,15 +95,13 @@ impl InventoryPanel<'_, '_> {
         self.menu.layout().unwrap_or(&MenuLayout::INVENTORY)
     }
 
-    /// The storage slot of the panel cell under the pointer, the hint naming that cell
-    /// when it is empty, and the pointer position.
+    /// The hovered cell entity, its hint when empty, and the logical pointer position.
     pub(crate) fn pointed_slot(
         &self,
-    ) -> Option<(Slot, Option<&'static str>, Vec2)> {
+    ) -> Option<(Entity, Option<&'static str>, Vec2)> {
         let point = self.pointer.position?;
-        let cell = self.cell(point)?;
-        let hint = cell.menu.and_then(|menu| self.layout().hint(menu.section));
-        Some((cell.slot, hint, point))
+        let (cell, slot) = self.cell(point)?;
+        Some((cell, self.layout().hint(slot.section), point))
     }
 
     /// Snapshots input ownership and seeds the position when the window or menu changes focus.
@@ -176,9 +178,9 @@ impl PanelEvents {
     pub(super) fn hovered(
         &self,
         panel: &InventoryPanel<'_, '_>,
-    ) -> Option<voxel_inventory::MenuSlot> {
+    ) -> Option<MenuSlot> {
         if self.active && self.mouse.is_idle() {
-            return panel.cell(self.position?).and_then(|cell| cell.menu);
+            return panel.cell(self.position?).map(|(_, slot)| slot);
         }
         None
     }
@@ -211,8 +213,7 @@ impl PanelEvents {
                 self.position = Some(e.position);
                 // Only a held gesture acts on the slots it enters; a press sets where it starts.
                 if !self.mouse.is_idle() {
-                    let slot =
-                        panel.cell(e.position).and_then(|cell| cell.menu);
+                    let slot = panel.cell(e.position).map(|(_, slot)| slot);
                     storage.act(|menu| self.mouse.moved(menu, slot, shift));
                 }
             }

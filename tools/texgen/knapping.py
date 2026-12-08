@@ -105,21 +105,32 @@ def recipe(name):
             "result": {"id": f"horizon:flint_{name}", "count": 1}}
 
 
-def model(name):
-    """The part's element model: a thin flint box per run of kept cells, in the XY plane."""
+def flake_elements(name, texture):
+    """Builds the strip geometry and continuous surface UVs shared by the loose and hafted flake."""
+    pattern = PATTERNS[name]
     elements = []
-    for row, col, length in runs(PATTERNS[name]):
+    for row, col, length in runs(pattern):
         x0, x1 = col * CELL, (col + length) * CELL
         y0, y1 = (SIZE - 1 - row) * CELL, (SIZE - row) * CELL
         z0, z1 = 8 - THICK / 2, 8 + THICK / 2
-        face = {"north": [x0, 16 - y1, x1, 16 - y0], "south": [x0, 16 - y1, x1, 16 - y0],
-                "east": [z0, 16 - y1, z1, 16 - y0], "west": [z0, 16 - y1, z1, 16 - y0],
-                "up": [x0, z0, x1, z1], "down": [x0, z0, x1, z1]}
+        face = {"north": [16 - x1, 16 - y1, 16 - x0, 16 - y0], "south": [x0, 16 - y1, x1, 16 - y0],
+                "east": [z0, 16 - y1, z1, 16 - y0], "west": [z0, 16 - y1, z1, 16 - y0]}
+        # A partially exposed ledge still needs its face; omit it only for a full-width contact.
+        run = "#" * length
+        for side, adjacent in (("up", row - 1), ("down", row + 1)):
+            if 0 <= adjacent < SIZE and pattern[adjacent].startswith(run, col):
+                continue
+            face[side] = [x0, z0, x1, z1]
         elements.append({"from": [round(x0, 3), round(y0, 3), z0], "to": [round(x1, 3), round(y1, 3), z1],
-                         "faces": {side: {"uv": [round(v, 3) for v in uv], "texture": "#flint"}
+                         "faces": {side: {"uv": [round(v, 3) for v in uv], "texture": texture}
                                    for side, uv in face.items()}})
+    return elements
+
+
+def model(name):
+    """The loose part, held pinched in the hand and lying flat on the ground."""
     return {"textures": {"flint": "horizon:block/flint", "particle": "#flint"}, "display": DISPLAY,
-            "elements": elements}
+            "elements": flake_elements(name, "#flint")}
 
 
 def dumps(value):
@@ -129,11 +140,24 @@ def dumps(value):
 
 @functools.cache
 def _check():
-    """Every pattern is 10×10 and its boxes cover exactly the kept cells."""
+    """Checks the outline and the surface projection of the generated strips."""
     for name, pattern in PATTERNS.items():
         assert len(pattern) == SIZE and all(len(line) == SIZE for line in pattern), name
         kept = {(r, c) for r, line in enumerate(pattern) for c, cell in enumerate(line) if cell == "#"}
-        covered = {(r, c + k) for r, c, n in runs(pattern) for k in range(n)}
+        covered = set()
+        for strip in model(name)["elements"]:
+            x0, y0, _ = strip["from"]
+            x1, y1, _ = strip["to"]
+            row = SIZE - round(y1 / CELL)
+            columns = range(round(x0 / CELL), round(x1 / CELL))
+            assert row + 1 == SIZE - round(y0 / CELL), name
+            covered.update((row, col) for col in columns)
+            # North faces point toward decreasing X; both vertices must lie on one projection.
+            face = strip["faces"]["north"]["uv"]
+            assert round(x1 + face[0], 3) == round(x0 + face[2], 3) == 16, (name, row, face)
+            for side, adjacent in (("up", row - 1), ("down", row + 1)):
+                exposed = any((adjacent, col) not in kept for col in columns)
+                assert (side in strip["faces"]) == exposed, (name, row, side)
         assert covered == kept, name
         assert 25 <= len(kept) <= SIZE * SIZE - 25, f"{name} keeps {len(kept)} cells"
     return True

@@ -1,0 +1,10 @@
+{
+  "type": "horizon:crafting_shapeless",
+  "ingredients": [
+    "horizon:flint_axe_head",
+    "horizon:stick"
+  ],
+  "result": {
+    "id": "horizon:flint_axe"
+  }
+}

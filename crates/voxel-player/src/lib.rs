@@ -236,7 +236,7 @@ impl Plugin for VoxelPlayerPlugin {
                         .run_if(resource_changed::<Inventory>),
                     hud::FurnaceGauge::refresh,
                     CarriedPreview::refresh,
-                    ItemTooltip::refresh,
+                    ItemTooltip::refresh.after(InventorySlot::refresh),
                     FullNotice::update,
                 )
                     .after(PlayerSet::Interact)

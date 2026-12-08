@@ -28,7 +28,7 @@ pub struct InventorySlot {
 
 /// Last contents presented by this cell. Amount-only changes reuse the icon.
 #[derive(Component, Default)]
-pub(crate) struct Displayed(Option<ItemStack>);
+pub(crate) struct Displayed(pub(super) Option<ItemStack>);
 
 impl InventorySlot {
     /// Returns the player inventory index of a panel cell, including its hotbar row.

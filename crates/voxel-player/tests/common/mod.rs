@@ -559,33 +559,37 @@ pub fn player_app_unstarted(
     app.insert_resource(recipes(&items));
     app.insert_resource(knapping(&items));
     app.insert_resource(Items(Arc::new(items)));
-    app.insert_resource(Blocks(Arc::clone(&registry)));
+    app.insert_resource(Blocks(registry));
     app.insert_resource(translations());
     app.init_resource::<ChunkMap>();
     app.add_plugins((voxel_world::DroppedItemPlugin, VoxelPlayerPlugin));
     app.insert_state(GameState::InGame);
     if with_floor {
-        let stone = registry
-            .default_state(registry.block_by_name("stone").expect("stone"));
-        for (pos, chunk) in [
-            (IVec3::NEG_Y, Chunk::Uniform(stone)),
-            (IVec3::ZERO, Chunk::Uniform(BlockId::AIR)),
-        ] {
-            let e = app
-                .world_mut()
-                .spawn((
-                    ChunkEntity,
-                    ChunkCoord(ChunkPos(pos)),
-                    ChunkData(Arc::new(chunk)),
-                ))
-                .id();
-            app.world_mut()
-                .resource_mut::<ChunkMap>()
-                .0
-                .insert(ChunkPos(pos), e);
-        }
+        load_floor(&mut app);
     }
     app
+}
+
+/// Loads a level stone floor and a clear chunk above it, using the active content pack.
+pub fn load_floor(app: &mut App) {
+    let stone = id(app, "stone");
+    for (pos, chunk) in [
+        (IVec3::NEG_Y, Chunk::Uniform(stone)),
+        (IVec3::ZERO, Chunk::Uniform(BlockId::AIR)),
+    ] {
+        let e = app
+            .world_mut()
+            .spawn((
+                ChunkEntity,
+                ChunkCoord(ChunkPos(pos)),
+                ChunkData(Arc::new(chunk)),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<ChunkMap>()
+            .0
+            .insert(ChunkPos(pos), e);
+    }
 }
 
 /// Teleports the player's feet to `pos`.

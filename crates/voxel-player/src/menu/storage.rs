@@ -38,7 +38,7 @@ impl Slot {
 /// grid, the world's chests and furnaces and the recipes results craft with.
 #[derive(SystemParam)]
 pub(crate) struct SlotStores<'w> {
-    pub(crate) inventory: Res<'w, Inventory>,
+    inventory: Res<'w, Inventory>,
     chests: Res<'w, Chests>,
     furnaces: Res<'w, Furnaces>,
     /// Absent while content loads.

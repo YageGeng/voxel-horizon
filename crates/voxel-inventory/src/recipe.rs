@@ -98,6 +98,8 @@ enum Shape {
 impl Recipe {
     /// The largest grid side, vanilla `ShapedRecipePattern.MAX_SIZE`.
     const MAX_SIDE: usize = 3;
+    /// Each occupied cell takes at most one shapeless ingredient.
+    const MAX_INGREDIENTS: usize = Self::MAX_SIDE * Self::MAX_SIDE;
 
     /// Vanilla `crafting_shaped`: `pattern` rows of symbols, each symbol an ingredient of
     /// `key` and a space an empty cell, trimmed of empty rows and columns like vanilla
@@ -186,7 +188,7 @@ impl Recipe {
         ingredients: Vec<Ingredient>,
         result: ItemStack,
     ) -> Result<Self, RecipeError> {
-        if !(1..=Self::MAX_SIDE * Self::MAX_SIDE).contains(&ingredients.len()) {
+        if !(1..=Self::MAX_INGREDIENTS).contains(&ingredients.len()) {
             return Err(RecipeError::IngredientCount(ingredients.len()));
         }
         Self::checked(Shape::Shapeless(ingredients), result)
@@ -240,10 +242,15 @@ impl Recipe {
                     && (fits(false) || fits(true))
             }
             Shape::Shapeless(ingredients) => {
-                let items: Vec<ItemStack> =
-                    input.cells.iter().flatten().copied().collect();
-                items.len() == ingredients.len()
-                    && pair(&items, ingredients, 0, &mut BTreeSet::new())
+                // Backtracking clones only the iterator over the grid. With nine ingredients
+                // at most, every subset of used slots fits in a fixed table on the stack.
+                input.item_count == ingredients.len()
+                    && pair(
+                        input.cells.iter().flatten(),
+                        ingredients,
+                        0,
+                        &mut [false; 1 << Self::MAX_INGREDIENTS],
+                    )
             }
         }
     }
@@ -251,36 +258,38 @@ impl Recipe {
 
 /// Whether every one of `items` can take a different ingredient not yet in `used`, a bit per
 /// ingredient, trying each in turn like vanilla `StackedContents`. Items are paired in order,
-/// so `used` alone says which remain; `failed` remembers the sets that left them unpaired,
-/// which bounds the search by the 2⁹ sets instead of the 9! orderings.
-fn pair(
-    items: &[ItemStack],
+/// so `used` alone says which remain. Visiting each subset once bounds the search by the
+/// 2⁹ sets instead of the 9! orderings.
+fn pair<'a>(
+    mut items: impl Iterator<Item = &'a ItemStack> + Clone,
     ingredients: &[Ingredient],
-    used: u16,
-    failed: &mut BTreeSet<u16>,
+    used: usize,
+    visited: &mut [bool],
 ) -> bool {
-    let Some((first, rest)) = items.split_first() else {
+    let Some(first) = items.next() else {
         return true;
     };
-    if failed.contains(&used) {
+    let Some(seen) = visited.get_mut(used) else {
+        return false;
+    };
+    if *seen {
         return false;
     }
-    let paired = ingredients.iter().enumerate().any(|(index, ingredient)| {
+    *seen = true;
+    ingredients.iter().enumerate().any(|(index, ingredient)| {
         let bit = 1 << index;
         used & bit == 0
             && ingredient.test(*first)
-            && pair(rest, ingredients, used | bit, failed)
-    });
-    if !paired {
-        failed.insert(used);
-    }
-    paired
+            && pair(items.clone(), ingredients, used | bit, visited)
+    })
 }
 
 /// A crafting grid trimmed to the bounding box of its occupied cells, like vanilla
 /// `CraftingInput.ofPositioned`.
 struct Input {
     width: usize,
+    /// Number of occupied cells before or after trimming.
+    item_count: usize,
     /// Row by row.
     cells: Vec<Option<ItemStack>>,
 }
@@ -288,18 +297,25 @@ struct Input {
 impl Input {
     /// Trims `grid`, rows of `width` cells; `None` for an empty grid.
     fn trimmed(grid: &[Option<ItemStack>], width: usize) -> Option<Self> {
-        let occupied = || {
-            grid.iter()
-                .enumerate()
-                .filter(|(_, stack)| stack.is_some())
-                .map(|(i, _)| (i / width, i % width))
-        };
-        let top = occupied().map(|(row, _)| row).min()?;
-        let bottom = occupied().map(|(row, _)| row).max()?;
-        let left = occupied().map(|(_, column)| column).min()?;
-        let right = occupied().map(|(_, column)| column).max()?;
+        let mut occupied = grid
+            .iter()
+            .enumerate()
+            .filter(|(_, stack)| stack.is_some())
+            .map(|(i, _)| (i / width, i % width));
+        let (top, first_column) = occupied.next()?;
+        let (mut bottom, mut left, mut right) =
+            (top, first_column, first_column);
+        let mut item_count = 1;
+        // The cells arrive in row order, so the last occupied row is the bottom edge.
+        for (row, column) in occupied {
+            bottom = row;
+            left = left.min(column);
+            right = right.max(column);
+            item_count += 1;
+        }
         Some(Self {
             width: right - left + 1,
+            item_count,
             cells: (top..=bottom)
                 .flat_map(|row| {
                     (left..=right).map(move |column| {

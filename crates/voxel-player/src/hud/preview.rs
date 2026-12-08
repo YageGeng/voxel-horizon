@@ -1,8 +1,6 @@
 //! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
-use super::slot::{WearBar, WearBars};
-use crate::menu::{
-    InventoryMenu, InventoryPanel, InventoryPointer, SlotStores,
-};
+use super::slot::{Displayed, WearBar, WearBars};
+use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
 use crate::theme::popup;
 use crate::{GameSettings, Inventory, ItemStack};
 use bevy::prelude::*;
@@ -158,7 +156,8 @@ impl ItemTooltip {
     )]
     pub(crate) fn refresh(
         panel: InventoryPanel<'_, '_>,
-        stores: SlotStores<'_>,
+        inventory: Res<'_, Inventory>,
+        displayed: Query<'_, '_, &Displayed>,
         items: Option<Res<'_, Items>>,
         translations: Res<'_, Translations>,
         settings: Res<'_, GameSettings>,
@@ -178,11 +177,11 @@ impl ItemTooltip {
         {
             tooltip.0 = None;
         }
-        let pointed = panel
-            .pointed_slot()
-            .filter(|_| stores.inventory.carried.is_none());
-        let hovered = pointed.and_then(|(slot, hint, point)| {
-            let named = match stores.stack(slot, panel.block()) {
+        let pointed =
+            panel.pointed_slot().filter(|_| inventory.carried.is_none());
+        let hovered = pointed.and_then(|(cell, hint, point)| {
+            // The cell already resolved its stack, including any crafting result.
+            let named = match displayed.get(cell).ok()?.0 {
                 Some(stack) => Named::Item(stack.item),
                 None => Named::Hint(hint?),
             };

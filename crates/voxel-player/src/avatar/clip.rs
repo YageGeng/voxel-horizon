@@ -723,44 +723,47 @@ mod tests {
         assert!(first.x < last.x && first.y > last.y, "{first} {last}");
     }
 
-    /// Triangles of the shipped flint in the striking hand's grip space.
-    fn held_flint() -> Vec<[f32; 3]> {
-        use std::collections::HashMap;
+    /// The exposed flint of a shipped item, in grip space with its authored display pose.
+    fn held_flint(name: &str, parents: &[&str]) -> Vec<[f32; 3]> {
+        use std::path::Path;
         use voxel_block::{
             FromJson, ItemElementBaker, ItemShape, ModelFile, ModelResolver,
             TextureRef, TextureTable,
         };
         use voxel_world::ItemPose;
 
-        let item: voxel_block::ResourceLocation = "item/flint".parse().unwrap();
-        let item_json = include_str!(
-            "../../../../assets/content/assets/horizon/models/item/flint.json"
-        );
-        let block_json = include_str!(
-            "../../../../assets/content/assets/horizon/models/block/flint.json"
-        );
-        let block = "block/flint".parse().unwrap();
-        let models = HashMap::from([
-            (item.clone(), ModelFile::from_json(item_json).unwrap()),
-            (block, ModelFile::from_json(block_json).unwrap()),
-        ]);
-        let (ItemShape::Elements(shape), display) =
+        let item = name.parse().unwrap();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/content/assets/horizon/models");
+        let models = std::iter::once(name)
+            .chain(parents.iter().copied())
+            .map(|id| {
+                let json = std::fs::read_to_string(
+                    directory.join(format!("{id}.json")),
+                )
+                .unwrap();
+                (id.parse().unwrap(), ModelFile::from_json(&json).unwrap())
+            })
+            .collect();
+        let (ItemShape::Elements(mut shape), display) =
             (ModelResolver { models: &models }).item(&item).unwrap()
         else {
-            panic!("flint must have a solid model");
+            panic!("{name} must have a solid model");
         };
-        let textures = TextureTable(HashMap::from([(
-            "block/flint".parse().unwrap(),
-            TextureRef { base_layer: 0 },
-        )]));
-        let flint = ItemElementBaker {
+        // A knife's haft can leave the frame with the wrist; the blade must remain visible.
+        let flint = "block/flint".parse().unwrap();
+        for element in &mut shape.elements {
+            element.faces.retain(|face| face.texture == flint);
+        }
+        let textures = TextureTable([(flint, TextureRef::default())].into());
+        let model = ItemElementBaker {
             model: &item,
             textures: &textures,
         }
         .bake(&shape, display)
         .unwrap();
-        let hand = flint.display.hand.pose();
-        flint
+        let hand = model.display.hand.pose();
+        model
             .faces
             .iter()
             .flat_map(|face| {
@@ -771,6 +774,36 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    /// The entire resting knife blade stays inside the default first-person view.
+    #[test]
+    fn resting_flint_knife_fits_the_view() {
+        use bevy::camera::CameraProjection;
+
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
+        let anchor = hand(&shape, &table, "holdblock", "ItemAnchor", 0.);
+        let projection = PerspectiveProjection {
+            fov: crate::GameSettings::default().fov.to_radians(),
+            aspect_ratio: 16. / 9.,
+            ..default()
+        }
+        .get_clip_from_view();
+        let blade = held_flint(
+            "item/flint_knife",
+            &["item/handheld", "item/generated"],
+        );
+        assert!(!blade.is_empty(), "the shipped knife has no flint blade");
+        for vertex in blade {
+            let point = anchor.transform_point(Vec3::from_array(vertex)) - eye;
+            let ndc = projection.project_point3(point);
+            assert!(
+                point.z < 0. && ndc.x.abs() <= 1. && ndc.y.abs() <= 1.,
+                "knife vertex {point} projects outside the frame at {ndc}"
+            );
+        }
     }
 
     /// The eyes can pick every cell while waiting, and can follow the flake through a blow.
@@ -784,7 +817,7 @@ mod tests {
 
         let shape = shipped();
         let table = JointTable::from(&shape);
-        let flint = held_flint();
+        let flint = held_flint("item/flint", &["block/flint"]);
         let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
         let skin: Vec<_> = table
             .0
@@ -849,7 +882,7 @@ mod tests {
         let pose = KnapPose::sample(&shape, &table, "knapstrike", 4);
         let to_core =
             pose.core.compute_affine().inverse() * pose.hammer.compute_affine();
-        let flint = held_flint();
+        let flint = held_flint("item/flint", &["block/flint"]);
         let triangles = flint.as_chunks::<3>().0;
         // Intersect the stone's triangle edges with the working plane. Contact
         // can fall between cell centres, especially on the tip of a rotated box.
