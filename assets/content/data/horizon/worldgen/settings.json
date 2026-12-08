@@ -25,6 +25,12 @@
     "fern": "horizon:fern",
     "reed": "horizon:reed"
   },
+  "loose": {
+    "rock": "horizon:rock",
+    "flint": "horizon:flint",
+    "rock_chance": 0.3,
+    "flint_chance": 0.6
+  },
   "biome_colors": {
     "plains": { "grass": [145, 189, 89], "foliage": [119, 171, 47], "water": [63, 118, 228] },
     "forest": { "grass": [121, 192, 90], "foliage": [89, 174, 48], "water": [56, 112, 214] },

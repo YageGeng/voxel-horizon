@@ -751,6 +751,66 @@ fn child_items_sample_their_world_cell() {
     );
 }
 
+/// A held item lights from its holder's cell, so pushing it into a wall never blacks it out.
+#[test]
+fn held_items_light_from_their_holder() {
+    use bevy::{ecs::system::RunSystemOnce, mesh::MeshTag};
+    use voxel_world::{ItemRenderer, LightFrom, VoxelWorld};
+    let cell = IVec3::new(7, 121, 7);
+    let mut app = common::test_app(1);
+    app.add_plugins(bevy::transform::TransformPlugin);
+    common::move_anchor(&mut app, cell.as_vec3());
+    assert!(common::run_until(&mut app, 3000, |a| {
+        let map = a.world().resource::<ChunkMap>();
+        map.0
+            .get(&ChunkPos::from_world(cell).0)
+            .is_some_and(|&id| a.world().get::<ChunkData>(id).is_some())
+    }));
+    let r = &app.world().resource::<Blocks>().0;
+    let stone = r.default_state(r.block_by_name("stone").unwrap());
+    let lamp = r.default_state(r.block_by_name("lamp").unwrap());
+    app.world_mut()
+        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+            for side in Face::ALL {
+                w.set_block(cell + side.normal(), stone).unwrap();
+            }
+            w.set_block(cell + IVec3::X, lamp).unwrap();
+            w.set_block(cell, BlockId::AIR).unwrap();
+        })
+        .unwrap();
+    let item = common::item(&app, "stone_pickaxe");
+    let visual = app
+        .world_mut()
+        .run_system_once(move |mut r: ItemRenderer<'_>| r.visual(item))
+        .unwrap()
+        .expect("pickaxe has a model");
+    let holder = app
+        .world_mut()
+        .spawn((
+            Transform::from_translation(cell.as_vec3() + Vec3::splat(0.5)),
+            Visibility::default(),
+        ))
+        .id();
+    // Held a block up, inside the stone over the holder's cell.
+    let held = app
+        .world_mut()
+        .spawn((
+            visual.lit(),
+            LightFrom(holder),
+            Visibility::Hidden,
+            Transform::from_translation(Vec3::Y),
+            ChildOf(holder),
+        ))
+        .id();
+    assert!(
+        common::run_until(&mut app, 3000, |a| a
+            .world()
+            .get::<MeshTag>(held)
+            .is_some_and(|tag| tag.value == 0xfe)),
+        "the holder's sealed cell has no sky and level 14 lamp light"
+    );
+}
+
 /// Replaces the scene's chunk with a stone bed at y = 0 under `depth` layers of water
 /// sources, whose surface stands 8/9 into the top layer.
 fn flood(app: &mut App, depth: i32) {

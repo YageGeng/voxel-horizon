@@ -30,6 +30,27 @@ pub(crate) struct InventoryHud;
 #[derive(Component)]
 pub(crate) struct MenuFrame;
 
+/// The HUD's off-hand cell, shown only while the off hand holds something.
+#[derive(Component)]
+pub(crate) struct OffhandSlot;
+
+impl OffhandSlot {
+    /// Shows the cell while the off hand holds a stack and hides it once it empties.
+    pub(crate) fn follow(
+        inventory: Res<'_, Inventory>,
+        mut cells: Query<'_, '_, &mut Visibility, With<Self>>,
+    ) {
+        let shown = inventory.stack(Inventory::OFFHAND).is_some();
+        for mut visibility in &mut cells {
+            visibility.set_if_neq(if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    }
+}
+
 impl InventoryHud {
     /// Spawns the same bottom-right quantity label for slots and the carried stack.
     fn quantity_label(commands: &mut Commands<'_, '_>) -> Entity {
@@ -64,14 +85,18 @@ impl InventoryHud {
                 },
             ))
             .id();
+        // The hotbar's glass frame, which the off-hand cell shares.
+        let frame = Node {
+            padding: UiRect::all(px(4)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(6)),
+            ..default()
+        };
         let bar = commands
             .spawn((
                 Node {
-                    padding: UiRect::all(px(4)),
                     column_gap: px(3),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(6)),
-                    ..default()
+                    ..frame.clone()
                 },
                 glass(12.),
             ))
@@ -82,6 +107,28 @@ impl InventoryHud {
                 InventorySlot::spawn(&mut commands, Slot::Player(index), None);
             commands.entity(bar).add_child(slot);
         }
+        // The off hand floats left of the bar, so the bar stays centred whether it shows.
+        let offhand = commands
+            .spawn((
+                Name::new("Off hand slot"),
+                OffhandSlot,
+                Visibility::Hidden,
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: percent(100),
+                    margin: UiRect::right(px(8)),
+                    ..frame
+                },
+                glass(12.),
+                ChildOf(bar),
+            ))
+            .id();
+        let slot = InventorySlot::spawn(
+            &mut commands,
+            Slot::Player(Inventory::OFFHAND),
+            None,
+        );
+        commands.entity(offhand).add_child(slot);
         let crosshair = commands
             .spawn((
                 Self,
@@ -163,6 +210,8 @@ impl InventoryHud {
         if layout.furnace {
             FurnaceGauge::row(commands, screen.panel, layout.sections);
         }
+        // The crafting row draws the off hand at its start.
+        let offhand = layout.offhand();
         // The furnace row draws the furnace's three sections.
         let mut sections = layout
             .sections
@@ -170,7 +219,10 @@ impl InventoryHud {
             .enumerate()
             .skip(if layout.furnace { 3 } else { 0 });
         while let Some((index, section)) = sections.next() {
-            if let Some(&Some(heading)) = layout.headings.get(index) {
+            if offhand.is_some_and(|slot| slot.section == index) {
+                continue;
+            }
+            if let Some(heading) = layout.heading(index) {
                 screen.heading(commands, heading);
             }
             let SectionKind::Result { width } = section.kind else {
@@ -193,6 +245,14 @@ impl InventoryHud {
                     ChildOf(screen.panel),
                 ))
                 .id();
+            if let Some(slot) = offhand {
+                let cell = InventorySlot::spawn(
+                    commands,
+                    Slot::Player(Inventory::OFFHAND),
+                    Some(slot),
+                );
+                commands.entity(row).add_child(cell);
+            }
             // The grid's section follows its result.
             if let Some((grid, cells)) = sections.next() {
                 Self::grid(commands, row, grid, cells, width);

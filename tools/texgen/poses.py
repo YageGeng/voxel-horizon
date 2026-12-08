@@ -61,8 +61,9 @@ REST_ARMS = {
 }
 # A tool carried ahead of the body, its head low in the eyes' view (about 18 degrees down).
 READY_R = {"UpperArmR": _r(30, 0, 6), "LowerArmR": _r(52)}
-# A block or item held before the chest.
-HOLD_R = {"UpperArmR": _r(30, 0, 5), "LowerArmR": _r(56)}
+# A block or item held up before the chest, high enough that the eyes see it, as a torch is
+# carried.
+HOLD_R = {"UpperArmR": _r(60, 0, 0), "LowerArmR": _r(55)}
 
 
 def idle(phase):
@@ -191,6 +192,42 @@ REACH = [(0, {**READY_R, "UpperTorso": _r()}),
          (8, {**READY_R, "UpperTorso": _r()})]
 
 
+# The left fist supports the lower-left corner; both elbows stay outside the working face.
+# The right fist stays beside the flake so the protruding edge of its flint makes contact.
+KNAP_HOLD = {"UpperArmL": _r(41, -34, -24), "LowerArmL": _r(96)}
+KNAP_READY = {"UpperTorso": _r(), **KNAP_HOLD, "UpperArmR": _r(58, 24, 28), "LowerArmR": _r(112)}
+KNAP_HIT = {"UpperTorso": _r(), **KNAP_HOLD, "UpperArmR": _r(43, 40.6, 42.6), "LowerArmR": _r(112.8)}
+KNAP_RECOIL = {"UpperTorso": _r(), "UpperArmL": _r(40, -34, -24), "LowerArmL": _r(94),
+               "UpperArmR": _r(61, 22, 28), "LowerArmR": _r(112)}
+
+
+def _mirrored_name(joint):
+    """The joint on the other side of the body: `…R` and `…L` swap, as do the two hand
+    anchors; joints on the centre line keep their name."""
+    if joint == "ItemAnchor":
+        return "ItemAnchorL"
+    if joint == "ItemAnchorL":
+        return "ItemAnchor"
+    if joint.endswith("R"):
+        return joint[:-1] + "L"
+    if joint.endswith("L"):
+        return joint[:-1] + "R"
+    return joint
+
+
+def mirror(pose):
+    """`pose` reflected across the body's centre plane: sides swap, and every joint's turns
+    about Y and Z and its X offset change sign. Mirroring twice gives `pose` back."""
+    flipped = {"rotationY", "rotationZ", "offsetX"}
+    return {_mirrored_name(joint): {k: -v if k in flipped else v for k, v in channels.items()}
+            for joint, channels in pose.items()}
+
+
+def _mirror_keys(keyframes):
+    """Each keyframe of `keyframes` mirrored."""
+    return [(frame, mirror(pose)) for frame, pose in keyframes]
+
+
 def animations():
     """Every animation."""
     out = []
@@ -217,4 +254,16 @@ def animations():
     add("holdblock", 60, "Repeat", still(HOLD_R))
     add("placeblock", 8, "Stop", REACH)
     add("interact", 8, "Stop", REACH)
+    add("knapready", 60, "Repeat", still(KNAP_READY))
+    add("knapstrike", 8, "Stop", [(0, KNAP_READY), (4, KNAP_HIT), (8, KNAP_READY)])
+    add("knapbounce", 5, "Stop", [(0, KNAP_READY), (2, KNAP_RECOIL), (5, KNAP_READY)])
+    # The off hand's carries and placement: the right hand's, mirrored onto the left.
+    add("helditemready_l", 60, "Repeat", _mirror_keys(still(READY_R)))
+    add("holdblock_l", 60, "Repeat", _mirror_keys(still(HOLD_R)))
+    add("placeblock_l", 8, "Stop", _mirror_keys(REACH))
     return out
+
+
+for _code, _keys in (("pickaxe", PICKAXE), ("placeblock", REACH), ("land", LANDING)):
+    for _frame, _pose in _keys:
+        assert mirror(mirror(_pose)) == _pose, f"{_code} frame {_frame} does not mirror back"

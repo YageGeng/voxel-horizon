@@ -460,3 +460,14 @@ fn reopening_a_chest_targets_the_stationary_window_pointer() {
     );
     assert!(chest.is_none());
 }
+
+/// The chest screen has no off-hand cell, so F over a bag slot changes nothing.
+#[test]
+fn f_in_chest_does_nothing() {
+    let mut app = scene();
+    panel_layout(&mut app);
+    let before = app.world().resource::<Inventory>().clone();
+    pointer(&mut app, BAG_SLOT);
+    tap(&mut app, KeyCode::KeyF);
+    assert_eq!(*app.world().resource::<Inventory>(), before);
+}

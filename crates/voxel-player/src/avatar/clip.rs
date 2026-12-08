@@ -402,6 +402,18 @@ mod tests {
         code: &str,
         time: f32,
     ) -> Vec<Transform> {
+        posed_looking(shape, table, code, time, 0.)
+    }
+
+    /// [`posed`] with the view pitched by `pitch`, which every joint with a `viewPitch` share
+    /// takes on top of the animation, as [`crate::avatar::AvatarRoot`] applies in game.
+    fn posed_looking(
+        shape: &ShapeFile,
+        table: &JointTable,
+        code: &str,
+        time: f32,
+        pitch: f32,
+    ) -> Vec<Transform> {
         let animation = shape
             .animations
             .iter()
@@ -419,17 +431,23 @@ mod tests {
                     rotation: t.rotation.sample_clamped(time),
                     ..entry.rest
                 });
+            let mut local = local;
+            if let Some(share) = entry.view_pitch {
+                local.rotation *= Quat::from_rotation_x(pitch * share);
+            }
             let parent = entry.parent.and_then(|p| world.get(p)).copied();
             world.push(parent.map_or(local, |p| p * local));
         }
         world
     }
 
-    /// The right hand's (`ItemAnchor`'s) model-space transform at `phase` of `code`.
+    /// The model-space transform of the hand joint `anchor` (`ItemAnchor` or `ItemAnchorL`)
+    /// at `phase` of `code`.
     fn hand(
         shape: &ShapeFile,
         table: &JointTable,
         code: &str,
+        anchor: &str,
         phase: f32,
     ) -> Transform {
         let duration = shape
@@ -438,8 +456,7 @@ mod tests {
             .find(|a| a.code == code)
             .map(AnimationFile::duration)
             .unwrap();
-        let index =
-            table.0.iter().position(|e| e.name == "ItemAnchor").unwrap();
+        let index = table.0.iter().position(|e| e.name == anchor).unwrap();
         posed(shape, table, code, phase * duration)[index]
     }
 
@@ -468,6 +485,12 @@ mod tests {
             "holdblock",
             "placeblock",
             "interact",
+            "helditemready_l",
+            "holdblock_l",
+            "placeblock_l",
+            "knapready",
+            "knapstrike",
+            "knapbounce",
         ]
         .map(String::from)
         .into();
@@ -521,9 +544,12 @@ mod tests {
         let shape = shipped();
         let table = JointTable::from(&shape);
         for code in ["pickaxe", "axechop", "shoveldig"] {
-            let windup = hand(&shape, &table, code, 0.3).translation.y;
-            let mid = hand(&shape, &table, code, 0.4).translation.y;
-            let impact = hand(&shape, &table, code, 0.5).translation.y;
+            let windup =
+                hand(&shape, &table, code, "ItemAnchor", 0.3).translation.y;
+            let mid =
+                hand(&shape, &table, code, "ItemAnchor", 0.4).translation.y;
+            let impact =
+                hand(&shape, &table, code, "ItemAnchor", 0.5).translation.y;
             assert!(windup - impact > 0.1, "{code}: {windup} -> {impact}");
             assert!(
                 windup >= mid && mid >= impact,
@@ -542,7 +568,7 @@ mod tests {
         let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
         // The tool head sits about 0.47 m up the haft, which leaves the fist along its -Z.
         let head = |code: &str, phase: f32| {
-            hand(&shape, &table, code, phase)
+            hand(&shape, &table, code, "ItemAnchor", phase)
                 .transform_point(Vec3::NEG_Z * 0.47)
                 - eye
         };
@@ -562,5 +588,289 @@ mod tests {
                 below.to_degrees()
             );
         }
+    }
+
+    /// The left hand's actions are the right's mirrored across the body.
+    #[test]
+    fn left_actions_mirror_the_right() {
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        for (right, left) in [
+            ("helditemready", "helditemready_l"),
+            ("holdblock", "holdblock_l"),
+            ("placeblock", "placeblock_l"),
+        ] {
+            for phase in [0., 0.4] {
+                let r = hand(&shape, &table, right, "ItemAnchor", phase);
+                let l = hand(&shape, &table, left, "ItemAnchorL", phase);
+                let mirrored = r.translation * Vec3::new(-1., 1., 1.);
+                assert!(
+                    l.translation.abs_diff_eq(mirrored, 1e-4),
+                    "{left} at {phase}: {} vs {mirrored}",
+                    l.translation
+                );
+            }
+        }
+    }
+
+    /// Seen from the eyes at the default 45 degree view, what either hand carries is on
+    /// screen on its own side: a tool's head and the near end of a short item, such as a
+    /// torch's flame.
+    #[test]
+    fn carried_items_are_seen_from_the_eyes() {
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
+        for (code, anchor, reach, side) in [
+            ("helditemready_l", "ItemAnchorL", 0.47, -1.),
+            ("holdblock", "ItemAnchor", 0.15, 1.),
+            ("holdblock_l", "ItemAnchorL", 0.15, -1.),
+        ] {
+            let at = hand(&shape, &table, code, anchor, 0.)
+                .transform_point(Vec3::NEG_Z * reach)
+                - eye;
+            let below = (-at.y).atan2(-at.z);
+            assert!(at.z < 0. && at.x * side > 0., "{code}: {at}");
+            assert!(
+                below.abs() < 22.5_f32.to_radians(),
+                "{code}: {:.1} degrees off centre",
+                below.to_degrees()
+            );
+        }
+    }
+
+    /// The first-person skeleton and the two attached items in a knapping frame.
+    struct KnapPose {
+        joints: Vec<Transform>,
+        core: Transform,
+        hammer: Transform,
+    }
+
+    impl KnapPose {
+        /// Samples the same clips, hand anchors and fixed view pitch as the game.
+        fn sample(
+            shape: &ShapeFile,
+            table: &JointTable,
+            code: &str,
+            frame: u32,
+        ) -> Self {
+            let joints = posed_looking(
+                shape,
+                table,
+                code,
+                frame as f32 / FPS,
+                crate::knapping::KNAP_PITCH,
+            );
+            let anchor = |name| {
+                let index = table
+                    .0
+                    .iter()
+                    .position(|entry| entry.name == name)
+                    .unwrap();
+                joints[index]
+            };
+            Self {
+                core: anchor("ItemAnchorL") * crate::knapping::KnapCore::LOCAL,
+                hammer: anchor("ItemAnchor"),
+                joints,
+            }
+        }
+    }
+
+    /// Held up for knapping, the whole flake is in view from the default to the widest field
+    /// of view, a little below the middle, face on, with cell 0 at its top left.
+    #[test]
+    fn knapping_core_fits_the_view() {
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        let core = KnapPose::sample(&shape, &table, "knapready", 0).core;
+        let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
+        let view = Quat::from_rotation_x(crate::knapping::KNAP_PITCH);
+        let seen = |p: Vec3| view.inverse() * (p - eye);
+        let half = crate::knapping::KnapCore::CELL * 5.;
+        for fov in [45_f32, 110.] {
+            let tan_v = (fov.to_radians() / 2.).tan();
+            let tan_h = tan_v * 16. / 9.;
+            for corner in [
+                Vec3::new(-half, -half, 0.),
+                Vec3::new(half, -half, 0.),
+                Vec3::new(-half, half, 0.),
+                Vec3::new(half, half, 0.),
+            ] {
+                let p = seen(core.transform_point(corner));
+                assert!(p.z < 0., "{p}");
+                assert!(
+                    (p.y / -p.z).abs() < tan_v && (p.x / -p.z).abs() < tan_h,
+                    "corner {corner} at {p} is off screen at {fov} degrees"
+                );
+            }
+        }
+        let centre = seen(core.translation);
+        let below = (-centre.y).atan2(-centre.z).to_degrees();
+        let side = centre.x.atan2(-centre.z).to_degrees();
+        assert!((5.0..=25.).contains(&below), "{below} degrees below");
+        assert!(side.abs() < 15., "{side} degrees aside");
+        assert!((0.2..=0.4).contains(&centre.length()), "{centre}");
+        let front = view.inverse() * (core.rotation * Vec3::Z);
+        let to_eye = -centre.normalize();
+        assert!(front.angle_between(to_eye).to_degrees() < 30., "{front}");
+        let first = seen(
+            core.transform_point(crate::knapping::KnapCore::cell_centre(0)),
+        );
+        let last = seen(
+            core.transform_point(crate::knapping::KnapCore::cell_centre(99)),
+        );
+        assert!(first.x < last.x && first.y > last.y, "{first} {last}");
+    }
+
+    /// Triangles of the shipped flint in the striking hand's grip space.
+    fn held_flint() -> Vec<[f32; 3]> {
+        use std::collections::HashMap;
+        use voxel_block::{
+            FromJson, ItemElementBaker, ItemShape, ModelFile, ModelResolver,
+            TextureRef, TextureTable,
+        };
+        use voxel_world::ItemPose;
+
+        let item: voxel_block::ResourceLocation = "item/flint".parse().unwrap();
+        let item_json = include_str!(
+            "../../../../assets/content/assets/horizon/models/item/flint.json"
+        );
+        let block_json = include_str!(
+            "../../../../assets/content/assets/horizon/models/block/flint.json"
+        );
+        let block = "block/flint".parse().unwrap();
+        let models = HashMap::from([
+            (item.clone(), ModelFile::from_json(item_json).unwrap()),
+            (block, ModelFile::from_json(block_json).unwrap()),
+        ]);
+        let (ItemShape::Elements(shape), display) =
+            (ModelResolver { models: &models }).item(&item).unwrap()
+        else {
+            panic!("flint must have a solid model");
+        };
+        let textures = TextureTable(HashMap::from([(
+            "block/flint".parse().unwrap(),
+            TextureRef { base_layer: 0 },
+        )]));
+        let flint = ItemElementBaker {
+            model: &item,
+            textures: &textures,
+        }
+        .bake(&shape, display)
+        .unwrap();
+        let hand = flint.display.hand.pose();
+        flint
+            .faces
+            .iter()
+            .flat_map(|face| {
+                // Item meshes are centred before their authored hand display is applied.
+                [0, 1, 2, 0, 2, 3].map(|i| {
+                    hand.transform_point(face.corners[i] - Vec3::splat(0.5))
+                        .to_array()
+                })
+            })
+            .collect()
+    }
+
+    /// The eyes can pick every cell while waiting, and can follow the flake through a blow.
+    #[test]
+    fn knapping_arms_leave_the_working_face_visible() {
+        use crate::knapping::KnapCore;
+        use bevy::camera::primitives::MeshAabb;
+        use bevy::picking::mesh_picking::ray_cast::{
+            Backfaces, ray_aabb_intersection_3d, ray_mesh_intersection,
+        };
+
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        let flint = held_flint();
+        let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
+        let skin: Vec<_> = table
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(joint, entry)| {
+                if entry.hidden_in_first_person {
+                    return None;
+                }
+                // Each drawn skin part is a box in its own joint's coordinate system.
+                Some((joint, entry.mesh.as_ref()?.get_aabb()?.into()))
+            })
+            .collect();
+        for clip in ["knapready", "knapstrike", "knapbounce"] {
+            let animation =
+                shape.animations.iter().find(|a| a.code == clip).unwrap();
+            for frame in 0..=animation.quantity_frames {
+                let pose = KnapPose::sample(&shape, &table, clip, frame);
+                let hammer = pose.hammer.compute_affine();
+                let obscured = (0..100)
+                    .filter(|&cell| {
+                        let target = pose
+                            .core
+                            .transform_point(KnapCore::cell_centre(cell))
+                            - eye;
+                        let ray = Ray3d::new(eye, Dir3::new(target).unwrap());
+                        let distance = target.length();
+                        let tool = ray_mesh_intersection::<u32>(
+                            ray,
+                            &hammer,
+                            &flint,
+                            None,
+                            None,
+                            None,
+                            Backfaces::Include,
+                        );
+                        tool.is_some_and(|hit| hit.distance < distance)
+                            || skin.iter().any(|(joint, bounds)| {
+                                let joint =
+                                    pose.joints[*joint].compute_affine();
+                                ray_aabb_intersection_3d(ray, bounds, &joint)
+                                    .is_some_and(|hit| hit < distance)
+                            })
+                    })
+                    .count();
+                // All cells are visible between blows. Even at impact the
+                // striking hand and its stone must leave three quarters visible.
+                let allowance = if clip == "knapstrike" { 25 } else { 0 };
+                assert!(
+                    obscured <= allowance,
+                    "{clip} frame {frame} hides {obscured} of 100 cells"
+                );
+            }
+        }
+    }
+
+    /// At the strike keyframe the actual stone reaches the working face near its centre.
+    #[test]
+    fn knapstrike_hits_the_core() {
+        let shape = shipped();
+        let table = JointTable::from(&shape);
+        let pose = KnapPose::sample(&shape, &table, "knapstrike", 4);
+        let to_core =
+            pose.core.compute_affine().inverse() * pose.hammer.compute_affine();
+        let flint = held_flint();
+        let triangles = flint.as_chunks::<3>().0;
+        // Intersect the stone's triangle edges with the working plane. Contact
+        // can fall between cell centres, especially on the tip of a rotated box.
+        let mut closest = f32::INFINITY;
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|corner| {
+                to_core.transform_point3(Vec3::from_array(corner))
+            });
+            for (start, end) in [(a, b), (b, c), (c, a)] {
+                if start.z.abs() <= f32::EPSILON {
+                    closest = closest.min(start.truncate().length());
+                } else if start.z.is_sign_negative() != end.z.is_sign_negative()
+                {
+                    let contact = start.lerp(end, start.z / (start.z - end.z));
+                    closest = closest.min(contact.truncate().length());
+                }
+            }
+        }
+        assert!(
+            closest <= 0.04,
+            "hammerstone missed the four-centimetre radius around the face centre: {closest} m"
+        );
     }
 }

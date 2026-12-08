@@ -44,7 +44,7 @@ pub use components::{
 pub use config::StreamingConfig;
 pub use drops::{
     Debris, DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
-    ItemRenderer, ItemVisual, MiningDebris,
+    ItemRenderer, ItemVisual, LightFrom, MiningDebris,
 };
 pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,

@@ -1,5 +1,5 @@
 //! Chooses what the avatar plays from the player's state: one movement animation for the
-//! whole body and an optional upper-body action layered over it.
+//! whole body and upper-body actions layered over it by rank.
 
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
@@ -7,6 +7,7 @@ use voxel_assets::ItemRegistry;
 use voxel_block::BlockRegistry;
 use voxel_inventory::Item;
 
+use super::Hand;
 use super::motion::Gesture;
 use crate::Player;
 
@@ -36,7 +37,10 @@ const STROKES: [(&str, &str); 3] = [
 /// The stroke of a bare hand, an item that is not a tool, or a tool without its own stroke.
 const BARE_STROKE: &str = "breakhand";
 
-/// What the right hand holds, as far as the animations care.
+/// An upper-body action: its animation code and, for swings and gestures, the phase to show.
+pub(crate) type Action = (&'static str, Option<f32>);
+
+/// What a hand holds, as far as the animations care.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum HeldPose {
     /// Nothing.
@@ -80,12 +84,14 @@ impl HeldPose {
         }
     }
 
-    /// How this is carried when nothing else is going on; an empty hand adds no action.
-    fn carry(self) -> Option<&'static str> {
-        match self {
-            Self::Empty => None,
-            Self::Item => Some("holdblock"),
-            Self::Tool(_) => Some("helditemready"),
+    /// How `hand` carries this when nothing else is going on; an empty hand adds no action.
+    fn carry(self, hand: Hand) -> Option<&'static str> {
+        match (self, hand) {
+            (Self::Empty, _) => None,
+            (Self::Item, Hand::Main) => Some("holdblock"),
+            (Self::Item, Hand::Off) => Some("holdblock_l"),
+            (Self::Tool(_), Hand::Main) => Some("helditemready"),
+            (Self::Tool(_), Hand::Off) => Some("helditemready_l"),
         }
     }
 }
@@ -138,11 +144,16 @@ pub(super) struct AvatarInputs {
     /// The mining swing's phase, if one is under way.
     #[builder(default)]
     pub swing: Option<f32>,
-    /// The gesture under way and its phase.
+    /// The gesture under way, the hand making it and its phase.
     #[builder(default)]
-    pub gesture: Option<(Gesture, f32)>,
-    /// What the right hand holds.
-    pub held: HeldPose,
+    pub gesture: Option<(Gesture, Hand, f32)>,
+    /// An action another system, such as knapping, holds both arms in, over every other.
+    #[builder(default)]
+    pub arms: Option<Action>,
+    /// What the main (right) hand holds.
+    pub main_held: HeldPose,
+    /// What the off (left) hand holds.
+    pub off_held: HeldPose,
 }
 
 /// A chosen movement animation and how it plays.
@@ -183,20 +194,36 @@ impl AvatarInputs {
         Locomotion { code, speed, time }
     }
 
-    /// The upper-body action and the phase to show: a swing, then a gesture, then the held
-    /// item's carrying pose.
-    fn action(&self) -> Option<(&'static str, Option<f32>)> {
-        if let Some(phase) = self.swing {
-            return Some((self.held.stroke(), Some(phase)));
+    /// The upper-body actions by rank, highest first: the main hand's swing or gesture, the
+    /// off hand's gesture, then each hand's carry. A higher rank takes the body groups it
+    /// drives before a lower one, so a swing moves both arms over the off hand's carry.
+    fn actions(&self) -> [Option<Action>; 4] {
+        if let Some(arms) = self.arms {
+            return [Some(arms), None, None, None];
         }
-        if let Some((gesture, phase)) = self.gesture {
-            let code = match gesture {
-                Gesture::Place => "placeblock",
-                Gesture::Interact => "interact",
-            };
-            return Some((code, Some(phase)));
-        }
-        self.held.carry().map(|code| (code, None))
+        let gesture = |hand: Hand| {
+            self.gesture.filter(|&(_, by, _)| by == hand).map(
+                |(gesture, _, phase)| {
+                    let code = match (gesture, hand) {
+                        (Gesture::Place, Hand::Main) => "placeblock",
+                        (Gesture::Interact, Hand::Main) => "interact",
+                        // The left arm reaches the same way for either gesture.
+                        (_, Hand::Off) => "placeblock_l",
+                    };
+                    (code, Some(phase))
+                },
+            )
+        };
+        let swing = self
+            .swing
+            .map(|phase| (self.main_held.stroke(), Some(phase)));
+        let carry = |held: HeldPose, hand| held.carry(hand).map(|c| (c, None));
+        [
+            swing.or_else(|| gesture(Hand::Main)),
+            gesture(Hand::Off),
+            carry(self.main_held, Hand::Main),
+            carry(self.off_held, Hand::Off),
+        ]
     }
 }
 
@@ -210,9 +237,10 @@ pub(super) struct AvatarState {
     /// A fixed time to show instead of free playback (a landing in progress).
     #[builder(default)]
     pub locomotion_time: Option<f32>,
-    /// The upper-body action and, for swings and gestures, the phase to show.
+    /// The upper-body actions, indexed by rank: 0 the main hand's swing or gesture, 1 the
+    /// off hand's gesture, 2 the main hand's carry and 3 the off hand's.
     #[builder(default)]
-    pub action: Option<(&'static str, Option<f32>)>,
+    pub actions: [Option<Action>; 4],
 }
 
 impl From<&AvatarInputs> for AvatarState {
@@ -223,7 +251,7 @@ impl From<&AvatarInputs> for AvatarState {
             .locomotion(locomotion.code)
             .locomotion_speed(locomotion.speed)
             .locomotion_time(locomotion.time)
-            .action(inputs.action())
+            .actions(inputs.actions())
             .build()
     }
 }
@@ -241,7 +269,8 @@ mod tests {
             .sprint(false)
             .airborne_for(0.)
             .landed_ago(10.)
-            .held(HeldPose::Empty)
+            .main_held(HeldPose::Empty)
+            .off_held(HeldPose::Empty)
             .build()
     }
 
@@ -355,12 +384,12 @@ mod tests {
             (HeldPose::Empty, "breakhand"),
         ] {
             let inputs = AvatarInputs {
-                held,
+                main_held: held,
                 swing: Some(0.4),
                 ..standing()
             };
             assert_eq!(
-                AvatarState::from(&inputs).action,
+                AvatarState::from(&inputs).actions[0],
                 Some((clip, Some(0.4)))
             );
         }
@@ -370,34 +399,100 @@ mod tests {
     #[test]
     fn gestures_and_held_items() {
         let place = AvatarInputs {
-            gesture: Some((Gesture::Place, 0.5)),
+            gesture: Some((Gesture::Place, Hand::Main, 0.5)),
             ..standing()
         };
         assert_eq!(
-            AvatarState::from(&place).action,
+            AvatarState::from(&place).actions[0],
             Some(("placeblock", Some(0.5)))
         );
         let open = AvatarInputs {
-            gesture: Some((Gesture::Interact, 0.2)),
+            gesture: Some((Gesture::Interact, Hand::Main, 0.2)),
             ..standing()
         };
         assert_eq!(
-            AvatarState::from(&open).action,
+            AvatarState::from(&open).actions[0],
             Some(("interact", Some(0.2)))
         );
         let tool = AvatarInputs {
-            held: HeldPose::Tool("axechop"),
+            main_held: HeldPose::Tool("axechop"),
             ..standing()
         };
         assert_eq!(
-            AvatarState::from(&tool).action,
+            AvatarState::from(&tool).actions[2],
             Some(("helditemready", None))
         );
         let block = AvatarInputs {
-            held: HeldPose::Item,
+            main_held: HeldPose::Item,
             ..standing()
         };
-        assert_eq!(AvatarState::from(&block).action, Some(("holdblock", None)));
-        assert_eq!(AvatarState::from(&standing()).action, None);
+        assert_eq!(
+            AvatarState::from(&block).actions[2],
+            Some(("holdblock", None))
+        );
+        assert_eq!(AvatarState::from(&standing()).actions, [None; 4]);
+    }
+
+    /// The off hand's carry sits under the main hand's actions, each in its own rank.
+    #[test]
+    fn offhand_carry_follows_main_actions() {
+        let carrying = AvatarInputs {
+            main_held: HeldPose::Tool("pickaxe"),
+            off_held: HeldPose::Item,
+            ..standing()
+        };
+        assert_eq!(
+            AvatarState::from(&carrying).actions,
+            [
+                None,
+                None,
+                Some(("helditemready", None)),
+                Some(("holdblock_l", None))
+            ]
+        );
+        let swinging = AvatarInputs {
+            swing: Some(0.3),
+            ..carrying
+        };
+        assert_eq!(
+            AvatarState::from(&swinging).actions[0],
+            Some(("pickaxe", Some(0.3)))
+        );
+        let tool = AvatarInputs {
+            off_held: HeldPose::Tool("axechop"),
+            ..carrying
+        };
+        assert_eq!(
+            AvatarState::from(&tool).actions[3],
+            Some(("helditemready_l", None))
+        );
+    }
+
+    /// A placement by the off hand reaches with the left arm.
+    #[test]
+    fn offhand_place_uses_the_left_arm() {
+        let inputs = AvatarInputs {
+            gesture: Some((Gesture::Place, Hand::Off, 0.3)),
+            ..standing()
+        };
+        let actions = AvatarState::from(&inputs).actions;
+        assert_eq!(actions[0], None);
+        assert_eq!(actions[1], Some(("placeblock_l", Some(0.3))));
+    }
+
+    /// An arms override, such as knapping, takes both arms alone.
+    #[test]
+    fn arms_override_takes_both_arms() {
+        let inputs = AvatarInputs {
+            arms: Some(("knapstrike", Some(0.5))),
+            swing: Some(0.2),
+            main_held: HeldPose::Item,
+            off_held: HeldPose::Item,
+            ..standing()
+        };
+        assert_eq!(
+            AvatarState::from(&inputs).actions,
+            [Some(("knapstrike", Some(0.5))), None, None, None]
+        );
     }
 }

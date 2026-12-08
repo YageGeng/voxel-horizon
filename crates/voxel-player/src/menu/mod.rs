@@ -86,6 +86,8 @@ pub(crate) enum Screen {
     Inventory(Option<MenuBlock>),
     /// Player preferences.
     Settings,
+    /// Knapping flint held in both hands.
+    Knapping,
 }
 
 impl Screen {
@@ -102,7 +104,7 @@ impl Screen {
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
             }
-            Self::Settings => None,
+            Self::Settings | Self::Knapping => None,
         }
     }
 }
@@ -155,7 +157,7 @@ impl InventoryMenu {
     pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
-            Screen::Settings => None,
+            Screen::Settings | Screen::Knapping => None,
         }
     }
 
@@ -164,9 +166,46 @@ impl InventoryMenu {
         menu.accepts_game_input() || menu.block().is_some()
     }
 
+    /// Whether the knapping screen is open.
+    pub(crate) fn knapping(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.screen == Screen::Knapping)
+    }
+
+    /// Opens the knapping screen around `panel`, which the knapping module built.
+    pub(crate) fn open_knapping(
+        &mut self,
+        controls: &mut MenuControls<'_, '_>,
+        panel: Entity,
+    ) {
+        self.open_with(controls, Screen::Knapping, panel);
+    }
+
     /// Opens a panel and takes ownership of the pointer exactly once.
     fn open(&mut self, controls: &mut MenuControls<'_, '_>, screen: Screen) {
         if self.open.is_some() {
+            return;
+        }
+        let panel = match screen.layout() {
+            Some(layout) => InventoryHud::panel(&mut controls.commands, layout),
+            None => SettingsPanel::spawn(
+                &mut controls.commands,
+                controls.save.is_some(),
+            ),
+        };
+        self.open_with(controls, screen, panel);
+    }
+
+    /// Shows `screen` built as `panel` and takes the pointer from the world.
+    fn open_with(
+        &mut self,
+        controls: &mut MenuControls<'_, '_>,
+        screen: Screen,
+        panel: Entity,
+    ) {
+        if self.open.is_some() {
+            controls.commands.entity(panel).despawn();
             return;
         }
         let cursor = controls.cursor.single_mut().ok().map(|mut c| {
@@ -178,13 +217,6 @@ impl InventoryMenu {
         for mut intent in &mut controls.players {
             *intent = MoveIntent::default();
         }
-        let panel = match screen.layout() {
-            Some(layout) => InventoryHud::panel(&mut controls.commands, layout),
-            None => SettingsPanel::spawn(
-                &mut controls.commands,
-                controls.save.is_some(),
-            ),
-        };
         self.open = Some(
             OpenInventory::builder()
                 .panel(panel)
@@ -242,7 +274,9 @@ impl InventoryMenu {
         let escape = keys.just_pressed(KeyCode::Escape);
         let inventory = keys.just_pressed(KeyCode::KeyE);
         match menu.open.as_ref().map(|open| open.screen) {
-            Some(Screen::Settings) if escape => menu.close(&mut controls),
+            Some(Screen::Settings | Screen::Knapping) if escape => {
+                menu.close(&mut controls);
+            }
             Some(Screen::Inventory(_)) if escape || inventory => {
                 menu.close(&mut controls);
             }
@@ -289,7 +323,9 @@ impl InventoryMenu {
         let mut returned = 0u32;
         let mut put_away = |held: ItemStack| {
             let rest = held
-                .with_count(inventory.slots.insert(held))
+                .with_count(
+                    inventory.slots.insert_within(Inventory::STORAGE, held),
+                )
                 .filter(|rest| !player.throw(*rest));
             returned +=
                 u32::from(held.count - rest.map_or(0, |rest| rest.count));

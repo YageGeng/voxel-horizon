@@ -27,8 +27,8 @@ pub use model::{
     DisplayFile, ElementFile, FaceFile, ModelFile, RotationFile, TransformFile,
 };
 pub use recipe::{
-    FuelFile, FuelMapFile, IngredientFile, RecipeFile, RecipeResultFile,
-    SmeltingResultFile,
+    FuelFile, FuelMapFile, IngredientFile, KnappingFile, RecipeFile,
+    RecipeResultFile, SmeltingResultFile,
 };
 pub use tag::{TagEntry, TagFile};
 

@@ -91,10 +91,15 @@ impl InventoryPanel<'_, '_> {
         self.menu.layout().unwrap_or(&MenuLayout::INVENTORY)
     }
 
-    /// The storage slot of the panel cell under the pointer, with the pointer position.
-    pub(crate) fn pointed_slot(&self) -> Option<(Slot, Vec2)> {
+    /// The storage slot of the panel cell under the pointer, the hint naming that cell
+    /// when it is empty, and the pointer position.
+    pub(crate) fn pointed_slot(
+        &self,
+    ) -> Option<(Slot, Option<&'static str>, Vec2)> {
         let point = self.pointer.position?;
-        Some((self.cell(point)?.slot, point))
+        let cell = self.cell(point)?;
+        let hint = cell.menu.and_then(|menu| self.layout().hint(menu.section));
+        Some((cell.slot, hint, point))
     }
 
     /// Snapshots input ownership and seeds the position when the window or menu changes focus.

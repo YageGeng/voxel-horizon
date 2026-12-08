@@ -26,6 +26,7 @@ fn meadow_patches_survive_reversed_generation_across_chunk_faces() {
     config.biome_frequency = 0.;
     config.sea_level = None;
     config.tree_chance = 0.;
+    config.loose = None;
     let g = TerrainGenerator::new(config.clone(), &r).unwrap();
     let reverse = TerrainGenerator::new(config.clone(), &r).unwrap();
     config.seed = 19;
@@ -85,7 +86,8 @@ fn meadow_patches_survive_reversed_generation_across_chunk_faces() {
     }
 }
 
-/// A shoreline transect keeps its underlying trees, dry ground and underwater sediment.
+/// A shoreline transect keeps its underlying trees, dry ground and underwater sediment; plants
+/// and loose stones only fill air.
 #[test]
 fn meadow_only_replaces_air_above_dry_grass() {
     let r = registry();
@@ -93,6 +95,7 @@ fn meadow_only_replaces_air_above_dry_grass() {
         TerrainGenerator::new(settings(REFERENCE_SEED), &r).unwrap();
     let mut bare = settings(REFERENCE_SEED);
     bare.habitats = None;
+    bare.loose = None;
     let bare = TerrainGenerator::new(bare, &r).unwrap();
     let mut world = World::from(&bare);
     let mut plants = 0;
@@ -117,6 +120,15 @@ fn meadow_only_replaces_air_above_dry_grass() {
                     "{p}"
                 );
                 assert_eq!(bare.surface_height(p.x, p.z), p.y - 1);
+            } else if matches!(name_of(&r, actual.get(local)), "rock" | "flint")
+            {
+                // Loose stones likewise fill only air, on dry grass, sand or snow.
+                assert_eq!(old, BlockId::AIR, "{p}");
+                assert!(
+                    ["grass", "snowy_grass", "sand", "snow"]
+                        .contains(&name_of(&r, world.block(p - IVec3::Y))),
+                    "{p}"
+                );
             } else {
                 assert_eq!(actual.get(local), old, "{p}");
             }
@@ -165,6 +177,7 @@ fn meadow_tracks_the_grassland_climate() {
     config.detail_frequency = 0.;
     config.sea_level = None;
     config.tree_chance = 0.;
+    config.loose = None;
     let g = TerrainGenerator::new(config, &r).unwrap();
     let mut world = World::from(&g);
     let mut plants = [0_u64; 2];

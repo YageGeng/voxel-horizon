@@ -1,0 +1,234 @@
+{
+  "ambientocclusion": false,
+  "textures": {
+    "particle": "#stone",
+    "stone": "horizon:block/rock"
+  },
+  "elements": [
+    {
+      "from": [
+        3.0,
+        0.0,
+        4.0
+      ],
+      "to": [
+        9.0,
+        2.5,
+        9.0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            3.0,
+            13.5,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "east": {
+          "uv": [
+            4.0,
+            13.5,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "south": {
+          "uv": [
+            3.0,
+            13.5,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "west": {
+          "uv": [
+            4.0,
+            13.5,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "up": {
+          "uv": [
+            3.0,
+            4.0,
+            9.0,
+            9.0
+          ],
+          "texture": "#stone"
+        },
+        "down": {
+          "uv": [
+            3.0,
+            4.0,
+            9.0,
+            9.0
+          ],
+          "texture": "#stone",
+          "cullface": "down"
+        }
+      },
+      "rotation": {
+        "origin": [
+          6.0,
+          0.0,
+          6.5
+        ],
+        "axis": "y",
+        "angle": 22.5
+      }
+    },
+    {
+      "from": [
+        9.0,
+        0.0,
+        7.5
+      ],
+      "to": [
+        13.0,
+        2.0,
+        11.5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            9.0,
+            14.0,
+            13.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "east": {
+          "uv": [
+            7.5,
+            14.0,
+            11.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "south": {
+          "uv": [
+            9.0,
+            14.0,
+            13.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "west": {
+          "uv": [
+            7.5,
+            14.0,
+            11.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "up": {
+          "uv": [
+            9.0,
+            7.5,
+            13.0,
+            11.5
+          ],
+          "texture": "#stone"
+        },
+        "down": {
+          "uv": [
+            9.0,
+            7.5,
+            13.0,
+            11.5
+          ],
+          "texture": "#stone",
+          "cullface": "down"
+        }
+      }
+    },
+    {
+      "from": [
+        5.0,
+        0.0,
+        10.0
+      ],
+      "to": [
+        8.5,
+        1.6,
+        13.0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            5.0,
+            14.4,
+            8.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "east": {
+          "uv": [
+            10.0,
+            14.4,
+            13.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "south": {
+          "uv": [
+            5.0,
+            14.4,
+            8.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "west": {
+          "uv": [
+            10.0,
+            14.4,
+            13.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "up": {
+          "uv": [
+            5.0,
+            10.0,
+            8.5,
+            13.0
+          ],
+          "texture": "#stone"
+        },
+        "down": {
+          "uv": [
+            5.0,
+            10.0,
+            8.5,
+            13.0
+          ],
+          "texture": "#stone",
+          "cullface": "down"
+        }
+      },
+      "rotation": {
+        "origin": [
+          6.75,
+          0.0,
+          11.5
+        ],
+        "axis": "y",
+        "angle": -22.5
+      }
+    }
+  ]
+}

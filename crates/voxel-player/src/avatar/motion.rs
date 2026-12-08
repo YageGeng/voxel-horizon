@@ -3,6 +3,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 
+use super::Hand;
+
 /// The hand's visual swing, independent of block hardness; every view sees the same one.
 #[derive(Default, Resource)]
 pub struct HandSwing(Option<Duration>);
@@ -52,26 +54,37 @@ pub enum Gesture {
     Interact,
 }
 
-/// The latest gesture and when it started; a new gesture restarts the clock.
+/// The latest gesture, the hand making it and when it started; a new gesture restarts the
+/// clock.
 #[derive(Default, Resource)]
-pub struct HandGesture(Option<(Gesture, Duration)>);
+pub struct HandGesture(Option<(Gesture, Hand, Duration)>);
 
 impl HandGesture {
     /// How long a gesture plays.
     pub const PERIOD: Duration = Duration::from_millis(250);
 
-    /// Starts `kind` at `now`.
-    pub(crate) fn gesture(&mut self, kind: Gesture, now: Duration) {
-        self.0 = Some((kind, now));
+    /// Starts `kind` by `hand` at `now`.
+    pub(crate) fn gesture(&mut self, kind: Gesture, hand: Hand, now: Duration) {
+        self.0 = Some((kind, hand, now));
     }
 
     /// The gesture under way at `now` and its fraction, or `None` once it has finished.
     #[must_use]
     pub fn phase(&self, now: Duration) -> Option<(Gesture, f32)> {
-        let (kind, start) = self.0?;
+        self.phase_with_hand(now)
+            .map(|(kind, _, phase)| (kind, phase))
+    }
+
+    /// The gesture under way at `now`, its hand and its fraction, or `None` once finished.
+    #[must_use]
+    pub fn phase_with_hand(
+        &self,
+        now: Duration,
+    ) -> Option<(Gesture, Hand, f32)> {
+        let (kind, hand, start) = self.0?;
         let elapsed = now.checked_sub(start)?;
         (elapsed < Self::PERIOD)
-            .then(|| (kind, elapsed.div_duration_f32(Self::PERIOD)))
+            .then(|| (kind, hand, elapsed.div_duration_f32(Self::PERIOD)))
     }
 }
 
@@ -83,9 +96,9 @@ pub(crate) struct Gestures<'w> {
 }
 
 impl Gestures<'_> {
-    /// Starts `kind` now.
-    pub(crate) fn play(&mut self, kind: Gesture) {
-        self.clock.gesture(kind, self.time.elapsed());
+    /// Starts `kind` by `hand` now.
+    pub(crate) fn play(&mut self, kind: Gesture, hand: Hand) {
+        self.clock.gesture(kind, hand, self.time.elapsed());
     }
 }
 
@@ -98,12 +111,15 @@ mod tests {
     fn gesture_phase_expires() {
         let mut clock = HandGesture::default();
         let start = Duration::from_secs(3);
-        clock.gesture(Gesture::Place, start);
+        clock.gesture(Gesture::Place, Hand::Off, start);
         assert_eq!(clock.phase(start), Some((Gesture::Place, 0.)));
         let half = start + HandGesture::PERIOD / 2;
-        assert_eq!(clock.phase(half), Some((Gesture::Place, 0.5)));
+        assert_eq!(
+            clock.phase_with_hand(half),
+            Some((Gesture::Place, Hand::Off, 0.5))
+        );
         assert_eq!(clock.phase(start + HandGesture::PERIOD), None);
-        clock.gesture(Gesture::Interact, start);
+        clock.gesture(Gesture::Interact, Hand::Main, start);
         assert_eq!(clock.phase(start).map(|g| g.0), Some(Gesture::Interact));
     }
 }

@@ -92,15 +92,16 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
-    /// Registers a block item for every non-air block, then `generated` items by name.
+    /// Registers a block item for every non-air block, posed by `poses`, then `generated`
+    /// items by name.
     ///
     /// # Errors
-    /// [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a
+    /// The errors of `poses`, and [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a
     /// `max_damage` on a stackable item, a tool with an unknown tag or a bad speed, a block
     /// dropping an unknown item, or more items than a `u16` numbers.
     pub fn build(
         blocks: &BlockRegistry,
-        block_display: ItemDisplay,
+        poses: impl BlockItemPoses,
         generated: impl IntoIterator<
             Item = (ResourceLocation, ItemDataFile, ItemModel),
         >,
@@ -108,6 +109,7 @@ impl ItemRegistry {
         let mut registry = Self::default();
         for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
         {
+            let name = &blocks.block(block).name;
             let state = blocks.item_model(block);
             let mut faces = Vec::new();
             state.for_each_face_group(IVec3::ZERO, |group| {
@@ -116,10 +118,10 @@ impl ItemRegistry {
             let model = ItemModel::builder()
                 .faces(faces)
                 .layer(state.layer)
-                .display(block_display)
+                .display(poses.poses(name)?)
                 .build();
             registry.push(
-                blocks.block(block).name.clone(),
+                name.clone(),
                 &ItemDataFile::BLOCK,
                 Some(block),
                 None,
@@ -241,6 +243,53 @@ impl ItemRegistry {
     }
 }
 
+/// How each block's item is held and shown.
+pub trait BlockItemPoses {
+    /// The display poses of block `name`'s item.
+    ///
+    /// # Errors
+    /// [`ContentError::Item`] naming the block when its poses cannot be resolved.
+    fn poses(
+        &self,
+        name: &ResourceLocation,
+    ) -> Result<ItemDisplay, ContentError>;
+}
+
+impl BlockItemPoses for ItemDisplay {
+    /// Every block item posed alike.
+    fn poses(&self, _: &ResourceLocation) -> Result<ItemDisplay, ContentError> {
+        Ok(*self)
+    }
+}
+
+/// The pack's block item poses: a block's own `<ns>:item/<block>` model when it has one, as
+/// a torch is held by its handle rather than like a cube, otherwise the shared `block/block`
+/// pose.
+pub(crate) struct BlockPoses<'a> {
+    resolver: &'a ModelResolver<'a>,
+    shared: ItemDisplay,
+}
+
+impl BlockItemPoses for BlockPoses<'_> {
+    /// The block's own item model's display, or the shared pose.
+    fn poses(
+        &self,
+        name: &ResourceLocation,
+    ) -> Result<ItemDisplay, ContentError> {
+        let id = ResourceLocation::new(
+            name.namespace(),
+            &format!("item/{}", name.path()),
+        )
+        .map_err(|err| ContentError::item(name, err))?;
+        if !self.resolver.models.contains_key(&id) {
+            return Ok(self.shared);
+        }
+        self.resolver
+            .display(&id)
+            .map_err(|err| ContentError::item(name, err))
+    }
+}
+
 /// Resolves item models of the pack against its model files and texture array.
 #[derive(TypedBuilder)]
 pub(crate) struct ItemBaker<'a> {
@@ -250,6 +299,17 @@ pub(crate) struct ItemBaker<'a> {
 }
 
 impl ItemBaker<'_> {
+    /// The poses of the pack's block items.
+    ///
+    /// # Errors
+    /// The model chain errors of the shared `block/block` pose.
+    pub(crate) fn block_poses(&self) -> Result<BlockPoses<'_>, ContentError> {
+        Ok(BlockPoses {
+            resolver: &self.resolver,
+            shared: self.block_display()?,
+        })
+    }
+
     /// Bakes `<ns>:item/<name>` with its display poses: its elements when its chain defines
     /// any, otherwise its extruded `layer0` sprite.
     ///
@@ -322,7 +382,7 @@ impl ItemBaker<'_> {
     ///
     /// # Errors
     /// The model chain errors of [`ModelResolver::display`].
-    pub(crate) fn block_display(&self) -> Result<ItemDisplay, ContentError> {
+    fn block_display(&self) -> Result<ItemDisplay, ContentError> {
         let Some(id) = self.resolver.models.keys().find(|id| {
             id.namespace() == ResourceLocation::DEFAULT_NAMESPACE
                 && id.path() == "block/block"
@@ -629,5 +689,35 @@ mod tests {
             assert!(err.contains(needle), "{err}");
         }
         assert_eq!(baker.block_display().unwrap(), ItemDisplay::default());
+    }
+
+    /// A block item with a model `item/<block>` is held in that model's pose; other block
+    /// items keep the shared block pose.
+    #[test]
+    fn block_item_models_override_the_block_pose() {
+        let models = HashMap::from([(
+            id("item/stone"),
+            ModelFile::from_json(
+                r#"{"display":{"thirdperson_righthand":{"scale":[0.5,0.5,0.5]}}}"#,
+            )
+            .unwrap(),
+        )]);
+        let (table, opaque) =
+            (TextureTable::default(), OpaqueTexels::default());
+        let baker = ItemBaker::builder()
+            .resolver(ModelResolver { models: &models })
+            .table(&table)
+            .opaque(&opaque)
+            .build();
+        let blocks = blocks(None);
+        let items =
+            ItemRegistry::build(&blocks, baker.block_poses().unwrap(), [])
+                .unwrap();
+        let hand = |name: &str| {
+            let item = items.by_name(&id(name)).unwrap();
+            items.get(item).unwrap().model.display.hand.scale
+        };
+        assert_eq!(hand("stone"), bevy::math::Vec3::splat(0.5));
+        assert_eq!(hand("dirt"), bevy::math::Vec3::ONE);
     }
 }

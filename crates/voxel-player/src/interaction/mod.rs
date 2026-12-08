@@ -4,18 +4,21 @@ mod mining;
 
 pub(crate) use mining::{MinedBlock, Mining};
 
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, InventoryFull};
 use crate::menu::{MenuBlock, OpenBlockMenu};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::Items;
-use voxel_block::{BlockId, BlockState, TagId};
+use voxel_assets::{Items, KnappingRecipes};
+use voxel_block::{
+    BlockId, BlockRegistry, BlockState, Face, SupportType, TagId,
+};
 use voxel_inventory::Item;
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
-use crate::avatar::{Gesture, Gestures};
+use crate::avatar::{Gesture, Gestures, Hand};
+use crate::knapping::StartKnapping;
 use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
 
 /// The block under the crosshair.
@@ -63,6 +66,17 @@ pub(crate) struct Clicks<'w, 's> {
 }
 
 impl Clicks<'_, '_> {
+    /// Whether the player can use held items at the open sky under the crosshair.
+    pub(crate) fn aims_at_air(&self) -> bool {
+        self.active() && self.target.0.is_none()
+    }
+
+    /// Whether either Shift is held, which sets loose stones down deliberately.
+    fn sneaking(&self) -> bool {
+        self.keys
+            .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    }
+
     /// Headless simulations have no window; windowed input requires a focused, captured cursor.
     fn active(&self) -> bool {
         self.menu.accepts_game_input()
@@ -113,8 +127,8 @@ impl Target {
         }
     }
 
-    /// Uses the targeted chest, furnace, crafting table or toggle first, then tries to place
-    /// the held block against its face.
+    /// Uses the targeted chest, furnace, crafting table or toggle first, then picks up a loose
+    /// stone, then tries to place the held block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_>,
@@ -127,6 +141,10 @@ impl Target {
             return;
         }
         let Some((hit, direction)) = view.aim.pick(&world.view()) else {
+            // At the open sky, two knappable stones start knapping.
+            if held.can_knap() {
+                commands.trigger(StartKnapping);
+            }
             return;
         };
         let Some(target) = world.block(hit.cell) else {
@@ -144,12 +162,12 @@ impl Target {
         };
         if let Some(block) = block {
             commands.trigger(OpenBlockMenu(block));
-            view.gestures.play(Gesture::Interact);
+            view.gestures.play(Gesture::Interact, Hand::Main);
             return;
         }
         // Using a block consumes the click, including when a body prevents closing it.
         if let Some(state) = world.registry().toggled(target) {
-            view.gestures.play(Gesture::Interact);
+            view.gestures.play(Gesture::Interact, Hand::Main);
             if let Err(err) =
                 world.set_block_if(hit.cell, state, |cell, state| {
                     view.accepts(cell, state)
@@ -159,9 +177,13 @@ impl Target {
             }
             return;
         }
-        let Some((item, block)) = held.block() else {
+        // A loose stone comes up by hand; a full bag keeps it on the ground and the click.
+        if world.registry().is_loose(target) {
+            if held.pick_up(&mut world, hit.cell, target) {
+                view.gestures.play(Gesture::Interact, Hand::Main);
+            }
             return;
-        };
+        }
         // Content loads once per run, so the tag lookup is cached on the
         // first click instead of parsing the id on every click.
         let tag = *replaceable.get_or_insert_with(|| {
@@ -173,6 +195,24 @@ impl Target {
         let accepts_placement = |id| {
             id == BlockId::AIR
                 || tag.is_some_and(|tag| world.registry().has_tag(id, tag))
+        };
+        // Loose stones need the struck face itself to support them. Ordinary blocks
+        // can still replace a plant hit from any direction.
+        let can_set_stone = clicks.sneaking()
+            && hit.face == Face::Up
+            && world
+                .registry()
+                .state(target)
+                .is_face_sturdy(Face::Up, SupportType::Full);
+        // The main hand places if it can, even when that placement fails; only a main hand
+        // with nothing it may place lets the off hand place.
+        let Some((hand, item, block)) =
+            [Hand::Main, Hand::Off].into_iter().find_map(|hand| {
+                held.placeable(hand, can_set_stone, world.registry())
+                    .map(|(item, block)| (hand, item, block))
+            })
+        else {
+            return;
         };
         // A selectable plant receives the click itself. A solid face points to the next cell,
         // which must also be loaded and replaceable (including water skipped by the ray).
@@ -204,10 +244,10 @@ impl Target {
         match placed {
             // Neighbor rules can resolve a requested state back to the one already present.
             Some(Ok(old)) if world.block(cell) != Some(old) => {
-                let slot = held.selection.index();
+                let slot = Inventory::hand_slot(hand, &held.selection);
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));
-                view.gestures.play(Gesture::Place);
+                view.gestures.play(Gesture::Place, hand);
             }
             Some(Ok(_)) => {}
             Some(Err(err)) => {
@@ -245,13 +285,68 @@ pub(crate) struct HeldBlock<'w> {
     inventory: ResMut<'w, Inventory>,
     selection: Res<'w, HotbarSelection>,
     items: Res<'w, Items>,
+    /// Tells the player when a picked-up stone has no room.
+    full: MessageWriter<'w, InventoryFull>,
+    /// Absent until content loads.
+    knapping: Option<Res<'w, KnappingRecipes>>,
 }
 
 impl HeldBlock<'_> {
-    /// Selected item and the block index it places; `None` for an empty slot and for items,
-    /// such as tools, that place nothing.
-    fn block(&self) -> Option<(Item, u16)> {
-        let item = self.inventory.selected(&self.selection)?;
+    /// Whether both hands hold a stone some knapping recipe takes.
+    fn can_knap(&self) -> bool {
+        let hand = |hand| self.inventory.held(hand, &self.selection);
+        let (Some(main), Some(off), Some(recipes)) =
+            (hand(Hand::Main), hand(Hand::Off), self.knapping.as_deref())
+        else {
+            return false;
+        };
+        recipes.for_hands(main, off).next().is_some()
+    }
+
+    /// What `hand` may place with this click: its block, except that a loose stone is set
+    /// down only with Shift held over a supporting top face.
+    fn placeable(
+        &self,
+        hand: Hand,
+        can_set_stone: bool,
+        registry: &BlockRegistry,
+    ) -> Option<(Item, u16)> {
+        let (item, block) = self.block(hand)?;
+        let loose = registry.is_loose(registry.default_state(block));
+        (!loose || can_set_stone).then_some((item, block))
+    }
+
+    /// Picks up the loose `state` lying in `cell` into the bag; returns whether it came up.
+    /// Without room in the bag it stays on the ground and the player is told.
+    fn pick_up(
+        &mut self,
+        world: &mut VoxelWorld<'_, '_>,
+        cell: IVec3,
+        state: BlockId,
+    ) -> bool {
+        let kind = world.registry().state(state).block;
+        let Some(item) = self.items.0.block_drop(kind) else {
+            return false;
+        };
+        if !self.inventory.room_for(item) {
+            self.full.write(InventoryFull);
+            return false;
+        }
+        // The stone leaves the ground before it enters the bag, so a failed edit never
+        // copies it.
+        match world.set_block(cell, BlockId::AIR) {
+            Ok(_) => self.inventory.collect_one(item),
+            Err(err) => {
+                tracing::debug!("pick up at {} failed: {}", cell, err);
+                false
+            }
+        }
+    }
+
+    /// The item `hand` holds and the block index it places; `None` for an empty hand and
+    /// for items, such as tools, that place nothing.
+    fn block(&self, hand: Hand) -> Option<(Item, u16)> {
+        let item = self.inventory.held(hand, &self.selection)?;
         Some((item, self.items.0.get(item)?.block?))
     }
 

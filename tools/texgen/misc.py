@@ -1,9 +1,10 @@
-"""Everything else: water, glass, lamp, torch, furnace, mining cracks, moon phases and item sprites."""
+"""Everything else: water, glass, lamp, torch, loose stones, furnace, mining cracks, moon phases and
+item sprites."""
 import math
 import random
 
 from canvas import EDGE, Field, Image, Ramp, clamp01, hexc, mix, shade, stretch
-from terrain import STONE, cobble
+from terrain import STONE, cobble, stone
 
 N = EDGE
 FRAMES = 32
@@ -88,6 +89,39 @@ def torch():
             else:
                 c = stick.at(.75 - (x - 14) * .2 + (y % 5 == 0) * .1)
             img.set(x, y, c)
+    return img
+
+
+# A weathered field stone, a little warmer and lighter than bedrock.
+ROCK = Ramp("#5d5852", "#6b665f", "#78736b", "#857f76", "#928c82", "#a09a8f", "#aea89c")
+# Dark flint: near-black body, blue-grey sheen and pale cortex where the edge flaked.
+FLINT = Ramp("#1d1d21", "#28282d", "#34353b", "#43454c", "#565961", "#6c7079", "#8a8e95")
+
+
+def rock():
+    """A rounded pebble's face: stone grain on the warmer field-stone ramp, lit from the top-left."""
+    img = stone(41, ROCK)
+    return Image.from_fn(lambda x, y: shade(img.get(x, y), 1.08 - (x + y) / N * .12))
+
+
+def flint():
+    """Dark flint with the ripples of conchoidal fracture around a few strike points and pale
+    edges where flakes broke away."""
+    rng = random.Random(43)
+    f = Field(rng, [(8, 8, .4), (16, 16, .6)])
+    strikes = [(rng.uniform(0, N), rng.uniform(0, N)) for _ in range(3)]
+
+    def px(x, y):
+        d = min(math.hypot(x - sx, y - sy) for sx, sy in strikes)
+        ripple = .5 + .5 * math.cos(d * 1.3)
+        t = .18 + ripple * .22 + (f.at(x, y) - .5) * .3 - (x + y) / N * .08
+        return FLINT.at(t + rng.uniform(-.03, .03))
+
+    img = Image.from_fn(px)
+    for _ in range(10):
+        x, y = rng.randrange(N), rng.randrange(N)
+        for k in range(rng.randint(2, 4)):
+            img.set(x + k, y, FLINT.at(.85 - k * .1))
     return img
 
 

@@ -7,12 +7,14 @@ use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Blocks, Items};
 
+use super::ArmsOverride;
 use super::motion::{HandGesture, HandSwing};
 use super::rig::{AvatarAssets, AvatarRig, AvatarRoot};
 use super::shape::BodyGroup;
-use super::state::{AvatarInputs, AvatarState, HeldCache, HeldPose};
+use super::state::{AvatarInputs, AvatarState, HeldCache};
 use crate::{
-    HotbarSelection, InWater, Inventory, MoveIntent, OnGround, Player, Velocity,
+    Hand, HotbarSelection, InWater, Inventory, MoveIntent, OnGround, Player,
+    Velocity,
 };
 
 /// Seconds a cross-fade between two animations takes.
@@ -71,8 +73,9 @@ impl AirTime {
 pub(super) struct LayerBlend {
     /// Movement animations by code with their weights; the chosen one fades in.
     locomotion: Vec<(&'static str, f32)>,
-    /// Upper-body actions by code with their weights.
-    action: Vec<(&'static str, f32)>,
+    /// Upper-body actions by rank and code with their weights. A fading action keeps its
+    /// rank, so a finished swing fades out over the carry beneath it.
+    actions: Vec<((usize, &'static str), f32)>,
     /// Time in the air and since landing.
     air: AirTime,
 }
@@ -82,81 +85,98 @@ impl LayerBlend {
     /// dropping those that reach zero.
     pub(super) fn advance(&mut self, state: &AvatarState, dt: f32) {
         let step = dt / FADE;
-        /// Moves `layer` toward `target` at full weight.
-        fn fade(
-            layer: &mut Vec<(&'static str, f32)>,
-            target: Option<&'static str>,
+        /// Moves every entry of `layer` toward full weight if `targets` holds its key and
+        /// toward zero otherwise, adding missing targets at zero.
+        fn fade<K: Copy + PartialEq>(
+            layer: &mut Vec<(K, f32)>,
+            targets: &[Option<K>],
             step: f32,
         ) {
-            if let Some(code) = target
-                && !layer.iter().any(|(c, _)| *c == code)
-            {
-                layer.push((code, 0.));
+            for &key in targets.iter().flatten() {
+                if !layer.iter().any(|(k, _)| *k == key) {
+                    layer.push((key, 0.));
+                }
             }
-            for (code, weight) in layer.iter_mut() {
-                let goal = if Some(*code) == target { 1. } else { 0. };
+            for (key, weight) in layer.iter_mut() {
+                let goal = if targets.contains(&Some(*key)) {
+                    1.
+                } else {
+                    0.
+                };
                 *weight += (goal - *weight).clamp(-step, step);
                 // Rounding must not leave a fade a hair short of its goal.
                 if (goal - *weight).abs() < 1e-4 {
                     *weight = goal;
                 }
             }
-            layer.retain(|&(code, weight)| weight > 0. || Some(code) == target);
+            layer.retain(|(key, weight)| {
+                *weight > 0. || targets.contains(&Some(*key))
+            });
         }
-        fade(&mut self.locomotion, Some(state.locomotion), step);
-        fade(&mut self.action, state.action.map(|(code, _)| code), step);
+        fade(&mut self.locomotion, &[Some(state.locomotion)], step);
+        // Each action keyed by its rank, without allocating every frame.
+        let actions: [_; 4] = std::array::from_fn(|rank| {
+            let (code, _) = state.actions.get(rank).copied().flatten()?;
+            Some((rank, code))
+        });
+        fade(&mut self.actions, &actions, step);
     }
 
-    /// Every node to play with its weight. In each group, movement yields to the actions that
-    /// drive that group, so a swing takes over the arms while the legs keep walking; only the
-    /// chosen clips take the state's speed or fixed time.
+    /// Every node to play with its weight. In each group, actions take their share by rank:
+    /// each one that drives the group takes its weight of what higher ranks left, and
+    /// movement gets the rest. So a swing takes over the arms while the legs keep walking,
+    /// and an off-hand carry holds the left arm only between swings. Only the chosen clips
+    /// take the state's speed or fixed time.
     pub(super) fn weights(
         &self,
         rig: &AvatarRig,
         state: &AvatarState,
     ) -> Vec<NodeWeight> {
         let mut out = Vec::new();
-        for group in BodyGroup::ALL {
-            let taken = self
-                .action
-                .iter()
-                .filter(|(code, _)| {
-                    rig.clip(code).and_then(|c| c.node(group)).is_some()
-                })
-                .map(|(_, weight)| weight)
-                .sum::<f32>()
-                .min(1.);
-            for &(code, weight) in &self.locomotion {
+        // What each group leaves to lower ranks and, in the end, to movement.
+        let mut left = [1_f32; BodyGroup::ALL.len()];
+        for (rank, chosen) in state.actions.iter().enumerate() {
+            // Cross-fading actions of one rank share what the ranks above left.
+            let share = left;
+            for &((_, code), weight) in
+                self.actions.iter().filter(|((r, _), _)| *r == rank)
+            {
                 let Some(clip) = rig.clip(code) else { continue };
-                let Some(node) = clip.node(group) else {
-                    continue;
-                };
-                let chosen = code == state.locomotion;
-                out.push(
-                    NodeWeight::builder()
-                        .node(node)
-                        .weight(weight * (1. - taken))
-                        .seek(state.locomotion_time.filter(|_| chosen))
-                        .speed(if chosen { state.locomotion_speed } else { 1. })
-                        .repeat(clip.repeat)
-                        .build(),
-                );
-            }
-            for &(code, weight) in &self.action {
-                let Some(clip) = rig.clip(code) else { continue };
-                let Some(node) = clip.node(group) else {
-                    continue;
-                };
-                let phase = state
-                    .action
+                let phase = chosen
                     .filter(|(chosen, _)| *chosen == code)
                     .and_then(|(_, phase)| phase);
+                for (group, (left, share)) in
+                    BodyGroup::ALL.into_iter().zip(left.iter_mut().zip(share))
+                {
+                    let Some(node) = clip.node(group) else {
+                        continue;
+                    };
+                    out.push(
+                        NodeWeight::builder()
+                            .node(node)
+                            .weight(weight * share)
+                            .seek(phase.map(|p| p * clip.duration))
+                            .speed(1.)
+                            .repeat(clip.repeat)
+                            .build(),
+                    );
+                    *left = (*left - weight * share).max(0.);
+                }
+            }
+        }
+        for &(code, weight) in &self.locomotion {
+            let Some(clip) = rig.clip(code) else { continue };
+            let chosen = code == state.locomotion;
+            for (group, left) in BodyGroup::ALL.into_iter().zip(left) {
+                let Some(node) = clip.node(group) else {
+                    continue;
+                };
                 out.push(
                     NodeWeight::builder()
                         .node(node)
-                        .weight(weight)
-                        .seek(phase.map(|p| p * clip.duration))
-                        .speed(1.)
+                        .weight(weight * left)
+                        .seek(state.locomotion_time.filter(|_| chosen))
+                        .speed(if chosen { state.locomotion_speed } else { 1. })
                         .repeat(clip.repeat)
                         .build(),
                 );
@@ -202,12 +222,16 @@ pub(super) struct PlaybackInput<'w, 's> {
     time: Res<'w, Time<Virtual>>,
     swing: Res<'w, HandSwing>,
     gesture: Res<'w, HandGesture>,
+    /// Another system's hold on the arms.
+    arms: Res<'w, ArmsOverride>,
     assets: Res<'w, AvatarAssets>,
     items: Option<Res<'w, Items>>,
     blocks: Option<Res<'w, Blocks>>,
     inventory: Res<'w, Inventory>,
     selection: Res<'w, HotbarSelection>,
-    held: Local<'s, HeldCache>,
+    /// What each hand holds, classified again only when it changes.
+    main_held: Local<'s, HeldCache>,
+    off_held: Local<'s, HeldCache>,
     players: Query<
         'w,
         's,
@@ -239,10 +263,14 @@ impl PlaybackInput<'_, '_> {
         };
         let now = input.time.elapsed();
         let dt = input.time.delta_secs();
-        let item = input.inventory.selected(&input.selection);
-        let held = match (&input.items, &input.blocks) {
-            (Some(items), Some(blocks)) => input.held.pose(items, blocks, item),
-            _ => HeldPose::default(),
+        let main = input.inventory.held(Hand::Main, &input.selection);
+        let off = input.inventory.held(Hand::Off, &input.selection);
+        let (main_held, off_held) = match (&input.items, &input.blocks) {
+            (Some(items), Some(blocks)) => (
+                input.main_held.pose(items, blocks, main),
+                input.off_held.pose(items, blocks, off),
+            ),
+            _ => Default::default(),
         };
         for (parent, mut player, mut blend) in &mut input.roots {
             let Ok((ground, water, velocity, intent)) =
@@ -259,8 +287,10 @@ impl PlaybackInput<'_, '_> {
                 .airborne_for(blend.air.airborne_for)
                 .landed_ago(blend.air.landed_ago)
                 .swing(input.swing.phase(now))
-                .gesture(input.gesture.phase(now))
-                .held(held)
+                .gesture(input.gesture.phase_with_hand(now))
+                .arms(input.arms.action)
+                .main_held(main_held)
+                .off_held(off_held)
                 .build();
             let state = AvatarState::from(&inputs);
             blend.advance(&state, dt);
@@ -273,9 +303,11 @@ impl PlaybackInput<'_, '_> {
 mod tests {
     use super::*;
     use crate::avatar::shape::ShapeFile;
+    use crate::avatar::state::Action;
     use crate::avatar::tests::{rig, rig_app, shipped, touching};
 
-    /// The shipped body with idle and walk over every group and a pickaxe over the upper body.
+    /// The shipped body with idle and walk over every group, a pickaxe over the upper body
+    /// and carries over each arm.
     fn shape() -> ShapeFile {
         let mut shape = shipped();
         let all = ["LowerTorso", "UpperTorso", "UpperArmR", "UpperArmL"];
@@ -283,19 +315,29 @@ mod tests {
             touching("idle", &all),
             touching("walk", &all),
             touching("pickaxe", &["UpperTorso", "UpperArmR", "UpperArmL"]),
+            touching("helditemready", &["UpperArmR"]),
+            touching("holdblock_l", &["UpperArmL"]),
         ];
         shape
     }
 
-    /// A state playing `locomotion` with `action`.
+    /// A state playing `locomotion` with the main hand's `action`.
     fn state(
         locomotion: &'static str,
         action: Option<&'static str>,
     ) -> AvatarState {
+        acting(locomotion, [action.map(|a| (a, None)), None, None, None])
+    }
+
+    /// A state playing `locomotion` with `actions` by rank.
+    fn acting(
+        locomotion: &'static str,
+        actions: [Option<Action>; 4],
+    ) -> AvatarState {
         AvatarState::builder()
             .locomotion(locomotion)
             .locomotion_speed(1.)
-            .action(action.map(|a| (a, None)))
+            .actions(actions)
             .build()
     }
 
@@ -312,6 +354,61 @@ mod tests {
             .iter()
             .find(|w| w.node == node)
             .map_or(0., |w| w.weight)
+    }
+
+    /// A pickaxe swing with a tool in the main hand and an item in the off hand.
+    const SWINGING: [Option<Action>; 4] = [
+        Some(("pickaxe", None)),
+        None,
+        Some(("helditemready", None)),
+        Some(("holdblock_l", None)),
+    ];
+
+    /// The same hands between swings.
+    const CARRYING: [Option<Action>; 4] =
+        [None, None, SWINGING[2], SWINGING[3]];
+
+    /// A swing outranks the off hand's carry for the left arm.
+    #[test]
+    fn swing_takes_the_left_arm_before_the_offhand_carry() {
+        let app = rig_app(shape());
+        let rig = rig(&app);
+        let mut blend = LayerBlend::default();
+        blend.advance(&acting("idle", SWINGING), 1.);
+        assert_eq!(weight(&blend, rig, "pickaxe", BodyGroup::ArmL), 1.);
+        assert_eq!(weight(&blend, rig, "holdblock_l", BodyGroup::ArmL), 0.);
+        assert_eq!(weight(&blend, rig, "helditemready", BodyGroup::ArmR), 0.);
+    }
+
+    /// Between swings the off hand's carry holds the left arm and movement yields it.
+    #[test]
+    fn offhand_carry_holds_the_left_arm_between_swings() {
+        let app = rig_app(shape());
+        let rig = rig(&app);
+        let mut blend = LayerBlend::default();
+        blend.advance(&acting("idle", CARRYING), 1.);
+        assert_eq!(weight(&blend, rig, "holdblock_l", BodyGroup::ArmL), 1.);
+        assert_eq!(weight(&blend, rig, "idle", BodyGroup::ArmL), 0.);
+        assert_eq!(weight(&blend, rig, "helditemready", BodyGroup::ArmR), 1.);
+    }
+
+    /// A finished swing fades out over the carries instead of snapping to them.
+    #[test]
+    fn swing_end_fades_into_the_carry() {
+        let app = rig_app(shape());
+        let rig = rig(&app);
+        let mut blend = LayerBlend::default();
+        blend.advance(&acting("idle", SWINGING), 1.);
+        blend.advance(&acting("idle", CARRYING), FADE / 2.);
+        for (code, group) in [
+            ("pickaxe", BodyGroup::ArmL),
+            ("holdblock_l", BodyGroup::ArmL),
+            ("pickaxe", BodyGroup::ArmR),
+            ("helditemready", BodyGroup::ArmR),
+        ] {
+            let w = weight(&blend, rig, code, group);
+            assert!((w - 0.5).abs() < 0.05, "{code} {group:?}: {w}");
+        }
     }
 
     /// Switching from idle to walk cross-fades in 150 ms.

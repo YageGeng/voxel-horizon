@@ -8,11 +8,11 @@ use bevy::image::{ImageLoaderSettings, ImageSampler};
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 
-use super::RightHandGrip;
 use super::clip::JointTable;
 use super::playback::LayerBlend;
 use super::shape::{AnimationEnd, BodyGroup, PlayerShape, ShapeFile, UNITS};
 use super::view::PitchShare;
+use super::{Hand, HandGrip, RightHandGrip};
 use crate::Player;
 
 /// Session assets of the avatar: the requested shape and skin, and the rig once built.
@@ -195,9 +195,15 @@ impl AvatarRig {
         {
             let mut joint = commands.entity(entity);
             joint.insert(AnimatedBy(root));
-            // The held item's attachment point is a named joint of the shape.
-            if entry.name == "ItemAnchor" {
-                joint.insert(RightHandGrip);
+            // Each hand's held item hangs from a named joint of the shape.
+            match entry.name.as_str() {
+                "ItemAnchor" => {
+                    joint.insert(RightHandGrip);
+                }
+                "ItemAnchorL" => {
+                    joint.insert(HandGrip(Hand::Off));
+                }
+                _ => {}
             }
             if let Some(share) = entry.view_pitch {
                 joint.insert(PitchShare(share));
@@ -318,11 +324,27 @@ mod tests {
             );
         }
         let world = app.world_mut();
-        let grip = world
-            .query_filtered::<&Name, With<RightHandGrip>>()
-            .single(world)
-            .expect("one grip");
-        assert_eq!(grip.as_str(), "ItemAnchor");
+        assert_eq!(
+            world
+                .query_filtered::<&Name, With<crate::RightHandGrip>>()
+                .single(world)
+                .expect("exactly one right grip")
+                .as_str(),
+            "ItemAnchor"
+        );
+        let mut grips: Vec<_> = world
+            .query::<(&Name, &HandGrip)>()
+            .iter(world)
+            .map(|(name, grip)| (name.as_str().to_owned(), grip.0))
+            .collect();
+        grips.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            grips,
+            [
+                ("ItemAnchor".to_owned(), Hand::Main),
+                ("ItemAnchorL".to_owned(), Hand::Off)
+            ]
+        );
     }
 
     /// A new player after the old one is gone gets one rig; a frame later it still has one.

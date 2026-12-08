@@ -114,14 +114,23 @@ impl CarriedPreview {
 
 /// Translated name of the stack under the pointer.
 #[derive(Component)]
-pub(crate) struct ItemTooltip;
+pub(crate) struct ItemTooltip(Option<Named>);
+
+/// What the tooltip text names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// A hovered stack's item.
+    Item(voxel_inventory::Item),
+    /// An empty cell's purpose, by translation key.
+    Hint(&'static str),
+}
 
 impl ItemTooltip {
     /// Allocates one hidden label for this panel's lifetime.
     pub(super) fn spawn(commands: &mut Commands<'_, '_>, panel: Entity) {
         commands.spawn((
             Name::new("Item name"),
-            Self,
+            Self(None),
             Text::default(),
             TextFont::from_font_size(15.),
             Pickable::IGNORE,
@@ -141,7 +150,8 @@ impl ItemTooltip {
         ));
     }
 
-    /// Names the hovered stack beside the pointer, like vanilla only with nothing carried.
+    /// Names the hovered stack beside the pointer, like vanilla only with nothing carried; an
+    /// empty cell with a hint, such as the off hand, names its purpose instead.
     #[expect(
         clippy::too_many_arguments,
         reason = "one read-only view per source of the name"
@@ -156,25 +166,49 @@ impl ItemTooltip {
         tooltip: Single<
             '_,
             '_,
-            (&mut Text, &mut UiTransform, &mut Visibility),
-            With<Self>,
+            (&mut Self, &mut Text, &mut UiTransform, &mut Visibility),
         >,
     ) {
-        let (mut text, mut transform, mut visibility) = tooltip.into_inner();
+        let (mut tooltip, mut text, mut transform, mut visibility) =
+            tooltip.into_inner();
+        // Invalidate while hidden as well: the pointer may return to the same item later.
+        if translations.is_changed()
+            || settings.is_changed()
+            || items.as_ref().is_some_and(Res::is_changed)
+        {
+            tooltip.0 = None;
+        }
         let pointed = panel
             .pointed_slot()
             .filter(|_| stores.inventory.carried.is_none());
-        let hovered = pointed.and_then(|(slot, point)| {
-            let stack = stores.stack(slot, panel.block())?;
-            Some((items.as_deref()?.0.get(stack.item)?, point))
+        let hovered = pointed.and_then(|(slot, hint, point)| {
+            let named = match stores.stack(slot, panel.block()) {
+                Some(stack) => Named::Item(stack.item),
+                None => Named::Hint(hint?),
+            };
+            Some((named, point))
         });
-        let Some((def, point)) = hovered else {
+        let Some((named, point)) = hovered else {
             visibility.set_if_neq(Visibility::Hidden);
             return;
         };
-        let name = translations.item_name(settings.locale(&translations), def);
-        if text.0 != name {
+        // The text is rebuilt only when it names something else or its language changed.
+        if tooltip.0 != Some(named) {
+            let locale = settings.locale(&translations);
+            let name = match named {
+                Named::Item(item) => {
+                    let Some(def) =
+                        items.as_deref().and_then(|i| i.0.get(item))
+                    else {
+                        visibility.set_if_neq(Visibility::Hidden);
+                        return;
+                    };
+                    translations.item_name(locale, def)
+                }
+                Named::Hint(key) => translations.text(locale, key).to_owned(),
+            };
             text.0 = name;
+            tooltip.0 = Some(named);
         }
         // Up and to the right of the cursor, like the dragged stack is below it.
         let point =

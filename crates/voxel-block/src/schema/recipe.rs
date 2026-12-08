@@ -1,6 +1,6 @@
 //! `data/<ns>/recipe/*.json`: vanilla crafting and smelting recipes, with this engine's
-//! `horizon:` types; and `data/<ns>/data_maps/item/furnace_fuels.json`, the fuels that burn
-//! in a furnace.
+//! `horizon:` types; `data/<ns>/knapping/*.json`, stone knapped by hand; and
+//! `data/<ns>/data_maps/item/furnace_fuels.json`, the fuels that burn in a furnace.
 
 use std::collections::BTreeMap;
 
@@ -64,6 +64,15 @@ pub struct FuelMapFile {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub struct FuelFile {
     pub burn_time: u32,
+}
+
+/// `data/<ns>/knapping/*.json`: a 10×10 flake knapped down to `pattern`, `#` kept and `_`
+/// knocked off, from a stone `ingredient` held in both hands.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct KnappingFile {
+    pub ingredient: IngredientFile,
+    pub pattern: Vec<String>,
+    pub result: RecipeResultFile,
 }
 
 /// One recipe ingredient as written; the content loader resolves the ids.

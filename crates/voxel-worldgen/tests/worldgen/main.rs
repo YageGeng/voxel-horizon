@@ -4,6 +4,7 @@ mod biomes;
 mod common;
 mod connections;
 mod habitats;
+mod loose;
 mod meadow;
 mod ores;
 mod shoreline;

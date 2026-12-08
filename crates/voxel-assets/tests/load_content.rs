@@ -65,7 +65,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 33);
+    assert_eq!(blocks.0.block_count(), 35);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -117,7 +117,7 @@ fn real_content_reaches_in_game() {
     // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
     // only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 96);
+    assert_eq!(layers, 98);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -594,6 +594,68 @@ fn stone_tools_load_as_unplaceable_single_items() {
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
 }
 
+/// Rocks and flint lie loose on the ground: picked up by hand, never replaced by what is
+/// placed or flows over them, and held pinched in the fist.
+#[test]
+fn loose_stones_load() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let replaceable = blocks
+        .tag(&"horizon:replaceable".parse().unwrap())
+        .expect("shipped replaceable tag");
+    for name in ["rock", "flint"] {
+        let block = blocks
+            .block_by_name(&format!("horizon:{name}"))
+            .unwrap_or_else(|| panic!("shipped {name}"));
+        let state = blocks.default_state(block);
+        assert!(blocks.is_loose(state), "{name}");
+        assert!(!blocks.has_tag(state, replaceable), "{name}");
+        let item = items.block_item(block).expect("block item");
+        assert_eq!(item.max_stack_size(), 64, "{name}");
+        assert_eq!(
+            items.get(item).unwrap().model.display.hand.scale,
+            Vec3::splat(0.35),
+            "{name} is held as its own item model says"
+        );
+    }
+}
+
+/// Flint knaps into five parts, each named in both languages and modelled after the outline
+/// its recipe keeps.
+#[test]
+fn shipped_knapping_recipes_load() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let items = &world.resource::<Items>().0;
+    let recipes = world.resource::<voxel_assets::KnappingRecipes>();
+    let translations = world.resource::<Translations>();
+    let icons = world.resource::<ItemIcons>();
+    let images = world.resource::<Assets<Image>>();
+    let flint = items
+        .by_name(&"horizon:flint".parse().unwrap())
+        .expect("flint");
+    assert_eq!(recipes.0.len(), 5);
+    assert_eq!(recipes.for_hands(flint, flint).count(), 5);
+    for recipe in &recipes.0 {
+        let def = items.get(recipe.result.item).unwrap();
+        for locale in ["en_us", "zh_cn"] {
+            let name = translations.item_name(locale, def);
+            assert!(!name.starts_with("item."), "{} in {locale}", def.name);
+        }
+        assert!(def.model.faces.len() >= 6, "{}", def.name);
+        let icon = images.get(icons.get(recipe.result.item).unwrap()).unwrap();
+        assert!(
+            icon.data.as_ref().unwrap().chunks(4).any(|p| p[3] != 0),
+            "{} icon",
+            def.name
+        );
+    }
+}
+
 /// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
 /// wooden pickaxe that wears like vanilla, only in the 3×3 grid.
 #[test]
@@ -786,7 +848,10 @@ fn watershed_generation_reproduces_the_reference_chunks() {
     let digest = |chunk: &Chunk, include_plants: bool| {
         (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
             let id = chunk.get(LocalPos::from_index(i).unwrap());
-            let id = if !include_plants && registry.has_tag(id, ground_cover) {
+            // Loose stones decorate the surface like plants.
+            let decoration =
+                registry.has_tag(id, ground_cover) || registry.is_loose(id);
+            let id = if !include_plants && decoration {
                 BlockId::AIR
             } else {
                 id
@@ -804,7 +869,7 @@ fn watershed_generation_reproduces_the_reference_chunks() {
     ]
     .map(ChunkPos);
     let chunks = positions.map(|pos| serial.generate(pos));
-    // Preserve the original watershed fingerprints under every new plant.
+    // Preserve the original watershed fingerprints under every new plant and stone.
     assert_eq!(
         chunks.each_ref().map(|chunk| digest(chunk, false)),
         [
@@ -819,8 +884,8 @@ fn watershed_generation_reproduces_the_reference_chunks() {
         fingerprints,
         [
             0xa36d_6362_57d1_6bbc,
-            0x4106_05b9_0e49_b86d,
-            0x2f0f_7108_6fad_b74b,
+            0x603b_cb15_ec4d_b6f0,
+            0x41b6_9ee6_06bc_1a27,
             0x692f_2dd0_dfd9_2325
         ]
     );

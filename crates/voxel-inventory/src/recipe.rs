@@ -12,6 +12,18 @@ use crate::{Item, ItemStack};
 pub struct Ingredient(BTreeSet<u16>);
 
 impl Ingredient {
+    /// Whether no item can satisfy this ingredient.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether `item` is one of the accepted items.
+    #[must_use]
+    pub fn contains(&self, item: Item) -> bool {
+        self.0.contains(&item.id())
+    }
+
     /// Whether `stack` is one of the accepted items.
     fn test(&self, stack: ItemStack) -> bool {
         self.0.contains(&stack.item.id())
@@ -191,10 +203,10 @@ impl Recipe {
         }
         let empty = match &shape {
             Shape::Shaped { cells, .. } => {
-                cells.iter().flatten().any(|i| i.0.is_empty())
+                cells.iter().flatten().any(Ingredient::is_empty)
             }
             Shape::Shapeless(ingredients) => {
-                ingredients.iter().any(|i| i.0.is_empty())
+                ingredients.iter().any(Ingredient::is_empty)
             }
         };
         if empty {
@@ -317,7 +329,7 @@ impl Smelting {
         result: Item,
         cooking_time: u32,
     ) -> Result<Self, RecipeError> {
-        if ingredient.0.is_empty() {
+        if ingredient.is_empty() {
             return Err(RecipeError::EmptyIngredient);
         }
         if cooking_time == 0 {

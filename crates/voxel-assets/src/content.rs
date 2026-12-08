@@ -8,7 +8,7 @@ use bevy::prelude::Resource;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
-use voxel_inventory::RecipeBook;
+use voxel_inventory::{Item, KnappingRecipe, RecipeBook};
 use voxel_worldgen::TerrainGenerator;
 
 use crate::items::ItemRegistry;
@@ -25,6 +25,24 @@ pub struct Items(pub Arc<ItemRegistry>);
 /// The crafting recipes of the same content pack as [`Items`], in id order.
 #[derive(Clone, Debug, Default, Resource)]
 pub struct Recipes(pub RecipeBook);
+
+/// The knapping recipes of the same content pack as [`Items`], in id order.
+#[derive(Clone, Debug, Default, Resource)]
+pub struct KnappingRecipes(pub Vec<KnappingRecipe>);
+
+impl KnappingRecipes {
+    /// The recipes, with their indices, whose ingredient takes both what the main hand and
+    /// what the off hand hold.
+    pub fn for_hands(
+        &self,
+        main: Item,
+        off: Item,
+    ) -> impl Iterator<Item = (usize, &KnappingRecipe)> {
+        self.0.iter().enumerate().filter(move |(_, recipe)| {
+            recipe.ingredient.contains(main) && recipe.ingredient.contains(off)
+        })
+    }
+}
 
 /// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
@@ -138,6 +156,7 @@ pub(crate) struct Content {
     pub(crate) blocks: Blocks,
     pub(crate) items: Items,
     pub(crate) recipes: Recipes,
+    pub(crate) knapping: KnappingRecipes,
     pub(crate) textures: BlockTextures,
     pub(crate) icons: ItemIcons,
     pub(crate) worldgen: Generator,

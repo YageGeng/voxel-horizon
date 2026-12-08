@@ -26,7 +26,7 @@ impl Footprint {
     }
 
     /// Enumerates only set bits, in the same row-major order as the terrain columns.
-    fn marked(self) -> impl Iterator<Item = usize> {
+    pub(super) fn marked(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().enumerate().flat_map(|(z, mut row)| {
             std::iter::from_fn(move || {
                 if row == 0 {
@@ -40,10 +40,21 @@ impl Footprint {
     }
 
     /// Tests membership without rebuilding an iterator over the other marked cells.
-    fn contains(&self, index: usize) -> bool {
+    pub(super) fn contains(&self, index: usize) -> bool {
         self.0
             .get(index / 32)
             .is_some_and(|row| row & (1 << (index % 32)) != 0)
+    }
+
+    /// Removes a column and reports whether it was marked.
+    pub(super) fn remove(&mut self, index: usize) -> bool {
+        let Some(row) = self.0.get_mut(index / 32) else {
+            return false;
+        };
+        let bit = 1 << (index % 32);
+        let marked = *row & bit != 0;
+        *row &= !bit;
+        marked
     }
 }
 

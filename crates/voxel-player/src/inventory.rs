@@ -5,7 +5,8 @@ use voxel_world::DroppedItem;
 use crate::{CameraMode, PhysicsPos, Player};
 use voxel_inventory::{Container, Item, ItemStack};
 
-/// The first nine cells form the hotbar and precede main storage in pickup order.
+/// The first nine cells form the hotbar and precede main storage in pickup order; the last
+/// cell is the off hand, which only the player fills.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
     /// Storage shared by the HUD, player interactions and menus of other containers.
@@ -20,7 +21,11 @@ pub struct Inventory {
 
 impl Inventory {
     pub const HOTBAR: usize = voxel_assets::Hotbar::SLOTS;
-    pub const SLOTS: usize = Self::HOTBAR * 4;
+    /// The off-hand cell, right after the hotbar and main storage.
+    pub const OFFHAND: usize = Self::HOTBAR * 4;
+    /// The hotbar and main storage, the cells pickup may fill.
+    pub const STORAGE: std::ops::Range<usize> = 0..Self::OFFHAND;
+    pub const SLOTS: usize = Self::OFFHAND + 1;
     /// Cells of the crafting grid, a crafting table's 3×3.
     pub const CRAFTING: usize = 9;
 
@@ -35,9 +40,44 @@ impl Inventory {
         self.stack(selection.index()).map(|stack| stack.item)
     }
 
-    /// Fills existing stacks first, preferring hotbar cells within each pickup pass.
+    /// The cell `hand` holds: the selected hotbar slot or the off hand.
+    #[must_use]
+    pub const fn hand_slot(
+        hand: crate::Hand,
+        selection: &crate::HotbarSelection,
+    ) -> usize {
+        match hand {
+            crate::Hand::Main => selection.index(),
+            crate::Hand::Off => Self::OFFHAND,
+        }
+    }
+
+    /// The item `hand` holds, if any.
+    #[must_use]
+    pub fn held(
+        &self,
+        hand: crate::Hand,
+        selection: &crate::HotbarSelection,
+    ) -> Option<Item> {
+        self.stack(Self::hand_slot(hand, selection))
+            .map(|stack| stack.item)
+    }
+
+    /// Whether one `item` fits in the hotbar and main storage.
+    #[must_use]
+    pub fn room_for(&self, item: Item) -> bool {
+        self.slots
+            .clone()
+            .insert_within(Self::STORAGE, ItemStack::new(item, 1))
+            == 0
+    }
+
+    /// Fills existing stacks first, preferring hotbar cells within each pickup pass; the off
+    /// hand is never filled.
     pub fn collect_one(&mut self, item: Item) -> bool {
-        self.slots.collect_one(item)
+        self.slots
+            .insert_within(Self::STORAGE, ItemStack::new(item, 1))
+            == 0
     }
 
     /// Transfers nearby ground stacks after both player and item physics have advanced.
@@ -61,8 +101,10 @@ impl Inventory {
             {
                 continue;
             }
-            if item.collect_into(&mut inventory.bypass_change_detection().slots)
-                > 0
+            if item.collect_within(
+                &mut inventory.bypass_change_detection().slots,
+                Self::STORAGE,
+            ) > 0
             {
                 inventory.set_changed();
             }

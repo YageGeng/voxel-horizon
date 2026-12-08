@@ -13,6 +13,11 @@ fn deeper_beds_show_through_less() {
     let mut scene = Scene::new(&views, UVec2::splat(View::SIZE));
     scene.submerge(false);
     let world = scene.app.world_mut();
+    // The depth comparison measures transmitted bed light. A head-on solar glint clips the
+    // readback's normalized color range before its two samples can be subtracted.
+    for mut sun in world.query::<&mut DirectionalLight>().iter_mut(world) {
+        sun.illuminance = 0.;
+    }
     // Only the bed and the water face below are in view.
     let fixture: Vec<_> = world
         .query_filtered::<Entity, With<Mesh3d>>()

@@ -1,7 +1,9 @@
 //! Sparse grassland plants cached alongside the finished terrain columns.
 mod habitat;
+mod loose;
 
 pub(crate) use habitat::{Footprint, HabitatTile};
+pub(crate) use loose::LooseTile;
 
 use std::collections::HashMap;
 

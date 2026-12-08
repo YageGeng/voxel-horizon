@@ -292,6 +292,8 @@ impl Scene {
         app.finish();
         app.cleanup();
         let world = app.world_mut();
+        // The analytical reference illuminates the panes with voxel skylight and lamps alone.
+        world.insert_resource(GlobalAmbientLight::NONE);
         let regions = [Self::water(1.0, -2.0), Self::water(-5.0, -12.0)]
             .map(|region| world.spawn(region).id());
 
@@ -311,29 +313,9 @@ impl Scene {
             Transform::from_xyz(0.0, 0.0, -7.5),
         ));
 
-        // Uniform red and blue pane layers, then the pack's unmodified crack stages for the mining overlay.
         let id =
             |name: &str| name.parse::<ResourceLocation>().expect("valid id");
-        let mut builder = TextureArrayBuilder::default();
-        for (name, rgba) in
-            [("red", [255, 0, 0, 160]), ("blue", [0, 0, 255, 192])]
-        {
-            let fill = Image::new_fill(
-                Extent3d {
-                    width: 16,
-                    height: 16,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                &rgba,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::all(),
-            );
-            builder
-                .push(&id(&format!("block/{name}")), &fill, None)
-                .expect("pane layer");
-        }
-        for stage in 0..10 {
+        let cracks: [_; 10] = std::array::from_fn(|stage| {
             let name = format!("block/destroy_stage_{stage}");
             let png = std::fs::read(format!(
                 "{}/../../assets/content/assets/horizon/textures/{name}.png",
@@ -349,7 +331,27 @@ impl Scene {
                 RenderAssetUsages::all(),
             )
             .expect("crack stage png");
-            builder.push(&id(&name), &image, None).expect("crack layer");
+            (id(&name), image)
+        });
+
+        // Match the generated pack's resolution and keep the two glass panes in layers 0 and 1.
+        let mut builder = TextureArrayBuilder::default();
+        for (name, rgba) in
+            [("red", [255, 0, 0, 160]), ("blue", [0, 0, 255, 192])]
+        {
+            let fill = Image::new_fill(
+                cracks[0].1.texture_descriptor.size,
+                TextureDimension::D2,
+                &rgba,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::all(),
+            );
+            builder
+                .push(&id(&format!("block/{name}")), &fill, None)
+                .expect("pane layer");
+        }
+        for (name, image) in cracks {
+            builder.push(&name, &image, None).expect("crack layer");
         }
         let built = builder.finish();
         let array = world.resource_mut::<Assets<Image>>().add(built.image);

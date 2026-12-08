@@ -4,6 +4,7 @@
 mod container;
 mod furnace;
 mod item;
+mod knapping;
 mod menu;
 mod recipe;
 mod stack;
@@ -11,6 +12,7 @@ mod stack;
 pub use container::{Container, TransferAmount};
 pub use furnace::{Furnace, FurnaceTimers};
 pub use item::Item;
+pub use knapping::{KnappingPattern, KnappingRecipe};
 pub use menu::{
     Button, ContainerMenu, ItemFilter, MenuSlot, QuickMove, Route, Section,
     SectionKind, Spread, SpreadPlan,

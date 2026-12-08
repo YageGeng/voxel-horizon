@@ -13,6 +13,14 @@ pub enum WorldgenError {
         /// The supplied value and supported finite range.
         details: String,
     },
+    /// A chance lies outside `0..=1`.
+    #[error("worldgen field `{field}`: chance {details} is outside 0..=1")]
+    InvalidChance {
+        /// Chance setting from the content pack.
+        field: &'static str,
+        /// The supplied value.
+        details: String,
+    },
     /// `field` names a block that does not exist.
     #[error("worldgen field `{field}`: unknown block `{name}`")]
     UnknownBlock {

@@ -1,0 +1,9 @@
+{
+  "hardness": 0,
+  "solid": false,
+  "render_layer": "cutout",
+  "behaviors": {
+    "needs_support": true,
+    "loose": true
+  }
+}

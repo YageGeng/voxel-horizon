@@ -66,6 +66,8 @@ pub(crate) struct PlayerRecord<'w, 's> {
     inventory: ResMut<'w, Inventory>,
     hotbar: ResMut<'w, HotbarSelection>,
     view: ResMut<'w, PlayerView>,
+    /// While knapping holds the eyes, the save keeps the view from before.
+    knapping: Option<Res<'w, crate::Knapping>>,
     spawn: Option<Res<'w, SpawnSite>>,
     starter: Option<Res<'w, StarterChest>>,
 }
@@ -105,14 +107,30 @@ impl SavedPlayer {
             return;
         };
         let names = ItemNames(&items.0);
+        let (view, pitch) = record
+            .knapping
+            .as_deref()
+            .and_then(crate::Knapping::view_to_save)
+            .unwrap_or((*record.view, look.pitch));
+        // Knapping progress is transient. Reloading abandons the flake, but an
+        // autosave must leave the live session free to finish or cancel once.
+        let slots = &record.inventory.slots;
+        let inventory = match record.knapping.as_deref() {
+            Some(state @ crate::Knapping::Striking(..)) => {
+                let mut snapshot = slots.clone();
+                state.settle_core(&mut snapshot);
+                names.save_slots(&snapshot)
+            }
+            _ => names.save_slots(slots),
+        };
         let saved = Self::builder()
             .position(pos.curr.to_array())
             .velocity(velocity.0.to_array())
             .yaw(look.yaw)
-            .pitch(look.pitch)
-            .rear_view(*record.view == PlayerView::Rear)
+            .pitch(pitch)
+            .rear_view(view == PlayerView::Rear)
             .hotbar(record.hotbar.index())
-            .inventory(names.save_slots(&record.inventory.slots))
+            .inventory(inventory)
             .carried(
                 record.inventory.carried.and_then(|stack| names.save(stack)),
             )

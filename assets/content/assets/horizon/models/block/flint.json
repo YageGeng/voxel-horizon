@@ -1,0 +1,165 @@
+{
+  "ambientocclusion": false,
+  "textures": {
+    "particle": "#stone",
+    "stone": "horizon:block/flint"
+  },
+  "elements": [
+    {
+      "from": [
+        3.5,
+        0.0,
+        5.0
+      ],
+      "to": [
+        10.0,
+        1.2,
+        9.0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            3.5,
+            14.8,
+            10.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "east": {
+          "uv": [
+            5.0,
+            14.8,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "south": {
+          "uv": [
+            3.5,
+            14.8,
+            10.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "west": {
+          "uv": [
+            5.0,
+            14.8,
+            9.0,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "up": {
+          "uv": [
+            3.5,
+            5.0,
+            10.0,
+            9.0
+          ],
+          "texture": "#stone"
+        },
+        "down": {
+          "uv": [
+            3.5,
+            5.0,
+            10.0,
+            9.0
+          ],
+          "texture": "#stone",
+          "cullface": "down"
+        }
+      },
+      "rotation": {
+        "origin": [
+          6.75,
+          0.0,
+          7.0
+        ],
+        "axis": "y",
+        "angle": 22.5
+      }
+    },
+    {
+      "from": [
+        8.0,
+        0.0,
+        8.5
+      ],
+      "to": [
+        12.5,
+        1.0,
+        12.5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            8.0,
+            15.0,
+            12.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "east": {
+          "uv": [
+            8.5,
+            15.0,
+            12.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "south": {
+          "uv": [
+            8.0,
+            15.0,
+            12.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "west": {
+          "uv": [
+            8.5,
+            15.0,
+            12.5,
+            16.0
+          ],
+          "texture": "#stone"
+        },
+        "up": {
+          "uv": [
+            8.0,
+            8.5,
+            12.5,
+            12.5
+          ],
+          "texture": "#stone"
+        },
+        "down": {
+          "uv": [
+            8.0,
+            8.5,
+            12.5,
+            12.5
+          ],
+          "texture": "#stone",
+          "cullface": "down"
+        }
+      },
+      "rotation": {
+        "origin": [
+          10.25,
+          0.0,
+          10.5
+        ],
+        "axis": "y",
+        "angle": -22.5
+      }
+    }
+  ]
+}

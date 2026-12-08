@@ -68,6 +68,13 @@ fn the_player_comes_back_as_they_left() {
         let feet = common::feet(&mut app);
         let mut inventory = app.world_mut().resource_mut::<Inventory>();
         inventory.carried = Some(ItemStack::new(dirt, 3));
+        let offhand = Inventory::OFFHAND..Inventory::SLOTS;
+        assert_eq!(
+            inventory
+                .slots
+                .insert_within(offhand, ItemStack::new(dirt, 2)),
+            0
+        );
         inventory.crafting =
             [(4, ItemStack::new(dirt, 2))].into_iter().collect();
         app.world_mut().trigger(SaveWorld { wait: true });
@@ -84,7 +91,14 @@ fn the_player_comes_back_as_they_left() {
     assert_eq!(inventory.stack(1), Some(ItemStack::new(dirt, 12)));
     assert_eq!(inventory.carried, None);
     assert_eq!(inventory.crafting, voxel_inventory::Container::default());
-    assert!((2..Inventory::SLOTS).all(|slot| inventory.stack(slot).is_none()));
+    assert!(
+        (2..Inventory::STORAGE.end).all(|slot| inventory.stack(slot).is_none())
+    );
+    assert_eq!(
+        inventory.stack(Inventory::OFFHAND),
+        Some(ItemStack::new(dirt, 2)),
+        "the off hand survives a save"
+    );
     assert_eq!(app.world().resource::<HotbarSelection>().index(), 4);
     assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);
     assert!(common::feet(&mut app).distance(feet) < 0.01);

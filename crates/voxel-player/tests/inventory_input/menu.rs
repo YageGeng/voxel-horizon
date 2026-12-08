@@ -1,6 +1,7 @@
 //! Vanilla clicks and drags and Mouse Tweaks' gestures through the native input stream.
 use super::{
     button, center, click_slot, common, key, layout, pause, pointer, primary,
+    stack,
 };
 use bevy::input::{
     ButtonState,
@@ -43,11 +44,6 @@ fn menu_scene(stacks: &[(usize, ItemStack)]) -> App {
     app.update();
     layout(&mut app);
     app
-}
-
-/// The bag's stack in `slot`.
-fn stack(app: &App, slot: usize) -> Option<ItemStack> {
-    app.world().resource::<Inventory>().stack(slot)
 }
 
 /// The stack the pointer carries.

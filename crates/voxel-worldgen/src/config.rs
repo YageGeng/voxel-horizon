@@ -59,6 +59,9 @@ pub struct WorldgenConfig {
     /// Grassland, woodland and freshwater bank vegetation; omission leaves the terrain bare.
     #[builder(default, setter(strip_option))]
     pub habitats: Option<HabitatBlocks>,
+    /// Loose stones scattered over dry ground; omission leaves the ground clear.
+    #[builder(default, setter(strip_option))]
+    pub loose: Option<LooseBlocks>,
     /// Grass, foliage and water colors per biome; omission keeps every block's fixed tints.
     #[builder(default, setter(strip_option))]
     pub biome_colors: Option<crate::BiomePalette>,
@@ -197,6 +200,21 @@ pub struct HabitatBlocks<T = ResourceLocation> {
     pub fern: T,
     /// Tall vegetation at exposed freshwater margins.
     pub reed: T,
+}
+
+/// Loose stones lying on dry ground, named in content and resolved at load: rocks anywhere,
+/// flint only by the water, each in small clusters per 8×8 cell.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub struct LooseBlocks<T = ResourceLocation> {
+    /// Rocks on grass, sand and snow.
+    pub rock: T,
+    /// Flint on the shore.
+    pub flint: T,
+    /// Chance in `0..=1` that an 8×8 cell holds a cluster of rocks.
+    pub rock_chance: f32,
+    /// Chance in `0..=1` that an 8×8 cell holds a cluster of flint, where it reaches the shore.
+    pub flint_chance: f32,
 }
 
 /// Trunk and canopy blocks of one tree species, named in content and resolved at load.

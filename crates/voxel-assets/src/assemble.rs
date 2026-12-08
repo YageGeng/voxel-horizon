@@ -13,8 +13,8 @@ use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
     AnimationMeta, BlockDataFile, BlockStateFile, CompositeTextureFile,
-    FuelMapFile, ItemDataFile, McMeta, ModelFile, ModelResolver, RecipeFile,
-    RegistryBuilder, ResourceLocation, TagFile,
+    FuelMapFile, ItemDataFile, KnappingFile, McMeta, ModelFile, ModelResolver,
+    RecipeFile, RegistryBuilder, ResourceLocation, TagFile,
 };
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -25,8 +25,8 @@ use crate::path::ContentKind;
 use crate::recipes::RecipeResolver;
 use crate::{
     BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
-    OpaqueTexels, Recipes, TextAsset, TextureArrayBuilder, Translations,
-    WorldSeed,
+    KnappingRecipes, OpaqueTexels, Recipes, TextAsset, TextureArrayBuilder,
+    Translations, WorldSeed,
 };
 
 /// Progress of the content load.
@@ -58,6 +58,9 @@ struct ContentFiles {
     /// Crafting and smelting recipes, matched in id order.
     #[builder(default)]
     recipes: BTreeMap<ResourceLocation, RecipeFile>,
+    /// Knapping recipes, listed in id order.
+    #[builder(default)]
+    knapping: BTreeMap<ResourceLocation, KnappingFile>,
     /// Furnace fuel maps by namespace, merged in id order.
     #[builder(default)]
     fuels: BTreeMap<ResourceLocation, FuelMapFile>,
@@ -113,6 +116,9 @@ impl ContentFiles {
             }
             ContentKind::Recipe => {
                 self.recipes.insert(id, serde_json::from_str(text)?);
+            }
+            ContentKind::Knapping => {
+                self.knapping.insert(id, serde_json::from_str(text)?);
             }
             ContentKind::Fuels => {
                 self.fuels.insert(id, serde_json::from_str(text)?);
@@ -342,9 +348,10 @@ impl ContentAssets<'_> {
             })
             .collect::<Result<Vec<_>, ContentError>>()?;
         let items =
-            ItemRegistry::build(&registry, baker.block_display()?, generated)?;
-        let recipes = RecipeResolver::new(&items, &files.item_tags)?
-            .book(&files.recipes, &files.fuels)?;
+            ItemRegistry::build(&registry, baker.block_poses()?, generated)?;
+        let resolver = RecipeResolver::new(&items, &files.item_tags)?;
+        let recipes = resolver.book(&files.recipes, &files.fuels)?;
+        let knapping = KnappingRecipes(resolver.knapping(&files.knapping)?);
 
         let mut translations = Translations::default();
         for (file, entries) in std::mem::take(&mut files.lang) {
@@ -375,6 +382,7 @@ impl ContentAssets<'_> {
             .icons(ItemIcons::bake(&registry, &items, &built, &mut self.images))
             .items(Items(Arc::new(items)))
             .recipes(Recipes(recipes))
+            .knapping(knapping)
             .blocks(Blocks(Arc::new(registry)))
             .textures(
                 BlockTextures::builder()

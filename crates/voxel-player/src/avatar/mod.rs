@@ -18,14 +18,40 @@ pub(crate) use motion::Gestures;
 pub use motion::{Gesture, HandGesture, HandSwing};
 use playback::PlaybackInput;
 use rig::{AvatarAssets, AvatarRoot, SkinMesh};
+pub(crate) use state::Action;
+
+/// Another system's hold on the arms, such as knapping: an action that takes both arms over
+/// every other, and whether the off hand's item gives way to something else held there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
+pub(crate) struct ArmsOverride {
+    /// The action and phase both arms play instead of their own.
+    pub(crate) action: Option<Action>,
+    /// Whether the off hand shows no item model.
+    pub(crate) hide_off_hand: bool,
+}
 
 /// Startup option for terrain-only captures that must exclude animated foreground geometry.
 #[derive(Resource)]
 pub struct HidePlayerAvatar;
 
-/// The right fist's attachment point for a held item: the rig's `ItemAnchor` joint.
-#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Which of the player's hands does something.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hand {
+    /// The right hand, holding the selected hotbar slot.
+    Main,
+    /// The left hand, holding the off-hand slot.
+    Off,
+}
+
+/// A fist's attachment point for a held item: the rig's `ItemAnchor` joint for the main
+/// hand and `ItemAnchorL` for the off hand.
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 #[require(Transform, Visibility)]
+pub struct HandGrip(pub Hand);
+
+/// The main hand's item anchor. Spawning this marker also provides its handed grip.
+#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[require(HandGrip(Hand::Main))]
 pub struct RightHandGrip;
 
 /// Installs presentation only for render-capable apps; gameplay can run headlessly.
@@ -36,6 +62,7 @@ impl Plugin for AvatarPlugin {
     /// gameplay tests; the rig, its animation and its view need a renderer.
     fn build(&self, app: &mut App) {
         app.init_resource::<HandSwing>()
+            .init_resource::<ArmsOverride>()
             .init_resource::<HandGesture>()
             .add_systems(
                 Update,
@@ -56,7 +83,8 @@ impl Plugin for AvatarPlugin {
                                     voxel_assets::Items,
                                 >,
                             )
-                            .or_eager(any_match_filter::<Added<RightHandGrip>>),
+                            .or_eager(any_match_filter::<Added<HandGrip>>)
+                            .or_eager(resource_changed::<ArmsOverride>),
                     ),
             );
         if app.world().contains_resource::<Assets<StandardMaterial>>() {

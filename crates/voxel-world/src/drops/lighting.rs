@@ -16,12 +16,20 @@ pub(crate) struct ChunkIllumination(pub Option<CellLights>);
 #[derive(Component, Default)]
 pub(super) struct ItemLight(Option<(IVec3, Entity, Tick)>);
 
+/// Lights an item from another entity's cell instead of its own: a held item takes its
+/// holder's light, so reaching into a wall or a just-placed block never blacks it out.
+#[derive(Clone, Copy, Component, Debug, Eq, PartialEq)]
+#[require(ItemLight, MeshTag)]
+pub struct LightFrom(pub Entity);
+
 /// An object lit from the cell it occupies: a drop, a debris chip or a held item.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub(super) struct LitObject {
     /// Drops light from their physics center instead of their render transform.
     drop: Option<&'static DroppedItem>,
+    /// Held items light from their holder.
+    holder: Option<&'static LightFrom>,
     global: Ref<'static, GlobalTransform>,
     sample: &'static mut ItemLight,
     tag: &'static mut MeshTag,
@@ -36,11 +44,16 @@ impl ItemLight {
     /// Refreshes tags on cell crossings and remeshes; releases fields once a chunk stays empty.
     /// Serves dropped items, mining debris and held items; an object is shown once it has a
     /// light sample.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one read-only view per light source and the sampled objects"
+    )]
     pub(super) fn sample(
         mut commands: Commands<'_, '_>,
         time: Res<'_, Time>,
         map: Res<'_, ChunkMap>,
         fields: Query<'_, '_, (Entity, Ref<'_, ChunkIllumination>)>,
+        holders: Query<'_, '_, &GlobalTransform>,
         mut objects: Query<'_, '_, LitObject>,
         mut occupied: Local<'_, HashMap<Entity, Duration>>,
     ) {
@@ -50,12 +63,18 @@ impl ItemLight {
             if object.drop.is_none() && object.global.is_added() {
                 continue;
             }
-            // Drops sample their physics center, not the bobbing render position; other objects,
-            // such as held items, sample where they are in the world.
-            let position = object.drop.map_or_else(
-                || object.global.translation(),
-                DroppedItem::position,
-            );
+            // Drops sample their physics center, not the bobbing render position; held items
+            // their holder's position; other objects where they are in the world.
+            let position = match (object.drop, object.holder) {
+                (Some(drop), _) => drop.position(),
+                (None, Some(&LightFrom(holder))) => {
+                    let Ok(holder) = holders.get(holder) else {
+                        continue;
+                    };
+                    holder.translation()
+                }
+                (None, None) => object.global.translation(),
+            };
             let cell = position.floor().as_ivec3();
             let (chunk, local) = ChunkPos::from_world(cell);
             let Some(&id) = map.0.get(&chunk) else {

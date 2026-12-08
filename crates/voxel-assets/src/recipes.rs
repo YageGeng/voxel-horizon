@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use voxel_block::{
-    FuelMapFile, IngredientFile, RecipeFile, RecipeResultFile,
+    FuelMapFile, IngredientFile, KnappingFile, RecipeFile, RecipeResultFile,
     ResourceLocation, TagExpander, TagFile,
 };
 use voxel_inventory::{
-    Ingredient, Item, ItemStack, Recipe, RecipeBook, Smelting,
+    Ingredient, Item, ItemStack, KnappingPattern, KnappingRecipe, Recipe,
+    RecipeBook, RecipeError, Smelting,
 };
 
 use crate::{ContentError, ItemRegistry};
@@ -161,6 +162,44 @@ impl<'a> RecipeResolver<'a> {
         Ok(members.iter().copied().collect())
     }
 
+    /// Resolves every knapping file into a recipe, in id order.
+    ///
+    /// # Errors
+    /// [`ContentError::Recipe`] for the first file naming an unknown item or tag, breaking
+    /// the 10×10 pattern rules, accepting no hand item, or making more than its result stacks to.
+    pub(crate) fn knapping(
+        &self,
+        files: &BTreeMap<ResourceLocation, KnappingFile>,
+    ) -> Result<Vec<KnappingRecipe>, ContentError> {
+        files
+            .iter()
+            .map(|(id, file)| {
+                let bad = |reason| ContentError::recipe(id, reason);
+                let result = self.result(&file.result).map_err(bad)?;
+                if result.count == 0
+                    || result.count > result.item.max_stack_size()
+                {
+                    return Err(bad(format!(
+                        "makes {} of an item stacking to {}",
+                        result.count,
+                        result.item.max_stack_size()
+                    )));
+                }
+                let ingredient =
+                    self.ingredient(&file.ingredient).map_err(bad)?;
+                if ingredient.is_empty() {
+                    return Err(bad(RecipeError::EmptyIngredient.to_string()));
+                }
+                Ok(KnappingRecipe {
+                    ingredient,
+                    pattern: KnappingPattern::parse(&file.pattern)
+                        .map_err(bad)?,
+                    result,
+                })
+            })
+            .collect()
+    }
+
     /// What a crafting recipe makes.
     fn result(&self, file: &RecipeResultFile) -> Result<ItemStack, String> {
         Ok(ItemStack::new(self.result_item(&file.id)?, file.count))
@@ -194,8 +233,8 @@ mod tests {
 
     use voxel_block::{
         FromJson, FuelMapFile, ItemDataFile, ItemDisplay, ItemModel,
-        RecipeFile, RegistryBuilder, ResourceLocation, TagFile, TextureRef,
-        TextureTable,
+        KnappingFile, RecipeFile, RegistryBuilder, ResourceLocation, TagFile,
+        TextureRef, TextureTable,
     };
     use voxel_inventory::ItemStack;
 
@@ -384,5 +423,85 @@ mod tests {
             err.to_string().starts_with("item tags: tag `horizon:logs`"),
             "{err}"
         );
+    }
+
+    /// The knapping recipe written as `json`, with `flint` knappable through a tag.
+    fn knapping(
+        items: &ItemRegistry,
+        json: &str,
+    ) -> Result<Vec<voxel_inventory::KnappingRecipe>, ContentError> {
+        let tags = BTreeMap::from([(
+            id("knappable"),
+            TagFile::from_json(r#"{"values":["charcoal"]}"#).unwrap(),
+        )]);
+        RecipeResolver::new(items, &tags)?.knapping(&BTreeMap::from([(
+            id("blade"),
+            KnappingFile::from_json(json).unwrap(),
+        )]))
+    }
+
+    /// Ten rows keeping only the top-left cell.
+    const CORNER: &str = r##"["#_________","__________","__________","__________","__________",
+        "__________","__________","__________","__________","__________"]"##;
+
+    /// A tag ingredient expands to its items, and the result is the named stack.
+    #[test]
+    fn knapping_recipes_resolve_tags() {
+        let items = items();
+        let item = |name: &str| items.by_name(&id(name)).unwrap();
+        let recipes = knapping(
+            &items,
+            &format!(
+                r##"{{"ingredient":"#horizon:knappable","pattern":{CORNER},
+                    "result":{{"id":"stick","count":2}}}}"##
+            ),
+        )
+        .unwrap();
+        assert_eq!(recipes.len(), 1);
+        assert!(recipes[0].ingredient.contains(item("charcoal")));
+        assert!(!recipes[0].ingredient.contains(item("log")));
+        assert_eq!(recipes[0].result, ItemStack::new(item("stick"), 2));
+        assert!(recipes[0].pattern.keeps(0));
+    }
+
+    /// A recipe with no possible hand item must report its ID during content loading.
+    #[test]
+    fn knapping_rejects_empty_ingredients() {
+        let items = items();
+        let tags = BTreeMap::from([(
+            id("empty"),
+            TagFile::from_json(r#"{"values":[]}"#).unwrap(),
+        )]);
+        let resolver = RecipeResolver::new(&items, &tags).unwrap();
+        for ingredient in ["[]", r##""#horizon:empty""##] {
+            let json = format!(
+                r#"{{"ingredient":{ingredient},"pattern":{CORNER},"result":{{"id":"stick"}}}}"#
+            );
+            let files = BTreeMap::from([(
+                id("blade"),
+                KnappingFile::from_json(&json).unwrap(),
+            )]);
+            let error = resolver.knapping(&files).unwrap_err().to_string();
+            assert!(
+                error.contains("horizon:blade")
+                    && error.contains("accepts no item"),
+                "{error}"
+            );
+        }
+    }
+
+    /// Unknown results, oversized stacks and broken patterns name the recipe.
+    #[test]
+    fn knapping_rejects_unknown_results_and_big_counts() {
+        let items = items();
+        for result in [r#"{"id":"missing"}"#, r#"{"id":"stick","count":65}"#] {
+            let json = format!(
+                r##"{{"ingredient":"#horizon:knappable","pattern":{CORNER},"result":{result}}}"##
+            );
+            let err = knapping(&items, &json).unwrap_err().to_string();
+            assert!(err.contains("horizon:blade"), "{err}");
+        }
+        let bad = r##"{"ingredient":"charcoal","pattern":["#"],"result":{"id":"stick"}}"##;
+        knapping(&items, bad).unwrap_err();
     }
 }

@@ -1,4 +1,5 @@
-"""Generates every Voxel Horizon texture, the player skin and shape, and the tool template models (standard library only).
+"""Generates every Voxel Horizon texture, the player skin and shape, the tool template models and
+the loose stone models (standard library only).
 
 Usage: python3 tools/texgen/texgen.py
 
@@ -10,6 +11,7 @@ import json
 import os
 
 import avatar
+import knapping
 import misc
 import models
 import plants
@@ -28,6 +30,7 @@ def main():
     folders = {
         "block": {**terrain.textures(), **wood.textures(), **plants.textures(), **misc.cracks(),
                   **misc.furnace(), "glass": misc.glass(), "lamp": misc.lamp(), "torch": misc.torch(),
+                  "rock": misc.rock(), "flint": misc.flint(),
                   "water": Image.stack([misc.water(k) for k in range(misc.FRAMES)])},
         "fluid": {"water_flow": Image.stack([misc.flow(k) for k in range(misc.FRAMES)])},
         "item": {**misc.items(), **wood.tool_parts()},
@@ -45,8 +48,16 @@ def main():
         json.dump(avatar.shape(poses.animations()), out, indent=1)
         out.write("\n")
     print("wrote the player shape to shapes/player.shape.json")
-    models.write(os.path.join(PACK, "models", "item"))
-    print("wrote the tool template models to models/item/")
+    models.write(os.path.join(PACK, "models", "item"), os.path.join(PACK, "models", "block"))
+    data = os.path.join(ASSETS, "content/data/horizon")
+    os.makedirs(os.path.join(data, "knapping"), exist_ok=True)
+    for name in knapping.PATTERNS:
+        with open(os.path.join(data, "knapping", f"flint_{name}.json"), "w") as out:
+            out.write(knapping.dumps(knapping.recipe(name)))
+        with open(os.path.join(PACK, "models", "item", f"flint_{name}.json"), "w") as out:
+            out.write(knapping.dumps(knapping.model(name)))
+    print(f"wrote {len(knapping.PATTERNS)} knapping recipes and their part models")
+    print("wrote the tool template models to models/item/ and the loose stones to models/block/")
 
 
 if __name__ == "__main__":

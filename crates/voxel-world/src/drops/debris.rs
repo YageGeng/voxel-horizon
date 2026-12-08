@@ -27,6 +27,15 @@ pub enum MiningDebris {
         /// Face the player is striking.
         face: Face,
     },
+    /// A knapped cell sheds a few tiny flakes of `state` from `point`, thrown toward `away`.
+    Chips {
+        /// What the flakes are made of.
+        state: BlockId,
+        /// Where the cell was.
+        point: Vec3,
+        /// Unit direction the flakes fly off in, away from the knapper's eyes.
+        away: Vec3,
+    },
     /// A removed block bursts into fragments filling its cell.
     Break {
         /// State that was removed.
@@ -43,6 +52,8 @@ pub struct Debris {
     velocity: Vec3,
     /// Seconds left before it disappears.
     life: f32,
+    /// Edge length in blocks before the final shrink.
+    size: f32,
 }
 
 /// Fragment models of each state; numeric states and layers belong to the loaded pack.
@@ -73,6 +84,10 @@ pub(super) struct DebrisSpawner<'w, 's> {
 impl MiningDebris {
     /// Chips thrown per hit round.
     const CHIPS: u32 = 2;
+    /// Flakes per knapped cell.
+    const FLAKES: u32 = 3;
+    /// Edge of a knapping flake in blocks, the size of a knapped cell.
+    const FLAKE: f32 = 0.012;
     /// Fragments per axis of a broken block.
     const GRID: u32 = 4;
     /// Furthest a chip starts from the struck point along the face, in blocks.
@@ -102,7 +117,39 @@ impl MiningDebris {
                         + lateral * 0.6
                         + Vec3::Y * rng.range(0.8, 1.6);
                     let life = rng.range(0.35, 0.7);
-                    spawner.spawn(state, position, Debris { velocity, life });
+                    spawner.spawn(
+                        state,
+                        position,
+                        Debris {
+                            velocity,
+                            life,
+                            size: Debris::SIZE,
+                        },
+                    );
+                }
+            }
+            Self::Chips { state, point, away } => {
+                for _ in 0..Self::FLAKES {
+                    let rng = &mut spawner.scatter;
+                    let jitter = Vec3::new(
+                        rng.range(-1., 1.),
+                        rng.range(-1., 1.),
+                        rng.range(-1., 1.),
+                    );
+                    // Flakes as small as a knapped cell, scattered a few centimetres.
+                    let velocity = away * rng.range(0.15, 0.35)
+                        + jitter * 0.1
+                        + Vec3::Y * rng.range(0.1, 0.3);
+                    let life = rng.range(0.3, 0.5);
+                    spawner.spawn(
+                        state,
+                        point + jitter * 0.004,
+                        Debris {
+                            velocity,
+                            life,
+                            size: Self::FLAKE,
+                        },
+                    );
                 }
             }
             Self::Break { state, cell } => {
@@ -138,7 +185,11 @@ impl MiningDebris {
                     spawner.spawn(
                         state,
                         origin + unit * extent,
-                        Debris { velocity, life },
+                        Debris {
+                            velocity,
+                            life,
+                            size: Debris::SIZE,
+                        },
                     );
                 }
             }
@@ -156,7 +207,7 @@ impl DebrisSpawner<'_, '_> {
                 .with_rotation(Quat::from_rotation_y(
                     self.scatter.range(0., TAU),
                 ))
-                .with_scale(Vec3::splat(Debris::SIZE)),
+                .with_scale(Vec3::splat(debris.size)),
             DespawnOnExit(GameState::InGame),
         );
         let (Some(textures), Some(materials), Some(meshes)) =
@@ -237,7 +288,7 @@ impl Debris {
             }
             piece.velocity.y =
                 (piece.velocity.y - Self::GRAVITY * dt).max(-32.);
-            let half = Vec3::splat(Self::SIZE * 0.5);
+            let half = Vec3::splat(piece.size * 0.5);
             let center = transform.translation;
             let hit = collider.sweep(
                 Aabb {
@@ -256,7 +307,7 @@ impl Debris {
                 piece.velocity.z *= grip;
             }
             transform.scale =
-                Vec3::splat(Self::SIZE * (piece.life / Self::FADE).min(1.));
+                Vec3::splat(piece.size * (piece.life / Self::FADE).min(1.));
         }
     }
 }

@@ -79,19 +79,32 @@ impl InputWindow<'_, '_> {
                 if gameplay && key == KeyCode::Escape && state.is_pressed() {
                     grab = CursorGrabMode::None;
                 }
-                if let Some(amount) = input.modifiers.read(key, state)
-                    && player_view
-                    && primary.is_some()
-                    && let Some(player) = &mut scene.player
+                let amount = input.modifiers.read(key, state);
+                // Screens without an off-hand cell, such as a chest's, ignore F.
+                let offhand = (key == KeyCode::KeyF && state.is_pressed())
+                    .then(|| storage.layout.offhand())
+                    .flatten();
+                // Q throws from and F swaps with the selected slot in play, or the hovered
+                // one in a menu.
+                let slot = if !player_view
+                    || primary.is_none()
+                    || amount.is_none() && offhand.is_none()
                 {
-                    let slot = if gameplay && grab != CursorGrabMode::None {
-                        storage.layout.hotbar(input.hotbar.selection.index())
-                    } else {
-                        batch.hovered(panel)
-                    };
-                    if let Some(slot) = slot {
+                    None
+                } else if gameplay && grab != CursorGrabMode::None {
+                    storage.layout.hotbar(input.hotbar.selection.index())
+                } else {
+                    batch.hovered(panel)
+                };
+                if let Some(slot) = slot {
+                    if let Some(amount) = amount
+                        && let Some(player) = &mut scene.player
+                    {
                         storage
                             .act(|menu| player.throw_from(menu, slot, amount));
+                    }
+                    if let Some(offhand) = offhand {
+                        storage.act(|menu| menu.swap(slot, offhand));
                     }
                 }
             }

@@ -679,14 +679,7 @@ impl FaceQuad {
     /// that `r × u` is the outward normal; corners are bottom-left,
     /// bottom-right, top-right, top-left as seen from outside.
     fn new(face: Face, b: &Aabb) -> FaceQuad {
-        let (r, u) = match face {
-            Face::Up => (Vec3::X, Vec3::NEG_Z),
-            Face::Down => (Vec3::X, Vec3::Z),
-            Face::North => (Vec3::NEG_X, Vec3::Y),
-            Face::South => (Vec3::X, Vec3::Y),
-            Face::East => (Vec3::NEG_Z, Vec3::Y),
-            Face::West => (Vec3::Z, Vec3::Y),
-        };
+        let (r, u) = face.basis();
         let n = face.normal().as_vec3();
         // Coordinate of the box end along signed axis `d` (masked).
         let along = |d: Vec3, far: bool| -> Vec3 {

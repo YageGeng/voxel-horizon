@@ -2,7 +2,7 @@
 use crate::{
     Biome, TerrainGenerator,
     hydrology::Landform,
-    meadow::{Footprint, HabitatTile, Meadow},
+    meadow::{Footprint, HabitatTile, LooseTile, Meadow},
     trees::{Canopy, Tree},
 };
 use voxel_block::BlockId;
@@ -84,6 +84,17 @@ impl TerrainTile {
                 .origin(glam::IVec2::new(x0, z0))
                 .build();
             habitat.populate(eligible, &trees, &mut meadow);
+        }
+        if let Some(blocks) = &g.ids.loose {
+            // Stones make way for flowers and reeds but lie over grass and ferns.
+            let keep = g.ids.habitats.map(|h| [h.flower, h.reed]);
+            LooseTile::builder()
+                .g(g)
+                .blocks(blocks)
+                .columns(&columns)
+                .origin(glam::IVec2::new(x0, z0))
+                .build()
+                .populate(keep.as_ref().map_or(&[], |k| k), &mut meadow);
         }
         meadow.exclude_surface_caves(g, x0, z0);
         Self::builder()

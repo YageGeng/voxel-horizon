@@ -4228,11 +4228,10 @@
      "frame": 0,
      "elements": {
       "UpperArmR": {
-       "rotationX": 30.0,
-       "rotationZ": 5.0
+       "rotationX": 60.0
       },
       "LowerArmR": {
-       "rotationX": 56.0
+       "rotationX": 55.0
       }
      }
     },
@@ -4240,11 +4239,10 @@
      "frame": 1,
      "elements": {
       "UpperArmR": {
-       "rotationX": 30.0,
-       "rotationZ": 5.0
+       "rotationX": 60.0
       },
       "LowerArmR": {
-       "rotationX": 56.0
+       "rotationX": 55.0
       }
      }
     }
@@ -4347,6 +4345,332 @@
        "rotationZ": 6.0
       },
       "LowerArmR": {
+       "rotationX": 52.0
+      },
+      "UpperTorso": {
+       "rotationX": 0.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "knapready",
+   "quantityframes": 60,
+   "onAnimationEnd": "Repeat",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    },
+    {
+     "frame": 1,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "knapstrike",
+   "quantityframes": 8,
+   "onAnimationEnd": "Stop",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    },
+    {
+     "frame": 4,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 43.0,
+       "rotationY": 40.6,
+       "rotationZ": 42.6
+      },
+      "LowerArmR": {
+       "rotationX": 112.8
+      }
+     }
+    },
+    {
+     "frame": 8,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "knapbounce",
+   "quantityframes": 5,
+   "onAnimationEnd": "Stop",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    },
+    {
+     "frame": 2,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 40.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 94.0
+      },
+      "UpperArmR": {
+       "rotationX": 61.0,
+       "rotationY": 22.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    },
+    {
+     "frame": 5,
+     "elements": {
+      "UpperTorso": {
+       "rotationX": 0.0
+      },
+      "UpperArmL": {
+       "rotationX": 41.0,
+       "rotationY": -34.0,
+       "rotationZ": -24.0
+      },
+      "LowerArmL": {
+       "rotationX": 96.0
+      },
+      "UpperArmR": {
+       "rotationX": 58.0,
+       "rotationY": 24.0,
+       "rotationZ": 28.0
+      },
+      "LowerArmR": {
+       "rotationX": 112.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "helditemready_l",
+   "quantityframes": 60,
+   "onAnimationEnd": "Repeat",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 30.0,
+       "rotationZ": -6.0
+      },
+      "LowerArmL": {
+       "rotationX": 52.0
+      }
+     }
+    },
+    {
+     "frame": 1,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 30.0,
+       "rotationZ": -6.0
+      },
+      "LowerArmL": {
+       "rotationX": 52.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "holdblock_l",
+   "quantityframes": 60,
+   "onAnimationEnd": "Repeat",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 60.0
+      },
+      "LowerArmL": {
+       "rotationX": 55.0
+      }
+     }
+    },
+    {
+     "frame": 1,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 60.0
+      },
+      "LowerArmL": {
+       "rotationX": 55.0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "code": "placeblock_l",
+   "quantityframes": 8,
+   "onAnimationEnd": "Stop",
+   "keyframes": [
+    {
+     "frame": 0,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 30.0,
+       "rotationZ": -6.0
+      },
+      "LowerArmL": {
+       "rotationX": 52.0
+      },
+      "UpperTorso": {
+       "rotationX": 0.0
+      }
+     }
+    },
+    {
+     "frame": 3,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 62.0,
+       "rotationZ": -4.0
+      },
+      "LowerArmL": {
+       "rotationX": 28.0
+      },
+      "UpperTorso": {
+       "rotationX": -6.0,
+       "rotationY": -4.0
+      }
+     }
+    },
+    {
+     "frame": 8,
+     "elements": {
+      "UpperArmL": {
+       "rotationX": 30.0,
+       "rotationZ": -6.0
+      },
+      "LowerArmL": {
        "rotationX": 52.0
       },
       "UpperTorso": {

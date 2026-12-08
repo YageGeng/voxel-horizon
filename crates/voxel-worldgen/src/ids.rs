@@ -1,12 +1,16 @@
 //! Worldgen block ids resolved to state ids.
 
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
+use voxel_block::{
+    BlockId, BlockRegistry, Face, ResourceLocation, SupportType,
+};
 use voxel_chunk::ChunkPos;
 
 use crate::generator::Sea;
 use crate::ores::OreRule;
-use crate::{HabitatBlocks, TreeBlocks, WorldgenConfig, WorldgenError};
+use crate::{
+    HabitatBlocks, LooseBlocks, TreeBlocks, WorldgenConfig, WorldgenError,
+};
 
 /// Default states of every block the generator places.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -24,6 +28,11 @@ pub(crate) struct WorldgenIds {
     pub(crate) birch: Option<TreeBlocks<BlockId>>,
     #[builder(default)]
     pub(crate) habitats: Option<HabitatBlocks<BlockId>>,
+    /// Loose stones scattered over dry ground.
+    #[builder(default)]
+    pub(crate) loose: Option<LooseBlocks<BlockId>>,
+    /// Surface roles whose top actually supports loose stones in this pack.
+    pub(crate) stone_supports: Vec<BlockId>,
     /// Inclusive upper water level paired with the registered state.
     #[builder(default)]
     pub(crate) sea: Option<Sea>,
@@ -121,6 +130,29 @@ impl WorldgenIds {
                     .build())
             })
             .transpose()?;
+        let loose = config
+            .loose
+            .as_ref()
+            .map(|names| -> Result<_, WorldgenError> {
+                for (field, chance) in [
+                    ("loose.rock_chance", names.rock_chance),
+                    ("loose.flint_chance", names.flint_chance),
+                ] {
+                    if !(0.0..=1.0).contains(&chance) {
+                        return Err(WorldgenError::InvalidChance {
+                            field,
+                            details: chance.to_string(),
+                        });
+                    }
+                }
+                Ok(LooseBlocks::builder()
+                    .rock(terrain("loose.rock", &names.rock)?)
+                    .flint(terrain("loose.flint", &names.flint)?)
+                    .rock_chance(names.rock_chance)
+                    .flint_chance(names.flint_chance)
+                    .build())
+            })
+            .transpose()?;
         let birch = blocks
             .birch
             .as_ref()
@@ -131,15 +163,29 @@ impl WorldgenIds {
                 })
             })
             .transpose()?;
+        let grass = terrain("grass", &blocks.grass)?;
+        let snowy_grass = terrain("snowy_grass", &blocks.snowy_grass)?;
+        let sand = terrain("sand", &blocks.sand)?;
+        let snow = terrain("snow", &blocks.snow)?;
+        let stone_supports = [grass, snowy_grass, sand, snow]
+            .into_iter()
+            .filter(|id| {
+                registry
+                    .state(*id)
+                    .is_face_sturdy(Face::Up, SupportType::Full)
+            })
+            .collect();
         let roles = Self::builder()
             .habitats(habitats)
+            .loose(loose)
+            .stone_supports(stone_supports)
             .birch(birch)
-            .grass(terrain("grass", &blocks.grass)?)
-            .snowy_grass(terrain("snowy_grass", &blocks.snowy_grass)?)
+            .grass(grass)
+            .snowy_grass(snowy_grass)
             .dirt(terrain("dirt", &blocks.dirt)?)
             .stone(terrain("stone", &blocks.stone)?)
-            .sand(terrain("sand", &blocks.sand)?)
-            .snow(terrain("snow", &blocks.snow)?)
+            .sand(sand)
+            .snow(snow)
             .oak(TreeBlocks {
                 log: terrain("log", &blocks.log)?,
                 leaves: terrain("leaves", &blocks.leaves)?,
@@ -213,6 +259,7 @@ mod tests {
         let mut config: WorldgenConfig =
             serde_json::from_value(settings).unwrap();
         config.habitats = None;
+        config.loose = None;
         config.ores.truncate(1);
         let ore = config.ores.first_mut().unwrap();
         ore.block = fence;

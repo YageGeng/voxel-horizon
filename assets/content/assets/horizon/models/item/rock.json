@@ -1,0 +1,12 @@
+{
+  "parent": "horizon:block/rock",
+  "display": {
+    "thirdperson_righthand": {
+      "translation": [0, 0.5, 0],
+      "scale": [0.35, 0.35, 0.35]
+    },
+    "ground": {
+      "scale": [1, 1, 1]
+    }
+  }
+}

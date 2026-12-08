@@ -28,6 +28,20 @@ impl Default for DisplayTransform {
     }
 }
 
+impl DisplayTransform {
+    /// The same pose in the other hand: reflected across the body's YZ plane, so the X
+    /// offset flips and turns about Y and Z reverse. Scale is unchanged.
+    #[must_use]
+    pub fn mirrored(self) -> Self {
+        let [x, y, z, w] = self.rotation.to_array();
+        Self {
+            translation: self.translation * Vec3::new(-1., 1., 1.),
+            rotation: Quat::from_xyzw(x, -y, -z, w),
+            scale: self.scale,
+        }
+    }
+}
+
 impl From<&TransformFile> for DisplayTransform {
     /// Converts MC units: degrees about X, Y then Z, and translations in 1/16 block.
     fn from(file: &TransformFile) -> Self {
@@ -267,5 +281,23 @@ mod tests {
             t.rotation
                 .abs_diff_eq(Quat::from_rotation_x(FRAC_PI_2), 1e-6)
         );
+    }
+
+    /// The left hand's pose mirrors the right's across the body: X offsets flip and turns
+    /// about Y and Z reverse; mirroring twice gives the pose back.
+    #[test]
+    fn mirrored_flips_across_the_body() {
+        let right = DisplayTransform {
+            translation: Vec3::new(1., 2., 3.),
+            rotation: Quat::from_rotation_y(0.5),
+            scale: Vec3::splat(0.4),
+        };
+        let left = right.mirrored();
+        assert_eq!(left.translation, Vec3::new(-1., 2., 3.));
+        assert!(
+            left.rotation.angle_between(Quat::from_rotation_y(-0.5)) < 1e-6
+        );
+        assert_eq!(left.scale, right.scale);
+        assert_eq!(left.mirrored(), right);
     }
 }

@@ -1,4 +1,5 @@
-"""Element models of the tool templates: smooth curves from any-angle segments and cord lashing.
+"""Element models of the tool templates (smooth curves from any-angle segments and cord lashing)
+and of the loose stones lying on the ground.
 
 Tools lie in the XY plane centred on z = 8 with the haft along 45 degrees, so the inherited
 `item/handheld` poses still fit. Units are 1/16 block. Blockbench can open the output but
@@ -161,8 +162,45 @@ def shovel():
     return t
 
 
-def write(folder):
-    """Writes `template_<tool>.json` for every tool into `folder`."""
+# Loose stones on the ground: (from, to, turn about Y) per stone, in block units. Block
+# elements keep Minecraft's angles, so the stones are set apart by 22.5 degree turns.
+LOOSE = {
+    # Three rounded pebbles of different sizes, big enough to spot in grass.
+    "rock": [([3, 0, 4], [9, 2.5, 9], 22.5), ([9, 0, 7.5], [13, 2, 11.5], 0.0),
+             ([5, 0, 10], [8.5, 1.6, 13], -22.5)],
+    # Two thin angular flakes.
+    "flint": [([3.5, 0, 5], [10, 1.2, 9], 22.5), ([8, 0, 8.5], [12.5, 1, 12.5], -22.5)],
+}
+
+
+def loose(name):
+    """The block model of loose stone `name`: low boxes on the floor of the cell, every face
+    reading the stone's own texture, which fills the whole tile."""
+    elements = []
+    for lo, hi, angle in LOOSE[name]:
+        (x0, y0, z0), (x1, y1, z1) = lo, hi
+        uv = {"up": [x0, z0, x1, z1], "down": [x0, z0, x1, z1],
+              "north": [x0, 16 - y1, x1, 16 - y0], "south": [x0, 16 - y1, x1, 16 - y0],
+              "east": [z0, 16 - y1, z1, 16 - y0], "west": [z0, 16 - y1, z1, 16 - y0]}
+        faces = {side: {"uv": [r(v) for v in uv[side]], "texture": "#stone"} for side in SIDES}
+        faces["down"]["cullface"] = "down"
+        el = {"from": [r(v) for v in lo], "to": [r(v) for v in hi], "faces": faces}
+        if angle:
+            centre = [r((x0 + x1) / 2), r(y0), r((z0 + z1) / 2)]
+            el["rotation"] = {"origin": centre, "axis": "y", "angle": angle}
+        elements.append(el)
+    return {"ambientocclusion": False,
+            "textures": {"particle": "#stone", "stone": f"horizon:block/{name}"},
+            "elements": elements}
+
+
+def write(items, blocks):
+    """Writes `template_<tool>.json` for every tool into `items` and the loose stones'
+    models into `blocks`."""
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
-        with open(os.path.join(folder, f"template_{name}.json"), "w") as out:
+        with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())
+    for name in LOOSE:
+        with open(os.path.join(blocks, f"{name}.json"), "w") as out:
+            json.dump(loose(name), out, indent=2)
+            out.write("\n")

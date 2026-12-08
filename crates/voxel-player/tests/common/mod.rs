@@ -5,10 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bevy::input::InputPlugin;
+use bevy::input::{
+    ButtonState, InputPlugin,
+    keyboard::{Key, KeyboardInput, NativeKey},
+};
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
+use bevy::window::{PrimaryWindow, WindowEvent};
 use voxel_assets::{
     Blocks, GameState, Hotbar, ItemRegistry, Items, Recipes, Translations,
 };
@@ -126,6 +130,19 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             "torch",
             include_str!(
                 "../../../../assets/content/data/horizon/block/torch.json"
+            ),
+        ),
+        // The shipped loose stones, picked up by hand.
+        (
+            "rock",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/rock.json"
+            ),
+        ),
+        (
+            "flint",
+            include_str!(
+                "../../../../assets/content/data/horizon/block/flint.json"
             ),
         ),
     ].into_iter().chain(
@@ -362,10 +379,41 @@ pub fn pickaxe_items(
             material("stick"),
             material("iron_ingot"),
             material("coal"),
+            material("flint_knife_blade"),
             wooden,
         ],
     )
     .expect("test items")
+}
+
+/// Two knapping recipes over flint, both making a knife blade: recipe 0 keeps only the
+/// top-left cell, so 99 cells come off; recipe 1 keeps all but the last cell, so one does.
+pub fn knapping(items: &ItemRegistry) -> voxel_assets::KnappingRecipes {
+    let item = |name: &str| {
+        items
+            .by_name(&name.parse().expect("item id"))
+            .expect("fixture item")
+    };
+    let flint = item("flint");
+    let pattern = |keep: &dyn Fn(usize) -> bool| {
+        let rows: Vec<String> = (0..10)
+            .map(|row| {
+                (0..10)
+                    .map(|col| if keep(row * 10 + col) { '#' } else { '_' })
+                    .collect()
+            })
+            .collect();
+        voxel_inventory::KnappingPattern::parse(&rows).expect("fixture pattern")
+    };
+    let recipe = |pattern| voxel_inventory::KnappingRecipe {
+        ingredient: Ingredient::from(flint),
+        pattern,
+        result: ItemStack::new(item("flint_knife_blade"), 1),
+    };
+    voxel_assets::KnappingRecipes(vec![
+        recipe(pattern(&|cell| cell == 0)),
+        recipe(pattern(&|cell| cell != 99)),
+    ])
 }
 
 /// Vanilla recipes over the fixture's items: a log makes four planks, two stacked planks four
@@ -499,6 +547,8 @@ pub fn player_app_unstarted(
     ))
     .expect("worldgen parses");
     config.seed = 20_261_128;
+    // Stones on the generated ground would only get in the way of these scenes.
+    config.loose = None;
     configure(&mut config);
     let generator =
         TerrainGenerator::new(config, &registry).expect("player test terrain");
@@ -507,6 +557,7 @@ pub fn player_app_unstarted(
     app.insert_resource(Hotbar(vec![log]));
     let items = pickaxe_items(&registry, ItemDisplay::default());
     app.insert_resource(recipes(&items));
+    app.insert_resource(knapping(&items));
     app.insert_resource(Items(Arc::new(items)));
     app.insert_resource(Blocks(Arc::clone(&registry)));
     app.insert_resource(translations());
@@ -567,4 +618,49 @@ pub fn feet(app: &mut App) -> Vec3 {
     let world = app.world_mut();
     let mut q = world.query_filtered::<&PhysicsPos, With<Player>>();
     q.iter(world).next().expect("player exists").curr
+}
+
+/// Sends a physical key through the same input stage as the window.
+pub fn key(app: &mut App, code: KeyCode, state: ButtonState) {
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .unwrap_or(Entity::PLACEHOLDER);
+    let event = KeyboardInput {
+        key_code: code,
+        logical_key: Key::Unidentified(NativeKey::Unidentified),
+        state,
+        text: None,
+        repeat: false,
+        window,
+    };
+    world.write_message(event.clone());
+    world.write_message(WindowEvent::from(event));
+}
+
+/// Presses and releases `code` over two frames.
+pub fn tap(app: &mut App, code: KeyCode) {
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        key(app, code, state);
+        app.update();
+    }
+}
+
+/// The entity called `name`, if one exists.
+pub fn named(app: &mut App, name: &str) -> Option<Entity> {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &Name)>()
+        .iter(world)
+        .find(|(_, n)| n.as_str() == name)
+        .map(|(entity, _)| entity)
+}
+
+/// Press the control or list entry called `name`, then let the frame apply it.
+pub fn press(app: &mut App, name: &str) {
+    let entity = named(app, name).expect("the pressed entity exists");
+    app.world_mut()
+        .trigger(bevy::ui_widgets::Activate { entity });
+    app.update();
 }

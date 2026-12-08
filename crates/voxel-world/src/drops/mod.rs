@@ -12,6 +12,7 @@ pub use debris::{Debris, MiningDebris};
 pub(crate) use index::{DropBin, DropIndex};
 pub(crate) use lighting::ChunkIllumination;
 use lighting::ItemLight;
+pub use lighting::LightFrom;
 use merge::GroundStacks;
 pub(crate) use merge::MergeSlot;
 
@@ -158,11 +159,20 @@ impl DroppedItem {
         &mut self,
         bag: &mut Container<N>,
     ) -> u8 {
+        self.collect_within(bag, 0..N)
+    }
+
+    /// Gives the selected slots as much as fits and returns the number of items transferred.
+    pub fn collect_within<const N: usize>(
+        &mut self,
+        bag: &mut Container<N>,
+        cells: std::ops::Range<usize>,
+    ) -> u8 {
         if !self.ready() {
             return 0;
         }
         let before = self.stack.count;
-        self.stack.count = bag.insert(self.stack);
+        self.stack.count = bag.insert_within(cells, self.stack);
         // A player standing over a full bag need not retry every fixed tick.
         self.pickup_delay = 0.4;
         before - self.stack.count

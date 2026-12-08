@@ -18,3 +18,21 @@ fn collection_fills_existing_stacks_before_empty_slots() {
     assert!(bag.collect_one(Item::new(1, 64)));
     assert_eq!(bag.stack(0).unwrap().count, 1);
 }
+
+/// Collection never tops up the off hand, even with the same item and a full bag.
+#[test]
+fn collection_skips_the_offhand() {
+    let stone = Item::new(1, 64);
+    let mut bag = Inventory {
+        slots: (0..Inventory::OFFHAND)
+            .map(|cell| (cell, ItemStack::new(Item::new(2, 64), 64)))
+            .chain([(Inventory::OFFHAND, ItemStack::new(stone, 1))])
+            .collect(),
+        ..Inventory::default()
+    };
+    assert!(!bag.collect_one(stone));
+    assert_eq!(
+        bag.stack(Inventory::OFFHAND),
+        Some(ItemStack::new(stone, 1))
+    );
+}

@@ -179,3 +179,14 @@ fn wear_breaks_a_tool_at_its_limit() {
     assert!(!worn(pick, 1, 2).is_valid());
     assert!(!worn(block(1), 1, 1).is_valid());
 }
+
+/// Inserting within a range fills only those cells, even when a matching partial stack sits
+/// outside it.
+#[test]
+fn insert_within_leaves_other_cells_alone() {
+    let mut bag: Container<3> =
+        [(2, ItemStack::new(block(1), 5))].into_iter().collect();
+    assert_eq!(bag.insert_within(0..2, ItemStack::new(block(1), 3)), 0);
+    assert_eq!(bag.stack(2), Some(ItemStack::new(block(1), 5)));
+    assert_eq!(bag.stack(0), Some(ItemStack::new(block(1), 3)));
+}

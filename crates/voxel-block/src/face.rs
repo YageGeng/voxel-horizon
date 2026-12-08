@@ -51,6 +51,20 @@ impl Face {
         }
     }
 
+    /// Right and up for an upright quad viewed from outside the face.
+    /// Their cross product points along the outward normal.
+    #[must_use]
+    pub const fn basis(self) -> (Vec3, Vec3) {
+        match self {
+            Face::Up => (Vec3::X, Vec3::NEG_Z),
+            Face::Down => (Vec3::X, Vec3::Z),
+            Face::North => (Vec3::NEG_X, Vec3::Y),
+            Face::South => (Vec3::X, Vec3::Y),
+            Face::East => (Vec3::NEG_Z, Vec3::Y),
+            Face::West => (Vec3::Z, Vec3::Y),
+        }
+    }
+
     /// The face pointing the other way.
     #[must_use]
     pub const fn opposite(self) -> Face {

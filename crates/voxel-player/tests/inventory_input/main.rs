@@ -5,15 +5,17 @@ mod common;
 mod crafting;
 mod furnace;
 mod menu;
+mod offhand;
 mod settings;
 mod throwing;
+
+use common::{key, named, tap};
 
 use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input::{
     ButtonState,
-    keyboard::{Key, KeyboardInput, NativeKey},
     mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
 };
 use bevy::prelude::*;
@@ -21,30 +23,11 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
 };
-use voxel_player::Item;
 use voxel_player::{
     HotbarSelection, Inventory, InventorySlot, Look, MoveIntent, Player,
 };
+use voxel_player::{Item, ItemStack};
 use voxel_world::{ReadVoxels, VoxelReader};
-
-/// Sends a physical key through the same input stage as the window.
-fn key(app: &mut App, code: KeyCode, state: ButtonState) {
-    let world = app.world_mut();
-    let window = world
-        .query_filtered::<Entity, With<PrimaryWindow>>()
-        .single(world)
-        .unwrap_or(Entity::PLACEHOLDER);
-    let event = KeyboardInput {
-        key_code: code,
-        logical_key: Key::Unidentified(NativeKey::Unidentified),
-        state,
-        text: None,
-        repeat: false,
-        window,
-    };
-    world.write_message(event.clone());
-    world.write_message(WindowEvent::from(event));
-}
 
 /// Sends a mouse press or release through Bevy.
 fn button(app: &mut App, button: MouseButton, state: ButtonState) {
@@ -110,12 +93,6 @@ fn inventory_respects_camera_and_uncaptured_cursor() {
         .world_mut()
         .spawn((Window::default(), PrimaryWindow, CursorOptions::default()))
         .id();
-    let tap = |app: &mut App, code| {
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            key(app, code, state);
-            app.update();
-        }
-    };
     tap(&mut app, KeyCode::F4);
     tap(&mut app, KeyCode::KeyE);
     let world = app.world_mut();
@@ -130,18 +107,22 @@ fn inventory_respects_camera_and_uncaptured_cursor() {
     tap(&mut app, KeyCode::F4);
     tap(&mut app, KeyCode::KeyE);
     let world = app.world_mut();
-    assert_eq!(
-        world
-            .query::<&InventorySlot>()
-            .iter(world)
-            .filter_map(InventorySlot::panel_index)
-            .count(),
-        Inventory::SLOTS
-    );
+    let cells: Vec<_> = world
+        .query::<&InventorySlot>()
+        .iter(world)
+        .filter_map(InventorySlot::panel_index)
+        .collect();
+    assert_eq!(cells.len(), Inventory::SLOTS);
+    assert!(cells.contains(&Inventory::OFFHAND), "the off-hand cell");
     tap(&mut app, KeyCode::KeyE);
     let cursor = app.world().get::<CursorOptions>(window).unwrap();
     assert!(cursor.visible);
     assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+}
+
+/// The bag's stack in `slot`.
+fn stack(app: &App, slot: usize) -> Option<ItemStack> {
+    app.world().resource::<Inventory>().stack(slot)
 }
 
 /// Returns the window that would have generated the native input.
@@ -167,8 +148,12 @@ fn layout(app: &mut App) {
     }
 }
 
-/// Centers used by the synthetic layout, with storage above the hotbar.
+/// Centers used by the synthetic layout, with storage above the hotbar and the off hand
+/// below it.
 fn center(index: usize) -> Vec2 {
+    if index == Inventory::OFFHAND {
+        return Vec2::new(20., 180.);
+    }
     Vec2::new(
         (index % 9) as f32 * 40. + 20.,
         ((index / 9 + 3) % 4) as f32 * 40. + 20.,
@@ -261,7 +246,7 @@ fn inventory_clicks_move_items_without_changing_the_world() {
             .iter(world)
             .filter_map(InventorySlot::panel_index)
             .count(),
-        36
+        Inventory::SLOTS
     );
     key(&mut app, KeyCode::KeyE, ButtonState::Released);
     key(&mut app, KeyCode::KeyW, ButtonState::Released);

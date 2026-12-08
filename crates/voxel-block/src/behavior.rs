@@ -56,6 +56,11 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub needs_support: bool,
+    /// Lies loose on the ground, like a pebble: using it picks it up by hand, and its item
+    /// is set down only deliberately, with Shift held, on the top of a block.
+    #[serde(default)]
+    #[builder(default)]
+    pub loose: bool,
     /// Property (`up`, `north`, `east`, `south`, `west`) naming the way the block points
     /// away from what holds it, like vanilla torch and wall torch: `up` stands on the
     /// middle of the top below, a side hangs on the whole face behind it. Placement tries
@@ -148,6 +153,7 @@ pub(crate) struct BlockBehavior {
     chest: bool,
     crafting_table: bool,
     needs_support: bool,
+    loose: bool,
 }
 
 impl BlockBehavior {
@@ -236,6 +242,7 @@ impl BlockBehavior {
             .chest(file.chest)
             .crafting_table(file.crafting_table)
             .needs_support(file.needs_support)
+            .loose(file.loose)
             .build())
     }
 
@@ -360,6 +367,15 @@ impl BlockRegistry {
             .behavior
             .as_ref()
             .is_some_and(|behavior| behavior.crafting_table)
+    }
+
+    /// Whether this state lies loose on the ground, to be picked up by hand.
+    #[must_use]
+    pub fn is_loose(&self, id: BlockId) -> bool {
+        self.block_of(id)
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| behavior.loose)
     }
 
     /// Whether interacting with this state opens a furnace.

@@ -1,10 +1,11 @@
 //! The Escape settings screen, translated interface text and the hovered item's name.
 use bevy::input::ButtonState;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, ValueChange};
+use bevy::ui_widgets::ValueChange;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use super::{button, center, common, key, layout, pointer};
+use super::{button, center, common, key, layout, named, pointer, tap};
+use common::press;
 use voxel_player::{
     GameSettings, Inventory, Item, MoveIntent, PlayerCamera, SpectatorCamera,
 };
@@ -26,24 +27,6 @@ fn captured_scene() -> (App, Entity) {
         .id();
     app.update();
     (app, window)
-}
-
-/// Presses and releases `code` over two frames.
-fn tap(app: &mut App, code: KeyCode) {
-    for state in [ButtonState::Pressed, ButtonState::Released] {
-        key(app, code, state);
-        app.update();
-    }
-}
-
-/// The entity called `name`, if one exists.
-fn named(app: &mut App, name: &str) -> Option<Entity> {
-    let world = app.world_mut();
-    world
-        .query::<(Entity, &Name)>()
-        .iter(world)
-        .find(|(_, n)| n.as_str() == name)
-        .map(|(entity, _)| entity)
 }
 
 /// Every visible text, for checking what the player reads.
@@ -96,13 +79,6 @@ fn escape_opens_settings_that_hold_the_pointer_until_closed() {
     tap(&mut app, KeyCode::Escape);
     assert!(named(&mut app, "menu.inventory").is_none());
     assert!(named(&mut app, "Settings screen").is_none());
-}
-
-/// Press the control or list entry called `name`, then let the frame apply it.
-fn press(app: &mut App, name: &str) {
-    let entity = named(app, name).expect("the pressed entity exists");
-    app.world_mut().trigger(Activate { entity });
-    app.update();
 }
 
 /// The language list switches every label to Chinese, the switch, tier segments and slider
@@ -185,8 +161,8 @@ fn settings_controls_translate_text_and_move_the_lens() {
     assert!(named(&mut app, "Settings screen").is_none());
 }
 
-/// Hovering a stack names it in the chosen language; empty cells and a carried stack hide
-/// the name.
+/// Hovering a stack names it in the chosen language; empty cells, except the off hand, and
+/// a carried stack hide the name.
 #[test]
 fn hovered_stacks_show_their_translated_name() {
     let mut app = common::player_app(true);
@@ -219,9 +195,40 @@ fn hovered_stacks_show_their_translated_name() {
     pointer(&mut app, center(1));
     app.update();
     assert_eq!(shown(&mut app), None);
+    // Changes while hidden must be reflected when the same stack is hovered again.
+    app.world_mut().resource_mut::<GameSettings>().language = "en_us".into();
+    app.update();
+    pointer(&mut app, center(0));
+    app.update();
+    assert_eq!(shown(&mut app).as_deref(), Some("Log"));
+    app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
+    // The empty off-hand cell names itself.
+    pointer(&mut app, center(Inventory::OFFHAND));
+    app.update();
+    assert_eq!(shown(&mut app).as_deref(), Some("副手"));
     pointer(&mut app, center(0));
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
     pointer(&mut app, center(1));
     app.update();
     assert_eq!(shown(&mut app), None);
+}
+
+/// The new panel must label its first hovered slot even when the previous panel named it too.
+#[test]
+fn reopened_inventory_labels_the_same_offhand() {
+    let (mut app, _) = captured_scene();
+    app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
+    for _ in 0..2 {
+        tap(&mut app, KeyCode::KeyE);
+        layout(&mut app);
+        pointer(&mut app, center(Inventory::OFFHAND));
+        app.update();
+        let label = named(&mut app, "Item name").unwrap();
+        assert_ne!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "副手");
+        tap(&mut app, KeyCode::Escape);
+    }
 }

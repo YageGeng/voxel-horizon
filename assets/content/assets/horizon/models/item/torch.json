@@ -1,0 +1,10 @@
+{
+  "parent": "horizon:block/torch",
+  "display": {
+    "thirdperson_righthand": {
+      "rotation": [-90, 0, 0],
+      "translation": [0, 0, -2.5],
+      "scale": [0.42, 0.42, 0.42]
+    }
+  }
+}
