@@ -394,7 +394,6 @@ static AIR_STATE: BlockState = BlockState {
     partial_sides: None,
     collision: Vec::new(),
     selection: Vec::new(),
-    model_outline: false,
     layer: crate::Layer::Opaque,
     solid: false,
     fluid: None,

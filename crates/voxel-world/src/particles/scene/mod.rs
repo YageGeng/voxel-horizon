@@ -9,6 +9,7 @@ use bevy::{
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+        render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases},
         render_resource::{binding_types::*, *},
         renderer::RenderDevice,
         sync_world::{MainEntity, RenderEntity},
@@ -38,6 +39,12 @@ impl Plugin for ParticleScenePlugin {
                 Render,
                 (
                     (
+                        Self::remove_stale_draws::<Opaque3d>,
+                        Self::remove_stale_draws::<AlphaMask3d>,
+                    )
+                        .in_set(RenderSystems::Queue)
+                        .before(EffectSystems::QueueEffects),
+                    (
                         SceneDraw::<Opaque3d>::install_binned,
                         SceneDraw::<AlphaMask3d>::install_binned,
                         SceneDraw::<Transparent3d>::install_sorted,
@@ -50,6 +57,29 @@ impl Plugin for ParticleScenePlugin {
                         .run_if(resource_exists::<ShadowSamplers>),
                 ),
             );
+    }
+}
+
+impl ParticleScenePlugin {
+    /// Hanabi 0.20 creates temporary draw entities every frame. Bevy retains opaque and
+    /// masked bins, so evict departed draw entities before Hanabi queues their replacements.
+    fn remove_stale_draws<P: BinnedPhaseItem>(
+        mut views: ResMut<'_, ViewBinnedRenderPhases<P>>,
+        entities: Query<'_, '_, Entity>,
+        mut stale: Local<'_, Vec<MainEntity>>,
+    ) {
+        for phase in views.0.values_mut() {
+            for bin in phase.non_mesh_items.values() {
+                stale.extend(bin.entities.iter().filter_map(
+                    |(main, render)| {
+                        (!entities.contains(*render)).then_some(*main)
+                    },
+                ));
+            }
+            for main in stale.drain(..) {
+                phase.remove(main);
+            }
+        }
     }
 }
 
@@ -75,15 +105,14 @@ impl FragmentShaders {
         mut shaders: ResMut<'_, Self>,
     ) {
         shaders.0.clear();
-        let mut active = false;
-        for (id, effect, live) in &effects {
-            active |= live;
+        // Idle pooled instances draw nothing until a live burst claims one.
+        if !effects.iter().any(|(.., live)| live) {
+            return;
+        }
+        for (id, effect, _) in &effects {
             if let Some(program) = effect.get_configured_shaders() {
                 shaders.0.insert(id.into(), program.render.id());
             }
-        }
-        if !active {
-            shaders.0.clear();
         }
     }
 }

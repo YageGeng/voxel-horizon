@@ -5,6 +5,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
 use voxel_assets::KnappingRecipes;
+use voxel_inventory::KnappingPattern;
 
 use super::view::KnapCore;
 use super::{KnapCell, Knapping};
@@ -16,7 +17,7 @@ pub struct KnapHover(pub Option<usize>);
 
 /// Cursor input for the primary window shared by native and replayed pointing.
 #[derive(SystemParam)]
-pub(crate) struct KnapPointer<'w, 's> {
+pub(super) struct KnapPointer<'w, 's> {
     window: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
     events: MessageReader<'w, 's, WindowEvent>,
     /// The position at the end of the previous batch for this window.
@@ -68,9 +69,9 @@ impl KnapCore {
     #[expect(
         clippy::cast_sign_loss,
         clippy::cast_possible_truncation,
-        reason = "the row and column are whole numbers checked to lie in 0..10 first"
+        reason = "the row and column are whole numbers checked to lie on the grid first"
     )]
-    pub(crate) fn cell_at(core: &GlobalTransform, ray: Ray3d) -> Option<usize> {
+    fn cell_at(core: &GlobalTransform, ray: Ray3d) -> Option<usize> {
         let to_local = core.affine().inverse();
         let origin = to_local.transform_point3(ray.origin);
         let direction = to_local.transform_vector3(*ray.direction);
@@ -79,15 +80,16 @@ impl KnapCore {
             return None;
         }
         let hit = origin + direction * (-origin.z / direction.z);
-        let half = Self::CELL * 5.;
-        let col = ((hit.x + half) / Self::CELL).floor();
-        let row = ((half - hit.y) / Self::CELL).floor();
-        ((0.0..10.).contains(&col) && (0.0..10.).contains(&row))
-            .then(|| row as usize * 10 + col as usize)
+        let col = ((hit.x + Self::HALF) / Self::CELL).floor();
+        let row = ((Self::HALF - hit.y) / Self::CELL).floor();
+        const SIZE: usize = KnappingPattern::SIZE;
+        let grid = 0.0..SIZE as f32;
+        (grid.contains(&col) && grid.contains(&row))
+            .then(|| row as usize * SIZE + col as usize)
     }
 
     /// Finds the cell under the cursor and asks to strike it on a left click.
-    pub(crate) fn pick(
+    pub(super) fn pick(
         state: Res<'_, Knapping>,
         mut pointer: KnapPointer<'_, '_>,
         cameras: Query<'_, '_, (&Camera, &GlobalTransform), With<PlayerCamera>>,
@@ -130,24 +132,19 @@ impl KnapCore {
     }
 
     /// Outlines the cell under the cursor: white if it can come off, red if the recipe keeps it.
-    pub(crate) fn highlight(
+    pub(super) fn highlight(
         state: Res<'_, Knapping>,
         hover: Res<'_, KnapHover>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         cores: Query<'_, '_, &GlobalTransform, With<Self>>,
         mut gizmos: Gizmos<'_, '_>,
     ) {
-        let (Knapping::Striking(_, work), Some(cell)) = (*state, hover.0)
+        let (Some((_, work, recipe)), Some(cell), Ok(core)) =
+            (state.work(recipes.as_deref()), hover.0, cores.single())
         else {
             return;
         };
-        let (Ok(core), Some(recipe)) = (
-            cores.single(),
-            recipes.as_deref().and_then(|r| r.0.get(work.recipe)),
-        ) else {
-            return;
-        };
-        if work.removed & (1 << cell) != 0 {
+        if work.is_removed(cell) {
             return;
         }
         let color = if recipe.pattern.keeps(cell) {

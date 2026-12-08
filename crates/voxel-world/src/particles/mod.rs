@@ -4,20 +4,14 @@ mod effect;
 mod emitters;
 mod scene;
 mod surface;
-pub(crate) mod terrain;
+mod terrain;
 
 use std::collections::HashMap;
 
-use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d};
 use bevy::ecs::system::SystemParam;
 use bevy::light::Atmosphere;
 use bevy::prelude::*;
-use bevy::render::{
-    ExtractSchedule, Render, RenderApp, RenderSystems,
-    render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases},
-    sync_world::MainEntity,
-};
-use bevy_hanabi::EffectSystems;
+use bevy::render::{ExtractSchedule, RenderApp};
 use bevy_hanabi::prelude::{
     EffectAsset, EffectMaterial, EffectMesh, EffectProperties, HanabiPlugin,
 };
@@ -90,16 +84,7 @@ impl Plugin for WorldParticlePlugin {
             app.add_plugins(HanabiPlugin);
         }
         app.sub_app_mut(RenderApp)
-            .add_systems(ExtractSchedule, BurstPool::arm_uploaded)
-            .add_systems(
-                Render,
-                (
-                    Self::remove_stale_draws::<Opaque3d>,
-                    Self::remove_stale_draws::<AlphaMask3d>,
-                )
-                    .in_set(RenderSystems::Queue)
-                    .before(EffectSystems::QueueEffects),
-            );
+            .add_systems(ExtractSchedule, BurstPool::arm_uploaded);
         app.add_plugins((ParticleTerrainPlugin, scene::ParticleScenePlugin))
             .init_resource::<FragmentEffects>()
             .init_resource::<BurstPool>()
@@ -125,30 +110,13 @@ impl Plugin for WorldParticlePlugin {
                 )
                     .run_if(in_state(GameState::InGame)),
             )
+            .add_systems(
+                OnEnter(GameState::InGame),
+                FragmentEffects::prepare
+                    .run_if(resource_exists::<Blocks>)
+                    .run_if(resource_exists::<BlockTextures>),
+            )
             .add_systems(OnExit(GameState::InGame), FragmentEffects::clear);
-    }
-}
-
-impl WorldParticlePlugin {
-    /// Hanabi 0.20 creates temporary draw entities every frame. Bevy retains opaque and
-    /// masked bins, so evict departed draw entities before Hanabi queues their replacements.
-    fn remove_stale_draws<P: BinnedPhaseItem>(
-        mut views: ResMut<'_, ViewBinnedRenderPhases<P>>,
-        entities: Query<'_, '_, Entity>,
-        mut stale: Local<'_, Vec<MainEntity>>,
-    ) {
-        for phase in views.0.values_mut() {
-            for bin in phase.non_mesh_items.values() {
-                stale.extend(bin.entities.iter().filter_map(
-                    |(main, render)| {
-                        (!entities.contains(*render)).then_some(*main)
-                    },
-                ));
-            }
-            for main in stale.drain(..) {
-                phase.remove(main);
-            }
-        }
     }
 }
 
@@ -272,6 +240,19 @@ impl FragmentEffects {
                 Transform::from_translation(burst.origin.as_vec3()),
             ));
         }
+    }
+
+    /// Bakes the pack's surface and collision tables on entering a world, so the first hit
+    /// or knap does not stall on them.
+    fn prepare(
+        blocks: Res<'_, Blocks>,
+        textures: Res<'_, BlockTextures>,
+        mut surfaces: ResMut<'_, DebrisSurfaces>,
+        mut terrain: ResMut<'_, ParticleTerrain>,
+        mut images: ResMut<'_, Assets<Image>>,
+    ) {
+        surfaces.prepare(&blocks, &textures, &mut images);
+        terrain.prepare(&blocks.0, &mut images);
     }
 
     /// Drops queued events, meshes and effect handles belonging to the outgoing pack.

@@ -183,13 +183,10 @@ pub struct DropStep;
 pub struct DroppedItemPlugin;
 
 impl Plugin for DroppedItemPlugin {
-    /// Wires fixed physics, chunk streaming and shared item models into the game.
+    /// Wires fixed physics, chunk streaming and shared item models into the game, with the
+    /// chunk lighting that drops, held items and fragments sample.
     fn build(&self, app: &mut App) {
-        // Standalone users retain the same lighting and mining effects as the full world.
-        if !app.is_plugin_added::<ChunkLightingPlugin>() {
-            app.add_plugins(ChunkLightingPlugin);
-        }
-        app.add_plugins(crate::particles::WorldParticlePlugin)
+        app.add_plugins(ChunkLightingPlugin)
             .init_resource::<DropIndex>()
             .init_resource::<GroundStacks>()
             .add_observer(GroundStacks::unregister)

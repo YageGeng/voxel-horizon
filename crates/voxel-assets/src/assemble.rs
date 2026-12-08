@@ -275,7 +275,7 @@ impl ContentAssets<'_> {
             let meta = files.metadata(id);
             animated +=
                 usize::from(meta.is_some_and(|m| m.animation.is_some()));
-            target.push_with_metadata(id, image, meta)?;
+            target.push(id, image, meta)?;
         }
         for (id, file) in &files.composites {
             array.push_composite(id, file, |source| {

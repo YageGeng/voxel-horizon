@@ -22,10 +22,11 @@ impl TextureLayer {
         data.extend_from_slice(&level);
         while edge > 1 {
             let texels = level.as_chunks::<4>().0;
-            let next = match (self.preserve_coverage, edge % 2) {
-                (false, _) => Self::downsample::<false>(texels, edge),
-                (true, 0) => Self::downsample::<true>(texels, edge),
-                (true, _) => Self::downsample_odd_cutout(texels, edge),
+            // Pushing checks that the edge is a power of two, so every level halves evenly.
+            let next = if self.preserve_coverage {
+                Self::downsample::<true>(texels, edge)
+            } else {
+                Self::downsample::<false>(texels, edge)
             };
             let start = data.len();
             data.extend_from_slice(&next);
@@ -69,37 +70,6 @@ impl TextureLayer {
                 let weight = if CUTOUT { alpha.max(1) } else { 4 };
                 next.extend(rgb.map(|sum| (sum / weight) as u8));
                 next.push((alpha / 4) as u8);
-            }
-        }
-        next
-    }
-
-    /// Integrates coverage and pigment over each destination texel's full fractional source area.
-    fn downsample_odd_cutout(texels: &[[u8; 4]], edge: usize) -> Vec<u8> {
-        let half = edge / 2;
-        let mut next = Vec::with_capacity(half * half * 4);
-        // An odd edge is 2*half+1. In units of 1/half, destination x overlaps
-        // source columns 2*x..=2*x+2 by half-x, half and x+1 respectively.
-        let widths = |x: usize| [half - x, half, x + 1];
-        let area = (edge as u64).pow(2);
-        for y in 0..half {
-            for x in 0..half {
-                let mut rgb = [0_u64; 3];
-                let mut alpha = 0;
-                for (dy, h) in widths(y).into_iter().enumerate() {
-                    for (dx, w) in widths(x).into_iter().enumerate() {
-                        let i = (2 * y + dy) * edge + 2 * x + dx;
-                        let [r, g, b, a] =
-                            texels.get(i).copied().unwrap_or_default();
-                        let opacity = u64::from(a) * w as u64 * h as u64;
-                        alpha += opacity;
-                        for (sum, channel) in rgb.iter_mut().zip([r, g, b]) {
-                            *sum += opacity * u64::from(channel);
-                        }
-                    }
-                }
-                next.extend(rgb.map(|sum| (sum / alpha.max(1)) as u8));
-                next.push((alpha / area) as u8);
             }
         }
         next
@@ -156,45 +126,6 @@ impl TextureLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Opaque strips on either edge cover the same area through odd-sized mip transitions.
-    #[test]
-    fn odd_cutout_mips_include_the_outer_row_and_column() {
-        for (edge, expected) in
-            [(3_usize, &[141][..]), (5, &[0, 204, 204, 244, 163][..])]
-        {
-            for mirrored in [false, true] {
-                let pixels = (0..edge * edge)
-                    .flat_map(|i| {
-                        let (x, y) = if mirrored {
-                            (edge - 1 - i % edge, edge - 1 - i / edge)
-                        } else {
-                            (i % edge, i / edge)
-                        };
-                        let visible = x > edge / 2 || y > edge / 2;
-                        [36, 211, 80, if visible { 255 } else { 0 }]
-                    })
-                    .collect();
-                let layer = TextureLayer {
-                    pixels,
-                    animation: [1, 1],
-                    preserve_coverage: true,
-                };
-                let mut output = Vec::new();
-                layer.append_mips(edge, &mut output);
-                let mut alpha: Vec<_> = output[edge * edge * 4..]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| p[3])
-                    .collect();
-                if mirrored {
-                    alpha[..(edge / 2).pow(2)].reverse();
-                }
-                assert_eq!(alpha, expected, "edge {edge}, mirrored {mirrored}");
-            }
-        }
-    }
 
     /// Cutout filtering keeps a sparse red silhouette without changing blended RGBA or the base mip.
     #[test]

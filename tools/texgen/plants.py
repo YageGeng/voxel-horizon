@@ -172,17 +172,11 @@ def clover(seed, flowering=False):
         root = x + rng.randint(-4, 4)
         line(img, root, N - 1, x, y + 4, lambda t: CLOVER.at(.1 + .25 * t), put=True)
         lift = rng.uniform(-.08, .12)
-        for dy, row in enumerate(leaf):
-            for dx, value in enumerate(row):
-                if value != " ":
-                    img.put(x + dx - 4, y + dy, CLOVER.at(int(value) / 7 + lift))
+        img.stamp(x - 4, y, leaf, lambda v, lift=lift: CLOVER.at(v / 7 + lift))
     if flowering:
         x, y = 20, 16
         line(img, x - 3, N - 1, x, y + 3, lambda t: CLOVER.at(.3 + .4 * t), put=True)
-        for dy, row in enumerate((" 34 ", "2433", "3242", " 11 ")):
-            for dx, value in enumerate(row):
-                if value != " ":
-                    img.put(x + dx - 2, y + dy, FLORETS.at(int(value) / 4))
+        img.stamp(x - 2, y, (" 34 ", "2433", "3242", " 11 "), lambda v: FLORETS.at(v / 4))
     return img
 
 

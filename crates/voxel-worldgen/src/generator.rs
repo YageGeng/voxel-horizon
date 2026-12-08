@@ -200,7 +200,7 @@ impl TerrainGenerator {
             self.place_trees(pos, &tile, &mut chunk);
         }
         tile.meadow.place(pos.0.y, &mut chunk);
-        chunk
+        chunk.compacted()
     }
 
     /// Generates a chunk and collects only the cells whose state needs loaded neighbors.
@@ -224,7 +224,8 @@ impl TerrainGenerator {
         (chunk, cells)
     }
 
-    /// Soil profile, caves and ores of the chunk at world `origin`.
+    /// Soil profile, caves and ores of the chunk at world `origin`, kept full-width so trees
+    /// and plants are plain stores until the finished chunk is compacted once.
     fn fill_terrain(
         &self,
         origin: IVec3,
@@ -236,7 +237,7 @@ impl TerrainGenerator {
         // World heights are bounded. Compare actual depth so even i32::MAX is valid protection.
         let caves = (top - origin.y > config.cave_min_depth)
             .then(|| CaveField::sample(&self.noise, origin));
-        Chunk::from_fn(|p| {
+        Chunk::dense_from_fn(|p| {
             let l = p.as_ivec3();
             let index = usize::try_from(l.x + l.z * Chunk::SIZE).unwrap_or(0);
             let column = columns.get(index).copied().unwrap_or_default();

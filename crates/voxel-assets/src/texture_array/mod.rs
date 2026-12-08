@@ -36,51 +36,37 @@ impl TextureArrayBuilder {
     /// Bytes per RGBA8 texel.
     const TEXEL: usize = 4;
 
-    /// Adds texture `id`; with `frame_ms` (milliseconds per frame) it is
-    /// a vertical strip of square frames, each becoming its own layer.
+    /// Adds texture `id` with the animation, opacity and mip policy of its optional
+    /// `.mcmeta`; an animated texture is a vertical strip of square frames, each becoming its
+    /// own layer. The authored opacity applies before the strip is split.
     ///
     /// # Errors
-    /// Size mismatches, partial animation frames or unsupported formats.
+    /// Size mismatches, edges that are not a power of two, partial animation frames or
+    /// unsupported formats.
     pub fn push(
-        &mut self,
-        id: &ResourceLocation,
-        image: &Image,
-        frame_ms: Option<u32>,
-    ) -> Result<(), ContentError> {
-        self.push_frames(id, image, frame_ms, u8::MAX, false)
-    }
-
-    /// Packs the texture using the animation, opacity and mip policy declared by its content pack.
-    pub(crate) fn push_with_metadata(
         &mut self,
         id: &ResourceLocation,
         image: &Image,
         meta: Option<&McMeta>,
     ) -> Result<(), ContentError> {
-        self.push_frames(
-            id,
-            image,
-            meta.and_then(|m| m.animation.as_ref())
-                .map(AnimationMeta::frame_ms),
-            meta.and_then(|m| m.opacity).unwrap_or(u8::MAX),
-            meta.is_some_and(|m| m.preserve_alpha_coverage),
-        )
-    }
-
-    /// Applies the authored opacity before splitting the vertical strip into individual layers.
-    fn push_frames(
-        &mut self,
-        id: &ResourceLocation,
-        image: &Image,
-        frame_ms: Option<u32>,
-        opacity: u8,
-        preserve_coverage: bool,
-    ) -> Result<(), ContentError> {
+        let frame_ms = meta
+            .and_then(|m| m.animation.as_ref())
+            .map(AnimationMeta::frame_ms);
+        let opacity = meta.and_then(|m| m.opacity).unwrap_or(u8::MAX);
+        let preserve_coverage = meta.is_some_and(|m| m.preserve_alpha_coverage);
         // Names are built only on the error paths.
         let name = || id.to_string();
         let actual = image.size();
         let size = *self.size.get_or_insert(actual.x);
-        let expected = UVec2::new(size, size);
+        // Mips halve the edge down to one texel, so it must be a power of two.
+        if !size.is_power_of_two() {
+            return Err(ContentError::TextureSize {
+                texture: name(),
+                expected: UVec2::splat(size.next_power_of_two()),
+                actual,
+            });
+        }
+        let expected = UVec2::splat(size);
         let frames = match frame_ms {
             None if actual == expected => 1,
             Some(_) if actual.x == size && actual.y.is_multiple_of(size) => {
@@ -478,6 +464,18 @@ mod tests {
     use super::*;
     use crate::ContentError;
 
+    /// Metadata of a strip animated at `ticks` per frame.
+    fn animated(ticks: u32) -> McMeta {
+        McMeta {
+            animation: Some(voxel_block::AnimationMeta {
+                frametime: ticks,
+                other: std::collections::BTreeMap::new(),
+            }),
+            opacity: None,
+            preserve_alpha_coverage: false,
+        }
+    }
+
     /// Texture id `block/<name>`.
     fn id(name: &str) -> ResourceLocation {
         format!("block/{name}").parse().unwrap()
@@ -512,7 +510,7 @@ mod tests {
     fn anim_strip_occupies_consecutive_layers() {
         let mut b = TextureArrayBuilder::default();
         b.push(&id("a"), &image(128, 128, 1), None).unwrap();
-        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+        b.push(&id("water"), &image(128, 1024, 2), Some(&animated(3)))
             .unwrap();
         let built = b.finish();
         let (array, table) = (built.image, built.table);
@@ -525,7 +523,7 @@ mod tests {
     fn animation_table_covers_every_layer() {
         let mut b = TextureArrayBuilder::default();
         b.push(&id("a"), &image(128, 128, 1), None).unwrap();
-        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+        b.push(&id("water"), &image(128, 1024, 2), Some(&animated(3)))
             .unwrap();
         let built = b.finish();
         assert_eq!(built.animations.len(), 9);
@@ -537,9 +535,20 @@ mod tests {
     fn rejects_strip_with_partial_frame() {
         let mut b = TextureArrayBuilder::default();
         let err = b
-            .push(&id("w"), &image(128, 200, 1), Some(100))
+            .push(&id("w"), &image(128, 200, 1), Some(&animated(2)))
             .unwrap_err();
         assert!(matches!(err, ContentError::BadAnimStrip { .. }));
+    }
+
+    /// Mips halve the edge evenly down to one texel, so odd sizes are refused.
+    #[test]
+    fn edge_must_be_a_power_of_two() {
+        let mut b = TextureArrayBuilder::default();
+        let err = b.push(&id("odd"), &image(48, 48, 1), None).unwrap_err();
+        assert!(matches!(
+            err,
+            ContentError::TextureSize { expected, .. } if expected == UVec2::splat(64)
+        ));
     }
 
     #[test]
@@ -555,7 +564,7 @@ mod tests {
     fn layer_limit_error_names_counts() {
         let mut b = TextureArrayBuilder::default();
         b.push(&id("a"), &image(128, 128, 1), None).unwrap();
-        b.push(&id("water"), &image(128, 1024, 2), Some(150))
+        b.push(&id("water"), &image(128, 1024, 2), Some(&animated(3)))
             .unwrap();
         let built = b.finish();
         built.check_layers(9).unwrap();
@@ -583,8 +592,12 @@ mod tests {
         let mut b = TextureArrayBuilder::default();
         // Strips hold at most 255 frames; 17 of them overflow 4096 layers.
         for i in 0..17 {
-            b.push(&id(&format!("t{i}")), &image(1, 255, 1), Some(50))
-                .unwrap();
+            b.push(
+                &id(&format!("t{i}")),
+                &image(1, 255, 1),
+                Some(&animated(1)),
+            )
+            .unwrap();
         }
         let err = b.finish().check_layers(u32::MAX).unwrap_err();
         assert!(

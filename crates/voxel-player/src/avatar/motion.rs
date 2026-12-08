@@ -68,19 +68,9 @@ impl HandGesture {
         self.0 = Some((kind, hand, now));
     }
 
-    /// The gesture under way at `now` and its fraction, or `None` once it has finished.
-    #[must_use]
-    pub fn phase(&self, now: Duration) -> Option<(Gesture, f32)> {
-        self.phase_with_hand(now)
-            .map(|(kind, _, phase)| (kind, phase))
-    }
-
     /// The gesture under way at `now`, its hand and its fraction, or `None` once finished.
     #[must_use]
-    pub fn phase_with_hand(
-        &self,
-        now: Duration,
-    ) -> Option<(Gesture, Hand, f32)> {
+    pub fn phase(&self, now: Duration) -> Option<(Gesture, Hand, f32)> {
         let (kind, hand, start) = self.0?;
         let elapsed = now.checked_sub(start)?;
         (elapsed < Self::PERIOD)
@@ -112,12 +102,9 @@ mod tests {
         let mut clock = HandGesture::default();
         let start = Duration::from_secs(3);
         clock.gesture(Gesture::Place, Hand::Off, start);
-        assert_eq!(clock.phase(start), Some((Gesture::Place, 0.)));
+        assert_eq!(clock.phase(start), Some((Gesture::Place, Hand::Off, 0.)));
         let half = start + HandGesture::PERIOD / 2;
-        assert_eq!(
-            clock.phase_with_hand(half),
-            Some((Gesture::Place, Hand::Off, 0.5))
-        );
+        assert_eq!(clock.phase(half), Some((Gesture::Place, Hand::Off, 0.5)));
         assert_eq!(clock.phase(start + HandGesture::PERIOD), None);
         clock.gesture(Gesture::Interact, Hand::Main, start);
         assert_eq!(clock.phase(start).map(|g| g.0), Some(Gesture::Interact));

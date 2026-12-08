@@ -32,8 +32,7 @@ let paint = surface_word(face + 1u);
 let biome = (paint >> 25u) & 3u;
 var tint = bevy_render::color_operations::srgb_to_linear(unpack4x8unorm(paint).rgb);
 if biome > 0u {
-    let map_dimensions = vec2<f32>(textureDimensions(material_texture_4));
-    let map_uv = (particle.position.xz / 4.0 + 0.5) / map_dimensions;
+    let map_uv = voxel_render::biome_grid::biome_uv(particle.position.xz);
     let local_tint = textureSampleLevel(material_texture_4, material_sampler_4, map_uv, i32(biome - 1u), 0.0);
     tint = mix(tint, local_tint.rgb, local_tint.a);
 }

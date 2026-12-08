@@ -25,9 +25,9 @@ pub struct BiomeMap {
 }
 
 impl BiomeMap {
-    /// Texels per side. Must match `BIOME_SIZE` in `voxel_biome.wesl`, which a test checks.
+    /// Texels per side. Must match `BIOME_SIZE` in `biome_grid.wesl`, which a test checks.
     pub const SIZE: u32 = 256;
-    /// Blocks between neighboring texels. Must match `BIOME_SPACING` in `voxel_biome.wesl`,
+    /// Blocks between neighboring texels. Must match `BIOME_SPACING` in `biome_grid.wesl`,
     /// which a test checks.
     pub const SPACING: i32 = 4;
     /// Grass, foliage and water.
@@ -177,13 +177,13 @@ mod tests {
     /// Shaders address the map on the same grid as [`BiomeMap::follow`] writes.
     #[test]
     fn shader_samples_the_map_grid() {
-        let shader = include_str!("voxel_biome.wesl");
+        let shader = include_str!("biome_grid.wesl");
         for (name, value) in [
             ("BIOME_SPACING", BiomeMap::SPACING as f32),
             ("BIOME_SIZE", BiomeMap::SIZE as f32),
         ] {
             let line = format!("const {name}: f32 = {value:.1};");
-            assert!(shader.contains(&line), "voxel_biome.wesl lacks `{line}`");
+            assert!(shader.contains(&line), "biome_grid.wesl lacks `{line}`");
         }
     }
 }

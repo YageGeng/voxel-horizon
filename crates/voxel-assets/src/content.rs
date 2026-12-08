@@ -42,6 +42,14 @@ impl KnappingRecipes {
             recipe.ingredient.contains(main) && recipe.ingredient.contains(off)
         })
     }
+
+    /// Whether some recipe takes what the main and the off hand hold; an empty hand allows none.
+    #[must_use]
+    pub fn allows(&self, (main, off): (Option<Item>, Option<Item>)) -> bool {
+        main.zip(off).is_some_and(|(main, off)| {
+            self.for_hands(main, off).next().is_some()
+        })
+    }
 }
 
 /// The block texture array, its per-layer animation table and the face paint palette.

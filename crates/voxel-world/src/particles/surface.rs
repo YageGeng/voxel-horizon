@@ -5,8 +5,7 @@ use std::time::Instant;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::color::ColorToPacked;
-use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, SunDisk};
+use bevy::light::SunDisk;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -18,7 +17,7 @@ use bevy_hanabi::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BakedFace, BlockId, BlockRegistry, BlockState, Paint};
-use voxel_render::DayTime;
+use voxel_render::{CameraEnvironment, DayTime};
 
 /// One immutable texture of face records and eligible texels, plus lazy geometry by state.
 #[derive(Default, Resource)]
@@ -47,10 +46,30 @@ struct SurfaceTable {
 }
 
 impl SurfaceTable {
-    /// Bakes the ground row of the game's Earth transmittance LUT once for all particle draws.
+    /// Word offset of the full-night ambient RGB that starts every table.
+    const NIGHT: u32 = 0;
+    /// Word offset of the sun disk's angular size.
+    const DISK: u32 = 3;
+    /// Word offset of the transmittance colours, from the horizon to the zenith.
+    const SKY: u32 = 4;
+    /// Elevation steps between those colours; there is one colour more.
+    const SKY_STEPS: u32 = 64;
+
+    /// The sky header's layout as WGSL constants for the surface shader.
+    fn sky_layout() -> String {
+        format!(
+            "const SURFACE_NIGHT: u32 = {}u;\nconst SURFACE_DISK: u32 = {}u;\nconst SURFACE_SKY: u32 = {}u;\nconst SURFACE_SKY_STEPS: u32 = {}u;\n",
+            Self::NIGHT,
+            Self::DISK,
+            Self::SKY,
+            Self::SKY_STEPS
+        )
+    }
+
+    /// Bakes the ground row of the game's transmittance LUT once for all particle draws.
     fn with_sky() -> Self {
-        let atmosphere = Atmosphere::earth(Handle::default());
-        let medium = ScatteringMedium::earth(1, 1);
+        let atmosphere = CameraEnvironment::atmosphere(Handle::default());
+        let medium = CameraEnvironment::medium();
         let radius = atmosphere.inner_radius;
         let height = atmosphere.outer_radius - radius;
         let samples =
@@ -81,11 +100,14 @@ impl SurfaceTable {
         let zenith = optical_depth(1.);
         let mut words =
             Vec::from(DayTime::NIGHT_AMBIENT.to_array().map(f32::to_bits));
+        debug_assert_eq!(words.len(), Self::DISK as usize);
         words.push(SunDisk::EARTH.angular_size.to_bits());
-        for i in 0..=64 {
-            let color = (zenith - optical_depth(i as f32 / 64.))
-                .exp()
-                .clamp(Vec3::ZERO, Vec3::ONE);
+        debug_assert_eq!(words.len(), Self::SKY as usize);
+        for i in 0..=Self::SKY_STEPS {
+            let color = (zenith
+                - optical_depth(i as f32 / Self::SKY_STEPS as f32))
+            .exp()
+            .clamp(Vec3::ZERO, Vec3::ONE);
             words.push(u32::from_le_bytes(
                 LinearRgba::rgb(color.x, color.y, color.z).to_u8_array(),
             ));
@@ -260,6 +282,18 @@ impl StateSurface {
 }
 
 impl DebrisSurfaces {
+    /// Bakes the pack's surface table ahead of the first burst.
+    pub(super) fn prepare(
+        &mut self,
+        blocks: &Blocks,
+        textures: &BlockTextures,
+        images: &mut Assets<Image>,
+    ) {
+        self.pack.get_or_insert_with(|| {
+            PackSurface::bake(&blocks.0, textures, images)
+        });
+    }
+
     /// Resolves the mesh and pack lookup image for one burst; fully transparent models have no effect.
     pub(super) fn get(
         &mut self,
@@ -358,6 +392,7 @@ impl RenderModifier for SurfaceModifier {
     ) -> Result<(), ExprError> {
         context.set_needs_uv();
         context.set_needs_normal();
+        context.render_extra.push_str(&SurfaceTable::sky_layout());
         context.render_extra.push_str(include_str!(
             "../../../../assets/shaders/particle_surface.wesl"
         ));

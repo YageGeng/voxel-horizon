@@ -11,7 +11,10 @@ use bevy_hanabi::{
 };
 use voxel_assets::GameState;
 
-use super::{Debris, terrain::TerrainBinding};
+use super::{
+    Debris,
+    terrain::{TerrainBinding, TerrainMotion},
+};
 
 /// Native components held outside Hanabi until their mesh and all material slots can bind.
 #[derive(Component)]
@@ -135,7 +138,8 @@ impl BurstPool {
             commands.entity(*id).try_despawn();
             false
         });
-        let dt = time.delta_secs().min(0.05);
+        // Fragments age on the same bounded clock as their GPU simulation.
+        let dt = time.delta_secs().min(TerrainMotion::MAX_STEP);
         for (id, effect, spawner, mut burst) in &mut active {
             if !spawner.has_completed() {
                 continue;

@@ -207,9 +207,6 @@ pub struct BlockState {
     /// Ray-target boxes in cell units.
     #[builder(default)]
     pub selection: Vec<Aabb>,
-    /// Draw the model's edges when the picking boxes subdivide the visible elements.
-    #[builder(default)]
-    pub(crate) model_outline: bool,
     /// Render layer.
     #[builder(default)]
     pub layer: Layer,
@@ -240,17 +237,15 @@ impl BlockState {
         }
     }
 
-    /// Draws the selected model's unique edges in cell units. Returns false when the
-    /// caller should draw the ordinary selection boxes. Padding expands each local axis.
+    /// Draws the selected model's unique edges in cell units; only models whose picking boxes
+    /// subdivide their elements bake any. Returns false when the caller should draw the
+    /// ordinary selection boxes. Padding expands each local axis.
     pub fn for_each_model_outline_edge(
         &self,
         cell: IVec3,
         padding: f32,
         mut draw: impl FnMut(Vec3, Vec3),
     ) -> bool {
-        if !self.model_outline {
-            return false;
-        }
         let mut drew_edge = false;
         self.for_each_face_group(cell, |faces| {
             for face in faces.iter().filter(|face| face.outline_edges != 0) {

@@ -188,12 +188,17 @@ impl RegistryBuilder<'_> {
 /// Physics, targeting and opaque sides shared by a part's visual choices.
 struct ModelGeometry {
     boxes: Vec<Aabb>,
-    /// Optional finer picking boxes, empty when ordinary element bounds suffice.
-    refined_selection: Vec<Aabb>,
+    /// Finer picking boxes of a sliced model; ordinary element bounds suffice otherwise.
+    sliced: Option<Vec<Aabb>>,
     surfaces: [Vec<SurfaceRect>; 6],
 }
 
 impl ModelGeometry {
+    /// The boxes rays pick the model by.
+    fn selection(&self) -> &[Aabb] {
+        self.sliced.as_deref().unwrap_or(&self.boxes)
+    }
+
     /// Element declaration order has no effect on collision or selection.
     fn equivalent(&self, other: &Self) -> bool {
         let same_boxes = |a: &[Aabb], b: &[Aabb]| {
@@ -206,8 +211,8 @@ impl ModelGeometry {
         };
         same_boxes(&self.boxes, &other.boxes)
             && same_boxes(&other.boxes, &self.boxes)
-            && same_boxes(&self.refined_selection, &other.refined_selection)
-            && same_boxes(&other.refined_selection, &self.refined_selection)
+            && same_boxes(self.selection(), other.selection())
+            && same_boxes(other.selection(), self.selection())
             && self
                 .surfaces
                 .iter()
@@ -364,8 +369,8 @@ impl BlockBaker<'_> {
         let mut surfaces: [Vec<SurfaceRect>; 6] = Default::default();
         let mut faces = Vec::new();
         let mut boxes = Vec::with_capacity(model.elements.len());
-        let slices = self.data.refined_selection();
-        let mut refined_selection = Vec::new();
+        let slices = self.data.selection_slices();
+        let mut sliced = slices.map(|_| Vec::new());
         for element in &model.elements {
             // Errors name the model that defines the element.
             let owner = model.source.as_ref().unwrap_or(&variant.model);
@@ -394,15 +399,15 @@ impl BlockBaker<'_> {
                 faces.push(baked);
             }
             boxes.push(shape.bounds(shape.cell));
-            if let Some(slices) = slices {
-                shape.append_selection(&mut refined_selection, slices);
+            if let (Some(slices), Some(sliced)) = (slices, &mut sliced) {
+                shape.append_selection(sliced, slices);
             }
         }
         Ok((
             faces,
             ModelGeometry {
                 boxes,
-                refined_selection,
+                sliced,
                 surfaces,
             },
         ))
@@ -585,18 +590,14 @@ impl<'a> ElementShape<'a> {
 
     /// Bounds a rotated element in slices so long narrow shapes remain targetable along
     /// their length. Axis-aligned elements already have exact bounds.
-    fn append_selection(
-        &self,
-        boxes: &mut Vec<Aabb>,
-        slices: std::num::NonZeroU8,
-    ) {
+    fn append_selection(&self, boxes: &mut Vec<Aabb>, slices: u8) {
         let mut cell = self.cell;
         if let Some(rotation) = self.rotation {
             let size = cell.max - cell.min;
             let axis =
                 (size * (Vec3::ONE - rotation.axis.unit())).max_position();
-            for index in 1..slices.get() {
-                let fraction = f32::from(index) / f32::from(slices.get());
+            for index in 1..slices {
+                let fraction = f32::from(index) / f32::from(slices);
                 cell.max[axis] = self.cell.min[axis] + size[axis] * fraction;
                 boxes.push(self.bounds(cell));
                 cell.min[axis] = cell.max[axis];
@@ -1760,45 +1761,6 @@ mod tests {
         }
         assert!(!contains(4., 12.));
         assert!(!contains(12., 4.));
-    }
-
-    /// The three wooden segments outline their own rotated edges, never the twelve pick boxes.
-    #[test]
-    fn branch_outline_follows_each_visible_edge_once() {
-        let registry = Fixture::new()
-            .model("block/fallen_branch", include_str!("../../../../assets/content/assets/horizon/models/block/fallen_branch.json"))
-            .block("fallen_branch", include_str!("../../../../assets/content/assets/horizon/blockstates/fallen_branch.json"),
-                include_str!("../../../../assets/content/data/horizon/block/fallen_branch.json"))
-            .simple("stone", "block/cube_all", r#"{"all":"block/stone"}"#, r#"{"solid":true,"render_layer":"opaque"}"#)
-            .build()
-            .unwrap();
-        let branch = state(&registry, "fallen_branch");
-        let mut edges = Vec::new();
-        assert!(branch.for_each_model_outline_edge(IVec3::ZERO, 0., |a, b| {
-            edges.push((a, b))
-        }));
-        assert_eq!(edges.len(), 36);
-        // Every edge of every visible face must have exactly one matching line.
-        for face in branch.single_face_group() {
-            for (a, b) in
-                face.corners.iter().zip(face.corners.iter().cycle().skip(1))
-            {
-                assert_eq!(
-                    edges
-                        .iter()
-                        .filter(
-                            |(p, q)| (p == a && q == b) || (p == b && q == a)
-                        )
-                        .count(),
-                    1
-                );
-            }
-        }
-        assert!(!state(&registry, "stone").for_each_model_outline_edge(
-            IVec3::ZERO,
-            0.,
-            |_, _| panic!("stone uses its selection boxes")
-        ));
     }
 
     /// The MC cross model bakes four non-culled, AO-free quads.

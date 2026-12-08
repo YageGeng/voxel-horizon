@@ -108,7 +108,7 @@ impl WorldgenIds {
         } else {
             None
         };
-        let habitats = config
+        let mut habitats = config
             .habitats
             .as_ref()
             .map(|names| -> Result<_, WorldgenError> {
@@ -197,7 +197,7 @@ impl WorldgenIds {
         let snowy_grass = terrain("snowy_grass", &blocks.snowy_grass)?;
         let sand = terrain("sand", &blocks.sand)?;
         let snow = terrain("snow", &blocks.snow)?;
-        let ground_supports = [grass, snowy_grass, sand, snow]
+        let ground_supports: Vec<_> = [grass, snowy_grass, sand, snow]
             .into_iter()
             .filter(|id| {
                 registry
@@ -205,6 +205,12 @@ impl WorldgenIds {
                     .is_face_sturdy(Face::Up, SupportType::Full)
             })
             .collect();
+        // Fallen branches lie only on grass, so a pack whose grass cannot carry them gets none.
+        if !ground_supports.contains(&grass)
+            && let Some(habitats) = &mut habitats
+        {
+            habitats.fallen_branch = None;
+        }
         let roles = Self::builder()
             .habitats(habitats)
             .loose(loose)

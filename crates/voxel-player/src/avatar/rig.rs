@@ -12,7 +12,7 @@ use super::clip::JointTable;
 use super::playback::LayerBlend;
 use super::shape::{AnimationEnd, BodyGroup, PlayerShape, ShapeFile, UNITS};
 use super::view::PitchShare;
-use super::{Hand, HandGrip, RightHandGrip};
+use super::{Hand, HandGrip};
 use crate::Player;
 
 /// Session assets of the avatar: the requested shape and skin, and the rig once built.
@@ -198,7 +198,7 @@ impl AvatarRig {
             // Each hand's held item hangs from a named joint of the shape.
             match entry.name.as_str() {
                 "ItemAnchor" => {
-                    joint.insert(RightHandGrip);
+                    joint.insert(HandGrip(Hand::Main));
                 }
                 "ItemAnchorL" => {
                     joint.insert(HandGrip(Hand::Off));
@@ -324,14 +324,6 @@ mod tests {
             );
         }
         let world = app.world_mut();
-        assert_eq!(
-            world
-                .query_filtered::<&Name, With<crate::RightHandGrip>>()
-                .single(world)
-                .expect("exactly one right grip")
-                .as_str(),
-            "ItemAnchor"
-        );
         let mut grips: Vec<_> = world
             .query::<(&Name, &HandGrip)>()
             .iter(world)

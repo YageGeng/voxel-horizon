@@ -112,7 +112,6 @@ impl HabitatTile<'_> {
             if shaded
                 && roll >= 0.96
                 && let Some(branch) = self.roles.fallen_branch
-                && self.g.ids.ground_supports.contains(&column.top)
             {
                 meadow.record(cell, branch);
                 continue;
@@ -126,7 +125,7 @@ impl HabitatTile<'_> {
                 && !column.land.shore
                 && let Some(flora) = &self.roles.meadow
             {
-                if let Some(plant) = self.open_meadow(cell, hash, flora) {
+                if let Some(plant) = self.open_meadow(cell, hash, roll, flora) {
                     meadow.record(cell, plant);
                 }
                 continue;
@@ -161,17 +160,20 @@ impl HabitatTile<'_> {
         protected
     }
 
-    /// Broad openings and finer stands vary independently, leaving bare soil between drifts of flowers.
+    /// Broad openings and finer stands vary independently, leaving bare soil between drifts
+    /// of flowers. `roll` is the column's shared roll, already past the reed, branch and
+    /// flower checks.
     fn open_meadow(
         &self,
         cell: IVec3,
         hash: ColumnHash,
+        roll: f32,
         flora: &MeadowBlocks<BlockId>,
     ) -> Option<BlockId> {
-        let [x, z] = [cell.x, cell.z].map(Self::meadow_axis);
+        let (x, z) = (cell.x, cell.z);
         let cover = self.g.noise.meadow(x, z);
         let chance = (0.96 + 0.70 * cover).clamp(0.18, 0.97);
-        if hash.unit() >= chance {
+        if roll >= chance {
             return None;
         }
         // Low hash bits choose individuals without coupling their height to the occupancy roll.
@@ -193,16 +195,6 @@ impl HabitatTile<'_> {
                 }
             }
         })
-    }
-
-    /// Mirrors the two grassland noise fields before their f32 inputs lose block-scale detail.
-    fn meadow_axis(world: i32) -> i32 {
-        const RADIUS: i64 = 1 << 20;
-        // The central interval maps identically. Neighboring intervals share their endpoint,
-        // so patches continue through folds. Only the fields repeat every 4 * RADIUS blocks;
-        // individual plants and reserved sites still use the original world coordinates.
-        let phase = (i64::from(world) + RADIUS).rem_euclid(4 * RADIUS);
-        (RADIUS - (phase - 2 * RADIUS).abs()) as i32
     }
 
     /// Projects the inner crown onto nearby terrain, including trees rooted in neighboring tiles.
@@ -354,34 +346,5 @@ impl HabitatTile<'_> {
     fn index(p: IVec2) -> Option<usize> {
         ((0..32).contains(&p.x) && (0..32).contains(&p.y))
             .then(|| (p.x + p.y * 32).cast_unsigned() as usize)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::HabitatTile;
-
-    /// Adjacent world columns must stay adjacent in both noise fields even at a fold or wrap.
-    #[test]
-    fn meadow_noise_stays_continuous_at_folds_and_world_edges() {
-        let radius = 1 << 20;
-        for origin in [
-            i32::MIN,
-            -4 * radius - 1,
-            -3 * radius - 1,
-            -radius - 1,
-            radius - 1,
-            3 * radius - 1,
-            4 * radius - 1,
-            i32::MAX - 2,
-        ] {
-            let [left, center, right] =
-                [origin, origin + 1, origin + 2].map(HabitatTile::meadow_axis);
-            assert_eq!(
-                (left.abs_diff(center), center.abs_diff(right)),
-                (1, 1),
-                "{origin}"
-            );
-        }
     }
 }

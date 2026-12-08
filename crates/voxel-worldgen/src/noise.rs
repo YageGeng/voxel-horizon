@@ -145,12 +145,24 @@ impl TerrainNoise {
 
     /// Varies ground vegetation over several neighboring columns with a seed independent of trees.
     pub(crate) fn meadow(&self, x: i32, z: i32) -> f32 {
+        let [x, z] = [x, z].map(Self::fold);
         self.meadow.get_noise_2d(x as f32, z as f32)
     }
 
     /// Selects local plant communities independently of the broader clearings and grass cover.
     pub(crate) fn meadow_stands(&self, x: i32, z: i32) -> f32 {
+        let [x, z] = [x, z].map(Self::fold);
         self.meadow_stands.get_noise_2d(x as f32, z as f32)
+    }
+
+    /// Mirrors the grassland noise fields' inputs before f32 loses block-scale detail.
+    fn fold(world: i32) -> i32 {
+        const RADIUS: i64 = 1 << 20;
+        // The central interval maps identically. Neighboring intervals share their endpoint,
+        // so patches continue through folds. Only the fields repeat every 4 * RADIUS blocks;
+        // individual plants and reserved sites still use the original world coordinates.
+        let phase = (i64::from(world) + RADIUS).rem_euclid(4 * RADIUS);
+        (RADIUS - (phase - 2 * RADIUS).abs()) as i32
     }
 
     /// Samples one octave at world coordinates so nearby columns share deposits.
@@ -163,6 +175,30 @@ impl TerrainNoise {
 mod tests {
     use super::*;
     use voxel_block::FromJson;
+
+    /// Adjacent world columns must stay adjacent in the folded fields even at a fold or wrap.
+    #[test]
+    fn meadow_noise_stays_continuous_at_folds_and_world_edges() {
+        let radius = 1 << 20;
+        for origin in [
+            i32::MIN,
+            -4 * radius - 1,
+            -3 * radius - 1,
+            -radius - 1,
+            radius - 1,
+            3 * radius - 1,
+            4 * radius - 1,
+            i32::MAX - 2,
+        ] {
+            let [left, center, right] =
+                [origin, origin + 1, origin + 2].map(TerrainNoise::fold);
+            assert_eq!(
+                (left.abs_diff(center), center.abs_diff(right)),
+                (1, 1),
+                "{origin}"
+            );
+        }
+    }
 
     /// Both signs at the accepted frequency limits cover the outer halo and opposite corners.
     #[test]

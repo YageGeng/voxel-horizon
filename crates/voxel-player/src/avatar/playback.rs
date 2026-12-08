@@ -126,13 +126,14 @@ impl LayerBlend {
     /// each one that drives the group takes its weight of what higher ranks left, and
     /// movement gets the rest. So a swing takes over the arms while the legs keep walking,
     /// and an off-hand carry holds the left arm only between swings. Only the chosen clips
-    /// take the state's speed or fixed time.
+    /// take the state's speed or fixed time. Refills `out`, whose capacity is reused every frame.
     pub(super) fn weights(
         &self,
         rig: &AvatarRig,
         state: &AvatarState,
-    ) -> Vec<NodeWeight> {
-        let mut out = Vec::new();
+        out: &mut Vec<NodeWeight>,
+    ) {
+        out.clear();
         // What each group leaves to lower ranks and, in the end, to movement.
         let mut left = [1_f32; BodyGroup::ALL.len()];
         for (rank, chosen) in state.actions.iter().enumerate() {
@@ -182,7 +183,6 @@ impl LayerBlend {
                 );
             }
         }
-        out
     }
 
     /// Starts, re-weighs and stops the player's nodes to match `weights`.
@@ -229,6 +229,8 @@ pub(super) struct PlaybackInput<'w, 's> {
     blocks: Option<Res<'w, Blocks>>,
     inventory: Res<'w, Inventory>,
     selection: Res<'w, HotbarSelection>,
+    /// Node weights of the avatar being driven, reused across frames.
+    weights: Local<'s, Vec<NodeWeight>>,
     /// What each hand holds, classified again only when it changes.
     main_held: Local<'s, HeldCache>,
     off_held: Local<'s, HeldCache>,
@@ -287,14 +289,15 @@ impl PlaybackInput<'_, '_> {
                 .airborne_for(blend.air.airborne_for)
                 .landed_ago(blend.air.landed_ago)
                 .swing(input.swing.phase(now))
-                .gesture(input.gesture.phase_with_hand(now))
-                .arms(input.arms.action)
+                .gesture(input.gesture.phase(now))
+                .arms(input.arms.0)
                 .main_held(main_held)
                 .off_held(off_held)
                 .build();
             let state = AvatarState::from(&inputs);
             blend.advance(&state, dt);
-            LayerBlend::apply(&blend.weights(rig, &state), &mut player);
+            blend.weights(rig, &state, &mut input.weights);
+            LayerBlend::apply(&input.weights, &mut player);
         }
     }
 }
@@ -349,8 +352,9 @@ mod tests {
         group: BodyGroup,
     ) -> f32 {
         let node = rig.clip(code).unwrap().node(group).unwrap();
-        blend
-            .weights(rig, &state("idle", None))
+        let mut weights = Vec::new();
+        blend.weights(rig, &state("idle", None), &mut weights);
+        weights
             .iter()
             .find(|w| w.node == node)
             .map_or(0., |w| w.weight)
@@ -447,16 +451,12 @@ mod tests {
             |group: BodyGroup| rig.clip("walk").unwrap().node(group).unwrap();
         let mut player = AnimationPlayer::default();
         let mut blend = LayerBlend::default();
-        blend.advance(&state("walk", None), 1.);
-        LayerBlend::apply(
-            &blend.weights(rig, &state("walk", None)),
-            &mut player,
-        );
-        blend.advance(&state("walk", Some("pickaxe")), 1.);
-        LayerBlend::apply(
-            &blend.weights(rig, &state("walk", Some("pickaxe"))),
-            &mut player,
-        );
+        let mut weights = Vec::new();
+        for state in [state("walk", None), state("walk", Some("pickaxe"))] {
+            blend.advance(&state, 1.);
+            blend.weights(rig, &state, &mut weights);
+            LayerBlend::apply(&weights, &mut player);
+        }
         for group in BodyGroup::ALL {
             assert!(player.is_playing_animation(walk(group)), "{group:?}");
         }

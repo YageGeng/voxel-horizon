@@ -65,15 +65,16 @@ impl Face {
         }
     }
 
-    /// Bits for the quad edges this face outlines, in corner order. Shared edges belong
-    /// to the first authored side in face order; an exposed edge always belongs to its face.
+    /// Bits for the quad edges this face outlines, in corner order. An edge shared with
+    /// another present side belongs to the earlier of the two in [`Face::ALL`] order; an
+    /// exposed edge always belongs to its face.
     pub(crate) fn outline_edges(self, present: u8) -> u8 {
         let (right, up) = self.basis();
         let mut edges = 0;
         for (edge, normal) in [-up, right, up, -right].into_iter().enumerate() {
-            if Self::from_normal(normal.as_ivec3()).is_none_or(|adjacent| {
-                present & (1 << adjacent.index()) == 0 || self < adjacent
-            }) {
+            let adjacent = Self::from_normal(normal.as_ivec3())
+                .expect("face bases are axis-aligned unit vectors");
+            if present & (1 << adjacent.index()) == 0 || self < adjacent {
                 edges |= 1 << edge;
             }
         }

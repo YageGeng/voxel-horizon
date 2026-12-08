@@ -29,7 +29,7 @@ pub struct KnapCore {
 
 /// Assets used by the off-hand flake and its translucent outline.
 #[derive(SystemParam)]
-pub(crate) struct CoreAssets<'w, 's> {
+pub(super) struct CoreAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     voxel: Res<'w, VoxelMaterials>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
@@ -56,7 +56,7 @@ impl KnapCore {
     /// Edge of one cell in metres; the whole flake is ten cells across.
     pub(crate) const CELL: f32 = 0.014;
     /// Half the flake's width.
-    const HALF: f32 = Self::CELL * KnappingPattern::SIZE as f32 / 2.;
+    pub(crate) const HALF: f32 = Self::CELL * KnappingPattern::SIZE as f32 / 2.;
 
     /// The left fist supports the lower-left edge in the ready pose. Orient the face
     /// toward the eyes and above the fingers so the whole grid can be targeted.
@@ -156,7 +156,7 @@ impl KnapCore {
     }
 
     /// Sheds chips at impact while the flake's transform still exists, even on the final hit.
-    pub(crate) fn shed_chips(
+    pub(super) fn shed_chips(
         hit: On<'_, '_, CellRemoved>,
         cores: Query<'_, '_, (&Self, &GlobalTransform)>,
         mut commands: Commands<'_, '_>,
@@ -177,7 +177,7 @@ impl KnapCore {
         clippy::too_many_arguments,
         reason = "the flake reads the session, the pack, the grips and its assets"
     )]
-    pub(crate) fn follow(
+    pub(super) fn follow(
         state: Res<'_, Knapping>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         items: Option<Res<'_, Items>>,
@@ -188,14 +188,8 @@ impl KnapCore {
         mut assets: CoreAssets<'_, '_>,
         mut commands: Commands<'_, '_>,
     ) {
-        let striking = match *state {
-            Knapping::Striking(session, work) => recipes
-                .as_deref()
-                .and_then(|r| r.0.get(work.recipe))
-                .map(|recipe| (session, work, recipe.pattern)),
-            _ => None,
-        };
-        let Some((session, work, pattern)) = striking else {
+        let Some((session, work, recipe)) = state.work(recipes.as_deref())
+        else {
             for (core, ..) in &cores {
                 commands.entity(core).despawn();
             }
@@ -217,9 +211,7 @@ impl KnapCore {
         };
         let (Ok(player), Some(item)) = (
             players.single(),
-            items
-                .as_deref()
-                .and_then(|items| items.0.get(session.hands.1)),
+            items.as_deref().and_then(|items| items.0.get(session.core)),
         ) else {
             return;
         };
@@ -234,7 +226,7 @@ impl KnapCore {
         let material = assets.voxel.for_layer(item.model.layer).clone();
         let outline = assets.outline_material();
         let flake = assets.meshes.add(Self::mesh(work.removed, Some(texture)));
-        let keep = assets.meshes.add(Self::mesh(pattern.waste(), None));
+        let keep = assets.meshes.add(Self::mesh(recipe.pattern.waste(), None));
         commands.spawn((
             Self {
                 removed: work.removed,

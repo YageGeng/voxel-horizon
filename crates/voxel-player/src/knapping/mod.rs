@@ -15,35 +15,100 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 use typed_builder::TypedBuilder;
-use voxel_assets::{ItemIcons, Items, KnappingRecipes, Translations};
-use voxel_inventory::{Container, Item, ItemStack, KnappingPattern};
+use voxel_assets::{
+    GameState, ItemIcons, Items, KnappingRecipes, Translations,
+};
+use voxel_inventory::{
+    Container, Item, ItemStack, KnappingPattern, KnappingRecipe,
+};
 use voxel_world::DroppedItem;
 
-use crate::avatar::Hand;
+use crate::avatar::{ArmsOverride, OffHandTaken};
 use crate::menu::{InventoryMenu, MenuControls};
 use crate::{
     GameSettings, HotbarSelection, Inventory, Look, PhysicsPos, Player,
-    PlayerView,
+    PlayerSet, PlayerView,
 };
-use hud::{KnapChoice, KnapPicker};
-pub(crate) use hud::{KnapProgress, KnappingHint, KnappingPanel};
+use hud::{KnapChoice, KnapPicker, KnapProgress, KnappingHint, KnappingPanel};
 pub use input::KnapHover;
 pub use view::KnapCore;
 
 /// The eye pitch knapping holds, which puts the flake low in the middle of the view.
 pub(crate) const KNAP_PITCH: f32 = -0.35;
 
-/// How long a blow takes, and when in it the flint lands (its middle).
-const STRIKE: Duration = Duration::from_nanos(266_666_667);
-const HIT: Duration = Duration::from_nanos(133_333_333);
-/// How long the hand recoils from a cell the recipe keeps.
-const BOUNCE: Duration = Duration::from_nanos(166_666_667);
+/// `count` frames of the avatar's 30 fps clips.
+const fn frames(count: u64) -> Duration {
+    Duration::from_nanos(count * 1_000_000_000 / 30)
+}
+
+/// How long a blow takes: the `knapstrike` clip's eight frames.
+pub(crate) const STRIKE: Duration = frames(8);
+/// When in a blow the flint lands: the clip's fourth frame.
+const HIT: Duration = frames(4);
+/// How long the hand recoils from a cell the recipe keeps: the `knapbounce` clip's five frames.
+pub(crate) const BOUNCE: Duration = frames(5);
+
+/// Knapping's state, screen, flake and hold on the arms.
+pub(crate) struct KnappingPlugin;
+
+impl Plugin for KnappingPlugin {
+    /// Registers the session, its observers and its per-frame systems; the systems that only
+    /// matter while striking are skipped the rest of the time.
+    fn build(&self, app: &mut App) {
+        let in_game = in_state(GameState::InGame);
+        app.init_resource::<Knapping>()
+            .init_resource::<KnapHover>()
+            .add_observer(Knapping::start)
+            .add_observer(Knapping::choose)
+            .add_observer(Knapping::request)
+            .add_observer(KnapCore::shed_chips)
+            .add_systems(OnEnter(GameState::InGame), KnappingHint::spawn)
+            .add_systems(OnExit(GameState::InGame), Knapping::reset)
+            .add_systems(
+                Update,
+                (
+                    KnapContext::update
+                        .run_if(|state: Res<'_, Knapping>| state.is_active())
+                        .run_if(in_game.clone()),
+                    Knapping::drive_arms,
+                    KnapCore::pick.run_if(in_game.clone()),
+                )
+                    .chain()
+                    .after(InventoryMenu::return_loose)
+                    .after(PlayerSet::Camera)
+                    .before(PlayerSet::Interact),
+            )
+            .add_systems(
+                Update,
+                (
+                    // Despawning a flake left over from a session also needs this to run.
+                    KnapCore::follow
+                        .run_if(
+                            Knapping::striking
+                                .or_eager(any_with_component::<KnapCore>),
+                        )
+                        .run_if(resource_exists::<voxel_render::VoxelMaterials>)
+                        .run_if(resource_exists::<Assets<StandardMaterial>>)
+                        .run_if(resource_exists::<Assets<Mesh>>),
+                    KnappingHint::follow,
+                    KnapProgress::refresh.run_if(Knapping::striking),
+                    KnapCore::highlight
+                        .run_if(Knapping::striking)
+                        .run_if(resource_exists::<
+                            bevy::gizmos::config::GizmoConfigStore,
+                        >),
+                )
+                    .after(KnapContext::update)
+                    .run_if(in_game),
+            );
+    }
+}
 
 /// Asks to start knapping with what both hands hold.
 #[derive(Event)]
 pub(crate) struct StartKnapping;
 
-/// Asks to knock off cell `row * 10 + col` of the flake being knapped.
+/// Asks to knock off cell `row * KnappingPattern::SIZE + col` of the flake being knapped.
 #[derive(Clone, Copy, Debug, Event)]
 pub struct KnapCell(pub usize);
 
@@ -64,12 +129,16 @@ pub enum Knapping {
 }
 
 /// What a knapping session started from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub struct Session {
-    /// The main hand's hammer and the off hand's core.
-    pub hands: (Item, Item),
-    /// The view and eye pitch to return to.
-    pub back: (PlayerView, f32),
+    /// The main hand's hammerstone.
+    pub hammer: Item,
+    /// The off hand's core, worked into the flake.
+    pub core: Item,
+    /// The view to return to.
+    pub view: PlayerView,
+    /// The eye pitch to return to.
+    pub pitch: f32,
 }
 
 /// The flake being struck.
@@ -85,6 +154,48 @@ pub struct Work {
     pub blow: Option<(Duration, Blow)>,
     /// When striking began; a click on that same frame chose the recipe and strikes nothing.
     pub since: Duration,
+}
+
+impl Work {
+    /// Whether `cell` has been knocked off.
+    #[must_use]
+    pub fn is_removed(&self, cell: usize) -> bool {
+        self.removed & (1 << cell) != 0
+    }
+
+    /// Starts a blow at `cell` of a flake shaped by `pattern`, unless one is under way, the
+    /// cell is gone or striking only began this frame: a kept cell only makes the hand recoil.
+    fn strike(&mut self, cell: usize, pattern: KnappingPattern, now: Duration) {
+        if self.blow.is_some()
+            || now <= self.since
+            || cell >= KnappingPattern::SIZE * KnappingPattern::SIZE
+        {
+            return;
+        }
+        if pattern.keeps(cell) {
+            self.blow = Some((now, Blow::Bounce));
+        } else if !self.is_removed(cell) {
+            self.blow = Some((now, Blow::Strike(cell)));
+        }
+    }
+
+    /// Moves the blow in progress on to `now`: a strike that lands knocks its cell off and
+    /// returns it, and a finished swing or recoil frees the hand.
+    fn advance(&mut self, now: Duration) -> Option<usize> {
+        let (start, blow) = self.blow?;
+        let elapsed = now.saturating_sub(start);
+        match blow {
+            Blow::Strike(cell) if elapsed >= HIT => {
+                self.removed |= 1 << cell;
+                self.blow = Some((start, Blow::Follow));
+                return Some(cell);
+            }
+            Blow::Follow if elapsed >= STRIKE => self.blow = None,
+            Blow::Bounce if elapsed >= BOUNCE => self.blow = None,
+            _ => {}
+        }
+        None
+    }
 }
 
 /// A blow in progress.
@@ -115,10 +226,26 @@ impl Knapping {
         }
     }
 
+    /// Run condition: whether a flake is being struck.
+    fn striking(state: Res<'_, Self>) -> bool {
+        matches!(*state, Self::Striking(..))
+    }
+
+    /// While striking, the session, the flake and its recipe among `recipes`.
+    fn work<'a>(
+        &self,
+        recipes: Option<&'a KnappingRecipes>,
+    ) -> Option<(Session, Work, &'a KnappingRecipe)> {
+        let Self::Striking(session, work) = *self else {
+            return None;
+        };
+        Some((session, work, recipes?.0.get(work.recipe)?))
+    }
+
     /// The view and pitch a save should keep: those before knapping took over the eyes.
     #[must_use]
     pub fn view_to_save(&self) -> Option<(PlayerView, f32)> {
-        self.session().map(|session| session.back)
+        self.session().map(|session| (session.view, session.pitch))
     }
 
     /// Spends one worked core when settling a live session or a save that will resume idle.
@@ -130,30 +257,14 @@ impl Knapping {
             && work.removed != 0
             && slots
                 .stack(Inventory::OFFHAND)
-                .is_some_and(|stack| stack.item == session.hands.1)
+                .is_some_and(|stack| stack.item == session.core)
         {
             slots.take_one(Inventory::OFFHAND);
         }
     }
 
-    /// Starts a blow at `cell` of a flake shaped by `pattern`, unless one is under way, the
-    /// cell is gone or striking only began this frame: a kept cell only makes the hand recoil.
-    fn strike(&mut self, cell: usize, pattern: KnappingPattern, now: Duration) {
-        let Self::Striking(_, work) = self else {
-            return;
-        };
-        if work.blow.is_some() || now <= work.since || cell >= 100 {
-            return;
-        }
-        if pattern.keeps(cell) {
-            work.blow = Some((now, Blow::Bounce));
-        } else if work.removed & (1 << cell) == 0 {
-            work.blow = Some((now, Blow::Strike(cell)));
-        }
-    }
-
     /// Takes a pending knapping request: opens the recipes both hands allow.
-    pub(crate) fn start(
+    fn start(
         _: On<'_, '_, StartKnapping>,
         mut ctx: KnapContext<'_, '_>,
         items: Option<Res<'_, Items>>,
@@ -161,7 +272,8 @@ impl Knapping {
         translations: Res<'_, Translations>,
         settings: Res<'_, GameSettings>,
     ) {
-        let (Some(main), Some(off)) = ctx.hands() else {
+        let (Some(main), Some(off)) = ctx.inventory.hands(&ctx.selection)
+        else {
             return;
         };
         if ctx.state.is_active() || ctx.menu.is_open() {
@@ -177,8 +289,7 @@ impl Knapping {
                 let item = recipe.result.item;
                 let name = items
                     .as_deref()
-                    .and_then(|items| items.0.get(item))
-                    .map(|def| translations.item_name(locale, def))
+                    .and_then(|items| translations.name_of(locale, items, item))
                     .unwrap_or_default();
                 let icon = icons.as_deref().and_then(|icons| icons.get(item));
                 (index, icon.cloned(), name)
@@ -190,18 +301,20 @@ impl Knapping {
         let Ok((look, _)) = ctx.players.single() else {
             return;
         };
-        let back = (*ctx.view, look.pitch);
+        let session = Session::builder()
+            .hammer(main)
+            .core(off)
+            .view(*ctx.view)
+            .pitch(look.pitch)
+            .build();
         let panel = KnappingPanel::spawn(&mut ctx.commands, &entries);
         ctx.menu.open_knapping(&mut ctx.controls, panel);
-        *ctx.state = Self::Choosing(Session {
-            hands: (main, off),
-            back,
-        });
+        *ctx.state = Self::Choosing(session);
         tracing::info!("knapping: choosing among {} recipes", entries.len());
     }
 
     /// A pressed recipe starts striking: the flake rises before the eyes in first person.
-    pub(crate) fn choose(
+    fn choose(
         event: On<'_, '_, Activate>,
         choices: Query<'_, '_, &KnapChoice>,
         pickers: Query<'_, '_, (Entity, &ChildOf), With<KnapPicker>>,
@@ -230,27 +343,23 @@ impl Knapping {
     }
 
     /// Requests a blow at the asked cell.
-    pub(crate) fn request(
+    fn request(
         event: On<'_, '_, KnapCell>,
         mut state: ResMut<'_, Self>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         time: Res<'_, Time<Virtual>>,
     ) {
-        let Self::Striking(_, work) = *state else {
-            return;
-        };
-        let Some(recipe) =
-            recipes.as_deref().and_then(|r| r.0.get(work.recipe))
+        let Some((session, mut work, recipe)) = state.work(recipes.as_deref())
         else {
             return;
         };
-        state.strike(event.0, recipe.pattern, time.elapsed());
+        work.strike(event.0, recipe.pattern, time.elapsed());
+        state.set_if_neq(Self::Striking(session, work));
     }
 
     /// The arms' knapping action at `now`: a blow and its phase, the recoil and its phase,
     /// or the flake held ready; nothing outside striking.
-    #[must_use]
-    pub fn pose(&self, now: Duration) -> Option<(&'static str, Option<f32>)> {
+    fn pose(&self, now: Duration) -> Option<(&'static str, Option<f32>)> {
         let Self::Striking(_, work) = self else {
             return None;
         };
@@ -267,27 +376,27 @@ impl Knapping {
     }
 
     /// Hands the arms to knapping while striking: they play its action, and the off hand's
-    /// item gives way to the flake.
-    pub(crate) fn drive_arms(
+    /// item gives way to the flake. The action's phase changes every frame of a blow; the
+    /// off hand changes only when striking starts or ends.
+    fn drive_arms(
         state: Res<'_, Self>,
         time: Res<'_, Time<Virtual>>,
-        mut arms: ResMut<'_, crate::avatar::ArmsOverride>,
+        mut arms: ResMut<'_, ArmsOverride>,
+        mut taken: ResMut<'_, OffHandTaken>,
     ) {
-        arms.set_if_neq(crate::avatar::ArmsOverride {
-            action: state.pose(time.elapsed()),
-            hide_off_hand: matches!(*state, Self::Striking(..)),
-        });
+        arms.set_if_neq(ArmsOverride(state.pose(time.elapsed())));
+        taken.set_if_neq(OffHandTaken(matches!(*state, Self::Striking(..))));
     }
 
     /// Leaving the game ends any session.
-    pub(crate) fn reset(mut state: ResMut<'_, Self>) {
+    fn reset(mut state: ResMut<'_, Self>) {
         *state = Self::Idle;
     }
 }
 
 /// Everything a knapping session reads and changes.
 #[derive(SystemParam)]
-pub(crate) struct KnapContext<'w, 's> {
+struct KnapContext<'w, 's> {
     state: ResMut<'w, Knapping>,
     menu: ResMut<'w, InventoryMenu>,
     controls: MenuControls<'w, 's>,
@@ -302,58 +411,32 @@ pub(crate) struct KnapContext<'w, 's> {
 }
 
 impl KnapContext<'_, '_> {
-    /// What the main and the off hand hold.
-    fn hands(&self) -> (Option<Item>, Option<Item>) {
-        (
-            self.inventory.held(Hand::Main, &self.selection),
-            self.inventory.held(Hand::Off, &self.selection),
-        )
-    }
-
     /// Settles the session each frame: a closed screen or changed hands cancel it first, then
     /// a landing blow knocks its cell off, then a flake with nothing left to remove finishes.
-    pub(crate) fn update(mut ctx: KnapContext<'_, '_>) {
+    /// The state is written only when the flake or its blow changes.
+    fn update(mut ctx: KnapContext<'_, '_>) {
         let Some(session) = ctx.state.session() else {
             return;
         };
-        let (main, off) = ctx.hands();
         if !ctx.menu.knapping()
-            || (main, off) != (Some(session.hands.0), Some(session.hands.1))
+            || ctx.inventory.hands(&ctx.selection)
+                != (Some(session.hammer), Some(session.core))
         {
             ctx.exit(session, None);
             return;
         }
-        let now = ctx.time.elapsed();
-        let Knapping::Striking(_, work) = &mut *ctx.state else {
-            return;
-        };
-        match work.blow {
-            Some((start, Blow::Strike(cell)))
-                if now.saturating_sub(start) >= HIT =>
-            {
-                work.removed |= 1 << cell;
-                work.blow = Some((start, Blow::Follow));
-                ctx.commands.trigger(CellRemoved(cell));
-            }
-            Some((start, Blow::Follow))
-                if now.saturating_sub(start) >= STRIKE =>
-            {
-                work.blow = None;
-            }
-            Some((start, Blow::Bounce))
-                if now.saturating_sub(start) >= BOUNCE =>
-            {
-                work.blow = None;
-            }
-            _ => {}
-        }
-        let (recipe, removed) = (work.recipe, work.removed);
-        let Some(recipe) = ctx.recipes.as_deref().and_then(|r| r.0.get(recipe))
+        let Some((_, mut work, recipe)) =
+            ctx.state.work(ctx.recipes.as_deref())
         else {
             return;
         };
-        if recipe.pattern.remaining(removed) == 0 {
-            let result = recipe.result;
+        if let Some(cell) = work.advance(ctx.time.elapsed()) {
+            ctx.commands.trigger(CellRemoved(cell));
+        }
+        let finished = (recipe.pattern.remaining(work.removed) == 0)
+            .then_some(recipe.result);
+        ctx.state.set_if_neq(Knapping::Striking(session, work));
+        if let Some(result) = finished {
             tracing::info!("knapping: finished {:?}", result.item);
             ctx.exit(session, Some(result));
         }
@@ -376,9 +459,9 @@ impl KnapContext<'_, '_> {
                 drop.spawn(&mut self.commands);
             }
         }
-        *self.view = session.back.0;
+        *self.view = session.view;
         if let Ok((mut look, _)) = self.players.single_mut() {
-            look.pitch = session.back.1;
+            look.pitch = session.pitch;
         }
         *self.state = Knapping::Idle;
         if self.menu.knapping() {

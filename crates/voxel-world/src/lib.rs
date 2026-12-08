@@ -84,7 +84,8 @@ pub struct VoxelWorldPlugin;
 
 impl Plugin for VoxelWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((lighting::ChunkLightingPlugin, DroppedItemPlugin))
+        // Dropped items bring the chunk lighting that the world's fragments also sample.
+        app.add_plugins((DroppedItemPlugin, particles::WorldParticlePlugin))
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
             .init_resource::<Chests>()

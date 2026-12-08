@@ -44,6 +44,22 @@ impl CameraEnvironment {
     /// the horizon sky, so terrain fading into it reads as distant haze.
     const GROUND_ALBEDO: Vec3 = Vec3::new(0.40, 0.47, 0.55);
 
+    /// The game's planet atmosphere over `medium`; effects that bake their own sky light,
+    /// such as mining fragments, use the same planet.
+    #[must_use]
+    pub fn atmosphere(medium: Handle<ScatteringMedium>) -> Atmosphere {
+        Atmosphere {
+            ground_albedo: Self::GROUND_ALBEDO,
+            ..Atmosphere::earth(medium)
+        }
+    }
+
+    /// The air the game's atmosphere scatters light through.
+    #[must_use]
+    pub fn medium() -> ScatteringMedium {
+        ScatteringMedium::earth(256, 256)
+    }
+
     /// Spawns the sun and the planet atmosphere for the world being entered; the sun turns
     /// with the time of day in [`DayTime::light`].
     pub(crate) fn spawn_sky(
@@ -52,12 +68,7 @@ impl CameraEnvironment {
         quality: Option<Res<'_, TerrainQuality>>,
     ) {
         commands.spawn((
-            Atmosphere {
-                ground_albedo: Self::GROUND_ALBEDO,
-                ..Atmosphere::earth(
-                    media.add(ScatteringMedium::earth(256, 256)),
-                )
-            },
+            Self::atmosphere(media.add(Self::medium())),
             DespawnOnExit(GameState::InGame),
         ));
         commands.spawn((

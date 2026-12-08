@@ -10,17 +10,19 @@ fn surface_uv(address: u32) -> vec2<f32> {
     return bitcast<vec2<f32>>(vec2<u32>(surface_word(address), surface_word(address + 1u)));
 }
 
-// The material table starts with the full-night ambient RGB, sun disk width and 65 relative
-// transmittance samples from the horizon to the zenith. Daylight fades with the visible disk.
+// The material table starts with the full-night ambient RGB, sun disk width and relative
+// transmittance samples from the horizon to the zenith, at the offsets `SurfaceTable`
+// prepends as SURFACE_* constants. Daylight fades with the visible disk.
 fn surface_skylight(sun: vec4<f32>, shade: f32) -> vec3<f32> {
-    let full_night = bitcast<vec3<f32>>(vec3<u32>(surface_word(0u), surface_word(1u), surface_word(2u)));
-    let disk = bitcast<f32>(surface_word(3u));
+    let full_night = bitcast<vec3<f32>>(vec3<u32>(
+        surface_word(SURFACE_NIGHT), surface_word(SURFACE_NIGHT + 1u), surface_word(SURFACE_NIGHT + 2u)));
+    let disk = bitcast<f32>(surface_word(SURFACE_DISK));
     let elevation = clamp(sun.y, -1.0, 1.0);
     let visible_disk = clamp(0.5 + asin(elevation) / disk, 0.0, 1.0);
-    let index = max(elevation, 0.0) * 64.0;
+    let index = max(elevation, 0.0) * f32(SURFACE_SKY_STEPS);
     let start = u32(index);
-    let lower = unpack4x8unorm(surface_word(4u + start)).rgb;
-    let upper = unpack4x8unorm(surface_word(4u + min(start + 1u, 64u))).rgb;
+    let lower = unpack4x8unorm(surface_word(SURFACE_SKY + start)).rgb;
+    let upper = unpack4x8unorm(surface_word(SURFACE_SKY + min(start + 1u, SURFACE_SKY_STEPS))).rgb;
     // Ambient light reaches surfaces from all directions, as in the terrain's unshaded light term.
     return mix(lower, upper, fract(index)) * (shade * visible_disk)
         + full_night * (sun.w * 0.45 * view.exposure);

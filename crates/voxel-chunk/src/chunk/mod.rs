@@ -124,11 +124,26 @@ impl Chunk {
     }
 
     /// Builds cells in storage order and selects the smallest supported representation.
-    pub fn from_fn(mut f: impl FnMut(LocalPos) -> BlockId) -> Self {
+    pub fn from_fn(f: impl FnMut(LocalPos) -> BlockId) -> Self {
+        Self::dense_from_fn(f).compacted()
+    }
+
+    /// Builds cells in storage order as full-width storage, where further bulk edits are
+    /// plain stores; [`Chunk::compacted`] then picks the final representation once.
+    pub fn dense_from_fn(mut f: impl FnMut(LocalPos) -> BlockId) -> Self {
         let cells = Box::new(std::array::from_fn(|index| {
             f(LocalPos::from_index(index).unwrap_or_default())
         }));
-        cells.into()
+        Self::Dense(Box::new(IndexedStorage::from(cells)))
+    }
+
+    /// Moves full-width cells into the smallest representation that holds them.
+    #[must_use]
+    pub fn compacted(self) -> Self {
+        match self {
+            Self::Dense(storage) => storage.data.into(),
+            other => other,
+        }
     }
 
     /// Reuses emitter positions across workers and block edits without rescanning dense neighbors.

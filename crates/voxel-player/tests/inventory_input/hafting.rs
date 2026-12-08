@@ -50,17 +50,7 @@ fn face(app: &mut App, cell: IVec3) {
         .selection
         .first()
         .expect("target has a selection box");
-    let centre = cell.as_vec3() + (bounds.min + bounds.max) / 2.;
-    let direction =
-        (centre - common::feet(app) - Vec3::Y * Player::EYE_HEIGHT).normalize();
-    let world = app.world_mut();
-    *world
-        .query_filtered::<&mut Look, With<Player>>()
-        .single_mut(world)
-        .expect("one player in the loaded world") = Look {
-        yaw: (-direction.x).atan2(-direction.z),
-        pitch: direction.y.asin(),
-    };
+    common::look_at(app, cell.as_vec3() + (bounds.min + bounds.max) / 2.);
     app.update();
     assert_eq!(
         app.world().resource::<Target>().0.map(|hit| hit.cell),

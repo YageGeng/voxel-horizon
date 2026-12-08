@@ -18,12 +18,105 @@ impl Slot {
     };
 }
 
-/// The buffer holds two indices per byte up to sixteen states and one per byte up to 256.
+/// Packed cell indices and a state table exactly as wide as an index can address, so a
+/// lookup needs no bounds check on the table. The sixteen-state table lives inline.
+#[derive(Clone, Debug)]
+enum Table {
+    /// Two indices per byte into up to sixteen states.
+    Nibble {
+        slots: [Slot; 16],
+        indices: Box<[u8; Chunk::VOLUME / 2]>,
+    },
+    /// One index per byte into up to 256 states.
+    Byte {
+        slots: Box<[Slot; 256]>,
+        indices: Box<[u8; Chunk::VOLUME]>,
+    },
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "cell ranges are bounded by LocalPos, and groups by the chunk volume"
+)]
+impl Table {
+    /// Every slot, live or vacant.
+    fn slots(&self) -> &[Slot] {
+        match self {
+            Self::Nibble { slots, .. } => slots,
+            Self::Byte { slots, .. } => slots.as_slice(),
+        }
+    }
+
+    /// Every slot, live or vacant, for editing counts.
+    fn slots_mut(&mut self) -> &mut [Slot] {
+        match self {
+            Self::Nibble { slots, .. } => slots,
+            Self::Byte { slots, .. } => slots.as_mut_slice(),
+        }
+    }
+
+    /// The live slot holding `id`, else the first vacant one; `None` when every slot holds
+    /// another live state. The scan stops once it has passed all `live` slots and a hole.
+    fn slot_for(&self, live: usize, id: BlockId) -> Option<usize> {
+        let (mut seen, mut vacant) = (0, None);
+        for (index, slot) in self.slots().iter().enumerate() {
+            if slot.count == 0 {
+                vacant = vacant.or(Some(index));
+            } else if slot.id == id {
+                return Some(index);
+            } else {
+                seen += 1;
+            }
+            if seen == live && vacant.is_some() {
+                break;
+            }
+        }
+        vacant
+    }
+
+    /// Switches four-bit indices to bytes, keeping every slot number, including holes from
+    /// past edits. Byte tables stay as they are.
+    fn widen(&mut self) {
+        let Self::Nibble { slots, indices } = self else {
+            return;
+        };
+        let mut wide = Box::new([Slot::VACANT; 256]);
+        wide[..16].copy_from_slice(slots);
+        let mut bytes = Box::new([0; Chunk::VOLUME]);
+        for (pair, &byte) in
+            bytes.as_chunks_mut::<2>().0.iter_mut().zip(indices.iter())
+        {
+            *pair = [byte & 15, byte >> 4];
+        }
+        *self = Self::Byte {
+            slots: wide,
+            indices: bytes,
+        };
+    }
+
+    /// Stores the slots of the eight cells of `group`, in storage order.
+    fn write_group(&mut self, group: usize, slots: [u8; 8]) {
+        match self {
+            Self::Nibble { indices, .. } => {
+                for (byte, &[lo, hi]) in indices[group * 4..group * 4 + 4]
+                    .iter_mut()
+                    .zip(slots.as_chunks::<2>().0)
+                {
+                    *byte = lo | (hi << 4);
+                }
+            }
+            Self::Byte { indices, .. } => {
+                indices[group * 8..group * 8 + 8].copy_from_slice(&slots);
+            }
+        }
+    }
+}
+
+/// Up to sixteen states take four bits per cell and up to 256 take a byte.
 #[derive(Clone, Debug)]
 pub struct ChunkPalette {
-    slots: Vec<Slot>,
     live: usize,
-    indices: Box<[u8]>,
+    table: Table,
 }
 
 #[expect(
@@ -31,28 +124,36 @@ pub struct ChunkPalette {
     reason = "cell ranges are bounded by LocalPos, and each stored index identifies an allocated slot"
 )]
 impl ChunkPalette {
-    const PACKED_LEN: usize = Chunk::VOLUME / 2;
-
     /// Creates a four-bit palette with every cell referencing the first state.
     pub(super) fn filled(id: BlockId) -> Self {
-        let mut slots = vec![Slot { id, count: 0 }; 16];
-        slots[0].count = Chunk::VOLUME as u16;
+        let mut slots = [Slot::VACANT; 16];
+        slots[0] = Slot {
+            id,
+            count: Chunk::VOLUME as u16,
+        };
         Self {
-            slots,
             live: 1,
-            indices: vec![0; Self::PACKED_LEN].into_boxed_slice(),
+            table: Table::Nibble {
+                slots,
+                indices: Box::new([0; Chunk::VOLUME / 2]),
+            },
         }
     }
 
     /// Returns both the slot and state so edits can release the previous reference.
     #[inline]
     pub(super) fn cell(&self, index: usize) -> (usize, BlockId) {
-        let slot = if self.indices.len() == Self::PACKED_LEN {
-            (self.indices[index / 2] >> ((index % 2) * 4)) & 15
-        } else {
-            self.indices[index]
-        };
-        (usize::from(slot), self.slots[usize::from(slot)].id)
+        match &self.table {
+            Table::Nibble { slots, indices } => {
+                let slot =
+                    usize::from((indices[index / 2] >> ((index % 2) * 4)) & 15);
+                (slot, slots[slot].id)
+            }
+            Table::Byte { slots, indices } => {
+                let slot = usize::from(indices[index]);
+                (slot, slots[slot].id)
+            }
+        }
     }
 
     /// Reuses vacated slots before widening; false means the edit requires dense storage.
@@ -62,46 +163,36 @@ impl ChunkPalette {
         old: usize,
         id: BlockId,
     ) -> bool {
-        self.slots[old].count -= 1;
-        self.live -= usize::from(self.slots[old].count == 0);
+        let released = &mut self.table.slots_mut()[old];
+        released.count -= 1;
+        let emptied = released.count == 0;
+        self.live -= usize::from(emptied);
         // Existing live states take priority over reusable holes in the local table.
-        let slot = if let Some(slot) =
-            self.slots.iter().position(|s| s.id == id && s.count != 0)
-        {
-            slot
-        } else if self.live < self.slots.len() {
-            self.slots
-                .iter()
-                .position(|s| s.count == 0)
-                .expect("a vacant palette slot")
-        } else if self.slots.len() == 16 {
-            self.slots.resize(256, Slot::VACANT);
-            16
-        } else {
-            // Keep the source valid for the caller that decodes it into full-width cells.
-            self.slots[old].count += 1;
-            return false;
+        let slot = match self.table.slot_for(self.live, id) {
+            Some(slot) => slot,
+            None if matches!(self.table, Table::Nibble { .. }) => {
+                self.table.widen();
+                16
+            }
+            None => {
+                // Keep the source valid for the caller that decodes it into full-width cells.
+                self.table.slots_mut()[old].count += 1;
+                self.live += usize::from(emptied);
+                return false;
+            }
         };
-        let entry = &mut self.slots[slot];
+        let entry = &mut self.table.slots_mut()[slot];
         self.live += usize::from(entry.count == 0);
         entry.id = id;
         entry.count += 1;
-
-        if self.indices.len() == Self::PACKED_LEN {
-            if slot < 16 {
+        match &mut self.table {
+            Table::Nibble { indices, .. } => {
                 let shift = (index % 2) * 4;
-                let pair = &mut self.indices[index / 2];
+                let pair = &mut indices[index / 2];
                 *pair = (*pair & !(15 << shift)) | ((slot as u8) << shift);
-                return true;
             }
-            // Widen once while preserving existing slot numbers, including holes from past edits.
-            self.indices = self
-                .indices
-                .iter()
-                .flat_map(|&b| [b & 15, b >> 4])
-                .collect();
+            Table::Byte { indices, .. } => indices[index] = slot as u8,
         }
-        self.indices[index] = slot as u8;
         true
     }
 
@@ -112,102 +203,94 @@ impl ChunkPalette {
 
     /// The live count avoids queueing byte palettes that will not fit four-bit indices.
     pub(super) fn can_narrow(&self) -> bool {
-        self.indices.len() == Chunk::VOLUME && self.live <= 16
+        matches!(self.table, Table::Byte { .. }) && self.live <= 16
     }
 
     /// Compacts a byte palette directly to paired indices, remapping live entries once.
     pub(super) fn narrowed(&self) -> Option<Self> {
-        if !self.can_narrow() {
+        let Table::Byte { slots, indices } = &self.table else {
+            return None;
+        };
+        if self.live > 16 {
             return None;
         }
         let mut remap = [0u8; 256];
-        let mut slots = Vec::with_capacity(16);
-        for (old, &entry) in self.slots.iter().enumerate() {
+        let mut narrow = [Slot::VACANT; 16];
+        let mut next = 0;
+        for (old, &entry) in slots.iter().enumerate() {
             if entry.count != 0 {
-                remap[old] = slots.len() as u8;
-                slots.push(entry);
+                remap[old] = next as u8;
+                narrow[next] = entry;
+                next += 1;
             }
         }
-        slots.resize(16, Slot::VACANT);
-        let indices = self
-            .indices
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[lo, hi]| {
-                remap[usize::from(lo)] | (remap[usize::from(hi)] << 4)
-            })
-            .collect();
+        let mut packed = Box::new([0; Chunk::VOLUME / 2]);
+        for (byte, &[lo, hi]) in
+            packed.iter_mut().zip(indices.as_chunks::<2>().0)
+        {
+            *byte = remap[usize::from(lo)] | (remap[usize::from(hi)] << 4);
+        }
         Some(Self {
-            slots,
             live: self.live,
-            indices,
+            table: Table::Nibble {
+                slots: narrow,
+                indices: packed,
+            },
         })
     }
 
-    /// Tries the small terrain representation first and retries at byte width on overflow.
+    /// Encodes `cells` in one pass, starting with four-bit indices and widening what is
+    /// already written once a seventeenth state appears; `None` past 256 states.
+    /// Eight cells at a time, so common runs of air and rock need a single table lookup.
     pub(super) fn encode(cells: &[BlockId; Chunk::VOLUME]) -> Option<Self> {
-        Self::encode_width::<4>(cells)
-            .or_else(|| Self::encode_width::<8>(cells))
-    }
-
-    /// Encodes eight cells per group so common runs of air and rock need a single table lookup.
-    fn encode_width<const BITS: usize>(
-        cells: &[BlockId; Chunk::VOLUME],
-    ) -> Option<Self> {
-        let mut indices = vec![0; Chunk::VOLUME * BITS / 8].into_boxed_slice();
-        let mut slots = Vec::with_capacity(1 << BITS);
-        slots.push(Slot {
+        let mut states = Vec::with_capacity(16);
+        states.push(Slot {
             id: cells[0],
             count: 0,
         });
         // Full ID verification keeps the low-byte cache valid for pack-defined u16 states.
         let mut cache = [0u8; 256];
-        let mut encode = |id: BlockId, count| {
+        let mut slot_of = |id: BlockId, count: u16| {
             let entry = &mut cache[usize::from(id.0 as u8)];
-            if slots[usize::from(*entry)].id != id {
-                if let Some(slot) = slots.iter().position(|s| s.id == id) {
+            if states[usize::from(*entry)].id != id {
+                if let Some(slot) = states.iter().position(|s| s.id == id) {
                     *entry = slot as u8;
                 } else {
-                    if slots.len() == 1 << BITS {
+                    if states.len() == 256 {
                         return None;
                     }
-                    *entry = slots.len() as u8;
-                    slots.push(Slot { id, count: 0 });
+                    *entry = states.len() as u8;
+                    states.push(Slot { id, count: 0 });
                 }
             }
-            slots[usize::from(*entry)].count += count;
+            states[usize::from(*entry)].count += count;
             Some(*entry)
         };
-        for (bytes, group) in indices
-            .as_chunks_mut::<BITS>()
-            .0
-            .iter_mut()
-            .zip(cells.as_chunks::<8>().0)
-        {
+        let mut table = Table::Nibble {
+            slots: [Slot::VACANT; 16],
+            indices: Box::new([0; Chunk::VOLUME / 2]),
+        };
+        for (index, group) in cells.as_chunks::<8>().0.iter().enumerate() {
             let [first, ..] = *group;
-            if group == &[first; 8] {
-                let slot = encode(first, 8)?;
-                bytes.fill(if BITS == 4 { 0x11 * slot } else { slot });
-            } else if BITS == 4 {
-                for (byte, &[lo, hi]) in
-                    bytes.iter_mut().zip(group.as_chunks::<2>().0)
-                {
-                    *byte = encode(lo, 1)? | (encode(hi, 1)? << 4);
-                }
+            let slots = if group == &[first; 8] {
+                [slot_of(first, 8)?; 8]
             } else {
-                for (byte, &state) in bytes.iter_mut().zip(group) {
-                    *byte = encode(state, 1)?;
+                let mut slots = [0; 8];
+                for (slot, &state) in slots.iter_mut().zip(group) {
+                    *slot = slot_of(state, 1)?;
                 }
+                slots
+            };
+            if matches!(table, Table::Nibble { .. })
+                && slots.iter().any(|&slot| slot >= 16)
+            {
+                table.widen();
             }
+            table.write_group(index, slots);
         }
-        let live = slots.len();
-        slots.resize(1 << BITS, Slot::VACANT);
-        Some(Self {
-            live,
-            slots,
-            indices,
-        })
+        let live = states.len();
+        table.slots_mut()[..live].copy_from_slice(&states);
+        Some(Self { live, table })
     }
 
     /// Decodes an even-aligned range directly into a mesher row or a dense block buffer.
@@ -217,29 +300,22 @@ impl ChunkPalette {
         start: usize,
         out: &mut [BlockId; N],
     ) {
-        if self.indices.len() == Self::PACKED_LEN {
-            // Validate the table width once per row, outside the per-cell lookup loop.
-            let slots = self
-                .slots
-                .first_chunk::<16>()
-                .expect("four-bit state table");
-            for (&byte, pair) in self.indices[start / 2..start / 2 + N / 2]
-                .iter()
-                .zip(out.as_chunks_mut::<2>().0)
-            {
-                *pair = [
-                    slots[usize::from(byte & 15)].id,
-                    slots[usize::from(byte >> 4)].id,
-                ];
+        match &self.table {
+            Table::Nibble { slots, indices } => {
+                for (&byte, pair) in indices[start / 2..start / 2 + N / 2]
+                    .iter()
+                    .zip(out.as_chunks_mut::<2>().0)
+                {
+                    *pair = [
+                        slots[usize::from(byte & 15)].id,
+                        slots[usize::from(byte >> 4)].id,
+                    ];
+                }
             }
-        } else {
-            let slots = self
-                .slots
-                .first_chunk::<256>()
-                .expect("eight-bit state table");
-            for (&slot, cell) in self.indices[start..start + N].iter().zip(out)
-            {
-                *cell = slots[usize::from(slot)].id;
+            Table::Byte { slots, indices } => {
+                for (&slot, cell) in indices[start..start + N].iter().zip(out) {
+                    *cell = slots[usize::from(slot)].id;
+                }
             }
         }
     }
@@ -249,7 +325,10 @@ impl ChunkPalette {
         &self,
         mut matches: impl FnMut(BlockId) -> bool,
     ) -> bool {
-        self.slots.iter().any(|s| s.count != 0 && matches(s.id))
+        self.table
+            .slots()
+            .iter()
+            .any(|s| s.count != 0 && matches(s.id))
     }
 
     /// Classifies each live state once, skipping the index buffer when none are requested.
@@ -258,26 +337,30 @@ impl ChunkPalette {
         mut matches: impl FnMut(BlockId) -> bool,
         mut visit: impl FnMut(usize, BlockId),
     ) {
+        let slots = self.table.slots();
         let mut accepted = [false; 256];
-        for (keep, slot) in accepted.iter_mut().zip(&self.slots) {
+        for (keep, slot) in accepted.iter_mut().zip(slots) {
             *keep = slot.count != 0 && matches(slot.id);
         }
-        if !accepted[..self.slots.len()].contains(&true) {
+        if !accepted.contains(&true) {
             return;
         }
         let mut emit = |i, slot: u8| {
             if accepted[usize::from(slot)] {
-                visit(i, self.slots[usize::from(slot)].id);
+                visit(i, slots[usize::from(slot)].id);
             }
         };
-        if self.indices.len() == Self::PACKED_LEN {
-            for (i, &pair) in self.indices.iter().enumerate() {
-                emit(2 * i, pair & 15);
-                emit(2 * i + 1, pair >> 4);
+        match &self.table {
+            Table::Nibble { indices, .. } => {
+                for (i, &pair) in indices.iter().enumerate() {
+                    emit(2 * i, pair & 15);
+                    emit(2 * i + 1, pair >> 4);
+                }
             }
-        } else {
-            for (i, &slot) in self.indices.iter().enumerate() {
-                emit(i, slot);
+            Table::Byte { indices, .. } => {
+                for (i, &slot) in indices.iter().enumerate() {
+                    emit(i, slot);
+                }
             }
         }
     }

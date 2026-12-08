@@ -24,7 +24,7 @@ use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use avatar::{
     Gesture, Hand, HandGesture, HandGrip, HandSwing, HeldModel,
-    HidePlayerAvatar, RightHandGrip,
+    HidePlayerAvatar,
 };
 pub use components::{
     CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,
@@ -41,7 +41,6 @@ pub use knapping::{
     Blow, KnapCell, KnapCore, KnapHover, Knapping, Session, Work,
 };
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
-pub use save::StarterItems;
 pub use settings::{GameSettings, Graphics, LocalizedText};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
@@ -70,6 +69,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<Mining>()
             .add_plugins((
                 avatar::AvatarPlugin,
+                knapping::KnappingPlugin,
                 hud::PerspectiveHud,
                 settings::SettingsUi,
                 title::TitlePlugin,
@@ -83,28 +83,6 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<InventoryMenu>()
             .init_resource::<voxel_world::Chests>()
             .init_resource::<voxel_world::Furnaces>()
-            .init_resource::<Knapping>()
-            .init_resource::<knapping::KnapHover>()
-            .add_systems(
-                Update,
-                (
-                    knapping::KnapCore::follow
-                        .run_if(resource_exists::<voxel_render::VoxelMaterials>)
-                        .run_if(resource_exists::<Assets<StandardMaterial>>)
-                        .run_if(resource_exists::<Assets<Mesh>>),
-                    knapping::KnappingHint::follow,
-                    knapping::KnapProgress::refresh,
-                    knapping::KnapCore::highlight.run_if(resource_exists::<
-                        bevy::gizmos::config::GizmoConfigStore,
-                    >),
-                )
-                    .after(knapping::KnapContext::update)
-                    .run_if(in_game.clone()),
-            )
-            .add_observer(knapping::Knapping::start)
-            .add_observer(knapping::Knapping::choose)
-            .add_observer(knapping::Knapping::request)
-            .add_observer(knapping::KnapCore::shed_chips)
             .add_observer(InventoryMenu::open_block)
             .add_observer(InventoryMenu::invalidated)
             .init_resource::<InventoryPointer>()
@@ -120,11 +98,7 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<bevy::window::WindowEvent>()
             .add_systems(
                 OnEnter(GameState::InGame),
-                (
-                    InventoryHud::spawn,
-                    knapping::KnappingHint::spawn,
-                    save::SavedPlayer::restore,
-                ),
+                (InventoryHud::spawn, save::SavedPlayer::restore),
             )
             .add_systems(
                 Update,
@@ -154,7 +128,7 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_systems(
                 OnExit(GameState::InGame),
-                (InventoryMenu::leave, Mining::reset, Knapping::reset),
+                (InventoryMenu::leave, Mining::reset),
             )
             .add_systems(
                 Update,
@@ -218,9 +192,6 @@ impl Plugin for VoxelPlayerPlugin {
                 (
                     InventoryInput::organize,
                     InventoryMenu::return_loose.run_if(in_game.clone()),
-                    knapping::KnapContext::update.run_if(in_game.clone()),
-                    knapping::Knapping::drive_arms,
-                    knapping::KnapCore::pick.run_if(in_game.clone()),
                 )
                     .chain()
                     .after(PlayerSet::Camera)

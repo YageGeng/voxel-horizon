@@ -569,23 +569,12 @@ impl Stage {
         match act {
             Act::Swim => base + Vec3::new(4., -1.6, 1.),
             Act::Walk(_) | Act::Sprint(_) => base + Vec3::new(-3., 0., 5.),
-            Act::Stand(_)
-            | Act::LookDown(_)
-            | Act::Offhand(_)
-            | Act::Stones
-            | Act::PickUp
-            | Act::Flint
-            | Act::OpenInventory
-            | Act::KnapHint
-            | Act::KnapPicker
-            | Act::KnapHalf
-            | Act::KnapStrike
-            | Act::KnapThird
-            | Act::KnapDone => base + Vec3::new(-3., 0., 2.),
             Act::Swing(_)
             | Act::Place
             | Act::SwingOffhand(_)
             | Act::PlaceOff => base,
+            // Standing shots, the stones and every knapping shot.
+            _ => base + Vec3::new(-3., 0., 2.),
         }
     }
 }
@@ -673,13 +662,8 @@ impl Progress {
                 | Act::Stones
                 | Act::PickUp
                 | Act::OpenInventory => PICKAXE,
-                Act::Flint
-                | Act::KnapHint
-                | Act::KnapPicker
-                | Act::KnapHalf
-                | Act::KnapStrike
-                | Act::KnapThird
-                | Act::KnapDone => LOOSE,
+                // Flint in hand and every knapping shot.
+                _ => LOOSE,
             };
             // Only the shots that need them hold the off hand and the stone slots.
             for slot in [LOOSE, LOOSE + 1, Inventory::OFFHAND] {
@@ -697,11 +681,7 @@ impl Progress {
                 give(Inventory::OFFHAND, stage.torch, 16);
             }
             match shot.act {
-                Act::Flint => {
-                    give(LOOSE, stage.flint, 8);
-                    give(Inventory::OFFHAND, stage.flint, 8);
-                }
-                _ if shot.act.knaps() => {
+                act if matches!(act, Act::Flint) || act.knaps() => {
                     give(LOOSE, stage.flint, 8);
                     give(Inventory::OFFHAND, stage.flint, 8);
                 }

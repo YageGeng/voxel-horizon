@@ -29,7 +29,7 @@ use voxel_inventory::{
     RecipeBook, Section, SectionKind, Smelting,
 };
 use voxel_player::Item;
-use voxel_player::{Inventory, PhysicsPos, Player, VoxelPlayerPlugin};
+use voxel_player::{Inventory, Look, PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -646,6 +646,17 @@ pub fn feet(app: &mut App) -> Vec3 {
     let world = app.world_mut();
     let mut q = world.query_filtered::<&PhysicsPos, With<Player>>();
     q.iter(world).next().expect("player exists").curr
+}
+
+/// Turns the player's eyes toward the world point `at`.
+pub fn look_at(app: &mut App, at: Vec3) {
+    let dir = (at - feet(app) - Vec3::Y * Player::EYE_HEIGHT).normalize();
+    let world = app.world_mut();
+    let mut q = world.query_filtered::<&mut Look, With<Player>>();
+    for mut look in q.iter_mut(world) {
+        look.yaw = (-dir.x).atan2(-dir.z);
+        look.pitch = dir.y.asin();
+    }
 }
 
 /// Sends a physical key through the same input stage as the window.

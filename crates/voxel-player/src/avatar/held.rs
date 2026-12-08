@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use voxel_inventory::Item;
 use voxel_world::{ItemPose, ItemRenderer, LightFrom};
 
-use super::{ArmsOverride, Hand, HandGrip};
+use super::{Hand, HandGrip, OffHandTaken};
 use crate::{HotbarSelection, Inventory, Player};
 
 /// The model of an item held under a [`HandGrip`].
@@ -28,13 +28,13 @@ impl HeldModel {
         grips: Query<'_, '_, (Entity, &HandGrip, Option<&Children>)>,
         held: Query<'_, '_, &Self>,
         player: Option<Single<'_, '_, Entity, With<Player>>>,
-        arms: Res<'_, ArmsOverride>,
+        taken: Res<'_, OffHandTaken>,
     ) {
         for (grip, &HandGrip(hand), children) in &grips {
             // Something else, such as a flake being knapped, may take the off hand.
             let wanted = inventory
                 .held(hand, &selection)
-                .filter(|_| !(hand == Hand::Off && arms.hide_off_hand));
+                .filter(|_| !(hand == Hand::Off && taken.0));
             let current = children.into_iter().flatten().find_map(|&child| {
                 held.get(child).ok().map(|model| (child, model.0))
             });

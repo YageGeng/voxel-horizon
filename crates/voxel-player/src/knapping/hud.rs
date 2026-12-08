@@ -6,7 +6,6 @@ use bevy::ui_widgets::Button as PressButton;
 use voxel_assets::{GameState, Items, KnappingRecipes, Translations};
 
 use super::Knapping;
-use crate::avatar::Hand;
 use crate::interaction::Clicks;
 use crate::settings::LocalizedText;
 use crate::theme::{EDGE, FIELD, GlassScreen, TEXT, TEXT_DIM, glass};
@@ -14,25 +13,26 @@ use crate::{GameSettings, HotbarSelection, Inventory};
 
 /// Root of the knapping screen, which stays for the whole session.
 #[derive(Component)]
-pub(crate) struct KnappingPanel;
+pub(super) struct KnappingPanel;
 
 /// The recipe list, replaced by the progress line once a recipe is chosen.
 #[derive(Component)]
-pub(crate) struct KnapPicker;
+pub(super) struct KnapPicker;
 
 /// A recipe button: the recipe's index in the pack's knapping recipes.
 #[derive(Clone, Copy, Component)]
-pub(crate) struct KnapChoice(pub(crate) usize);
+pub(super) struct KnapChoice(pub(super) usize);
 
-/// The progress label and its displayed recipe index and remaining cell count.
+/// The progress label and the remaining cell count it shows. Every session spawns a fresh
+/// label, so the count alone tells whether the text is current.
 #[derive(Component, Default)]
-pub(crate) struct KnapProgress {
-    displayed: Option<(usize, u32)>,
+pub(super) struct KnapProgress {
+    displayed: Option<u32>,
 }
 
 impl KnappingPanel {
     /// Spawns the screen with one button per `(recipe, icon, name)` entry.
-    pub(crate) fn spawn(
+    pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
         entries: &[(usize, Option<Handle<Image>>, String)],
     ) -> Entity {
@@ -115,7 +115,7 @@ impl KnappingPanel {
 
     /// Adds the progress line at the top of the screen under `root`; its text follows the
     /// flake each frame.
-    pub(crate) fn progress(commands: &mut Commands<'_, '_>, root: Entity) {
+    pub(super) fn progress(commands: &mut Commands<'_, '_>, root: Entity) {
         commands.spawn((
             Name::new("Knapping progress"),
             Pickable::IGNORE,
@@ -143,11 +143,11 @@ impl KnappingPanel {
 
 /// The line under the crosshair inviting a right click to knap.
 #[derive(Component)]
-pub(crate) struct KnappingHint;
+pub(super) struct KnappingHint;
 
 impl KnappingHint {
     /// Spawns the hint, hidden until both hands hold knappable stones.
-    pub(crate) fn spawn(mut commands: Commands<'_, '_>) {
+    pub(super) fn spawn(mut commands: Commands<'_, '_>) {
         commands.spawn((
             Self,
             Name::new("Knapping hint"),
@@ -170,7 +170,7 @@ impl KnappingHint {
 
     /// Shows the hint while both hands hold stones a recipe takes, the crosshair is on the
     /// open sky, no screen is open and no knapping is under way.
-    pub(crate) fn follow(
+    pub(super) fn follow(
         inventory: Res<'_, Inventory>,
         selection: Res<'_, HotbarSelection>,
         recipes: Option<Res<'_, KnappingRecipes>>,
@@ -178,15 +178,11 @@ impl KnappingHint {
         state: Res<'_, Knapping>,
         mut hint: Single<'_, '_, &mut Visibility, With<Self>>,
     ) {
-        let held = |hand| inventory.held(hand, &selection);
         let shown = !state.is_active()
             && clicks.aims_at_air()
-            && match (held(Hand::Main), held(Hand::Off), recipes) {
-                (Some(main), Some(off), Some(recipes)) => {
-                    recipes.for_hands(main, off).next().is_some()
-                }
-                _ => false,
-            };
+            && recipes.is_some_and(|recipes| {
+                recipes.allows(inventory.hands(&selection))
+            });
         hint.set_if_neq(if shown {
             Visibility::Inherited
         } else {
@@ -197,7 +193,7 @@ impl KnappingHint {
 
 impl KnapProgress {
     /// Writes "result · n left · Esc to cancel" into the progress line while striking.
-    pub(crate) fn refresh(
+    pub(super) fn refresh(
         state: Res<'_, Knapping>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         items: Option<Res<'_, Items>>,
@@ -205,34 +201,30 @@ impl KnapProgress {
         settings: Res<'_, GameSettings>,
         mut labels: Query<'_, '_, (&mut Self, &mut Text)>,
     ) {
-        let Knapping::Striking(_, work) = *state else {
-            return;
-        };
-        let Some(recipes) = recipes else { return };
-        let Some(recipe) = recipes.0.get(work.recipe) else {
+        let Some((_, work, recipe)) = state.work(recipes.as_deref()) else {
             return;
         };
         let Ok((mut label, mut text)) = labels.single_mut() else {
             return;
         };
         let remaining = recipe.pattern.remaining(work.removed);
-        let progress = (work.recipe, remaining);
-        // Every session creates a fresh progress label. A new blow or a moving cursor
-        // leaves the localized string intact until a cell actually comes off.
-        if label.displayed == Some(progress)
+        // A new blow or a moving cursor leaves the localized string intact until a cell
+        // actually comes off.
+        if label.displayed == Some(remaining)
             && !settings.is_changed()
             && !translations.is_changed()
-            && !recipes.is_changed()
+            && !recipes.as_ref().is_some_and(Res::is_changed)
             && !items.as_ref().is_some_and(Res::is_changed)
         {
             return;
         }
-        label.displayed = Some(progress);
+        label.displayed = Some(remaining);
         let locale = settings.locale(&translations);
         let name = items
             .as_deref()
-            .and_then(|items| items.0.get(recipe.result.item))
-            .map(|def| translations.item_name(locale, def))
+            .and_then(|items| {
+                translations.name_of(locale, items, recipe.result.item)
+            })
             .unwrap_or_default();
         let left = translations
             .text(locale, "knapping.left")

@@ -2,7 +2,6 @@
 //! collision, render layer).
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU8;
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -114,9 +113,10 @@ pub struct BlockDataFile {
     #[builder(default = true)]
     pub selectable: bool,
     /// Ray-target boxes along each rotated element's longest edge perpendicular to its
-    /// rotation axis. Selection uses one box per element by default.
-    #[builder(default, setter(strip_option))]
-    pub selection_slices: Option<NonZeroU8>,
+    /// rotation axis. 0 or 1 keeps the default of one box per element.
+    #[serde(default)]
+    #[builder(default)]
+    pub selection_slices: u8,
     /// Camera environment inside the rendered block.
     #[serde(default)]
     #[builder(default)]
@@ -144,10 +144,11 @@ pub struct BlockDataFile {
 }
 
 impl BlockDataFile {
-    /// Only targetable blocks with multiple slices need a separate picking shape and outline.
-    pub(crate) fn refined_selection(&self) -> Option<NonZeroU8> {
-        self.selection_slices
-            .filter(|n| self.selectable && n.get() > 1)
+    /// The slice count of a targetable block that slices its elements; only those need a
+    /// separate picking shape and outline.
+    pub(crate) fn selection_slices(&self) -> Option<u8> {
+        (self.selectable && self.selection_slices > 1)
+            .then_some(self.selection_slices)
     }
 
     /// Camera sampling and lowered surfaces both assume a closed cube per state.

@@ -1,4 +1,5 @@
 import bevy_render::view::View;
+import super::cell_light::illuminate_cell;
 import super::voxel_biome::biome_color;
 
 // Linear-light equivalents of the water color sRGB(0.10, 0.42, 0.51), the scattering of water
@@ -21,7 +22,7 @@ fn water_tint(xz: vec2<f32>) -> vec3<f32> {
 // `lamp` (0..1), scatters toward the eye, per unit of its opacity. Scattering follows the
 // tint, so each biome's water keeps the hue of its surface.
 fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
-    return WATER_COLOR / WATER_TINT * tint * (sky * sky + vec3(1.0, 0.73, 0.40) * lamp * lamp);
+    return WATER_COLOR / WATER_TINT * illuminate_cell(tint, tint, sky, lamp);
 }
 
 // Beer-Lambert transmission through a distance measured in block units.

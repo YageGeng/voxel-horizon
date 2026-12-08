@@ -303,13 +303,9 @@ pub(crate) struct HeldBlock<'w> {
 impl HeldBlock<'_> {
     /// Whether both hands hold a stone some knapping recipe takes.
     fn can_knap(&self) -> bool {
-        let hand = |hand| self.inventory.held(hand, &self.selection);
-        let (Some(main), Some(off), Some(recipes)) =
-            (hand(Hand::Main), hand(Hand::Off), self.knapping.as_deref())
-        else {
-            return false;
-        };
-        recipes.for_hands(main, off).next().is_some()
+        self.knapping.as_deref().is_some_and(|recipes| {
+            recipes.allows(self.inventory.hands(&self.selection))
+        })
     }
 
     /// What `hand` may place with this click: its block, except that a loose stone is set

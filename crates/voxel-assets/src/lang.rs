@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::Resource;
 use voxel_block::ResourceLocation;
+use voxel_inventory::Item;
 
-use crate::ItemDef;
+use crate::{ItemDef, Items};
 
 /// Display strings of every language the content pack provides.
 #[derive(Clone, Debug, Default, Resource)]
@@ -94,6 +95,17 @@ impl Translations {
         );
         self.get(locale, &key)
             .map_or_else(|| def.name.to_string(), str::to_owned)
+    }
+
+    /// Name in `locale` of `item`, or `None` if `items` does not know it.
+    #[must_use]
+    pub fn name_of(
+        &self,
+        locale: &str,
+        items: &Items,
+        item: Item,
+    ) -> Option<String> {
+        items.0.get(item).map(|def| self.item_name(locale, def))
     }
 }
 

@@ -3,7 +3,7 @@ mod motion;
 mod page;
 mod region;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::burst::Burst;
 use crate::lighting::LightDemand;
@@ -100,19 +100,33 @@ impl TerrainBinding {
 
 /// Resident pages, their bounded atlases and the current content pack's collision table.
 #[derive(Default, Resource)]
-pub(crate) struct ParticleTerrain {
+pub(super) struct ParticleTerrain {
     shapes: Option<CollisionTable>,
     pages: HashMap<IVec3, TerrainPage>,
+    /// Pages no burst uses, oldest first. They keep their slot and upload stamps, so another
+    /// burst in the same place re-encodes only the chunks that changed meanwhile; a slot is
+    /// reclaimed only when a new page finds no free one.
+    idle: VecDeque<TerrainPage>,
     banks: Vec<TerrainBank>,
 }
 
-/// Each free index can be reused when the last burst owning the page expires.
+/// Slots never used by any page yet; idle pages give theirs up on demand.
 struct TerrainBank {
     image: Handle<Image>,
     free: Vec<u32>,
 }
 
 impl ParticleTerrain {
+    /// Builds the pack's collision table ahead of the first burst.
+    pub(super) fn prepare(
+        &mut self,
+        registry: &BlockRegistry,
+        images: &mut Assets<Image>,
+    ) {
+        self.shapes
+            .get_or_insert_with(|| CollisionTable::new(registry, images));
+    }
+
     /// Gets a shared page covering this burst, growing storage only for disjoint live regions.
     pub(super) fn bind(
         &mut self,
@@ -136,14 +150,31 @@ impl ParticleTerrain {
                 light,
             };
         }
+        if let Some(index) = self
+            .idle
+            .iter()
+            .position(|page| page.location.origin == origin)
+            && let Some(page) = self.idle.remove(index)
+        {
+            let location = page.location.clone();
+            self.pages.insert(origin, page);
+            return TerrainBinding { location, light };
+        }
         let shapes = self
             .shapes
             .get_or_insert_with(|| CollisionTable::new(registry, images));
-        let free_slot =
-            self.banks.iter_mut().enumerate().find_map(|(index, bank)| {
+        let free_slot = self
+            .banks
+            .iter_mut()
+            .enumerate()
+            .find_map(|(index, bank)| {
                 bank.free
                     .pop()
                     .map(|page| (index, page, bank.image.clone()))
+            })
+            .or_else(|| {
+                let oldest = self.idle.pop_front()?.location;
+                Some((oldest.bank, oldest.page, oldest.textures[0].clone()))
             });
         let (bank, index, image) = free_slot.unwrap_or_else(|| {
             let image = Image::new_uninit(
@@ -176,7 +207,7 @@ impl ParticleTerrain {
         TerrainBinding { location, light }
     }
 
-    /// Retires unused page slots and only encodes pages whose contributing chunk stamps changed.
+    /// Idles pages no burst uses and only encodes pages whose contributing chunk stamps changed.
     fn refresh(
         mut terrain: ResMut<'_, Self>,
         bindings: Query<'_, '_, &TerrainBinding>,
@@ -194,23 +225,20 @@ impl ParticleTerrain {
         let Self {
             shapes,
             pages,
-            banks,
+            idle,
             ..
         } = &mut *terrain;
         let Some(shapes) = shapes.as_ref() else {
             return;
         };
-        pages.retain(|origin, page| {
-            if active.contains(origin) {
-                page.refresh(&source, &shapes.classes, &mut uploads);
-                true
-            } else {
-                if let Some(bank) = banks.get_mut(page.location.bank) {
-                    bank.free.push(page.location.page);
-                }
-                false
-            }
-        });
+        idle.extend(
+            pages
+                .extract_if(|origin, _| !active.contains(origin))
+                .map(|(_, page)| page),
+        );
+        for page in pages.values_mut() {
+            page.refresh(&source, &shapes.classes, &mut uploads);
+        }
     }
 
     /// Drops this world's images and addresses. All emitters leave with the game state; Hanabi
@@ -221,6 +249,7 @@ impl ParticleTerrain {
         mut uploads: ResMut<'_, TerrainUploads>,
     ) {
         terrain.pages.clear();
+        terrain.idle.clear();
         terrain.banks.clear();
         terrain.shapes = None;
         uploads.clear();

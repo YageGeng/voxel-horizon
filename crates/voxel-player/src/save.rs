@@ -47,10 +47,6 @@ pub(crate) struct SavedPlayer {
     starter_chest: bool,
 }
 
-/// Optional starting items by id for custom scenarios. Survival worlds start empty.
-#[derive(Clone, Debug, Default, Resource)]
-pub struct StarterItems(pub Vec<String>);
-
 /// What the player's save writes and entering a world restores.
 #[derive(SystemParam)]
 pub(crate) struct PlayerRecord<'w, 's> {
@@ -146,11 +142,10 @@ impl SavedPlayer {
     }
 
     /// On entering a world, puts a saved player's belongings, view and spawn back and
-    /// keeps the placement for spawning. A new player gets any scenario-specific items.
+    /// keeps the placement for spawning. A new player starts empty-handed.
     pub(crate) fn restore(
         mut commands: Commands<'_, '_>,
         mut record: PlayerRecord<'_, '_>,
-        starter: Option<Res<'_, StarterItems>>,
     ) {
         let Some(items) = record.items.as_ref().map(|items| &items.0) else {
             return;
@@ -174,23 +169,6 @@ impl SavedPlayer {
         let Some(saved) = saved else {
             // The view chosen in a previous world does not carry over.
             *record.view = PlayerView::default();
-            let Some(starter) = starter else {
-                tracing::debug!("starting a new player without starter items");
-                return;
-            };
-            for name in &starter.0 {
-                let item = name.parse().ok().and_then(|id| items.by_name(&id));
-                let Some(item) = item else {
-                    tracing::warn!(
-                        "content pack has no {}, starting without it",
-                        name
-                    );
-                    continue;
-                };
-                if record.inventory.collect_one(item) {
-                    tracing::info!("starting the world holding {}", name);
-                }
-            }
             return;
         };
         let names = ItemNames(items);

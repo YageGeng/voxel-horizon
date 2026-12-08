@@ -134,7 +134,7 @@ fn gesture(app: &App) -> Option<(Gesture, Hand)> {
     let now = app.world().resource::<Time<Virtual>>().elapsed();
     app.world()
         .resource::<HandGesture>()
-        .phase_with_hand(now)
+        .phase(now)
         .map(|(kind, hand, _)| (kind, hand))
 }
 

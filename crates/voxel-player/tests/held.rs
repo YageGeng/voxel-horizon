@@ -12,7 +12,7 @@ use voxel_assets::{Blocks, Items};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_player::{
     CameraMode, Hand, HandGrip, HeldModel, HotbarSelection, Inventory, Item,
-    ItemStack, PlayerView, RightHandGrip, TransferAmount,
+    ItemStack, PlayerView, TransferAmount,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_world::ItemPose;
@@ -48,7 +48,7 @@ fn scene() -> (App, Entity) {
     );
     let mut bag = app.world_mut().resource_mut::<Inventory>();
     assert!(bag.collect_one(pick) && bag.collect_one(stone));
-    let grip = app.world_mut().spawn(RightHandGrip).id();
+    let grip = app.world_mut().spawn(HandGrip(Hand::Main)).id();
     app.update();
     (app, grip)
 }

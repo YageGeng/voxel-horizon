@@ -13,7 +13,49 @@ pub(super) enum Scatter {
     Chips,
 }
 
+/// Where one action's fragments start and how fast they leave, relative to its direction.
+/// The GPU program and the light bounds of its flight both read these numbers.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Launch {
+    /// Distance of the starts along the direction, and their half-spread around that point.
+    pub(super) start: (f32, f32),
+    /// Speed ranges along the direction (outward from the middle for a break), then upward.
+    pub(super) speed: [(f32, f32); 2],
+    /// Peak extra speed along each sideways axis.
+    pub(super) lateral: f32,
+}
+
 impl Scatter {
+    /// Edge of one fragment in blocks.
+    pub(super) const fn size(self) -> f32 {
+        match self {
+            Self::Chips => 0.012,
+            _ => 1. / 16.,
+        }
+    }
+
+    /// The launch of this action's fragments. A hit starts just off the struck face and
+    /// scatters only across it; chips and a break scatter in every axis.
+    pub(super) const fn launch(self) -> Launch {
+        match self {
+            Self::Hit => Launch {
+                start: (0.01 + Self::Hit.size() / 2., 0.12),
+                speed: [(0.6, 1.2), (0.8, 1.6)],
+                lateral: 0.6,
+            },
+            Self::Chips => Launch {
+                start: (0., 0.004),
+                speed: [(0.15, 0.35), (0.1, 0.3)],
+                lateral: 0.1,
+            },
+            Self::Break => Launch {
+                start: (0., 0.),
+                speed: [(2., 4.), (1.5, 3.)],
+                lateral: 0.5,
+            },
+        }
+    }
+
     /// Lifetime bounds also determine when the one-shot emitter can be reclaimed.
     pub(super) const fn lifetime(self) -> (f32, f32) {
         match self {
@@ -28,33 +70,33 @@ impl Scatter {
         let w = ExprWriter::new();
         let direction = w.prop(w.add_property("direction", Vec3::ZERO.into()));
         let extent = w.prop(w.add_property("extent", Vec3::ONE.into()));
-        let sun = w.prop(w.add_property("sunlight", Vec4::ZERO.into()));
+        // Written by the update pass with each light sample; nothing reads it at spawn.
+        w.add_property("sunlight", Vec4::ZERO.into());
         w.add_property("terrain_origin", IVec3::ZERO.into());
         w.add_property("terrain_page", 0u32.into());
-        let range = |a: f32, b: f32| w.lit(a).uniform(w.lit(b));
+        let range = |(a, b): (f32, f32)| w.lit(a).uniform(w.lit(b));
         let jitter = w.rand(VectorType::VEC3F) * w.lit(2.) - w.lit(Vec3::ONE);
-        let size = match self {
-            Self::Chips => 0.012,
-            _ => 1. / 16.,
-        };
+        let size = self.size();
+        let Launch {
+            start: (offset, spread),
+            speed: [along, up],
+            lateral,
+        } = self.launch();
         let (count, position, velocity) = match self {
-            Self::Hit => {
-                let lateral =
-                    jitter * (w.lit(Vec3::ONE) - direction.clone().abs());
-                let position = direction.clone() * w.lit(0.01 + size * 0.5)
-                    + lateral.clone() * w.lit(0.12);
-                let velocity = direction * range(0.6, 1.2)
-                    + lateral * w.lit(0.6)
-                    + w.lit(Vec3::Y) * range(0.8, 1.6);
-                (2, position, velocity)
+            Self::Hit | Self::Chips => {
+                let sideways = if matches!(self, Self::Hit) {
+                    jitter * (w.lit(Vec3::ONE) - direction.clone().abs())
+                } else {
+                    jitter
+                };
+                let position = direction.clone() * w.lit(offset)
+                    + sideways.clone() * w.lit(spread);
+                let velocity = direction * range(along)
+                    + sideways * w.lit(lateral)
+                    + w.lit(Vec3::Y) * range(up);
+                let count = if matches!(self, Self::Hit) { 2 } else { 3 };
+                (count, position, velocity)
             }
-            Self::Chips => (
-                3,
-                jitter.clone() * w.lit(0.004),
-                direction * range(0.15, 0.35)
-                    + jitter * w.lit(0.1)
-                    + w.lit(Vec3::Y) * range(0.1, 0.3),
-            ),
             Self::Break => {
                 // Every cell in the 4x4x4 lattice gets exactly one fragment.
                 let i = w.attr(Attribute::PARTICLE_COUNTER);
@@ -66,8 +108,9 @@ impl Scatter {
                 let unit =
                     (x.vec3(y, z) + w.lit(Vec3::splat(0.5))) * w.lit(0.25);
                 let velocity = (unit.clone() - w.lit(Vec3::splat(0.5)))
-                    * range(2., 4.)
-                    + range(-0.5, 0.5).vec3(range(1.5, 3.), range(-0.5, 0.5));
+                    * range(along)
+                    + range((-lateral, lateral))
+                        .vec3(range(up), range((-lateral, lateral)));
                 (64, unit * extent, velocity)
             }
         };
@@ -76,7 +119,7 @@ impl Scatter {
             (Attribute::POSITION, position.expr()),
             (Attribute::VELOCITY, velocity.expr()),
             (Attribute::AGE, w.lit(0.).expr()),
-            (Attribute::LIFETIME, range(min, max).expr()),
+            (Attribute::LIFETIME, range((min, max)).expr()),
             (Attribute::F32_0, w.lit(size).expr()),
             // Wait for a valid cell light sample before drawing.
             (Attribute::SIZE, w.lit(0.).expr()),
@@ -87,7 +130,6 @@ impl Scatter {
                     .cast(ScalarType::Uint)
                     .expr(),
             ),
-            (Attribute::F32X4_0, sun.expr()),
         ];
         let alpha = match layer {
             Layer::Opaque => AlphaMode::Opaque,

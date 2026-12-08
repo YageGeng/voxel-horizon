@@ -8,6 +8,15 @@ use bevy_hanabi::prelude::*;
 #[derive(Debug, Clone, Copy, Reflect)]
 pub(in crate::particles) struct TerrainMotion;
 
+impl TerrainMotion {
+    /// Downward acceleration in blocks per second squared.
+    pub(in crate::particles) const GRAVITY: f32 = 16.;
+    /// Longest simulated step in seconds; longer frames slow the fragments down instead.
+    pub(in crate::particles) const MAX_STEP: f32 = 0.05;
+    /// Fastest fall in blocks per second.
+    pub(in crate::particles) const TERMINAL: f32 = 32.;
+}
+
 impl Modifier for TerrainMotion {
     /// Collision, drag and lighting run once per live particle in the update compute pass.
     fn context(&self) -> ModifierContext {
@@ -39,6 +48,13 @@ impl Modifier for TerrainMotion {
         _: &mut Module,
         context: &mut ShaderWriter<'_>,
     ) -> Result<(), ExprError> {
+        // The CPU light bounds and emitter retirement use the same physics constants.
+        context.extra_code.push_str(&format!(
+            "const DEBRIS_GRAVITY: f32 = {:?};\nconst DEBRIS_MAX_STEP: f32 = {:?};\nconst DEBRIS_TERMINAL: f32 = {:?};\n",
+            Self::GRAVITY,
+            Self::MAX_STEP,
+            Self::TERMINAL
+        ));
         context.extra_code.push_str(include_str!(
             "../../../../../assets/shaders/particle_terrain.wesl"
         ));

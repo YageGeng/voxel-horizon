@@ -242,46 +242,60 @@ impl Recipe {
                     && (fits(false) || fits(true))
             }
             Shape::Shapeless(ingredients) => {
-                // Backtracking clones only the iterator over the grid. With nine ingredients
-                // at most, every subset of used slots fits in a fixed table on the stack.
                 input.item_count == ingredients.len()
-                    && pair(
-                        input.cells.iter().flatten(),
-                        ingredients,
-                        0,
-                        &mut [false; 1 << Self::MAX_INGREDIENTS],
-                    )
+                    && Pairing::new(ingredients)
+                        .pair(input.cells.iter().flatten(), 0)
             }
         }
     }
 }
 
-/// Whether every one of `items` can take a different ingredient not yet in `used`, a bit per
-/// ingredient, trying each in turn like vanilla `StackedContents`. Items are paired in order,
-/// so `used` alone says which remain. Visiting each subset once bounds the search by the
-/// 2⁹ sets instead of the 9! orderings.
-fn pair<'a>(
-    mut items: impl Iterator<Item = &'a ItemStack> + Clone,
-    ingredients: &[Ingredient],
-    used: usize,
-    visited: &mut [bool],
-) -> bool {
-    let Some(first) = items.next() else {
-        return true;
-    };
-    let Some(seen) = visited.get_mut(used) else {
-        return false;
-    };
-    if *seen {
-        return false;
+/// The backtracking search pairing a shapeless recipe's ingredients with grid items. It
+/// clones only the iterator over the grid; with nine ingredients at most, every subset of
+/// used ingredients fits in a fixed table on the stack.
+struct Pairing<'a> {
+    ingredients: &'a [Ingredient],
+    /// Subsets of used ingredients already tried, indexed by their bits.
+    visited: [bool; 1 << Recipe::MAX_INGREDIENTS],
+}
+
+impl<'a> Pairing<'a> {
+    /// A fresh search over `ingredients`.
+    fn new(ingredients: &'a [Ingredient]) -> Self {
+        Self {
+            ingredients,
+            visited: [false; 1 << Recipe::MAX_INGREDIENTS],
+        }
     }
-    *seen = true;
-    ingredients.iter().enumerate().any(|(index, ingredient)| {
-        let bit = 1 << index;
-        used & bit == 0
-            && ingredient.test(*first)
-            && pair(items.clone(), ingredients, used | bit, visited)
-    })
+
+    /// Whether every one of `items` can take a different ingredient not yet in `used`, a bit
+    /// per ingredient, trying each in turn like vanilla `StackedContents`. Items are paired
+    /// in order, so `used` alone says which remain. Visiting each subset once bounds the
+    /// search by the 2⁹ sets instead of the 9! orderings.
+    fn pair<'b>(
+        &mut self,
+        mut items: impl Iterator<Item = &'b ItemStack> + Clone,
+        used: usize,
+    ) -> bool {
+        let Some(first) = items.next() else {
+            return true;
+        };
+        let seen = self
+            .visited
+            .get_mut(used)
+            .expect("used holds one bit per ingredient, at most nine");
+        if *seen {
+            return false;
+        }
+        *seen = true;
+        let ingredients = self.ingredients;
+        ingredients.iter().enumerate().any(|(index, ingredient)| {
+            let bit = 1 << index;
+            used & bit == 0
+                && ingredient.test(*first)
+                && self.pair(items.clone(), used | bit)
+        })
+    }
 }
 
 /// A crafting grid trimmed to the bounding box of its occupied cells, like vanilla

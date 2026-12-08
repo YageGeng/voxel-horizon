@@ -9,7 +9,8 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    ItemIcons, Items, Recipes, Translations, VoxelAssetsPlugin, WorldSeed,
+    ItemIcons, ItemRegistry, Items, Recipes, Translations, VoxelAssetsPlugin,
+    WorldSeed,
 };
 use voxel_block::{BiomeTint, DisplayTransform, Face, Layer, SupportType};
 use voxel_inventory::{Item, ItemStack};
@@ -40,6 +41,13 @@ fn app_for(dir: &str) -> App {
     app.finish();
     app.cleanup();
     app
+}
+
+/// The shipped item `horizon:<name>`.
+fn shipped(items: &ItemRegistry, name: &str) -> Item {
+    items
+        .by_name(&format!("horizon:{name}").parse().expect("an item id"))
+        .expect("the pack ships the item")
 }
 
 /// Updates until the app enters `InGame`, exits, or gives up.
@@ -261,9 +269,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     let blocks = &app.world().resource::<Blocks>().0;
     let items = &app.world().resource::<Items>().0;
     let tools = ["pickaxe", "axe", "shovel"].map(|tool_kind| {
-        let item = items
-            .by_name(&format!("horizon:stone_{tool_kind}").parse().unwrap())
-            .unwrap();
+        let item = shipped(items, &format!("stone_{tool_kind}"));
         let tool = items
             .get(item)
             .unwrap()
@@ -343,9 +349,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     // Wooden tools, like vanilla `incorrect_for_wooden_tool`, mine only iron ore without
     // harvesting it.
     for tool_kind in ["pickaxe", "axe", "shovel"] {
-        let item = items
-            .by_name(&format!("horizon:wooden_{tool_kind}").parse().unwrap())
-            .unwrap();
+        let item = shipped(items, &format!("wooden_{tool_kind}"));
         let incorrect = items
             .get(item)
             .unwrap()
@@ -572,9 +576,7 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
         "flint_knife",
         "flint_hoe",
     ] {
-        let tool = items
-            .by_name(&format!("horizon:{name}").parse().unwrap())
-            .expect("shipped tool");
+        let tool = shipped(items, name);
         let def = items.get(tool).unwrap();
         assert_eq!((tool.max_stack_size(), def.block), (1, None), "{name}");
         assert_eq!(def.model.layer, Layer::Cutout, "{name}");
@@ -643,6 +645,42 @@ fn fallen_branch_bark_runs_along_both_long_sides() {
     assert_eq!(sides, 6);
 }
 
+/// The shipped branch's three wooden segments outline their own rotated edges, each visible
+/// edge once, never the twelve pick boxes; a plain cube draws its selection boxes instead.
+#[test]
+fn fallen_branch_outlines_each_visible_edge_once() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let blocks = &app.world().resource::<Blocks>().0;
+    let state = |name| {
+        blocks.state(blocks.default_state(blocks.block_by_name(name).unwrap()))
+    };
+    let branch = state("fallen_branch");
+    let mut edges = Vec::new();
+    assert!(branch.for_each_model_outline_edge(IVec3::ZERO, 0., |a, b| {
+        edges.push((a, b));
+    }));
+    assert_eq!(edges.len(), 36);
+    branch.for_each_face_group(IVec3::ZERO, |faces| {
+        for face in faces {
+            for (a, b) in
+                face.corners.iter().zip(face.corners.iter().cycle().skip(1))
+            {
+                let lines = edges
+                    .iter()
+                    .filter(|(p, q)| (p == a && q == b) || (p == b && q == a))
+                    .count();
+                assert_eq!(lines, 1, "edge {a} to {b}");
+            }
+        }
+    });
+    assert!(!state("stone").for_each_model_outline_edge(
+        IVec3::ZERO,
+        0.,
+        |_, _| panic!("stone uses its selection boxes")
+    ));
+}
+
 /// Loose finds keep their supporting ground and drop a usable item. Stones can be set back
 /// down and held in the fist, while a gathered branch becomes an ordinary crafting stick.
 #[test]
@@ -672,9 +710,7 @@ fn loose_ground_finds_load() {
             !shape.selection.is_empty() && shape.collision.is_empty(),
             "{name}"
         );
-        let item = items
-            .by_name(&format!("horizon:{pickup}").parse().unwrap())
-            .unwrap();
+        let item = shipped(items, pickup);
         assert_eq!(items.block_drop(block), Some(item), "{name}");
         assert_eq!(item.max_stack_size(), 64, "{name}");
         let def = items.get(item).unwrap();
@@ -701,9 +737,7 @@ fn shipped_knapping_recipes_load() {
     let translations = world.resource::<Translations>();
     let icons = world.resource::<ItemIcons>();
     let images = world.resource::<Assets<Image>>();
-    let flint = items
-        .by_name(&"horizon:flint".parse().unwrap())
-        .expect("flint");
+    let flint = shipped(items, "flint");
     assert_eq!(recipes.0.len(), 5);
     assert_eq!(recipes.for_hands(flint, flint).count(), 5);
     for recipe in &recipes.0 {
@@ -779,14 +813,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
     assert_eq!(recipes.len(), 26);
-    let one = |name: &str| {
-        Some(ItemStack::new(
-            items
-                .by_name(&format!("horizon:{name}").parse().unwrap())
-                .unwrap(),
-            1,
-        ))
-    };
+    let one = |name: &str| Some(ItemStack::new(shipped(items, name), 1));
     let craft = |grid: &[Option<ItemStack>], width| {
         recipes.craft(grid, width).map(|stack| {
             (

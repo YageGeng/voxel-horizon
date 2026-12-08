@@ -8,12 +8,12 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, GameState};
 use voxel_player::{
     HotbarSelection, Inventory, ItemStack, Look, Player, PlayerCamera,
-    PlayerView, SpectatorCamera, StarterItems,
+    PlayerView, SpectatorCamera,
 };
 use voxel_world::{Generator, Level, SaveWorld, WorldSave};
 
-/// Opens or creates a world, optionally with the starting equipment of a former release.
-fn app(dir: &Path, starter: Option<&str>) -> App {
+/// Opens or creates a world.
+fn app(dir: &Path) -> App {
     let mut app =
         common::player_app_unstarted(true, common::registry(), |_| {});
     let registry = Arc::clone(&app.world().resource::<Blocks>().0);
@@ -24,9 +24,6 @@ fn app(dir: &Path, starter: Option<&str>) -> App {
         WorldSave::create(dir.to_path_buf(), &level, registry)
     };
     app.insert_resource(save.expect("world opens"));
-    if let Some(name) = starter {
-        app.insert_resource(StarterItems(vec![name.to_owned()]));
-    }
     app.update();
     app
 }
@@ -38,18 +35,18 @@ fn look(app: &mut App) -> Look {
     *looks.single(world).expect("one player")
 }
 
-/// Position, view, hotbar and inventory, with the pickaxe's wear, survive a new session,
-/// after switching to empty survival starts. A stack carried in a menu and the crafting grid's
-/// at saving return to the bag.
+/// Position, view, hotbar and inventory, with the pickaxe's wear, survive a new session. A
+/// stack carried in a menu and the crafting grid's at saving return to the bag.
 #[test]
 fn the_player_comes_back_as_they_left() {
     let dir = std::env::temp_dir()
         .join(format!("voxel-player-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let feet = {
-        let mut app = app(&dir, Some("horizon:stone_pickaxe"));
+        let mut app = app(&dir);
         let pick = common::item(&app, "stone_pickaxe");
-        let inventory = app.world().resource::<Inventory>();
+        let mut inventory = app.world_mut().resource_mut::<Inventory>();
+        assert!(inventory.collect_one(pick));
         assert_eq!(inventory.stack(0), Some(ItemStack::new(pick, 1)));
         common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
         let world = app.world_mut();
@@ -81,7 +78,7 @@ fn the_player_comes_back_as_they_left() {
         app.world_mut().trigger(SaveWorld { wait: true });
         feet
     };
-    let mut app = app(&dir, None);
+    let mut app = app(&dir);
     let (pick, dirt) = (
         common::item(&app, "stone_pickaxe"),
         common::item(&app, "dirt"),
@@ -121,7 +118,7 @@ fn the_player_leaves_for_the_title_and_returns_once() {
     let dir = std::env::temp_dir()
         .join(format!("voxel-player-return-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut app = app(&dir, None);
+    let mut app = app(&dir);
     let pick = common::item(&app, "stone_pickaxe");
     let mut inventory = app.world_mut().resource_mut::<Inventory>();
     assert!(

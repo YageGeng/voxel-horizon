@@ -2,8 +2,11 @@
 use bevy::{math::DVec3, prelude::*};
 use voxel_chunk::ChunkPos;
 
-use super::SIDE;
-use crate::particles::{burst::Burst, effect::Scatter};
+use super::{SIDE, TerrainMotion};
+use crate::particles::{
+    burst::Burst,
+    effect::{Launch, Scatter},
+};
 
 /// Inclusive chunk bounds reached by this burst; independent of every other emitter in its page.
 #[derive(Clone, Copy)]
@@ -15,48 +18,48 @@ pub(super) struct LightRegion {
 impl LightRegion {
     /// Bounds the emitted centers using their initial locations, velocity ranges, lifetime and gravity.
     pub(super) fn new(burst: &Burst, page: IVec3) -> Self {
+        let Launch {
+            start: (offset, spread),
+            speed: [along, up],
+            lateral,
+        } = burst.kind.launch();
         let (start_min, start_max, vel_min, vel_max) = match burst.kind {
-            // The outer lattice center is 3/8 from the middle; radial speed is at most four.
-            Scatter::Break => (
-                Vec3::ZERO,
-                burst.extent,
-                Vec3::new(-2., 0., -2.),
-                Vec3::new(2., 4.5, 2.),
-            ),
-            Scatter::Hit => {
-                let normal = burst.direction;
-                let lateral = Vec3::ONE - normal.abs();
-                let offset = normal * (0.01 + 1. / 32.);
+            Scatter::Break => {
+                // The outer lattice centres are 3/8 of the cell from its middle.
+                let radial = 0.375 * along.1;
+                let side = radial + lateral;
                 (
-                    offset - 0.12 * lateral,
-                    offset + 0.12 * lateral,
-                    (normal * 0.6).min(normal * 1.2) - lateral * 0.6
-                        + Vec3::Y * 0.8,
-                    (normal * 0.6).max(normal * 1.2)
-                        + lateral * 0.6
-                        + Vec3::Y * 1.6,
+                    Vec3::ZERO,
+                    burst.extent,
+                    Vec3::new(-side, up.0 - radial, -side),
+                    Vec3::new(side, up.1 + radial, side),
                 )
             }
-            Scatter::Chips => {
-                let away = burst.direction;
+            Scatter::Hit | Scatter::Chips => {
+                let direction = burst.direction;
+                let sideways = if burst.kind == Scatter::Hit {
+                    Vec3::ONE - direction.abs()
+                } else {
+                    Vec3::ONE
+                };
+                let centre = direction * offset;
+                let (slow, fast) = (direction * along.0, direction * along.1);
                 (
-                    Vec3::splat(-0.004),
-                    Vec3::splat(0.004),
-                    (away * 0.15).min(away * 0.35) - Vec3::splat(0.1)
-                        + Vec3::Y * 0.1,
-                    (away * 0.15).max(away * 0.35)
-                        + Vec3::splat(0.1)
-                        + Vec3::Y * 0.3,
+                    centre - spread * sideways,
+                    centre + spread * sideways,
+                    slow.min(fast) - lateral * sideways + Vec3::Y * up.0,
+                    slow.max(fast) + lateral * sideways + Vec3::Y * up.1,
                 )
             }
         };
         let time = burst.kind.lifetime().1;
-        // Contacts can cancel any velocity component. Semi-implicit gravity over dt <= 0.05
+        let (gravity, step) = (TerrainMotion::GRAVITY, TerrainMotion::MAX_STEP);
+        // Contacts can cancel any velocity component. Semi-implicit gravity over bounded steps
         // falls up to g*t*(t+dt)/2; the continuous ballistic peak bounds upward motion.
         let mut lo = start_min + vel_min.min(Vec3::ZERO) * time;
         let mut hi = start_max + vel_max.max(Vec3::ZERO) * time;
-        lo.y -= 8. * time * (time + 0.05);
-        hi.y = start_max.y + vel_max.y.max(0.).powi(2) / 32.;
+        lo.y -= gravity / 2. * time * (time + step);
+        hi.y = start_max.y + vel_max.y.max(0.).powi(2) / (2. * gravity);
         let page_min = page.as_dvec3();
         let page_max = page_min + DVec3::splat(f64::from(SIDE - 1));
         let chunk = |offset: Vec3| {

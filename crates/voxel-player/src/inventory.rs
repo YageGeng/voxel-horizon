@@ -63,6 +63,18 @@ impl Inventory {
             .map(|stack| stack.item)
     }
 
+    /// What the main and the off hand hold.
+    #[must_use]
+    pub fn hands(
+        &self,
+        selection: &crate::HotbarSelection,
+    ) -> (Option<Item>, Option<Item>) {
+        (
+            self.held(crate::Hand::Main, selection),
+            self.held(crate::Hand::Off, selection),
+        )
+    }
+
     /// Whether one `item` fits in the hotbar and main storage.
     #[must_use]
     pub fn room_for(&self, item: Item) -> bool {

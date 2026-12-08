@@ -102,6 +102,14 @@ class Image:
         if 0 <= x < self.w and 0 <= y < self.h:
             self.px[int(y)][int(x)] = c
 
+    def stamp(self, x, y, rows, colour_at):
+        """Puts a character sprite with its top left at (x, y): each digit is passed to
+        `colour_at` for its colour, and spaces stay clear."""
+        for dy, row in enumerate(rows):
+            for dx, value in enumerate(row):
+                if value != " ":
+                    self.put(x + dx, y + dy, colour_at(int(value)))
+
     def copy(self):
         """A deep copy."""
         out = Image(self.w, self.h)

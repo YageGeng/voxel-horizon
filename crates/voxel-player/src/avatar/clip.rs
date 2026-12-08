@@ -677,6 +677,29 @@ mod tests {
         }
     }
 
+    /// Gameplay's blow and recoil last exactly as long as the clips the arms play for them.
+    #[test]
+    fn knapping_timing_matches_the_clips() {
+        let shape = shipped();
+        let length = |code| {
+            shape
+                .animations
+                .iter()
+                .find(|a| a.code == code)
+                .map(AnimationFile::duration)
+                .unwrap()
+        };
+        for (code, timing) in [
+            ("knapstrike", crate::knapping::STRIKE),
+            ("knapbounce", crate::knapping::BOUNCE),
+        ] {
+            assert!(
+                (length(code) - timing.as_secs_f32()).abs() < 1e-4,
+                "{code}"
+            );
+        }
+    }
+
     /// Held up for knapping, the whole flake is in view from the default to the widest field
     /// of view, a little below the middle, face on, with cell 0 at its top left.
     #[test]
@@ -687,7 +710,7 @@ mod tests {
         let eye = Vec3::from_array(shape.eye) / crate::avatar::shape::UNITS;
         let view = Quat::from_rotation_x(crate::knapping::KNAP_PITCH);
         let seen = |p: Vec3| view.inverse() * (p - eye);
-        let half = crate::knapping::KnapCore::CELL * 5.;
+        let half = crate::knapping::KnapCore::HALF;
         for fov in [45_f32, 110.] {
             let tan_v = (fov.to_radians() / 2.).tan();
             let tan_h = tan_v * 16. / 9.;

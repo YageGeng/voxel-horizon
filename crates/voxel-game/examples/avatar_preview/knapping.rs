@@ -102,6 +102,41 @@ pub(super) struct KnapDriver<'w, 's> {
     orbit: Query<'w, 's, &'static Camera, With<PreviewCamera>>,
 }
 
+/// When a knapping shot strikes: the shot, the first recipe's waste cells and how many of
+/// them it knocks off.
+struct Blows {
+    act: Act,
+    waste: u128,
+    count: u32,
+}
+
+impl Blows {
+    /// Schedules `act`'s blows at the flake whose removable cells are `waste`.
+    fn new(act: Act, waste: u128) -> Self {
+        let total = waste.count_ones();
+        let count = match act {
+            Act::KnapDone => total,
+            Act::KnapStrike => total / 2 + 1,
+            _ => total / 2,
+        };
+        Self { act, waste, count }
+    }
+
+    /// The frame the last blow ends on.
+    fn finished(&self) -> u32 {
+        KnapDriver::FIRST + self.count * KnapDriver::FRAMES_PER_BLOW
+    }
+
+    /// The capture frame: the strike shot's landing frame; the others let the final pose settle.
+    fn capture(&self) -> u32 {
+        if matches!(self.act, Act::KnapStrike) {
+            self.finished() - 1
+        } else {
+            self.finished() + 6
+        }
+    }
+}
+
 impl KnapDriver<'_, '_> {
     /// Frame for the first right click, after the flint and view have settled.
     const OPEN: u32 = 12;
@@ -202,126 +237,145 @@ impl KnapDriver<'_, '_> {
             }
             return Ok(Self::OPEN);
         }
-        let recipes =
-            self.recipes.as_deref().ok_or("missing knapping recipes")?;
-        let recipe = recipes.0.first().ok_or("pack has no knapping recipes")?;
-        let pattern = recipe.pattern;
-        if frame == Self::OPEN {
-            self.pointer
-                .button(MouseButton::Right, ButtonState::Pressed);
-        } else if frame == Self::OPEN + 1 {
-            self.pointer
-                .button(MouseButton::Right, ButtonState::Released);
-        }
-        if frame == Self::OPEN + 3 {
-            if !matches!(*self.state, Knapping::Choosing(_))
-                || recipes.for_hands(flint, flint).any(|(index, _)| {
-                    self.node(&format!("Knapping recipe {index}")).is_none()
-                })
-            {
-                return Err(
-                    "the knapping picker did not display its recipes".into()
-                );
-            }
-            if !matches!(act, Act::KnapPicker) {
-                let button = self
-                    .node("Knapping recipe 0")
-                    .ok_or("first recipe button is missing")?;
-                let point =
-                    button.translation / self.pointer.window.1.scale_factor();
-                self.pointer.point(point)?;
-            }
-        }
+        self.choose(act, frame, flint)?;
         if matches!(act, Act::KnapPicker) {
             return Ok(Self::OPEN + 3);
         }
-        if frame == Self::OPEN + 4 {
-            self.pointer.button(MouseButton::Left, ButtonState::Pressed);
-        } else if frame == Self::OPEN + 5 {
-            self.pointer
-                .button(MouseButton::Left, ButtonState::Released);
+        let recipe = self
+            .recipes
+            .as_deref()
+            .and_then(|recipes| recipes.0.first())
+            .ok_or("pack has no knapping recipes")?;
+        let blows = Blows::new(act, recipe.pattern.waste());
+        self.strike(frame, &blows, view)?;
+        if frame == blows.capture() {
+            self.check_view(act, view)?;
+            self.verify(act, blows.count, inventory, flint)?;
         }
-        let waste = pattern.waste();
-        let total = waste.count_ones();
-        let count = match act {
-            Act::KnapDone => total,
-            Act::KnapStrike => total / 2 + 1,
-            _ => total / 2,
+        Ok(blows.capture())
+    }
+
+    /// Right-clicks the sky, checks that the picker lists every recipe the flint allows and,
+    /// unless the shot is of the picker itself, presses the first recipe.
+    fn choose(
+        &mut self,
+        act: Act,
+        frame: u32,
+        flint: Item,
+    ) -> Result<(), String> {
+        let recipes =
+            self.recipes.as_deref().ok_or("missing knapping recipes")?;
+        let press = match frame {
+            f if f == Self::OPEN => {
+                Some((MouseButton::Right, ButtonState::Pressed))
+            }
+            f if f == Self::OPEN + 1 => {
+                Some((MouseButton::Right, ButtonState::Released))
+            }
+            f if f == Self::OPEN + 4 && !matches!(act, Act::KnapPicker) => {
+                Some((MouseButton::Left, ButtonState::Pressed))
+            }
+            f if f == Self::OPEN + 5 && !matches!(act, Act::KnapPicker) => {
+                Some((MouseButton::Left, ButtonState::Released))
+            }
+            _ => None,
         };
-        let finished = Self::FIRST + count * Self::FRAMES_PER_BLOW;
-        // Capture the strike on the landing frame. The other shots let the final pose settle.
-        let capture = if matches!(act, Act::KnapStrike) {
-            finished - 1
-        } else {
-            finished + 6
-        };
+        if let Some((button, state)) = press {
+            self.pointer.button(button, state);
+        }
+        if frame != Self::OPEN + 3 {
+            return Ok(());
+        }
+        if !matches!(*self.state, Knapping::Choosing(_))
+            || recipes.for_hands(flint, flint).any(|(index, _)| {
+                self.node(&format!("Knapping recipe {index}")).is_none()
+            })
+        {
+            return Err(
+                "the knapping picker did not display its recipes".into()
+            );
+        }
+        if !matches!(act, Act::KnapPicker) {
+            let button = self
+                .node("Knapping recipe 0")
+                .ok_or("first recipe button is missing")?;
+            let point =
+                button.translation / self.pointer.window.1.scale_factor();
+            self.pointer.point(point)?;
+        }
+        Ok(())
+    }
+
+    /// Plays the blows one waste cell at a time, then restores the clock; the half shot keeps
+    /// the cursor on the next cell so its outline shows.
+    fn strike(
+        &mut self,
+        frame: u32,
+        blows: &Blows,
+        view: &mut PlayerView,
+    ) -> Result<(), String> {
         if frame == Self::FIRST - 1 {
             // Two 145 ms frames straddle impact and recovery. Rendering every intermediate
             // animation frame for every waste cell would make software-Vulkan checks very slow.
             *self.clock =
                 TimeUpdateStrategy::ManualDuration(Duration::from_millis(145));
         }
-        if (Self::FIRST..finished).contains(&frame) {
+        let smooth = TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs_f64(1. / 60.),
+        );
+        if (Self::FIRST..blows.finished()).contains(&frame) {
             let turn = (frame - Self::FIRST) / Self::FRAMES_PER_BLOW;
             let phase = (frame - Self::FIRST) % Self::FRAMES_PER_BLOW;
-            let mut remaining = waste;
+            let mut remaining = blows.waste;
             for _ in 0..turn {
                 remaining &= remaining - 1;
             }
             let cell = remaining.trailing_zeros() as usize;
-            self.chip(cell, phase, waste ^ remaining, turn + 1 == total)?;
-            if frame + 2 == finished && matches!(act, Act::KnapStrike) {
+            let last = turn + 1 == blows.waste.count_ones();
+            self.chip(cell, phase, blows.waste ^ remaining, last)?;
+            if frame + 2 == blows.finished()
+                && matches!(blows.act, Act::KnapStrike)
+            {
                 // Keep the follow-through and fresh chips on screen for the strike exposure.
-                *self.clock = TimeUpdateStrategy::ManualDuration(
-                    Duration::from_secs_f64(1. / 60.),
-                );
+                *self.clock = smooth;
             }
-        }
-        if frame == finished {
-            *self.clock = TimeUpdateStrategy::ManualDuration(
-                Duration::from_secs_f64(1. / 60.),
-            );
-            if matches!(act, Act::KnapThird) {
+        } else if frame == blows.finished() {
+            *self.clock = smooth;
+            if matches!(blows.act, Act::KnapThird) {
                 *view = PlayerView::Rear;
             }
         }
-        if matches!(act, Act::KnapHalf) && (finished..=capture).contains(&frame)
+        if matches!(blows.act, Act::KnapHalf)
+            && (blows.finished()..=blows.capture()).contains(&frame)
         {
             let Knapping::Striking(_, work) = *self.state else {
                 return Err("half-finished flake was lost".into());
             };
-            let next = (waste & !work.removed).trailing_zeros() as usize;
+            let next = (blows.waste & !work.removed).trailing_zeros() as usize;
             self.aim(next)?;
-            if frame == capture && self.hover.0 != Some(next) {
+            if frame == blows.capture() && self.hover.0 != Some(next) {
                 return Err(format!(
                     "expected the outline on cell {next}, cursor hit {:?}",
                     self.hover.0
                 ));
             }
         }
-        if frame == capture {
-            if matches!(act, Act::KnapThird)
-                && (*view != PlayerView::Rear
-                    || self
-                        .camera
-                        .single()
-                        .map_err(|e| e.to_string())?
-                        .0
-                        .is_active
-                    || !self
-                        .orbit
-                        .single()
-                        .map_err(|e| e.to_string())?
-                        .is_active)
-            {
-                return Err(
-                    "third-person shot does not own the active orbit camera"
-                        .into(),
-                );
-            }
-            self.verify(act, count, inventory, flint)?;
+        Ok(())
+    }
+
+    /// The rear shot must be seen through the active orbit camera, not the player's.
+    fn check_view(&self, act: Act, view: &PlayerView) -> Result<(), String> {
+        if !matches!(act, Act::KnapThird) {
+            return Ok(());
         }
-        Ok(capture)
+        let player = self.camera.single().map_err(|e| e.to_string())?.0;
+        let orbit = self.orbit.single().map_err(|e| e.to_string())?;
+        if *view != PlayerView::Rear || player.is_active || !orbit.is_active {
+            return Err(
+                "third-person shot does not own the active orbit camera".into(),
+            );
+        }
+        Ok(())
     }
 
     /// Checks the scene contents, including hand consumption and the output stack for the final shot.

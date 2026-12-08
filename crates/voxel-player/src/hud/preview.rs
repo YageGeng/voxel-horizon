@@ -196,13 +196,13 @@ impl ItemTooltip {
             let locale = settings.locale(&translations);
             let name = match named {
                 Named::Item(item) => {
-                    let Some(def) =
-                        items.as_deref().and_then(|i| i.0.get(item))
-                    else {
+                    let Some(name) = items.as_deref().and_then(|items| {
+                        translations.name_of(locale, items, item)
+                    }) else {
                         visibility.set_if_neq(Visibility::Hidden);
                         return;
                     };
-                    translations.item_name(locale, def)
+                    name
                 }
                 Named::Hint(key) => translations.text(locale, key).to_owned(),
             };

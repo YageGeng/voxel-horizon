@@ -20,15 +20,15 @@ use playback::PlaybackInput;
 use rig::{AvatarAssets, AvatarRoot, SkinMesh};
 pub(crate) use state::Action;
 
-/// Another system's hold on the arms, such as knapping: an action that takes both arms over
-/// every other, and whether the off hand's item gives way to something else held there.
+/// Another system's hold on the arms, such as knapping: an action and phase that take both
+/// arms over every other. It changes every frame of a blow, so held models do not watch it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
-pub(crate) struct ArmsOverride {
-    /// The action and phase both arms play instead of their own.
-    pub(crate) action: Option<Action>,
-    /// Whether the off hand shows no item model.
-    pub(crate) hide_off_hand: bool,
-}
+pub(crate) struct ArmsOverride(pub(crate) Option<Action>);
+
+/// Whether something else, such as a flake being knapped, takes the off hand's place, so its
+/// item model gives way.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+pub(crate) struct OffHandTaken(pub(crate) bool);
 
 /// Startup option for terrain-only captures that must exclude animated foreground geometry.
 #[derive(Resource)]
@@ -49,11 +49,6 @@ pub enum Hand {
 #[require(Transform, Visibility)]
 pub struct HandGrip(pub Hand);
 
-/// The main hand's item anchor. Spawning this marker also provides its handed grip.
-#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[require(HandGrip(Hand::Main))]
-pub struct RightHandGrip;
-
 /// Installs presentation only for render-capable apps; gameplay can run headlessly.
 pub(crate) struct AvatarPlugin;
 
@@ -63,6 +58,7 @@ impl Plugin for AvatarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HandSwing>()
             .init_resource::<ArmsOverride>()
+            .init_resource::<OffHandTaken>()
             .init_resource::<HandGesture>()
             .add_systems(
                 Update,
@@ -84,7 +80,7 @@ impl Plugin for AvatarPlugin {
                                 >,
                             )
                             .or_eager(any_match_filter::<Added<HandGrip>>)
-                            .or_eager(resource_changed::<ArmsOverride>),
+                            .or_eager(resource_changed::<OffHandTaken>),
                     ),
             );
         if app.world().contains_resource::<Assets<StandardMaterial>>() {

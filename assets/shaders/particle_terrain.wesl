@@ -1,3 +1,5 @@
+// `TerrainMotion` prepends DEBRIS_GRAVITY, DEBRIS_MAX_STEP and DEBRIS_TERMINAL, which the CPU
+// light bounds share.
 // The effect module supplies material slots 0/1 and the per-instance terrain origin and page.
 // Match Aabb::collision_cell_bounds and VoxelCollider's separated Y/X/Z sweep, including
 // obstacles reaching half a block above their owner cell.
@@ -86,10 +88,10 @@ fn debris_sweep(center: vec3<f32>, half_size: f32, axis: u32, motion: f32) -> f3
 
 // Advance the chip on the bounded physics clock, then sample the light at its destination.
 fn update_debris_terrain(piece: ptr<function,Particle>) {
-    let dt = min(sim_params.delta_time, 0.05);
+    let dt = min(sim_params.delta_time, DEBRIS_MAX_STEP);
     // Hanabi ages particles before applying update modifiers. Restore the bounded simulation clock.
     (*piece).age = (*piece).age - max(0.0, sim_params.delta_time - dt);
-    (*piece).velocity.y = max(-32.0, (*piece).velocity.y - 16.0 * dt);
+    (*piece).velocity.y = max(-DEBRIS_TERMINAL, (*piece).velocity.y - DEBRIS_GRAVITY * dt);
     let delta = (*piece).velocity * dt;
     let half_size = (*piece).f32_0 * 0.5;
     let axes = vec3<u32>(1u,0u,2u);
