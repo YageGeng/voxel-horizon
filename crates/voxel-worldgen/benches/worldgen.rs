@@ -26,6 +26,7 @@ fn registry() -> Option<BlockRegistry> {
         "birch_log",
         "coal_ore",
         "dirt",
+        "fallen_branch",
         "fern",
         "flint",
         "grass",

@@ -1,5 +1,4 @@
-//! The player's save: a new world hands out the starter items once, and a returning player
-//! stands, looks and carries as they left.
+//! A new survival world starts empty, and returning players keep the inventory they saved.
 mod common;
 
 use std::path::Path;
@@ -13,8 +12,8 @@ use voxel_player::{
 };
 use voxel_world::{Generator, Level, SaveWorld, WorldSave};
 
-/// A player app in a world folder, created on first use.
-fn app(dir: &Path) -> App {
+/// Opens or creates a world, optionally with the starting equipment of a former release.
+fn app(dir: &Path, starter: Option<&str>) -> App {
     let mut app =
         common::player_app_unstarted(true, common::registry(), |_| {});
     let registry = Arc::clone(&app.world().resource::<Blocks>().0);
@@ -25,7 +24,9 @@ fn app(dir: &Path) -> App {
         WorldSave::create(dir.to_path_buf(), &level, registry)
     };
     app.insert_resource(save.expect("world opens"));
-    app.insert_resource(StarterItems(vec!["horizon:stone_pickaxe".into()]));
+    if let Some(name) = starter {
+        app.insert_resource(StarterItems(vec![name.to_owned()]));
+    }
     app.update();
     app
 }
@@ -38,7 +39,7 @@ fn look(app: &mut App) -> Look {
 }
 
 /// Position, view, hotbar and inventory, with the pickaxe's wear, survive a new session,
-/// without a second set of starter items. A stack carried in a menu and the crafting grid's
+/// after switching to empty survival starts. A stack carried in a menu and the crafting grid's
 /// at saving return to the bag.
 #[test]
 fn the_player_comes_back_as_they_left() {
@@ -46,7 +47,7 @@ fn the_player_comes_back_as_they_left() {
         .join(format!("voxel-player-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let feet = {
-        let mut app = app(&dir);
+        let mut app = app(&dir, Some("horizon:stone_pickaxe"));
         let pick = common::item(&app, "stone_pickaxe");
         let inventory = app.world().resource::<Inventory>();
         assert_eq!(inventory.stack(0), Some(ItemStack::new(pick, 1)));
@@ -80,7 +81,7 @@ fn the_player_comes_back_as_they_left() {
         app.world_mut().trigger(SaveWorld { wait: true });
         feet
     };
-    let mut app = app(&dir);
+    let mut app = app(&dir, None);
     let (pick, dirt) = (
         common::item(&app, "stone_pickaxe"),
         common::item(&app, "dirt"),
@@ -120,7 +121,14 @@ fn the_player_leaves_for_the_title_and_returns_once() {
     let dir = std::env::temp_dir()
         .join(format!("voxel-player-return-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut app = app(&dir);
+    let mut app = app(&dir, None);
+    let pick = common::item(&app, "stone_pickaxe");
+    let mut inventory = app.world_mut().resource_mut::<Inventory>();
+    assert!(
+        inventory.slots.as_ref().iter().all(Option::is_none),
+        "a new survival world starts with both hands and the bag empty"
+    );
+    assert!(inventory.collect_one(pick));
     common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
     app.update();
     let feet = common::feet(&mut app);

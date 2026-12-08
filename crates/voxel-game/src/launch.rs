@@ -2,8 +2,8 @@
 
 use bevy::app::{App, Plugins};
 use std::ffi::OsString;
-use voxel_assets::WorldSeed;
-use voxel_world::{FaceCulling, TerrainOrder};
+use voxel_assets::{AfterLoading, GameState, WorldSeed};
+use voxel_world::{FaceCulling, SaveRoot, TerrainOrder};
 
 /// World and renderer overrides parsed before engine startup.
 #[derive(Default)]
@@ -13,6 +13,27 @@ pub struct LaunchOptions {
 }
 
 impl LaunchOptions {
+    /// Opens the world list when a save folder is available. Without one,
+    /// survival starts in a transient world.
+    pub fn into_survival_app<M>(
+        self,
+        plugins: impl Plugins<M>,
+        saves: Option<SaveRoot>,
+    ) -> App {
+        let mut app = self.into_app(plugins);
+        match saves {
+            Some(root) => {
+                tracing::info!("saved worlds live in {}", root.0.display());
+                app.insert_resource(root)
+                    .insert_resource(AfterLoading(GameState::Title));
+            }
+            None => tracing::warn!(
+                "no data folder for saved worlds; this world will not be saved"
+            ),
+        }
+        app
+    }
+
     /// Applies launch overrides after plugin defaults and before the first content load.
     pub fn into_app<M>(self, plugins: impl Plugins<M>) -> App {
         let mut app = App::new();

@@ -68,15 +68,17 @@ pub(crate) struct HabitatTile<'a> {
 }
 
 impl HabitatTile<'_> {
-    /// Combines cross-border crowns and flower groups before resolving competing plants.
+    /// Places habitat cover and returns the flower and reed sites that take priority over stones.
     pub(crate) fn populate(
         &self,
         eligible: Footprint,
         trees: &[Tree],
         meadow: &mut Meadow,
-    ) {
+    ) -> Footprint {
         let shade = self.shade(trees);
         let flowers = self.flowers();
+        // Different habitat roles may use the same block, so protect selected sites by column.
+        let mut protected = Footprint::default();
         for index in eligible.marked() {
             // Visit only dry unoccupied ground and leave water, bare shores and mountains untouched.
             let column =
@@ -101,11 +103,23 @@ impl HabitatTile<'_> {
                 && self.freshwater_near(cell)
             {
                 meadow.record(cell, self.roles.reed);
+                protected.insert(index);
                 continue;
             }
             let shaded = shade.contains(index);
+            // Reserve the highest four percent of shaded rolls for fallen wood. These cells
+            // would otherwise be bare, so existing fern, reed and flower sites stay put.
+            if shaded
+                && roll >= 0.96
+                && let Some(branch) = self.roles.fallen_branch
+                && self.g.ids.ground_supports.contains(&column.top)
+            {
+                meadow.record(cell, branch);
+                continue;
+            }
             if !shaded && flowers.contains(index) {
                 meadow.record(cell, self.roles.flower);
+                protected.insert(index);
                 continue;
             }
 
@@ -135,6 +149,7 @@ impl HabitatTile<'_> {
             };
             meadow.record(cell, plant);
         }
+        protected
     }
 
     /// Projects the inner crown onto nearby terrain, including trees rooted in neighboring tiles.

@@ -23,6 +23,7 @@
     "flower": "horizon:poppy",
     "seed_grass": "horizon:seed_grass",
     "fern": "horizon:fern",
+    "fallen_branch": "horizon:fallen_branch",
     "reed": "horizon:reed"
   },
   "loose": {

@@ -31,8 +31,8 @@ pub(crate) struct WorldgenIds {
     /// Loose stones scattered over dry ground.
     #[builder(default)]
     pub(crate) loose: Option<LooseBlocks<BlockId>>,
-    /// Surface roles whose top actually supports loose stones in this pack.
-    pub(crate) stone_supports: Vec<BlockId>,
+    /// Surface roles with a full upper face that can support loose ground objects.
+    pub(crate) ground_supports: Vec<BlockId>,
     /// Inclusive upper water level paired with the registered state.
     #[builder(default)]
     pub(crate) sea: Option<Sea>,
@@ -126,6 +126,13 @@ impl WorldgenIds {
                         &names.seed_grass,
                     )?)
                     .fern(terrain("habitats.fern", &names.fern)?)
+                    .fallen_branch(
+                        names
+                            .fallen_branch
+                            .as_ref()
+                            .map(|name| terrain("habitats.fallen_branch", name))
+                            .transpose()?,
+                    )
                     .reed(terrain("habitats.reed", &names.reed)?)
                     .build())
             })
@@ -167,7 +174,7 @@ impl WorldgenIds {
         let snowy_grass = terrain("snowy_grass", &blocks.snowy_grass)?;
         let sand = terrain("sand", &blocks.sand)?;
         let snow = terrain("snow", &blocks.snow)?;
-        let stone_supports = [grass, snowy_grass, sand, snow]
+        let ground_supports = [grass, snowy_grass, sand, snow]
             .into_iter()
             .filter(|id| {
                 registry
@@ -178,7 +185,7 @@ impl WorldgenIds {
         let roles = Self::builder()
             .habitats(habitats)
             .loose(loose)
-            .stone_supports(stone_supports)
+            .ground_supports(ground_supports)
             .birch(birch)
             .grass(grass)
             .snowy_grass(snowy_grass)

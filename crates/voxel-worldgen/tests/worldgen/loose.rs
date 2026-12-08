@@ -4,7 +4,9 @@ use glam::IVec3;
 use voxel_block::BlockRegistry;
 use voxel_worldgen::TerrainGenerator;
 
-use super::common::{REFERENCE_SEED, World, name_of, registry, settings};
+use super::common::{
+    REFERENCE_SEED, World, block_at, name_of, registry, settings,
+};
 
 /// The tested area: 256×256 columns around a known shore.
 const AREA: [std::ops::Range<i32>; 2] = [-1262..-1006, -434..-178];
@@ -192,6 +194,37 @@ fn no_stones_in_water_or_midair() {
         );
         assert_ne!(stone.ground, "air", "{}", stone.cell);
     }
+}
+
+/// A shared block ID does not give fallen wood the stone priority of flowers or reeds.
+#[test]
+fn stone_priority_follows_the_generated_habitat_role() {
+    let r = registry();
+    let mut config = settings(REFERENCE_SEED);
+    let stones = config.loose.as_mut().unwrap();
+    stones.rock_chance = 1.;
+    stones.flint_chance = 1.;
+    // Inspect three known intersections of a stone cluster and a habitat site.
+    let cells = [
+        IVec3::new(732, 61, 2354),
+        IVec3::new(669, 81, 2387),
+        IVec3::new(555, 59, 2515),
+    ];
+    let blocks = |config| {
+        let g = TerrainGenerator::new(config, &r).unwrap();
+        cells.map(|cell| name_of(&r, block_at(&g, cell)))
+    };
+    let mut plants_only = config.clone();
+    plants_only.loose = None;
+    assert_eq!(blocks(plants_only), ["fallen_branch", "poppy", "reed"]);
+    let mut stones_only = config.clone();
+    stones_only.habitats = None;
+    assert_eq!(blocks(stones_only), ["rock", "rock", "flint"]);
+
+    let roles = config.habitats.as_mut().unwrap();
+    roles.fallen_branch = Some(roles.flower.clone());
+    roles.reed = roles.flower.clone();
+    assert_eq!(blocks(config), ["rock", "poppy", "poppy"]);
 }
 
 /// A pack can map grass to air; the role alone must not make that surface support a stone.

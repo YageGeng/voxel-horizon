@@ -114,6 +114,7 @@ impl BlockBaker<'_> {
             });
             let mut state = BlockState::builder()
                 .block(self.block)
+                .model_outline(self.data.refined_selection().is_some())
                 .solid(self.data.solid)
                 .layer(self.data.render_layer)
                 .fluid(fluid)
@@ -130,7 +131,14 @@ impl BlockBaker<'_> {
                     state.collision.extend_from_slice(&rule.geometry.boxes);
                 }
                 if self.data.selectable {
-                    state.selection.extend_from_slice(&rule.geometry.boxes);
+                    let geometry = &rule.geometry;
+                    state.selection.extend_from_slice(
+                        if geometry.refined_selection.is_empty() {
+                            &geometry.boxes
+                        } else {
+                            &geometry.refined_selection
+                        },
+                    );
                 }
                 for (combined, part) in
                     surfaces.iter_mut().zip(&rule.geometry.surfaces)

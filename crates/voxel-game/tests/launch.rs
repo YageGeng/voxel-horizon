@@ -3,9 +3,11 @@
 use bevy::{
     asset::AssetPlugin,
     image::{CompressedImageFormats, ImageLoader, ImagePlugin},
+    input::InputPlugin,
     prelude::*,
     render::storage::ShaderBuffer,
     state::app::StatesPlugin,
+    ui_widgets::Activate,
 };
 use std::{
     ffi::OsString,
@@ -13,26 +15,39 @@ use std::{
 };
 use voxel_assets::{GameState, Generator, VoxelAssetsPlugin, WorldSeed};
 use voxel_game::LaunchOptions;
-use voxel_world::{FaceCulling, TerrainOrder};
+use voxel_player::{Inventory, LocalizedText, VoxelPlayerPlugin};
+use voxel_world::{
+    ChunkMap, DroppedItemPlugin, FaceCulling, SaveRoot, TerrainOrder, WorldSave,
+};
 
-/// Loads the production pack through the executable's launch path without creating a GPU or window.
+/// The title screen creates a world with the launch seed and an empty inventory.
 #[test]
-fn launch_seed_reaches_the_loaded_generator() {
+fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
     let args = ["--seed", "42"].map(OsString::from);
     let options = LaunchOptions::parse(args.into_iter()).unwrap();
-    let mut app = options.into_app((
-        MinimalPlugins,
-        AssetPlugin {
-            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")
-                .into(),
-            ..default()
-        },
-        ImagePlugin::default(),
-        StatesPlugin,
-        VoxelAssetsPlugin,
-    ));
+    let dir = SaveRoot(std::env::temp_dir())
+        .new_folder(&format!("voxel-game-launch-{}", std::process::id()));
+    let mut app = options.into_survival_app(
+        (
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")
+                    .into(),
+                ..default()
+            },
+            ImagePlugin::default(),
+            StatesPlugin,
+            InputPlugin,
+            TransformPlugin,
+            VoxelAssetsPlugin,
+            DroppedItemPlugin,
+            VoxelPlayerPlugin,
+        ),
+        Some(SaveRoot(dir.clone())),
+    );
     // Register the asset types normally supplied by the renderer.
-    app.init_asset::<ShaderBuffer>()
+    app.init_resource::<ChunkMap>()
+        .init_asset::<ShaderBuffer>()
         .register_asset_loader(ImageLoader::new(
             CompressedImageFormats::empty(),
         ));
@@ -41,8 +56,7 @@ fn launch_seed_reaches_the_loaded_generator() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         app.update();
-        if *app.world().resource::<State<GameState>>().get()
-            == GameState::InGame
+        if *app.world().resource::<State<GameState>>().get() == GameState::Title
         {
             break;
         }
@@ -51,6 +65,27 @@ fn launch_seed_reaches_the_loaded_generator() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(app.world().resource::<Generator>().0.config().seed, 42);
+
+    // Each caption's translation key identifies the button to activate.
+    for key in ["title.new", "title.create"] {
+        let world = app.world_mut();
+        let button = world
+            .query::<(&LocalizedText, &ChildOf)>()
+            .iter(world)
+            .find_map(|(label, parent)| {
+                (label.0 == key).then(|| parent.parent())
+            })
+            .unwrap_or_else(|| panic!("missing title button {key}"));
+        world.trigger(Activate { entity: button });
+        app.update();
+    }
+    assert_eq!(
+        *app.world().resource::<State<GameState>>().get(),
+        GameState::InGame
+    );
+    assert_eq!(app.world().resource::<WorldSave>().level().seed, 42);
+    assert_eq!(*app.world().resource::<Inventory>(), Inventory::default());
+    std::fs::remove_dir_all(dir).expect("remove the temporary world");
 }
 
 /// Both spellings accept the full signed range, including zero.

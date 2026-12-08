@@ -17,6 +17,9 @@ pub struct BakedFace {
     pub uvs: [Vec2; 4],
     /// Outward unit normal.
     pub normal: Vec3,
+    /// Bit `i` draws the edge from corner `i` to its successor in a model-based outline.
+    #[builder(default)]
+    pub(crate) outline_edges: u8,
     /// Side whose full opaque neighbour hides this face.
     #[builder(default)]
     pub cull: Option<Face>,
@@ -204,6 +207,9 @@ pub struct BlockState {
     /// Ray-target boxes in cell units.
     #[builder(default)]
     pub selection: Vec<Aabb>,
+    /// Draw the model's edges when the picking boxes subdivide the visible elements.
+    #[builder(default)]
+    pub(crate) model_outline: bool,
     /// Render layer.
     #[builder(default)]
     pub layer: Layer,
@@ -232,6 +238,46 @@ impl BlockState {
                 }
             }
         }
+    }
+
+    /// Draws the selected model's unique edges in cell units. Returns false when the
+    /// caller should draw the ordinary selection boxes. Padding expands each local axis.
+    pub fn for_each_model_outline_edge(
+        &self,
+        cell: IVec3,
+        padding: f32,
+        mut draw: impl FnMut(Vec3, Vec3),
+    ) -> bool {
+        if !self.model_outline {
+            return false;
+        }
+        let mut drew_edge = false;
+        self.for_each_face_group(cell, |faces| {
+            for face in faces.iter().filter(|face| face.outline_edges != 0) {
+                drew_edge = true;
+                let [a, b, c, d] = face.corners;
+                let right = (b - a).normalize_or_zero() * padding;
+                let up = (d - a).normalize_or_zero() * padding;
+                let forward = face.normal * padding;
+                let corners = [
+                    a - right - up,
+                    b + right - up,
+                    c + right + up,
+                    d - right + up,
+                ]
+                .map(|p| p + forward);
+                for (i, (start, end)) in corners
+                    .iter()
+                    .zip(corners.iter().cycle().skip(1))
+                    .enumerate()
+                {
+                    if face.outline_edges & (1 << i) != 0 {
+                        draw(*start, *end);
+                    }
+                }
+            }
+        });
+        drew_edge
     }
 
     /// Returns the merge key when no other selected face could occupy the same mask cell.

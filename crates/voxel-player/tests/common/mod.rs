@@ -547,8 +547,11 @@ pub fn player_app_unstarted(
     ))
     .expect("worldgen parses");
     config.seed = 20_261_128;
-    // Stones on the generated ground would only get in the way of these scenes.
+    // The fixture stages its own pickups and has no forest branch model.
     config.loose = None;
+    if let Some(habitats) = &mut config.habitats {
+        habitats.fallen_branch = None;
+    }
     configure(&mut config);
     let generator =
         TerrainGenerator::new(config, &registry).expect("player test terrain");

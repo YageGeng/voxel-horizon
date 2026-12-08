@@ -104,7 +104,7 @@ impl Target {
         target.set_if_neq(Target(hit));
     }
 
-    /// Outlines the selection boxes of the targeted block.
+    /// Outlines the targeted block, keeping the subdivisions used for picking out of view.
     pub(crate) fn draw(
         target: Res<'_, Target>,
         world: VoxelReader<'_, '_>,
@@ -116,13 +116,22 @@ impl Target {
         let Some(id) = world.block(hit.cell) else {
             return;
         };
-        for b in &world.registry().state(id).selection {
-            let b = b.translated(hit.cell.as_vec3());
-            let size = b.max - b.min + Vec3::splat(0.004);
+        let state = world.registry().state(id);
+        let origin = hit.cell.as_vec3();
+        let color = Color::srgb(0.05, 0.05, 0.05);
+        const PADDING: f32 = 0.002;
+        if state.for_each_model_outline_edge(hit.cell, PADDING, |a, b| {
+            gizmos.line(origin + a, origin + b, color);
+        }) {
+            return;
+        }
+        for b in &state.selection {
+            let b = b.translated(origin);
+            let size = b.max - b.min + Vec3::splat(2. * PADDING);
             let center = (b.min + b.max) * 0.5;
             gizmos.cube(
                 Transform::from_translation(center).with_scale(size),
-                Color::srgb(0.05, 0.05, 0.05),
+                color,
             );
         }
     }

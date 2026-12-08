@@ -1,5 +1,5 @@
 """Element models of the tool templates (smooth curves from any-angle segments and cord lashing)
-and of hafted flint tools and loose stones.
+and of hafted flint tools, loose stones and fallen branches.
 
 Tools lie in the XY plane centred on z = 8 with the haft along 45 degrees, so the inherited
 `item/handheld` poses still fit. Units are 1/16 block. Blockbench can open the output but
@@ -212,40 +212,55 @@ def hafted(part):
     return t
 
 
-# Loose stones on the ground: (from, to, turn about Y) per stone, in block units. Block
-# elements keep Minecraft's angles, so the stones are set apart by 22.5 degree turns.
+# Loose stones and branches, in model units, with a turn about Y in Minecraft's block angles.
 LOOSE = {
     # Three rounded pebbles of different sizes, big enough to spot in grass.
     "rock": [([3, 0, 4], [9, 2.5, 9], 22.5), ([9, 0, 7.5], [13, 2, 11.5], 0.0),
              ([5, 0, 10], [8.5, 1.6, 13], -22.5)],
     # Two thin angular flakes.
     "flint": [([3.5, 0, 5], [10, 1.2, 9], 22.5), ([8, 0, 8.5], [12.5, 1, 12.5], -22.5)],
+    # A broken, tapering branch. The three segments meet at the fork near (8.5, 0, 8.5).
+    "fallen_branch": [([6.25, 0, 1.9], [8.65, 1.9, 9.95], 22.5),
+                      ([9.55, 0.15, 8.25], [11.2, 1.6, 13.65], 45.0),
+                      ([6.8, 0.35, 7.05], [8.05, 1.55, 13.05], -22.5)],
 }
 
 
 def loose(name):
-    """The block model of loose stone `name`: low boxes on the floor of the cell, every face
-    reading the stone's own texture, which fills the whole tile."""
+    """Bakes loose stones and branches with the source material aligned to each segment."""
+    branch = name == "fallen_branch"
+    surface = "#bark" if branch else "#stone"
+    textures = ({"bark": "horizon:block/trunk_side", "end": "horizon:block/trunk_top"} if branch
+                else {"stone": f"horizon:block/{name}"})
     elements = []
     for lo, hi, angle in LOOSE[name]:
         (x0, y0, z0), (x1, y1, z1) = lo, hi
         uv = {"up": [x0, z0, x1, z1], "down": [x0, z0, x1, z1],
               "north": [x0, 16 - y1, x1, 16 - y0], "south": [x0, 16 - y1, x1, 16 - y0],
               "east": [z0, 16 - y1, z1, 16 - y0], "west": [z0, 16 - y1, z1, 16 - y0]}
-        faces = {side: {"uv": [r(v) for v in uv[side]], "texture": "#stone"} for side in SIDES}
-        faces["down"]["cullface"] = "down"
+        faces = {side: {"uv": [r(v) for v in uv[side]], "texture": surface} for side in SIDES}
+        if branch:
+            # Wrap the bark around the top edges, keeping its vertical grain along local Z.
+            height = y1 - y0
+            for side, u, turn in (("east", x1, 90), ("west", x0 - height, 270)):
+                faces[side].update(uv=[r(u), r(z0), r(u + height), r(z1)], rotation=turn)
+            # Snapped ends expose the pale heartwood.
+            for end in ("north", "south"):
+                faces[end] = {"uv": [7, 7, r(7 + x1 - x0), r(7 + y1 - y0)], "texture": "#end"}
+        if y0 == 0:
+            faces["down"]["cullface"] = "down"
         el = {"from": [r(v) for v in lo], "to": [r(v) for v in hi], "faces": faces}
         if angle:
             centre = [r((x0 + x1) / 2), r(y0), r((z0 + z1) / 2)]
             el["rotation"] = {"origin": centre, "axis": "y", "angle": angle}
         elements.append(el)
     return {"ambientocclusion": False,
-            "textures": {"particle": "#stone", "stone": f"horizon:block/{name}"},
+            "textures": {"particle": surface, **textures},
             "elements": elements}
 
 
 def write(items, blocks):
-    """Writes the tool templates, hafted tools and loose stone block models."""
+    """Writes the tool templates, hafted tools, loose stones and fallen branches."""
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
         with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())

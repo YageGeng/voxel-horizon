@@ -24,7 +24,7 @@ impl LooseTile<'_> {
 
     /// Merges the seeded stones with surface vegetation. Protected plants win over
     /// stones, and flint wins over rock wherever their clusters overlap.
-    pub(crate) fn populate(&self, keep: &[BlockId], meadow: &mut Meadow) {
+    pub(crate) fn populate(&self, protected: &Footprint, meadow: &mut Meadow) {
         let mut stones = Footprint::default();
         let mut flint = Footprint::default();
         let blocks = self.blocks;
@@ -48,7 +48,7 @@ impl LooseTile<'_> {
                             .expect("cluster stays within its tile");
                         if column.land.water.is_some()
                             || shore_only && !column.land.shore
-                            || !self.g.ids.stone_supports.contains(&column.top)
+                            || !self.g.ids.ground_supports.contains(&column.top)
                         {
                             continue;
                         }
@@ -75,7 +75,7 @@ impl LooseTile<'_> {
         for site in &mut meadow.sites {
             // LocalPos packs each horizontal layer contiguously in row-major order.
             let index = usize::from(site.index) % self.columns.len();
-            if stones.remove(index) && !keep.contains(&site.id) {
+            if stones.remove(index) && !protected.contains(index) {
                 site.id = stone_at(index);
             }
         }

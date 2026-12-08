@@ -19,6 +19,7 @@ pub(super) const NAMES: &[&str] = &[
     "birch_log",
     "coal_ore",
     "dirt",
+    "fallen_branch",
     "fence",
     "fern",
     "flint",

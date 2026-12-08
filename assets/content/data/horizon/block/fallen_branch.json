@@ -1,0 +1,11 @@
+{
+  "hardness": 0,
+  "drop": "horizon:stick",
+  "solid": false,
+  "selection_slices": 4,
+  "render_layer": "cutout",
+  "behaviors": {
+    "needs_support": true,
+    "loose": true
+  }
+}

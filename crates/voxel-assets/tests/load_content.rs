@@ -65,7 +65,7 @@ fn real_content_reaches_in_game() {
     );
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 35);
+    assert_eq!(blocks.0.block_count(), 36);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -605,10 +605,44 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
 }
 
-/// Rocks and flint lie loose on the ground: picked up by hand, never replaced by what is
-/// placed or flows over them, and held pinched in the fist.
+/// The bark texture's vertical grain follows each branch segment at its original texel density.
 #[test]
-fn loose_stones_load() {
+fn fallen_branch_bark_runs_along_both_long_sides() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let blocks = &app.world().resource::<Blocks>().0;
+    let branch =
+        blocks.default_state(blocks.block_by_name("fallen_branch").unwrap());
+    let bark = app
+        .world()
+        .resource::<BlockTextures>()
+        .table
+        .get(&"horizon:block/trunk_side".parse().unwrap())
+        .expect("shipped bark");
+    let mut sides = 0;
+    blocks
+        .state(branch)
+        .for_each_face_group(IVec3::ZERO, |faces| {
+            for face in faces {
+                // On vertical bark faces the bottom edge runs along the branch.
+                if face.texture == bark && face.normal.y.abs() < 0.001 {
+                    let length = face.corners[0].distance(face.corners[1]);
+                    let uv = face.uvs[1] - face.uvs[0];
+                    assert!(
+                        uv.x.abs() < 0.001
+                            && (uv.y.abs() - length).abs() < 0.001
+                    );
+                    sides += 1;
+                }
+            }
+        });
+    assert_eq!(sides, 6);
+}
+
+/// Loose finds keep their supporting ground and drop a usable item. Stones can be set back
+/// down and held in the fist, while a gathered branch becomes an ordinary crafting stick.
+#[test]
+fn loose_ground_finds_load() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -617,20 +651,37 @@ fn loose_stones_load() {
     let replaceable = blocks
         .tag(&"horizon:replaceable".parse().unwrap())
         .expect("shipped replaceable tag");
-    for name in ["rock", "flint"] {
+    for (name, pickup) in [
+        ("rock", "rock"),
+        ("flint", "flint"),
+        ("fallen_branch", "stick"),
+    ] {
         let block = blocks
             .block_by_name(&format!("horizon:{name}"))
             .unwrap_or_else(|| panic!("shipped {name}"));
         let state = blocks.default_state(block);
         assert!(blocks.is_loose(state), "{name}");
+        assert!(blocks.needs_support(state), "{name}");
         assert!(!blocks.has_tag(state, replaceable), "{name}");
-        let item = items.block_item(block).expect("block item");
-        assert_eq!(item.max_stack_size(), 64, "{name}");
-        assert_eq!(
-            items.get(item).unwrap().model.display.hand.scale,
-            Vec3::splat(0.35),
-            "{name} is held as its own item model says"
+        let shape = blocks.state(state);
+        assert!(
+            !shape.selection.is_empty() && shape.collision.is_empty(),
+            "{name}"
         );
+        let item = items
+            .by_name(&format!("horizon:{pickup}").parse().unwrap())
+            .unwrap();
+        assert_eq!(items.block_drop(block), Some(item), "{name}");
+        assert_eq!(item.max_stack_size(), 64, "{name}");
+        let def = items.get(item).unwrap();
+        assert_eq!(def.block, (name == pickup).then_some(block), "{pickup}");
+        if def.block.is_some() {
+            assert_eq!(
+                def.model.display.hand.scale,
+                Vec3::splat(0.35),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -910,7 +961,7 @@ fn watershed_generation_reproduces_the_reference_chunks() {
     let digest = |chunk: &Chunk, include_plants: bool| {
         (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
             let id = chunk.get(LocalPos::from_index(i).unwrap());
-            // Loose stones decorate the surface like plants.
+            // Loose stones and branches decorate the surface like plants.
             let decoration =
                 registry.has_tag(id, ground_cover) || registry.is_loose(id);
             let id = if !include_plants && decoration {
@@ -931,7 +982,7 @@ fn watershed_generation_reproduces_the_reference_chunks() {
     ]
     .map(ChunkPos);
     let chunks = positions.map(|pos| serial.generate(pos));
-    // Preserve the original watershed fingerprints under every new plant and stone.
+    // Preserve the original watershed fingerprints beneath the ground cover.
     assert_eq!(
         chunks.each_ref().map(|chunk| digest(chunk, false)),
         [
@@ -947,7 +998,7 @@ fn watershed_generation_reproduces_the_reference_chunks() {
         [
             0xa36d_6362_57d1_6bbc,
             0x603b_cb15_ec4d_b6f0,
-            0x41b6_9ee6_06bc_1a27,
+            0x345c_1a4f_3aa7_ab90, // Three previously empty forest-floor cells hold branches.
             0x692f_2dd0_dfd9_2325
         ]
     );

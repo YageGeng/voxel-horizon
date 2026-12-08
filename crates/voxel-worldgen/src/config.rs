@@ -56,7 +56,7 @@ pub struct WorldgenConfig {
     pub ores: Vec<OreConfig>,
     /// Block names used by the generator.
     pub blocks: WorldgenBlocks,
-    /// Grassland, woodland and freshwater bank vegetation; omission leaves the terrain bare.
+    /// Ground cover in grasslands, woodlands and on freshwater banks.
     #[builder(default, setter(strip_option))]
     pub habitats: Option<HabitatBlocks>,
     /// Loose stones scattered over dry ground; omission leaves the ground clear.
@@ -184,7 +184,7 @@ impl OreConfig {
     }
 }
 
-/// Every plant role placed by habitat-aware vegetation, named in content and resolved at load.
+/// Ground cover placed by habitat, named in content and resolved at load.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct HabitatBlocks<T = ResourceLocation> {
@@ -198,6 +198,9 @@ pub struct HabitatBlocks<T = ResourceLocation> {
     pub seed_grass: T,
     /// Broad-leaved ground cover beneath tree crowns.
     pub fern: T,
+    /// Fallen wood beneath tree crowns; packs without this role keep their old forest floor.
+    #[builder(default)]
+    pub fallen_branch: Option<T>,
     /// Tall vegetation at exposed freshwater margins.
     pub reed: T,
 }

@@ -73,28 +73,28 @@ impl TerrainTile {
         if g.config.tree_chance > 0. {
             g.add_border_roots(x0, z0, &mut trees);
         }
-        if let Some(roles) = &g.ids.habitats
+        let protected = if let Some(roles) = &g.ids.habitats
             && g.ids.grass != BlockId::AIR
             && !eligible.is_empty()
         {
-            let habitat = HabitatTile::builder()
+            HabitatTile::builder()
                 .g(g)
                 .roles(roles)
                 .columns(&columns)
                 .origin(glam::IVec2::new(x0, z0))
-                .build();
-            habitat.populate(eligible, &trees, &mut meadow);
-        }
+                .build()
+                .populate(eligible, &trees, &mut meadow)
+        } else {
+            Footprint::default()
+        };
         if let Some(blocks) = &g.ids.loose {
-            // Stones make way for flowers and reeds but lie over grass and ferns.
-            let keep = g.ids.habitats.map(|h| [h.flower, h.reed]);
             LooseTile::builder()
                 .g(g)
                 .blocks(blocks)
                 .columns(&columns)
                 .origin(glam::IVec2::new(x0, z0))
                 .build()
-                .populate(keep.as_ref().map_or(&[], |k| k), &mut meadow);
+                .populate(&protected, &mut meadow);
         }
         meadow.exclude_surface_caves(g, x0, z0);
         Self::builder()

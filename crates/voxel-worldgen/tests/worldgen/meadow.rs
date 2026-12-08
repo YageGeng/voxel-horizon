@@ -6,13 +6,14 @@ use voxel_worldgen::{Biome, TerrainGenerator};
 
 use super::common::{REFERENCE_SEED, World, name_of, registry, settings};
 
-/// Every block the habitat rules can place on open ground.
-const PLANTS: [&str; 6] = [
+/// Every block the habitat rules can place on grass.
+const GROUND_COVER: [&str; 7] = [
     "short_grass",
     "tall_grass",
     "seed_grass",
     "poppy",
     "fern",
+    "fallen_branch",
     "reed",
 ];
 
@@ -110,8 +111,8 @@ fn meadow_only_replaces_air_above_dry_grass() {
             let p = pos.origin() + local.as_ivec3();
             let old = original.get(local);
             features.insert(name_of(&r, old));
-            assert!(!PLANTS.contains(&name_of(&r, old)));
-            if PLANTS.contains(&name_of(&r, actual.get(local))) {
+            assert!(!GROUND_COVER.contains(&name_of(&r, old)));
+            if GROUND_COVER.contains(&name_of(&r, actual.get(local))) {
                 plants += 1;
                 assert_eq!(old, BlockId::AIR, "{p}");
                 assert_eq!(

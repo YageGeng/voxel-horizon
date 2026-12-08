@@ -5,7 +5,9 @@ use glam::IVec3;
 use voxel_chunk::ChunkPos;
 use voxel_worldgen::{TerrainGenerator, WaterBody};
 
-use super::common::{REFERENCE_SEED, World, name_of, registry, settings};
+use super::common::{
+    CONFIG, REFERENCE_SEED, World, name_of, registry, settings,
+};
 
 /// A real route crosses open grass, shaded floor, river and beaches without decorating the water.
 #[test]
@@ -13,6 +15,17 @@ fn real_freshwater_route_has_distinct_plant_communities() {
     let r = registry();
     let g = TerrainGenerator::new(settings(REFERENCE_SEED), &r).unwrap();
     let mut world = World::from(&g);
+    // A pack predating branches must produce identical terrain everywhere else.
+    let mut previous: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+    previous["habitats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fallen_branch");
+    let mut previous: voxel_worldgen::WorldgenConfig =
+        serde_json::from_value(previous).unwrap();
+    previous.seed = REFERENCE_SEED;
+    let previous = TerrainGenerator::new(previous, &r).unwrap();
+    let mut previous = World::from(&previous);
     let mut counts = BTreeMap::new();
     let mut reeds = HashSet::new();
     let mut open_banks = 0;
@@ -22,6 +35,15 @@ fn real_freshwater_route_has_distinct_plant_communities() {
             let floor = IVec3::new(x, surface.ground, z);
             let cell = floor + IVec3::Y;
             let block = name_of(&r, world.block(cell));
+            assert_eq!(
+                name_of(&r, previous.block(cell)),
+                if block == "fallen_branch" {
+                    "air"
+                } else {
+                    block
+                },
+                "{cell}"
+            );
             let ground = name_of(&r, world.block(floor));
             let beside_freshwater = || {
                 (-2_i32..=2).any(|dx| {
@@ -49,6 +71,7 @@ fn real_freshwater_route_has_distinct_plant_communities() {
                     | "seed_grass"
                     | "poppy"
                     | "fern"
+                    | "fallen_branch"
                     | "reed"
             ) {
                 continue;
@@ -62,14 +85,14 @@ fn real_freshwater_route_has_distinct_plant_communities() {
                 );
                 reeds.insert((x, z));
             }
-            if block == "fern" {
+            if matches!(block, "fern" | "fallen_branch") {
                 let leaves_above = (1..=12).any(|dy| {
                     matches!(
                         name_of(&r, world.block(cell + IVec3::Y * dy)),
                         "leaves" | "birch_leaves"
                     )
                 });
-                assert!(leaves_above, "fern outside a crown at {cell}");
+                assert!(leaves_above, "{block} outside a crown at {cell}");
             }
         }
     }
@@ -79,6 +102,7 @@ fn real_freshwater_route_has_distinct_plant_communities() {
         "seed_grass",
         "poppy",
         "fern",
+        "fallen_branch",
         "reed",
     ] {
         assert!(counts.contains_key(name), "missing {name}: {counts:?}");
