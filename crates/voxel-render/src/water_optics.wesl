@@ -11,6 +11,17 @@ const WATER_COLOR = vec3(0.01002, 0.14732, 0.22341);
 // tint yet.
 const WATER_TINT = vec3(0.04970, 0.18116, 0.77584);
 
+// `SkyLight`: the sky's light on open ground relative to the midday sun, white by day,
+// reddening at dusk and a dark blue at night, and the share of Bevy's ambient light water
+// faces take (`DayTime::water_ambient`), which dims their texture with the scattering.
+struct SkyLight {
+    light: vec3<f32>,
+    water_ambient: f32,
+}
+// Every pipeline that scatters water binds it at this slot, like the biome map.
+@group(constants::MATERIAL_BIND_GROUP) @binding(111)
+var<storage, read> sky_light: SkyLight;
+
 // Linear water tint of the biome at block column `xz`.
 fn water_tint(xz: vec2<f32>) -> vec3<f32> {
     // `BiomeTint::Water`.
@@ -20,10 +31,11 @@ fn water_tint(xz: vec2<f32>) -> vec3<f32> {
 
 // Light that water of linear biome tint `tint`, lit by sky and block light levels `sky` and
 // `lamp` (0..1), scatters toward the eye, per unit of its opacity, at EV 13. Scattering follows
-// the tint, so each biome's water keeps the hue of its surface. Callers scale the result by
-// `relative_exposure` of their view.
+// the tint, so each biome's water keeps the hue of its surface, and its sky term the sky's
+// light at the time of day, so water darkens at night with the ground around it. Callers
+// scale the result by `relative_exposure` of their view.
 fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
-    return WATER_COLOR / WATER_TINT * illuminate_cell(tint, tint, sky, lamp, 1.0);
+    return WATER_COLOR / WATER_TINT * illuminate_cell(tint * sky_light.light, tint, sky, lamp, 1.0);
 }
 
 // Beer-Lambert transmission through a distance measured in block units.

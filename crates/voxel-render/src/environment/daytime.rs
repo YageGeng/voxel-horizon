@@ -92,6 +92,24 @@ impl DayTime {
     /// the level puts mid-toned ground near the vanilla game's after ACES tone mapping, whose toe
     /// darkens dark ground more and leaves light ground brighter.
     pub const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
+    /// Vanilla night lightmap under open sky, in linear light relative to the day's: the
+    /// 0.49 of sRGB blue it leaves a texture (0.2051 linear), at the [`Self::NIGHT_AMBIENT`]
+    /// hue. Light computed outside Bevy's PBR, such as water's scattering, dims by it, as it
+    /// has no ambient term or tone mapping to tune against.
+    pub const NIGHT_SKY: Vec3 = Vec3::new(
+        Self::NIGHT_AMBIENT.x * Self::NIGHT_SKY_SCALE,
+        Self::NIGHT_AMBIENT.y * Self::NIGHT_SKY_SCALE,
+        0.2051,
+    );
+    /// [`Self::NIGHT_SKY`] per cd/m² of [`Self::NIGHT_AMBIENT`].
+    const NIGHT_SKY_SCALE: f32 = 0.2051 / Self::NIGHT_AMBIENT.z;
+    /// Share of Bevy's ambient light that water faces take at full night. Water has no
+    /// diffuse color of its own; its texture stands in for the light it scatters, which dims
+    /// to [`Self::NIGHT_SKY`], where rough faces keep 0.45 of [`Self::NIGHT_AMBIENT`] at
+    /// Bevy's EV 13 exposure, 1 / (1.2 × 2¹³). Both share one hue, so one ratio, about 0.17,
+    /// dims the texture with the scattering.
+    const NIGHT_WATER_AMBIENT: f32 =
+        Self::NIGHT_SKY_SCALE * (1.2 * 8192.) / 0.45;
 
     /// Advances one game tick, unless the clock is stopped.
     pub fn tick(&mut self) {
@@ -152,6 +170,13 @@ impl DayTime {
     #[must_use]
     pub fn night(self) -> f32 {
         (1. - Self::SKY_LIGHT.sample(self.ticks)) / (1. - 0.24)
+    }
+
+    /// Share of Bevy's ambient light water faces take: all of the daytime sky's, easing to
+    /// [`Self::NIGHT_WATER_AMBIENT`] of the night's ambient as night falls.
+    #[must_use]
+    pub fn water_ambient(self) -> f32 {
+        1.0.lerp(Self::NIGHT_WATER_AMBIENT, self.night())
     }
 
     /// Turns the sun to the time of day, with shadows only while it is up, and raises the
@@ -251,6 +276,21 @@ mod tests {
                 time.night()
             );
         }
+    }
+
+    /// Water faces keep the day's ambient and take about a sixth of the night's, the share
+    /// that dims them with the light water scatters.
+    #[test]
+    fn water_takes_a_sixth_of_the_night_ambient() {
+        assert_eq!(at(6000).water_ambient(), 1.);
+        let midnight = at(18_000).water_ambient();
+        assert!((midnight - 0.2051 / 1.1902).abs() < 1e-3, "{midnight}");
+        assert!(
+            DayTime::NIGHT_SKY
+                .abs_diff_eq(Vec3::new(0.0789, 0.0789, 0.2051), 1e-4),
+            "{}",
+            DayTime::NIGHT_SKY
+        );
     }
 
     /// The moon starts full and wanes, one phase a day over eight days.

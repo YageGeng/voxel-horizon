@@ -16,7 +16,8 @@ use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
 pub use environment::{
-    CameraEnvironment, DayTime, EyeAdaptation, FogBuffer, TerrainFog,
+    CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer, SkyLight,
+    TerrainFog,
 };
 pub use material::{
     DebugView, ItemMaterial, ItemMaterials, ItemSurface, LayerMaterials,
@@ -32,7 +33,9 @@ pub use options::{
     OptionValue, PostOptions, ShaderOption, ShaderOptions, ShaderProfile,
     ShadowCascades, ShadowMapSize, ShadowOptions, ToneMapper, UnknownProfile,
 };
-pub use water::{WaterPixelEstimates, WaterRegion, WaterSceneBindings};
+pub use water::{
+    WaterGpu, WaterPixelEstimates, WaterRegion, WaterSceneBindings,
+};
 
 /// Systems that prepare render resources when the world starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -87,6 +90,12 @@ impl Plugin for VoxelRenderPlugin {
                 DayTime::light.run_if(
                     resource_changed::<DayTime>
                         .or_eager(any_match_filter::<Added<DirectionalLight>>),
+                ),
+                SkyLight::follow.run_if(
+                    resource_exists::<SkyLight>.and_then(
+                        resource_changed::<DayTime>
+                            .or_eager(resource_added::<SkyLight>),
+                    ),
                 ),
                 environment::SkyDome::follow,
             )

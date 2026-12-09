@@ -17,7 +17,7 @@ use bevy_hanabi::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BakedFace, BlockId, BlockRegistry, BlockState, Paint};
-use voxel_render::{CameraEnvironment, DayTime};
+use voxel_render::{DayTime, Daylight};
 
 /// One immutable texture of face records and eligible texels, plus lazy geometry by state.
 #[derive(Default, Resource)]
@@ -53,7 +53,7 @@ impl SurfaceTable {
     /// Word offset of the transmittance colours, from the horizon to the zenith.
     const SKY: u32 = 4;
     /// Elevation steps between those colours; there is one colour more.
-    const SKY_STEPS: u32 = 64;
+    const SKY_STEPS: u32 = Daylight::STEPS;
 
     /// The sky header's layout as WGSL constants for the surface shader.
     fn sky_layout() -> String {
@@ -66,52 +66,19 @@ impl SurfaceTable {
         )
     }
 
-    /// Bakes the ground row of the game's transmittance LUT once for all particle draws.
+    /// Starts the table with the sky header: the night's ambient, the sun disk's size and the
+    /// game's [`Daylight`] shares, so an emitter needs just its sun direction and night factor.
     fn with_sky() -> Self {
-        let atmosphere = CameraEnvironment::atmosphere(Handle::default());
-        let medium = CameraEnvironment::medium();
-        let radius = atmosphere.inner_radius;
-        let height = atmosphere.outer_radius - radius;
-        let samples =
-            bevy::pbr::AtmosphereSettings::default().transmittance_lut_samples;
-        // Use the same extinction terms and midpoint ray sampling as Bevy's transmittance_lut.wesl.
-        let optical_depth = |mu: f32| {
-            let projected = radius * mu;
-            let exit = (projected * projected
-                + height * (height + 2. * radius))
-                .sqrt()
-                - projected;
-            let step = exit / samples as f32;
-            let mut depth = Vec3::ZERO;
-            for sample in 0..samples {
-                let t = step * (sample as f32 + 0.5);
-                let r = (radius * radius + t * (t + 2. * projected)).sqrt();
-                let p = (1. - (r - radius) / height).clamp(0., 1.);
-                for term in &medium.terms {
-                    let dt = if sample == 0 { step * 0.5 } else { step };
-                    depth += (term.absorption + term.scattering)
-                        * (term.falloff.sample(p) * dt);
-                }
-            }
-            depth
-        };
-        // As in voxel_sun::daylight, divide by the same atmosphere's overhead transmittance.
-        // Store a colour per solar elevation so an emitter needs just its direction and night factor.
-        let zenith = optical_depth(1.);
         let mut words =
             Vec::from(DayTime::NIGHT_AMBIENT.to_array().map(f32::to_bits));
         debug_assert_eq!(words.len(), Self::DISK as usize);
         words.push(SunDisk::EARTH.angular_size.to_bits());
         debug_assert_eq!(words.len(), Self::SKY as usize);
-        for i in 0..=Self::SKY_STEPS {
-            let color = (zenith
-                - optical_depth(i as f32 / Self::SKY_STEPS as f32))
-            .exp()
-            .clamp(Vec3::ZERO, Vec3::ONE);
-            words.push(u32::from_le_bytes(
+        words.extend(Daylight::default().shares().iter().map(|color| {
+            u32::from_le_bytes(
                 LinearRgba::rgb(color.x, color.y, color.z).to_u8_array(),
-            ));
-        }
+            )
+        }));
         Self {
             words,
             ..Self::default()

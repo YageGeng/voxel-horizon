@@ -1,0 +1,193 @@
+//! The sky's light on open ground by time of day, for light the voxel shaders compute outside
+//! Bevy's PBR: daylight that reddens and fades as the sun sets, then the night's blue ambient,
+//! like vanilla `visual/sky_light_factor` and `visual/sky_light_color`.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::light::SunDisk;
+use bevy::pbr::AtmosphereSettings;
+use bevy::prelude::*;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::storage::ShaderBuffer;
+
+use super::{CameraEnvironment, DayTime};
+
+/// Share of the midday sun's light that crosses the game's atmosphere, by solar elevation:
+/// the ground row of Bevy's transmittance LUT divided by its overhead value, as
+/// `voxel_sun.wesl` `daylight` sees it, baked on the CPU for light that has no LUT at hand.
+#[derive(Clone, Debug)]
+pub struct Daylight([Vec3; Daylight::STEPS as usize + 1]);
+
+impl Default for Daylight {
+    /// Bakes the shares with the extinction terms and midpoint ray sampling of Bevy's
+    /// `transmittance_lut.wesl`.
+    fn default() -> Self {
+        let atmosphere = CameraEnvironment::atmosphere(Handle::default());
+        let medium = CameraEnvironment::medium();
+        let radius = atmosphere.inner_radius;
+        let height = atmosphere.outer_radius - radius;
+        let samples = AtmosphereSettings::default().transmittance_lut_samples;
+        // Extinction along the ray from the ground to the top of the air, `mu` the sine of
+        // its elevation.
+        let optical_depth = |mu: f32| {
+            let projected = radius * mu;
+            let exit = (projected * projected
+                + height * (height + 2. * radius))
+                .sqrt()
+                - projected;
+            let step = exit / samples as f32;
+            let mut depth = Vec3::ZERO;
+            for sample in 0..samples {
+                let t = step * (sample as f32 + 0.5);
+                let r = (radius * radius + t * (t + 2. * projected)).sqrt();
+                let p = (1. - (r - radius) / height).clamp(0., 1.);
+                for term in &medium.terms {
+                    let dt = if sample == 0 { step * 0.5 } else { step };
+                    depth += (term.absorption + term.scattering)
+                        * (term.falloff.sample(p) * dt);
+                }
+            }
+            depth
+        };
+        let zenith = optical_depth(1.);
+        Self(std::array::from_fn(|i| {
+            (zenith - optical_depth(i as f32 / Self::STEPS as f32))
+                .exp()
+                .clamp(Vec3::ZERO, Vec3::ONE)
+        }))
+    }
+}
+
+impl Daylight {
+    /// Elevation steps from the horizon to the zenith; there is one share more.
+    pub const STEPS: u32 = 64;
+
+    /// The shares from the horizon to the zenith, evenly spaced in the sine of the elevation.
+    #[must_use]
+    pub fn shares(&self) -> &[Vec3] {
+        &self.0
+    }
+
+    /// Daylight with the sun at sine `elevation`: the air's share, faded with the part of the
+    /// sun's disk above the horizon, as the particle shaders' `surface_skylight` reads it.
+    #[must_use]
+    pub fn share(&self, elevation: f32) -> Vec3 {
+        let elevation = elevation.clamp(-1., 1.);
+        let disk = (0.5 + elevation.asin() / SunDisk::EARTH.angular_size)
+            .clamp(0., 1.);
+        let index = elevation.max(0.) * Self::STEPS as f32;
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "the index is clamped to 0..=STEPS above"
+        )]
+        let lower = index as usize;
+        let at = |i: usize| self.0.get(i).copied().unwrap_or(Vec3::ONE);
+        at(lower).lerp(at((lower + 1).min(Self::STEPS as usize)), index.fract())
+            * disk
+    }
+
+    /// Light of the sky on open ground at `time`, relative to the midday sun: the daylight
+    /// share, plus [`DayTime::NIGHT_SKY`] as night falls. About white at noon and a dark blue
+    /// at midnight, as vanilla's lightmap dims open ground.
+    #[must_use]
+    pub fn sky_light(&self, time: DayTime) -> Vec3 {
+        let sun = time.sky_rotation() * Vec3::Y;
+        self.share(sun.y) + DayTime::NIGHT_SKY * time.night()
+    }
+}
+
+/// The sky's light, as [`Daylight::sky_light`] gives it, and the ambient share water faces
+/// take, as [`DayTime::water_ambient`] gives it, in one buffer every water shader binds at
+/// 111, so water scatters only the light the sky still gives. Holds midday until the clock
+/// first moves, which keeps scenes without a [`DayTime`] lit as at noon.
+#[derive(Clone, Debug, ExtractResource, Resource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct SkyLight(pub Handle<ShaderBuffer>);
+
+impl SkyLight {
+    /// A buffer holding midday: white light and the full ambient on water.
+    #[must_use]
+    pub fn new(buffers: &mut Assets<ShaderBuffer>) -> Self {
+        let mut buffer =
+            ShaderBuffer::new(vec![Vec4::ONE], RenderAssetUsages::all());
+        buffer.label = "voxel sky light".into();
+        Self(buffers.add(buffer))
+    }
+
+    /// Lights every water shader as the sky does at `time`. Same-sized contents are written
+    /// into the existing GPU buffer, so bind groups holding it stay valid.
+    pub fn set(
+        &self,
+        buffers: &mut Assets<ShaderBuffer>,
+        daylight: &Daylight,
+        time: DayTime,
+    ) {
+        if let Some(mut buffer) = buffers.get_mut(&self.0) {
+            buffer.clear();
+            buffer.extend(
+                daylight
+                    .sky_light(time)
+                    .extend(time.water_ambient())
+                    .to_array(),
+            );
+        }
+    }
+
+    /// Follows the time of day; runs only when the clock moved or the buffer was created.
+    pub(crate) fn follow(
+        time: Res<'_, DayTime>,
+        sky: Res<'_, Self>,
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        daylight: Local<'_, Daylight>,
+    ) {
+        sky.set(&mut buffers, &daylight, *time);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The time at `ticks`, with the clock running.
+    fn at(ticks: u64) -> Vec3 {
+        Daylight::default().sky_light(DayTime {
+            ticks,
+            advance: true,
+        })
+    }
+
+    /// Noon's sky light is the near-white daylight the scenery was tuned under.
+    #[test]
+    fn noon_is_nearly_white() {
+        let noon = at(6000);
+        assert!(
+            noon.min_element() > 0.9 && noon.max_element() <= 1.,
+            "{noon}"
+        );
+    }
+
+    /// Midnight keeps only vanilla's night sky light: dark, and blue 2.6 times red.
+    #[test]
+    fn midnight_is_dark_blue() {
+        let midnight = at(18_000);
+        let expected = Vec3::new(0.0790, 0.0790, 0.2051);
+        assert!(midnight.abs_diff_eq(expected, 1e-3), "{midnight}");
+    }
+
+    /// The shares run from the reddened horizon up to white overhead; a low sun's light
+    /// reddens and dims, and a set sun gives none.
+    #[test]
+    fn shares_brighten_toward_the_zenith() {
+        let daylight = Daylight::default();
+        let shares = daylight.shares();
+        assert_eq!(shares.len(), Daylight::STEPS as usize + 1);
+        let (horizon, zenith) = (shares[0], shares[Daylight::STEPS as usize]);
+        assert!(
+            horizon.x > horizon.z && horizon.max_element() < 0.5,
+            "{horizon}"
+        );
+        assert!(zenith.abs_diff_eq(Vec3::ONE, 1e-6), "{zenith}");
+        let low = daylight.share(0.1);
+        assert!(low.x > low.z && low.max_element() < 0.9, "{low}");
+        assert_eq!(daylight.share(-0.5), Vec3::ZERO);
+    }
+}

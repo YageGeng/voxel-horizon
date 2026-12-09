@@ -6,6 +6,7 @@ mod geometry;
 mod mining;
 mod motion;
 mod sampling;
+mod sky_light;
 mod throughput;
 
 use std::sync::mpsc;

@@ -21,7 +21,7 @@ use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
 use crate::water::scene::WaterScene;
-use crate::{BiomeMap, FogBuffer, PACKED_VERTEX};
+use crate::{BiomeMap, FogBuffer, PACKED_VERTEX, SkyLight};
 
 pub use item::ItemSurface;
 
@@ -139,6 +139,10 @@ pub struct VoxelExt<const PREPASS: bool = false> {
     #[storage(110, read_only)]
     #[builder(default)]
     pub emission: Handle<ShaderBuffer>,
+    /// The sky's light that water scatters: the shared [`SkyLight`].
+    #[storage(111, read_only)]
+    #[builder(default)]
+    pub sky_light: Handle<ShaderBuffer>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -403,6 +407,7 @@ struct VoxelBindings<'a> {
     water: &'a WaterScene,
     biome: &'a BiomeMap,
     fog: &'a FogBuffer,
+    sky: &'a SkyLight,
 }
 
 impl VoxelBindings<'_> {
@@ -429,6 +434,7 @@ impl VoxelBindings<'_> {
                 .emission(textures.emission.clone())
                 .water(self.water.0.clone())
                 .fog(self.fog.0.clone())
+                .sky_light(self.sky.0.clone())
                 .paints(textures.paints.clone())
                 .biome(self.biome.image.clone())
                 .fluid(textures.fluid_array.clone())
@@ -463,17 +469,20 @@ impl VoxelMaterials {
         let water = WaterScene::new(&mut buffers);
         let biome = BiomeMap::new(&mut images);
         let fog = FogBuffer::new(&mut buffers);
+        let sky = SkyLight::new(&mut buffers);
         let bindings = VoxelBindings::builder()
             .textures(&textures)
             .water(&water)
             .biome(&biome)
             .fog(&fog)
+            .sky(&sky)
             .build();
         commands.insert_resource(bindings.layers(&mut terrain));
         commands.insert_resource(bindings.layers(&mut items));
         commands.insert_resource(water);
         commands.insert_resource(biome);
         commands.insert_resource(fog);
+        commands.insert_resource(sky);
     }
 
     /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.

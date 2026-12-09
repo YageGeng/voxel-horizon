@@ -5,6 +5,8 @@
 import voxel_render::water_surface::surface_color;
 @if(VOXEL_BLEND)
 import super::water_above::water_above;
+@if(VOXEL_BLEND)
+import voxel_render::water_optics::sky_light;
 import super::voxel_fog::apply_fog;
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
@@ -59,14 +61,22 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     @if(VERTEX_COLORS)
     vertex.color = in.color;
     // The sign of AO marks water without another vertex attribute or translucent draw.
+    let water = in.uv_b.y < 0.0;
     // Only blended pipelines see back faces; keeping `discard` out of opaque pipelines
     // preserves early depth rejection.
     @if(VOXEL_BLEND) {
-        if !is_front && in.uv_b.y >= 0.0 {
+        if !is_front && !water {
             discard;
         }
     }
     var pbr_input = pbr_input_from_standard_material(vertex, is_front);
+    @if(VOXEL_BLEND) {
+        // Water faces take only the night ambient share that keeps their texture dimming
+        // with the light the water scatters; daylight still lights them in full.
+        if water {
+            pbr_input.diffuse_occlusion *= sky_light.water_ambient;
+        }
+    }
 
     // UV_1.x is the base array layer; decompression and interpolation can
     // turn 3.0 into 2.9999, so round before truncating. Clamp so a bad
@@ -159,8 +169,8 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(VOXEL_BLEND) {
         out.color = surface_color(view, in.world_position.xyz, out.color);
-        // Water faces carry negative AO; their front side faces the air.
-        if is_front && in.uv_b.y < 0.0 {
+        // The front side of a water face faces the air.
+        if is_front && water {
             out.color = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light, exposure_scale);
         }
     }

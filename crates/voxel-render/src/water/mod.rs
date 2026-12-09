@@ -17,7 +17,7 @@ use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewDepthStencilTexture;
 use pipeline::WaterPipeline;
-pub use pipeline::{WaterPixelEstimates, WaterSceneBindings};
+pub use pipeline::{WaterGpu, WaterPixelEstimates, WaterSceneBindings};
 use scene::WaterScene;
 use voxel_mesh::WaterVolume;
 
@@ -96,6 +96,7 @@ impl Plugin for WaterPlugin {
         app.add_plugins((
             ExtractResourcePlugin::<WaterScene>::default(),
             ExtractResourcePlugin::<crate::BiomeMap>::default(),
+            ExtractResourcePlugin::<crate::SkyLight>::default(),
             ExtractComponentPlugin::<CameraEnvironment>::default(),
         ))
         .add_systems(PostUpdate, Self::enable_depth)

@@ -1,5 +1,6 @@
 //! Sun, atmosphere, the night sky, the time of day and fog.
 
+mod daylight;
 mod daytime;
 mod exposure;
 mod fog;
@@ -18,6 +19,7 @@ use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 use voxel_assets::GameState;
 
+pub use daylight::{Daylight, SkyLight};
 pub use daytime::DayTime;
 pub use exposure::EyeAdaptation;
 pub use fog::{FogBuffer, TerrainFog};

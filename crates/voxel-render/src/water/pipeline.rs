@@ -22,7 +22,7 @@ use bevy::render::{Render, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use super::{CameraEnvironment, scene::WaterScene};
-use crate::BiomeMap;
+use crate::{BiomeMap, SkyLight};
 
 /// Color format and depth sample count select the pipeline independently of submersion.
 #[derive(Resource)]
@@ -67,6 +67,7 @@ impl WaterPipeline {
                             }),
                         ),
                         (106, sampler(SamplerBindingType::Filtering)),
+                        (111, storage_buffer_read_only_sized(false, None)),
                     ),
                 ),
             )
@@ -216,7 +217,7 @@ pub(super) struct WaterPipelines {
 /// Caches a view's GPU bindings across frames and across waterline crossings.
 #[derive(Component)]
 pub(super) struct WaterBindings {
-    sources: (TextureViewId, BufferId, BufferId, TextureViewId),
+    sources: (TextureViewId, BufferId, BufferId, BufferId, TextureViewId),
     pub(super) pipelines: WaterPipelines,
     pub(super) group: BindGroup,
 }
@@ -232,21 +233,38 @@ struct WaterResources<'w> {
     water: WaterSceneBindings<'w>,
 }
 
-/// Shared optical bounds, per-view water switch and biome tint used by all submerged draws.
+/// Shared optical bounds, per-view water switch, biome tint and sky light used by all
+/// submerged draws.
 #[derive(SystemParam)]
 pub struct WaterSceneBindings<'w> {
     scene: Option<Res<'w, WaterScene>>,
+    sky: Option<Res<'w, SkyLight>>,
     buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
     biome: Option<Res<'w, BiomeMap>>,
     images: Res<'w, RenderAssets<GpuImage>>,
 }
 
+/// The GPU side of [`WaterSceneBindings`], borrowed for one frame's bind groups.
+pub struct WaterGpu<'a> {
+    /// Water bounds, bound where `WATER_SCENE_BINDING` says.
+    pub scene: &'a Buffer,
+    /// [`SkyLight`], bound at 111.
+    pub sky: &'a Buffer,
+    /// [`BiomeMap`]: its view bound at 105 and its sampler at 106.
+    pub biome: &'a GpuImage,
+}
+
 impl WaterSceneBindings<'_> {
     /// Borrows the GPU resources when the content pack and its water hierarchy are ready to draw.
-    pub fn bindings(&self) -> Option<(&Buffer, &TextureView, &Sampler)> {
+    pub fn bindings(&self) -> Option<WaterGpu<'_>> {
         let scene = self.buffers.get(&self.scene.as_ref()?.0)?;
+        let sky = self.buffers.get(&self.sky.as_ref()?.0)?;
         let biome = self.images.get(&self.biome.as_ref()?.image)?;
-        Some((&scene.buffer, &biome.texture_view, &biome.sampler))
+        Some(WaterGpu {
+            scene: &scene.buffer,
+            sky: &sky.buffer,
+            biome,
+        })
     }
 }
 
@@ -281,7 +299,7 @@ impl WaterBindings {
         else {
             return;
         };
-        let Some((scene, biome, sampler)) = gpu.water.bindings() else {
+        let Some(water) = gpu.water.bindings() else {
             return;
         };
         for (entity, target, depth, msaa, environment, previous, estimates) in
@@ -305,7 +323,13 @@ impl WaterBindings {
             else {
                 continue;
             };
-            let sources = (depth.id(), buffer, scene.id(), biome.id());
+            let sources = (
+                depth.id(),
+                buffer,
+                water.scene.id(),
+                water.sky.id(),
+                water.biome.texture_view.id(),
+            );
             let stage = if *msaa == Msaa::Sample4 {
                 WaterStage::Resolve
             } else {
@@ -327,9 +351,10 @@ impl WaterBindings {
                 &BindGroupEntries::with_indices((
                     (0, &gpu.uniforms.uniforms),
                     (1, depth),
-                    (2, scene.as_entire_binding()),
-                    (105, biome),
-                    (106, sampler),
+                    (2, water.scene.as_entire_binding()),
+                    (105, &water.biome.texture_view),
+                    (106, &water.biome.sampler),
+                    (111, water.sky.as_entire_binding()),
                 )),
             );
             let estimate = (*msaa == Msaa::Sample4).then(|| {

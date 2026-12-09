@@ -177,6 +177,7 @@ impl Default for SceneLayout {
                         }),
                     ),
                     (106, sampler(SamplerBindingType::Filtering)),
+                    (111, storage_buffer_read_only_sized(false, None)),
                 ),
             ),
         ))
@@ -191,6 +192,7 @@ struct SceneBindings {
         BufferId,
         TextureViewId,
         SamplerId,
+        BufferId,
         BufferId,
         TextureViewId,
         SamplerId,
@@ -225,10 +227,8 @@ impl SceneBindings {
         let shadow_sampler =
             &sources.samplers.directional_light_comparison_sampler;
         for (entity, shadow, existing) in &views {
-            let (
-                Some(shadow),
-                Some(((lights, binding), (volume, biome, biome_sampler))),
-            ) = (shadow, &resources)
+            let (Some(shadow), Some(((lights, binding), water))) =
+                (shadow, &resources)
             else {
                 if existing.is_some() {
                     commands.entity(entity).remove::<Self>();
@@ -240,9 +240,10 @@ impl SceneBindings {
                 lights.id(),
                 map.id(),
                 shadow_sampler.id(),
-                volume.id(),
-                biome.id(),
-                biome_sampler.id(),
+                water.scene.id(),
+                water.sky.id(),
+                water.biome.texture_view.id(),
+                water.biome.sampler.id(),
             );
             if existing.is_some_and(|existing| existing.inputs == inputs) {
                 continue;
@@ -254,9 +255,10 @@ impl SceneBindings {
                     (0, binding.clone()),
                     (1, map),
                     (2, shadow_sampler),
-                    (3, volume.as_entire_binding()),
-                    (105, *biome),
-                    (106, *biome_sampler),
+                    (3, water.scene.as_entire_binding()),
+                    (105, &water.biome.texture_view),
+                    (106, &water.biome.sampler),
+                    (111, water.sky.as_entire_binding()),
                 )),
             );
             commands.entity(entity).insert(Self { group, inputs });
