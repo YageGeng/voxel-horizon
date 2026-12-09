@@ -105,9 +105,15 @@ fn debug_overlay_targets_the_camera_that_draws_the_frame() {
         .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(
             PostUpdate,
         ))
+        // The render crate decides which camera draws the interface, before UI propagation.
         .add_systems(
             Update,
-            propagate_ui_target_cameras.after(voxel_player::PlayerSet::Input),
+            (
+                voxel_render::ScaledFrame::assign_ui_camera,
+                propagate_ui_target_cameras,
+            )
+                .chain()
+                .after(voxel_player::PlayerSet::Input),
         );
     press(&mut app, KeyCode::F3, Key::F3);
     for switching in [false, true, true] {

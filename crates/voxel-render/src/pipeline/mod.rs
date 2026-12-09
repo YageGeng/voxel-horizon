@@ -4,7 +4,10 @@
 //! stages' effects draw with.
 
 mod motion;
+mod scale;
+mod shafts;
 
+use bevy::camera::CameraUpdateSystems;
 use bevy::camera::Viewport;
 use bevy::core_pipeline::Core3dSystems;
 use bevy::core_pipeline::core_3d::{
@@ -13,12 +16,19 @@ use bevy::core_pipeline::core_3d::{
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{
     BindGroup, CommandEncoder, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipeline,
 };
+use bevy::sprite_render::Material2dPlugin;
+use bevy::ui::UiSystems;
 
 pub(crate) use motion::TerrainMotion;
+pub use scale::ScaledFrame;
+pub use shafts::LightShafts;
+use shafts::ShaftsPipeline;
 
 /// Stages of the render schedule this crate's passes join. The names follow Iris, not Bevy's
 /// deferred renderer, which this game does not use.
@@ -31,14 +41,34 @@ pub(crate) enum ShaderStage {
     /// prepass depth with the whole opaque scene for blended surfaces to read, such as the
     /// water bed depth copy.
     DeferredDepth,
+    /// After the scene, multisampling resolved, and before temporal anti-aliasing: passes
+    /// that add light over the finished scene, such as light shafts.
+    Composite,
 }
 
 /// Places the shader stages in the render schedule and registers the passes this module owns.
 pub(crate) struct ShaderPipelinePlugin;
 
 impl Plugin for ShaderPipelinePlugin {
-    /// Orders the stages once; passes then only name their stage.
+    /// Orders the stages once; passes then only name their stage. Light shafts read the
+    /// fog and the time of day in the render world. Render scaling runs in the main world,
+    /// after the options reach the cameras and before Bevy sizes their targets and the
+    /// interface picks its camera.
     fn build(&self, app: &mut App) {
+        app.add_plugins((
+            Material2dPlugin::<scale::UpscaleMaterial>::default(),
+            ExtractComponentPlugin::<LightShafts>::default(),
+            ExtractResourcePlugin::<crate::FogBuffer>::default(),
+            ExtractResourcePlugin::<crate::DayTime>::default(),
+        ))
+        .add_systems(
+            PostUpdate,
+            (ScaledFrame::follow, ScaledFrame::assign_ui_camera)
+                .chain()
+                .after(crate::ShaderOptions::apply_changes)
+                .before(CameraUpdateSystems)
+                .before(UiSystems::Prepare),
+        );
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -50,7 +80,14 @@ impl Plugin for ShaderPipelinePlugin {
                 .before(main_transparent_pass_3d)
                 .in_set(Core3dSystems::MainPass),
         );
+        render.configure_sets(
+            Core3d,
+            ShaderStage::Composite
+                .in_set(Core3dSystems::EarlyPostProcess)
+                .before(bevy::anti_alias::taa::temporal_anti_alias),
+        );
         TerrainMotion::register(render);
+        ShaftsPipeline::register(render);
     }
 }
 

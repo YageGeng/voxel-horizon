@@ -102,6 +102,8 @@ pub struct PostOptions {
     pub tone_mapper: ToneMapper,
     /// Saturation after tone mapping; 1 keeps colors as they are.
     pub saturation: f32,
+    /// Share of the target's resolution the world renders at before it is scaled up.
+    pub render_scale: f32,
 }
 
 impl Default for PostOptions {
@@ -115,7 +117,7 @@ impl Default for PostOptions {
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub(crate) struct PostView {
-    entity: Entity,
+    pub(crate) entity: Entity,
     msaa: &'static mut Msaa,
     tonemapping: &'static mut Tonemapping,
     grading: &'static mut ColorGrading,
@@ -134,6 +136,8 @@ impl PostOptions {
     pub const EXPOSURE_COMPENSATION: RangeInclusive<f32> = -2.0..=2.0;
     /// Saturation range.
     pub const SATURATION: RangeInclusive<f32> = 0.5..=1.5;
+    /// Render scale range.
+    pub const RENDER_SCALE: RangeInclusive<f32> = 0.5..=1.0;
     /// Bloom intensity at full strength: twice Bevy's natural bloom.
     const FULL_BLOOM: f32 = 0.30;
 
@@ -215,7 +219,8 @@ impl PostOptions {
             }
         }
         match sharpening {
-            _ if self.sharpening <= 0.0 => {
+            // Below native resolution the present camera sharpens after scaling up instead.
+            _ if self.sharpening <= 0.0 || self.render_scale < 1.0 => {
                 camera.remove::<ContrastAdaptiveSharpening>();
             }
             Some(mut cas) => {

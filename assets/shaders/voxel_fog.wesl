@@ -1,7 +1,7 @@
-// Air fog over voxel surfaces: a height haze, and a border fog that fades terrain out
-// before the edge of the loaded world. Both take the color the sky pass draws along the
-// view ray, read from the atmosphere's environment cubemap, so fully faded terrain matches
-// whatever lies behind it.
+// Air fog over voxel surfaces: cave fog, a height haze with the morning mist, the sun's glow
+// in them, and a border fog that fades terrain out before the edge of the loaded world. The
+// haze and border fog take the color the sky pass draws along the view ray, read from the
+// atmosphere's environment cubemap, so fully faded terrain matches whatever lies behind it.
 import bevy_pbr::render::mesh_view_bindings::{light_probes, view};
 @if(ENVIRONMENT_MAP)
 import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
@@ -10,19 +10,32 @@ import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
 @if(ENVIRONMENT_MAP && !MULTIPLE_LIGHT_PROBES_IN_ARRAY)
 import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 import bevy_render::maths::quat_rotate;
-
-// Mirrors `TerrainFog` in voxel-render.
-struct TerrainFog {
-    border_start: f32,
-    border_end: f32,
-    haze_density: f32,
-    haze_floor: f32,
-    haze_height: f32,
-}
+import voxel_render::fog_layers::{TerrainFog, height_optical_depth};
+@if(VOXEL_CAVE_FOG)
+import voxel_render::cell_light::LAMP_COLOR;
+@if(VOXEL_SUN_GLOW)
+import voxel_render::fog_layers::hg;
+@if(VOXEL_SUN_GLOW)
+import bevy_pbr::render::mesh_view_bindings::lights;
+@if(VOXEL_SUN_GLOW)
+import super::voxel_sun::sunlight;
 
 // The shared fog buffer every voxel material binds.
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var<storage, read> fog: TerrainFog;
+
+// Cave fog's color at EV 13: the dark blue-grey Complementary sinks cave distance into.
+const CAVE_FOG = vec3(0.13, 0.13, 0.15);
+// Lamp light the cave fog scatters, as a share of a lamp-15 cell's warm light.
+const CAVE_GLOW: f32 = 0.5;
+// The thickest cave fog ever gets, so the farthest walls still show.
+const CAVE_MAX: f32 = 0.9;
+// Extinction of cave fog per block.
+const CAVE_EXTINCTION: f32 = 0.015;
+// Share of the exposed sun that haze and mist scatter toward the eye at the phase peak.
+const SUN_GLOW: f32 = 0.05;
+// Forward scattering of the glow: high, so it gathers around the sun.
+const SUN_GLOW_G: f32 = 0.75;
 
 // Exposed sky radiance along `dir`, with alpha 1, or zero when the view has no environment map.
 fn sky_color(dir: vec3<f32>) -> vec4<f32> {
@@ -48,30 +61,59 @@ fn sky_color(dir: vec3<f32>) -> vec4<f32> {
     return color;
 }
 
-// Fogs the lit `color` of a surface at `position` whose sky light level is `sky_light` (0..1).
-fn apply_fog(color: vec4<f32>, position: vec3<f32>, sky_light: f32) -> vec4<f32> {
+// Exposed sunlight the haze scatters toward the eye along `dir`, brightest looking into the
+// sun and gone once the sun has set.
+@if(VOXEL_SUN_GLOW)
+fn sun_glow(dir: vec3<f32>) -> vec3<f32> {
+    if lights.n_directional_lights == 0u {
+        return vec3(0.0);
+    }
+    let toward = dot(normalize(dir), lights.directional_lights[0].direction_to_light);
+    return sunlight(view.world_position) * (view.exposure * hg(toward, SUN_GLOW_G) * SUN_GLOW);
+}
+
+// Fogs the lit `color` of a surface at `position` whose sky and block light levels are
+// `sky_light` and `block_light` (0..1); `exposure_scale` is the view's `relative_exposure`.
+// Layers stack in a fixed order: cave fog, then haze and mist, then the border fade.
+fn apply_fog(
+    color: vec4<f32>,
+    position: vec3<f32>,
+    sky_light: f32,
+    block_light: f32,
+    exposure_scale: f32,
+) -> vec4<f32> {
     let ray = position - view.world_position;
-    let distance = length(ray);
-    let reach = saturate(
-            (length(ray.xz) - fog.border_start) / max(fog.border_end - fog.border_start, 1.0),
-        );
-    let border = reach * reach * (3.0 - 2.0 * reach);
+    var rgb = color.rgb;
+    // Cave fog needs no sky color, so it applies before views without one return.
+    // Fog values are the same for every fragment, so these branches never diverge.
+    @if(VOXEL_CAVE_FOG) {
+        if fog.cave > 0.0 {
+            let thickness = fog.cave * CAVE_MAX * (1.0 - exp(-CAVE_EXTINCTION * length(ray)));
+            let lit = CAVE_FOG + LAMP_COLOR * (block_light * block_light * CAVE_GLOW);
+            rgb = mix(rgb, lit * exposure_scale, thickness);
+        }
+    }
     // The sky along the ray, which is what fully faded terrain must match.
     let sky = sky_color(ray);
     if sky.a == 0.0 {
-        return color;
+        return vec4(rgb, color.a);
     }
-    // Mean haze density along the ray, integrating exp(-(y - floor) / height) from the eye
-    // to the surface; a level ray keeps the eye's density. Capping the mean at the floor's
-    // density stops it growing without bound in deep caves.
-    let rise = ray.y / fog.haze_height;
-    var mean = exp((fog.haze_floor - view.world_position.y) / fog.haze_height);
-    if abs(rise) > 1e-3 {
-        mean *= (1.0 - exp(-rise)) / rise;
+    // Haze and mist share one transmittance: their optical depths add.
+    var depth = height_optical_depth(fog.haze, view.world_position, ray);
+    @if(VOXEL_MIST) {
+        if fog.mist.density > 0.0 {
+            depth += height_optical_depth(fog.mist, view.world_position, ray);
+        }
     }
-    let haze = 1.0 - exp(-fog.haze_density * distance * min(mean, 1.0));
+    var scattered = sky.rgb;
+    @if(VOXEL_SUN_GLOW) {
+        scattered += sun_glow(ray);
+    }
     // Haze in caves and under canopies scatters little skylight, like the surface itself.
-    var rgb = mix(color.rgb, sky.rgb * sky_light * sky_light, haze);
-    rgb = mix(rgb, sky.rgb, border);
+    rgb = mix(rgb, scattered * sky_light * sky_light, 1.0 - exp(-depth));
+    let reach = saturate(
+            (length(ray.xz) - fog.border_start) / max(fog.border_end - fog.border_start, 1.0),
+        );
+    rgb = mix(rgb, sky.rgb, reach * reach * (3.0 - 2.0 * reach));
     return vec4(rgb, color.a);
 }

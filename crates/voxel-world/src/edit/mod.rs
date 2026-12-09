@@ -57,6 +57,9 @@ pub struct WorldView<'a, 's> {
 }
 
 impl WorldView<'_, '_> {
+    /// Cells above the eye [`Self::fluid_surface`] reads at most.
+    const SURFACE_SEARCH: u32 = 16;
+
     /// Boxes reported for cells whose chunk is not loaded.
     const UNLOADED: &[Aabb] = &[Aabb::FULL];
 
@@ -103,6 +106,26 @@ impl WorldView<'_, '_> {
             }
         }
         block.view_medium
+    }
+
+    /// Height of the surface of the fluid column the cell at `eye` lies in: the top of its
+    /// topmost cell of the same fluid, at that cell's fluid height, searching at most
+    /// [`Self::SURFACE_SEARCH`] cells up. `None` when the cell holds no fluid; a column
+    /// taller than the search counts its last cell searched as the top.
+    pub(crate) fn fluid_surface(&self, eye: Vec3) -> Option<f32> {
+        let mut cell = eye.floor().as_ivec3();
+        let mut id = self.block(cell)?;
+        for _ in 0..=Self::SURFACE_SEARCH {
+            let above = self.block(cell + IVec3::Y).unwrap_or(BlockId::AIR);
+            let height = self.registry.fluid_height(id, above)?;
+            // Vanilla fills a cell under more of its fluid; any other cell holds the top.
+            if height < 1. {
+                return Some(cell.y as f32 + height);
+            }
+            cell += IVec3::Y;
+            id = above;
+        }
+        Some(cell.y as f32)
     }
 
     /// Fluid cells overlapping `body` whose surface reaches its bottom, vanilla-style: the

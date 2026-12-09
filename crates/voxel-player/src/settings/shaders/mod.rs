@@ -166,11 +166,14 @@ mod tests {
     #[test]
     fn matching_another_profile_stays_custom() {
         let mut settings = on(ShaderPreset::High);
-        settings.edit(
-            ShaderProfile::High,
-            ShaderOption::ShadowMapSize,
-            OptionValue::Index(2),
-        );
+        // Everything that separates high from ultra.
+        for (option, value) in [
+            (ShaderOption::ShadowMapSize, OptionValue::Index(2)),
+            (ShaderOption::LightShafts, OptionValue::Index(3)),
+            (ShaderOption::RenderScale, OptionValue::Number(0.75)),
+        ] {
+            settings.edit(ShaderProfile::High, option, value);
+        }
         assert!(settings.custom);
         assert_eq!(settings.preset, ShaderPreset::High);
         assert_eq!(settings.options, ShaderProfile::Ultra.options());

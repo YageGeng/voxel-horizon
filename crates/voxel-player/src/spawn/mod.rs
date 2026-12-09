@@ -171,7 +171,6 @@ impl Player {
             .with_child((
                 Camera3d::default(),
                 PlayerCamera,
-                IsDefaultUiCamera,
                 StreamingAnchor,
                 // Streaming may run before Bevy first propagates this new child transform.
                 GlobalTransform::from_translation(

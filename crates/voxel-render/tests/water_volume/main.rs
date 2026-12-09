@@ -2,10 +2,13 @@
 
 mod above;
 mod exposure;
+mod fog;
 mod geometry;
 mod mining;
 mod motion;
 mod sampling;
+mod scale;
+mod shafts;
 mod sky_light;
 mod throughput;
 
@@ -31,8 +34,8 @@ use voxel_assets::{BlockTextures, GameState, TextureArrayBuilder};
 use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
-    CameraEnvironment, MeshBuffersExt, VoxelMaterials, VoxelRenderPlugin,
-    WaterRegion,
+    CameraEnvironment, FogBuffer, MeshBuffersExt, TerrainFog, VoxelMaterials,
+    VoxelRenderPlugin, WaterRegion,
 };
 
 /// Palette index of the fixture's unshaded white paint; index zero is shaded white.
@@ -156,10 +159,7 @@ impl View {
             .spawn((
                 Camera3d::default(),
                 projection,
-                CameraEnvironment {
-                    underwater,
-                    ..default()
-                },
+                CameraEnvironment::builder().underwater(underwater).build(),
                 msaa,
                 // The production camera's exposure, at which custom light keeps its tuned level.
                 Exposure {
@@ -559,6 +559,53 @@ impl Scene {
                 world.spawn(pane);
             }
         }
+    }
+
+    /// Removes the fixture's meshes, leaving the views, the sun and the water regions.
+    fn clear_fixture(&mut self) {
+        let world = self.app.world_mut();
+        let meshes: Vec<_> = world
+            .query_filtered::<Entity, With<Mesh3d>>()
+            .iter(world)
+            .collect();
+        for entity in meshes {
+            world.despawn(entity);
+        }
+    }
+
+    /// Points every sun so its light travels along `travel`, with `up` as its up axis.
+    fn aim_sun(&mut self, travel: Vec3, up: Vec3) {
+        let world = self.app.world_mut();
+        let suns: Vec<_> = world
+            .query_filtered::<Entity, With<DirectionalLight>>()
+            .iter(world)
+            .collect();
+        for sun in suns {
+            world
+                .entity_mut(sun)
+                .insert(Transform::default().looking_to(travel, up));
+        }
+    }
+
+    /// Writes `fog` into the shared fog buffer; the fixture has no fog settings that would
+    /// compose another one over it.
+    fn write_fog(&mut self, fog: TerrainFog) {
+        let world = self.app.world_mut();
+        let buffer = world.resource::<FogBuffer>().clone();
+        buffer.set(&mut world.resource_mut::<Assets<ShaderBuffer>>(), fog);
+    }
+
+    /// Linear RGB of pixel `(x, y)` in the first view, once the frame settles.
+    fn pixel(&mut self, label: &str, x: u32, y: u32) -> Vec3 {
+        let mut color = Vec3::ZERO;
+        self.readback(label, |_, image| {
+            color = image
+                .get_color_at(x, y)
+                .expect("sample pixel")
+                .to_linear()
+                .to_vec3();
+        });
+        color
     }
 
     /// Streams a new set of world-space bounds into an existing region entity.

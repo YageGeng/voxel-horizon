@@ -1,6 +1,7 @@
 //! Shader options: the live rendering parameters the settings screen edits, grouped by the
 //! screen's categories, with the four presets and a value catalog that reads and writes them.
 
+mod atmosphere;
 mod catalog;
 mod lighting;
 mod post;
@@ -11,14 +12,15 @@ use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
 
-use crate::material::{ItemSurface, VoxelFeatures};
+use crate::material::{FogLayers, ItemSurface, VoxelFeatures};
 use crate::{
-    CameraEnvironment, ItemMaterial, ItemMaterials, VoxelMaterial,
+    CameraEnvironment, ItemMaterial, ItemMaterials, LightShafts, VoxelMaterial,
     VoxelMaterials,
 };
 use crate::{EyeAdaptation, RenderSet};
 use post::{ActiveCameras, PostView};
 
+pub use atmosphere::{AtmosphereOptions, ShaftQuality};
 pub use catalog::{Choices, OptionDomain, OptionValue, ShaderOption};
 pub use lighting::LightingOptions;
 pub use post::{AntiAliasing, PostOptions, ToneMapper};
@@ -85,6 +87,8 @@ pub struct ShaderOptions {
     pub shadows: ShadowOptions,
     /// Light the voxel shaders add beyond Bevy's PBR.
     pub lighting: LightingOptions,
+    /// Fog layers, light shafts and fog density.
+    pub atmosphere: AtmosphereOptions,
     /// Anti-aliasing, bloom, exposure and color grading.
     pub post: PostOptions,
 }
@@ -148,13 +152,21 @@ impl ShaderOptions {
 
     /// The voxel shader features these options use. Exposure-relative light is compiled in
     /// only when eye adaptation or exposure compensation can move exposure away from EV 13;
-    /// at EV 13 its scale is exactly 1.
+    /// at EV 13 its scale is exactly 1. The sun glow is the cheap stand-in for light shafts,
+    /// which scatter the same sunlight, so it is compiled out while shafts run.
     #[must_use]
     pub fn features(&self) -> VoxelFeatures {
+        let atmosphere = &self.atmosphere;
         VoxelFeatures {
             emission: self.lighting.emission,
             exposure: self.post.eye_adaptation
                 || self.post.exposure_compensation.abs() > f32::EPSILON,
+            fog: FogLayers {
+                cave: atmosphere.cave_fog,
+                mist: atmosphere.morning_mist,
+                sun_glow: atmosphere.sun_glow
+                    && atmosphere.light_shafts == ShaftQuality::Off,
+            },
         }
     }
 
@@ -188,7 +200,11 @@ impl ShaderOptions {
             '_,
             (Ref<'_, DirectionalLight>, &mut CascadeShadowConfig),
         >,
-        mut cameras: Query<'_, '_, (Ref<'_, CameraEnvironment>, PostView)>,
+        mut cameras: Query<
+            '_,
+            '_,
+            (Ref<'_, CameraEnvironment>, PostView, Option<&LightShafts>),
+        >,
         mut commands: Commands<'_, '_>,
     ) {
         let all = options.is_changed();
@@ -204,11 +220,23 @@ impl ShaderOptions {
         {
             options.shadows.apply_map(map.reborrow());
         }
-        for (environment, view) in &mut cameras {
+        for (environment, view, shafts) in &mut cameras {
             if all || environment.is_added() {
+                options.atmosphere.apply_shafts(
+                    view.entity,
+                    shafts,
+                    &mut commands,
+                );
                 options.post.apply(view, &mut commands);
             }
         }
+    }
+
+    /// Whether the effects these options turn on follow the light around the eye: eye
+    /// adaptation and cave fog. The world reads that light only then.
+    #[must_use]
+    pub fn reads_eye_light(&self) -> bool {
+        self.post.eye_adaptation || self.atmosphere.cave_fog
     }
 
     /// The preset these options equal, if any.
@@ -236,7 +264,7 @@ mod tests {
     use bevy::render::camera::TemporalJitter;
     use bevy::render::view::ColorGrading;
 
-    use crate::CameraEnvironment;
+    use crate::{CameraEnvironment, LightShafts};
 
     /// An app that applies shader options the way the render plugin does, starting from
     /// `options` when given.
@@ -272,6 +300,73 @@ mod tests {
             .post
             .anti_aliasing = anti_aliasing;
         app.update();
+    }
+
+    /// The fog layers follow the presets; light shafts replace the sun glow.
+    #[test]
+    fn fog_layers_follow_presets() {
+        let layers = |profile: ShaderProfile| profile.options().features().fog;
+        let low = layers(ShaderProfile::Low);
+        assert!(!low.cave && !low.mist && !low.sun_glow);
+        let medium = layers(ShaderProfile::Medium);
+        assert!(medium.cave && medium.mist && medium.sun_glow);
+        let high = layers(ShaderProfile::High);
+        assert!(high.cave && high.mist && !high.sun_glow);
+    }
+
+    /// A world camera rendering below native resolution leaves sharpening to the camera that
+    /// scales its frame up.
+    #[test]
+    fn scaled_world_cameras_leave_sharpening_to_the_present_camera() {
+        let mut app = options_app(Some(ShaderProfile::High.options()));
+        let camera = spawn_camera(&mut app);
+        app.update();
+        let sharpened = |app: &App| {
+            app.world()
+                .get::<ContrastAdaptiveSharpening>(camera)
+                .is_some()
+        };
+        assert!(sharpened(&app));
+        app.world_mut()
+            .resource_mut::<ShaderOptions>()
+            .post
+            .render_scale = 0.75;
+        app.update();
+        assert!(!sharpened(&app));
+    }
+
+    /// The light shaft quality puts its step count on the camera, removes it when off, and
+    /// leaves it untouched while the options stay the same.
+    #[test]
+    fn shafts_follow_the_option() {
+        let mut app = options_app(Some(ShaderProfile::High.options()));
+        let camera = spawn_camera(&mut app);
+        app.update();
+        let shafts =
+            |app: &App| app.world().get::<LightShafts>(camera).copied();
+        assert_eq!(shafts(&app), Some(LightShafts { steps: 8 }));
+        let set = |app: &mut App, quality| {
+            app.world_mut()
+                .resource_mut::<ShaderOptions>()
+                .atmosphere
+                .light_shafts = quality;
+            app.update();
+        };
+        set(&mut app, ShaftQuality::Off);
+        assert_eq!(shafts(&app), None);
+        set(&mut app, ShaftQuality::High);
+        assert_eq!(shafts(&app), Some(LightShafts { steps: 16 }));
+        let changed = |app: &App| {
+            app.world()
+                .entity(camera)
+                .get_ref::<LightShafts>()
+                .unwrap()
+                .last_changed()
+        };
+        let before = changed(&app);
+        app.update();
+        app.update();
+        assert_eq!(changed(&app), before);
     }
 
     /// Each anti-aliasing mode leaves exactly its own components on the camera, and returning
@@ -330,7 +425,8 @@ mod tests {
     /// Full bloom is twice Bevy's natural bloom, and zero bloom or sharpening removes its pass.
     #[test]
     fn bloom_and_sharpening_at_zero_remove_their_components() {
-        let mut app = options_app(Some(ShaderProfile::Ultra.options()));
+        // High renders at native resolution, where the world camera itself sharpens.
+        let mut app = options_app(Some(ShaderProfile::High.options()));
         let camera = spawn_camera(&mut app);
         app.update();
         {

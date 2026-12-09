@@ -59,6 +59,8 @@ pub struct VoxelFeatures {
     /// Custom light follows the view's exposure, which eye adaptation and exposure
     /// compensation move away from EV 13.
     pub exposure: bool,
+    /// Fog layers beyond the haze and border fog every terrain draws.
+    pub fog: FogLayers,
 }
 
 impl Default for VoxelFeatures {
@@ -67,6 +69,29 @@ impl Default for VoxelFeatures {
         Self {
             emission: true,
             exposure: true,
+            fog: FogLayers::default(),
+        }
+    }
+}
+
+/// Fog layers `apply_fog` compiles in on top of the haze and border fog.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect)]
+pub struct FogLayers {
+    /// Dark fog in enclosed caves, warm around lamps.
+    pub cave: bool,
+    /// Morning and night mist.
+    pub mist: bool,
+    /// Sunlight scattered by haze and mist toward the eye; light shafts replace it.
+    pub sun_glow: bool,
+}
+
+impl Default for FogLayers {
+    /// Every layer, as standalone scenes without shader options expect.
+    fn default() -> Self {
+        Self {
+            cave: true,
+            mist: true,
+            sun_glow: true,
         }
     }
 }
@@ -199,8 +224,8 @@ impl<const PREPASS: bool> VoxelExt<PREPASS> {
         }
     }
 
-    /// Compiles in the light features the material asks for, in both stages: the vertex
-    /// stage reads emission, the fragment stage applies it.
+    /// Compiles in the light and fog features the material asks for, in both stages: the
+    /// vertex stage reads emission, the fragment stage applies it and the fog.
     fn apply_features(
         descriptor: &mut RenderPipelineDescriptor,
         features: VoxelFeatures,
@@ -208,6 +233,9 @@ impl<const PREPASS: bool> VoxelExt<PREPASS> {
         let defs = [
             (features.emission, "VOXEL_EMISSION"),
             (features.exposure, "VOXEL_EXPOSURE"),
+            (features.fog.cave, "VOXEL_CAVE_FOG"),
+            (features.fog.mist, "VOXEL_MIST"),
+            (features.fog.sun_glow, "VOXEL_SUN_GLOW"),
         ];
         Self::define(
             descriptor,

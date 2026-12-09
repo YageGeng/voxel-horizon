@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use wgpu_types::DeviceType;
 
 use super::{
-    AntiAliasing, LightingOptions, PostOptions, ShaderOptions, ShadowCascades,
-    ShadowMapSize, ShadowOptions, ToneMapper,
+    AntiAliasing, AtmosphereOptions, LightingOptions, PostOptions,
+    ShaderOptions, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
+    ToneMapper,
 };
 
 /// A complete set of shader options, from integrated GPUs to the most capable cards.
@@ -67,9 +68,22 @@ impl ShaderProfile {
             ),
         };
         let rich = self != Self::Low;
+        let (light_shafts, render_scale) = match self {
+            Self::Low | Self::Medium => (ShaftQuality::Off, 1.0),
+            // Native resolution: half-resolution shafts already cost as much as Ultra's.
+            Self::High => (ShaftQuality::Low, 1.0),
+            Self::Ultra => (ShaftQuality::High, 0.75),
+        };
         ShaderOptions {
             shadows: ShadowOptions { map_size, cascades },
             lighting: LightingOptions { emission: rich },
+            atmosphere: AtmosphereOptions::builder()
+                .cave_fog(rich)
+                .morning_mist(rich)
+                .sun_glow(rich)
+                .light_shafts(light_shafts)
+                .fog_density(1.0)
+                .build(),
             post: PostOptions::builder()
                 .anti_aliasing(anti_aliasing)
                 .sharpening(sharpening)
@@ -78,6 +92,7 @@ impl ShaderProfile {
                 .exposure_compensation(0.0)
                 .tone_mapper(ToneMapper::Aces)
                 .saturation(1.0)
+                .render_scale(render_scale)
                 .build(),
         }
     }
@@ -130,6 +145,8 @@ mod tests {
                 AntiAliasing::Off,
                 0.0,
                 0.0,
+                ShaftQuality::Off,
+                1.0,
             ),
             (
                 ShaderProfile::Medium,
@@ -138,6 +155,8 @@ mod tests {
                 AntiAliasing::Msaa4,
                 0.0,
                 0.5,
+                ShaftQuality::Off,
+                1.0,
             ),
             (
                 ShaderProfile::High,
@@ -146,6 +165,8 @@ mod tests {
                 AntiAliasing::Taa,
                 0.3,
                 0.5,
+                ShaftQuality::Low,
+                1.0,
             ),
             (
                 ShaderProfile::Ultra,
@@ -154,9 +175,13 @@ mod tests {
                 AntiAliasing::Taa,
                 0.3,
                 0.5,
+                ShaftQuality::High,
+                0.75,
             ),
         ];
-        for (profile, map, cascades, aa, sharpening, bloom) in expected {
+        for (profile, map, cascades, aa, sharpening, bloom, shafts, scale) in
+            expected
+        {
             let options = profile.options();
             assert_eq!(options.shadows.map_size, map, "{profile:?}");
             assert_eq!(options.shadows.cascades, cascades, "{profile:?}");
@@ -169,6 +194,17 @@ mod tests {
             let rich = profile != ShaderProfile::Low;
             assert_eq!(post.eye_adaptation, rich, "{profile:?}");
             assert_eq!(options.lighting.emission, rich, "{profile:?}");
+            let atmosphere = options.atmosphere;
+            for layer in [
+                atmosphere.cave_fog,
+                atmosphere.morning_mist,
+                atmosphere.sun_glow,
+            ] {
+                assert_eq!(layer, rich, "{profile:?}");
+            }
+            assert_eq!(atmosphere.light_shafts, shafts, "{profile:?}");
+            assert!((atmosphere.fog_density - 1.0).abs() < 1e-6, "{profile:?}");
+            assert!((post.render_scale - scale).abs() < 1e-6, "{profile:?}");
             assert!(post.exposure_compensation.abs() < 1e-6, "{profile:?}");
             assert_eq!(post.tone_mapper, ToneMapper::Aces, "{profile:?}");
             assert!((post.saturation - 1.0).abs() < 1e-6, "{profile:?}");

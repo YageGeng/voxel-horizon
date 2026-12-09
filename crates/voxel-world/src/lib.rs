@@ -87,6 +87,7 @@ impl Plugin for VoxelWorldPlugin {
         // Dropped items bring the chunk lighting that the world's fragments also sample.
         app.add_plugins((DroppedItemPlugin, particles::WorldParticlePlugin))
             .init_resource::<StreamingConfig>()
+            .init_resource::<voxel_render::FogSettings>()
             .init_resource::<ChunkMap>()
             .init_resource::<Chests>()
             .init_resource::<Furnaces>()
@@ -165,8 +166,7 @@ impl Plugin for VoxelWorldPlugin {
                         .after(ChunkPlanner::plan)
                         .in_set(StreamingSet::Plan)
                         .run_if(resource_exists::<voxel_render::BiomeMap>),
-                    StreamingConfig::fade_border
-                        .run_if(resource_exists::<voxel_render::FogBuffer>),
+                    StreamingConfig::publish_fog,
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.
                     (GenTask::collect, GenTask::dispatch)

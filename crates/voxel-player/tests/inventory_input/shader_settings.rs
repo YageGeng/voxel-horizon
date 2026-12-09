@@ -9,7 +9,7 @@ use bevy::ui_widgets::ValueChange;
 use super::{captured_scene, click_named, common, named, tap, texts};
 use common::press;
 use voxel_player::{GameSettings, ShaderPreset};
-use voxel_render::{AntiAliasing, ShaderProfile};
+use voxel_render::{AntiAliasing, ShaderProfile, ShaftQuality};
 
 /// A captured scene on the high preset with the shader settings screen open.
 fn shader_screen() -> (App, Entity) {
@@ -131,7 +131,32 @@ fn tabs_switch_the_visible_rows() {
     app.update();
     assert_eq!(shown_rows(&mut app), 3);
     press(&mut app, "Post tab");
-    assert_eq!(shown_rows(&mut app), 7);
+    assert_eq!(shown_rows(&mut app), 8);
+    press(&mut app, "Atmosphere tab");
+    assert_eq!(shown_rows(&mut app), 5);
     press(&mut app, "Lighting tab");
     assert_eq!(shown_rows(&mut app), 3);
+}
+
+/// The atmosphere tab steps light shafts like any other choice.
+#[test]
+fn atmosphere_tab_cycles_light_shafts() {
+    let (mut app, window) = shader_screen();
+    press(&mut app, "Atmosphere tab");
+    let shafts = |app: &App| {
+        app.world()
+            .resource::<GameSettings>()
+            .shaders
+            .effective(ShaderProfile::High)
+            .atmosphere
+            .light_shafts
+    };
+    assert_eq!(shafts(&app), ShaftQuality::Low);
+    click_named(
+        &mut app,
+        window,
+        "LightShafts shader option",
+        PointerButton::Secondary,
+    );
+    assert_eq!(shafts(&app), ShaftQuality::Off);
 }

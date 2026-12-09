@@ -38,9 +38,12 @@ fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
     return WATER_COLOR / WATER_TINT * illuminate_cell(tint * sky_light.light, tint, sky, lamp, 1.0);
 }
 
+// Extinction of water per block, which `transmission` attenuates light by.
+const WATER_EXTINCTION: f32 = 0.075;
+
 // Beer-Lambert transmission through a distance measured in block units.
 fn transmission(path: f32) -> f32 {
-    return exp(-0.075 * path);
+    return exp(-WATER_EXTINCTION * path);
 }
 
 // Orthographic rays start on the camera plane at the fragment's lateral offset.

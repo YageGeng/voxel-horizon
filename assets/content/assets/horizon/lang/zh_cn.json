@@ -157,5 +157,22 @@
   "settings.shader.saturation": "饱和度",
   "settings.shader.saturation.desc": "色调映射之后的色彩浓度。没有开销。",
   "settings.shader.texture_emission": "纹理发光",
-  "settings.shader.texture_emission.desc": "火把、灯和燃烧的熔炉的亮部自己发光并产生泛光。在核显上要多花几毫秒。"
+  "settings.shader.texture_emission.desc": "火把、灯和燃烧的熔炉的亮部自己发光并产生泛光。在核显上要多花几毫秒。",
+  "settings.shader.category.atmosphere": "大气",
+  "settings.shader.cave_fog": "洞穴雾",
+  "settings.shader.cave_fog.desc": "深处封闭的洞穴里，远处沉入暗雾，火把周围的雾被染暖。几乎没有开销。",
+  "settings.shader.morning_mist": "晨雾",
+  "settings.shader.morning_mist.desc": "日出前后山谷和水面上铺一层低雾，夜里有一层轻雾。几乎没有开销。",
+  "settings.shader.sun_glow": "太阳光晕",
+  "settings.shader.sun_glow.desc": "朝太阳方向的雾变亮。开启体积光时由体积光代替。几乎没有开销。",
+  "settings.shader.light_shafts": "体积光",
+  "settings.shader.light_shafts.desc": "阳光穿过树冠和地形缝隙、以及在水下形成的光束。步数越多越平滑，GPU 开销也越大。",
+  "settings.shader.light_shafts.off": "关",
+  "settings.shader.light_shafts.low": "低",
+  "settings.shader.light_shafts.medium": "中",
+  "settings.shader.light_shafts.high": "高",
+  "settings.shader.fog_density": "雾浓度",
+  "settings.shader.fog_density.desc": "远处霾和晨雾的浓淡。没有开销。",
+  "settings.shader.render_scale": "渲染缩放",
+  "settings.shader.render_scale.desc": "世界按屏幕分辨率的多少比例渲染，再放大并锐化。越低越快、画面略软；界面保持清晰。"
 }

@@ -10,11 +10,12 @@ use crate::lighting::LightReader;
 use crate::{ReadVoxels, VoxelReader};
 
 impl VoxelReader<'_, '_> {
-    /// Records, for every active world camera, whether its eye is under water and the sky and
-    /// block light of the cell around it. Light the world has not computed yet leaves the last
-    /// reading in place, so exposure never jumps while a chunk's field is pending. The light
-    /// is only read while eye adaptation uses it: reading it leases the chunk's light field,
-    /// which costs a re-mesh on every chunk the eye enters.
+    /// Records, for every active world camera, whether its eye is under water, where that
+    /// water's surface lies, and the sky and block light of the cell around it. Light the
+    /// world has not computed yet leaves the last reading in place, so exposure never jumps
+    /// while a chunk's field is pending. The light is only read while the shader options use
+    /// it: reading it leases the chunk's light field, which costs a re-mesh on every chunk the
+    /// eye enters.
     pub(crate) fn update_eye(
         reader: VoxelReader<'_, '_>,
         mut lights: LightReader<'_, '_>,
@@ -26,14 +27,20 @@ impl VoxelReader<'_, '_> {
         >,
     ) {
         let world = reader.view();
-        // Exposure only adapts where shader options turn it on; nothing else reads the light.
-        let adapting = options.is_some_and(|o| o.post.eye_adaptation);
+        let reads_light = options.is_some_and(|o| o.reads_eye_light());
         for (entity, camera, transform, mut environment) in &mut cameras {
             if !camera.is_active {
                 continue;
             }
             let eye = transform.translation();
             let wet = world.view_medium(eye) == ViewMedium::Water;
+            // A few block reads up the column, so edits to it show the same frame.
+            if wet
+                && let Some(surface) = world.fluid_surface(eye)
+                && (environment.water_surface - surface).abs() > f32::EPSILON
+            {
+                environment.water_surface = surface;
+            }
             if environment.underwater != wet {
                 environment.underwater = wet;
                 tracing::debug!(
@@ -43,7 +50,7 @@ impl VoxelReader<'_, '_> {
                     eye
                 );
             }
-            if adapting
+            if reads_light
                 && let Some(sample) = lights.sample(eye.floor().as_ivec3())
             {
                 let light = Vec2::new(

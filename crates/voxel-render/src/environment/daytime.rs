@@ -4,12 +4,14 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::light::GlobalAmbientLight;
+use bevy::light::{GlobalAmbientLight, SunDisk};
 use bevy::prelude::*;
+use bevy::render::extract_resource::ExtractResource;
 
 /// The time of day in game ticks, like vanilla `DayTime`: 24000 a day, counted from the
 /// world's first sunrise.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct DayTime {
     /// Game ticks since the world's first sunrise.
     pub ticks: u64,
@@ -86,6 +88,16 @@ impl DayTime {
     /// `visual/sky_light_color` turns blue on the same keyframes.
     const SKY_LIGHT: Track =
         Track(&[(730, 1.), (11_270, 1.), (13_140, 0.24), (22_860, 0.24)]);
+    /// Mist over valleys and water: full at sunrise, gone two game hours later, light from
+    /// dusk through the night and rising again before dawn. Not a vanilla track.
+    const MIST: Track = Track(&[
+        (500, 1.),
+        (2000, 0.),
+        (11_500, 0.),
+        (13_500, 0.3),
+        (22_000, 0.3),
+        (23_500, 1.),
+    ]);
     /// Ambient light, in cd/m², that lights open ground on a full night in place of vanilla
     /// night lightmap, which at the default brightness leaves a texture about 0.32 of its
     /// sRGB color and 0.49 in blue. Blue is 2.6 times red, that ratio in linear light;
@@ -163,6 +175,24 @@ impl DayTime {
     #[must_use]
     pub fn star_brightness(self) -> f32 {
         Self::STARS.sample(self.ticks)
+    }
+
+    /// The mist's share of its full density at this time of day.
+    #[must_use]
+    pub fn mist(self) -> f32 {
+        Self::MIST.sample(self.ticks)
+    }
+
+    /// Light shaft strength for the sun's height, as Complementary weakens shafts toward
+    /// noon: an eighth with the sun overhead, all of it on the horizon, and none once the
+    /// sun has set, when the shaft passes are skipped.
+    #[must_use]
+    pub fn shaft_strength(self) -> f32 {
+        let height = (self.sky_rotation() * Vec3::Y).y;
+        if height < -SunDisk::EARTH.angular_size {
+            return 0.;
+        }
+        (1. - height.clamp(0., 1.)).powi(2) * 0.875 + 0.125
     }
 
     /// How far into night the sky's light has dimmed, 0 by day to 1 at night, following
@@ -291,6 +321,33 @@ mod tests {
             "{}",
             DayTime::NIGHT_SKY
         );
+    }
+
+    /// Mist is full at sunrise, gone by mid-morning, light all night, and rises before dawn.
+    #[test]
+    fn mist_follows_its_keyframes() {
+        for (ticks, mist) in [
+            (0, 1.0),
+            (1250, 0.5),
+            (6000, 0.0),
+            (18_000, 0.3),
+            (22_750, 0.65),
+            (23_999, 1.0),
+            (24_000 + 250, 1.0),
+        ] {
+            let sampled = at(ticks).mist();
+            assert!((sampled - mist).abs() < 1e-3, "{ticks}: {sampled}");
+        }
+    }
+
+    /// Shafts are weakest with the sun high and strongest low in the sky.
+    #[test]
+    fn shafts_weaken_toward_noon() {
+        let noon = at(6000).shaft_strength();
+        let low = at(12_000).shaft_strength();
+        assert!((0.125..0.13).contains(&noon), "{noon}");
+        assert!(low > 0.6, "{low}");
+        assert_eq!(at(18_000).shaft_strength(), 0., "midnight");
     }
 
     /// The moon starts full and wanes, one phase a day over eight days.

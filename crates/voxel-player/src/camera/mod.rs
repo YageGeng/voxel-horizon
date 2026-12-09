@@ -83,7 +83,8 @@ impl CameraMode {
     }
 
     /// F4 switches between the player camera and the free spectator camera;
-    /// streaming follows whichever camera is active.
+    /// streaming follows whichever camera is active. The render crate gives the interface
+    /// to the camera that presents the frame.
     pub(crate) fn toggle(
         mut commands: Commands<'_, '_>,
         keys: Res<'_, ButtonInput<KeyCode>>,
@@ -120,13 +121,9 @@ impl CameraMode {
                 state.pitch = pitch;
             }
             if active {
-                commands
-                    .entity(entity)
-                    .insert((StreamingAnchor, IsDefaultUiCamera));
+                commands.entity(entity).insert(StreamingAnchor);
             } else {
-                commands
-                    .entity(entity)
-                    .remove::<(StreamingAnchor, IsDefaultUiCamera)>();
+                commands.entity(entity).remove::<StreamingAnchor>();
             }
         }
         tracing::info!("camera mode: {:?}", *mode);

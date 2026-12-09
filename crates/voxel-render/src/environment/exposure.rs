@@ -140,10 +140,7 @@ mod tests {
         let camera = app
             .world_mut()
             .spawn((
-                CameraEnvironment {
-                    eye_light: light,
-                    ..default()
-                },
+                CameraEnvironment::builder().eye_light(light).build(),
                 Exposure {
                     ev100: EyeAdaptation::BASE_EV,
                 },

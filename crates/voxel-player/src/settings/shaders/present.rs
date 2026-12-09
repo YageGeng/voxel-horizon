@@ -8,18 +8,22 @@ use voxel_render::ShaderOption;
 pub(crate) enum ShaderCategory {
     /// Shadows and light the voxel shaders add.
     Lighting,
+    /// Fog layers and light shafts.
+    Atmosphere,
     /// Anti-aliasing, bloom, exposure and grading.
     Post,
 }
 
 impl ShaderCategory {
     /// Tabs in screen order.
-    pub(crate) const ALL: [Self; 2] = [Self::Lighting, Self::Post];
+    pub(crate) const ALL: [Self; 3] =
+        [Self::Lighting, Self::Atmosphere, Self::Post];
 
     /// Translation key of the tab's name.
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Lighting => "settings.shader.category.lighting",
+            Self::Atmosphere => "settings.shader.category.atmosphere",
             Self::Post => "settings.shader.category.post",
         }
     }
@@ -62,19 +66,26 @@ pub(crate) trait ShaderPresentation {
 }
 
 impl ShaderPresentation for ShaderOption {
-    /// Lighting for shadow and emission options, post-processing for the rest.
+    /// Lighting for shadow and emission options, atmosphere for fog and light shafts,
+    /// post-processing for the rest.
     fn category(self) -> ShaderCategory {
         match self {
             Self::ShadowMapSize
             | Self::ShadowCascades
             | Self::TextureEmission => ShaderCategory::Lighting,
+            Self::CaveFog
+            | Self::MorningMist
+            | Self::SunGlow
+            | Self::LightShafts
+            | Self::FogDensity => ShaderCategory::Atmosphere,
             Self::AntiAliasing
             | Self::Sharpening
             | Self::Bloom
             | Self::EyeAdaptation
             | Self::ExposureCompensation
             | Self::ToneMapper
-            | Self::Saturation => ShaderCategory::Post,
+            | Self::Saturation
+            | Self::RenderScale => ShaderCategory::Post,
         }
     }
 
@@ -93,6 +104,12 @@ impl ShaderPresentation for ShaderOption {
             }
             Self::ToneMapper => "settings.shader.tone_mapper",
             Self::Saturation => "settings.shader.saturation",
+            Self::CaveFog => "settings.shader.cave_fog",
+            Self::MorningMist => "settings.shader.morning_mist",
+            Self::SunGlow => "settings.shader.sun_glow",
+            Self::LightShafts => "settings.shader.light_shafts",
+            Self::FogDensity => "settings.shader.fog_density",
+            Self::RenderScale => "settings.shader.render_scale",
         }
     }
 
@@ -111,6 +128,12 @@ impl ShaderPresentation for ShaderOption {
             }
             Self::ToneMapper => "settings.shader.tone_mapper.desc",
             Self::Saturation => "settings.shader.saturation.desc",
+            Self::CaveFog => "settings.shader.cave_fog.desc",
+            Self::MorningMist => "settings.shader.morning_mist.desc",
+            Self::SunGlow => "settings.shader.sun_glow.desc",
+            Self::LightShafts => "settings.shader.light_shafts.desc",
+            Self::FogDensity => "settings.shader.fog_density.desc",
+            Self::RenderScale => "settings.shader.render_scale.desc",
         }
     }
 
@@ -137,12 +160,23 @@ impl ShaderPresentation for ShaderOption {
                 "settings.shader.tone_mapper.agx",
                 "settings.shader.tone_mapper.tony_mc_mapface",
             ],
+            Self::LightShafts => &[
+                "settings.shader.light_shafts.off",
+                "settings.shader.light_shafts.low",
+                "settings.shader.light_shafts.medium",
+                "settings.shader.light_shafts.high",
+            ],
             Self::Sharpening
             | Self::Bloom
             | Self::TextureEmission
             | Self::EyeAdaptation
             | Self::ExposureCompensation
-            | Self::Saturation => &[],
+            | Self::Saturation
+            | Self::CaveFog
+            | Self::MorningMist
+            | Self::SunGlow
+            | Self::FogDensity
+            | Self::RenderScale => &[],
         }
     }
 

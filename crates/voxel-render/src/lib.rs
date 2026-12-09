@@ -16,12 +16,12 @@ use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
 pub use environment::{
-    CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer, SkyLight,
-    TerrainFog,
+    BorderFog, CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer,
+    FogSettings, HeightLayer, SkyLight, TerrainFog,
 };
 pub use material::{
-    DebugView, ItemMaterial, ItemMaterials, ItemSurface, LayerMaterials,
-    VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
+    DebugView, FogLayers, ItemMaterial, ItemMaterials, ItemSurface,
+    LayerMaterials, VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
 };
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
@@ -29,10 +29,12 @@ pub use mesh::{
 };
 pub use mining::{CrackTarget, MiningCracks};
 pub use options::{
-    AntiAliasing, AutoProfile, Choices, LightingOptions, OptionDomain,
-    OptionValue, PostOptions, ShaderOption, ShaderOptions, ShaderProfile,
-    ShadowCascades, ShadowMapSize, ShadowOptions, ToneMapper, UnknownProfile,
+    AntiAliasing, AtmosphereOptions, AutoProfile, Choices, LightingOptions,
+    OptionDomain, OptionValue, PostOptions, ShaderOption, ShaderOptions,
+    ShaderProfile, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
+    ToneMapper, UnknownProfile,
 };
+pub use pipeline::{LightShafts, ScaledFrame};
 pub use water::{
     WaterGpu, WaterPixelEstimates, WaterRegion, WaterSceneBindings,
 };
@@ -60,6 +62,7 @@ impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "biome_grid.wesl");
         bevy::shader::load_shader_library!(app, "cell_light.wesl");
+        bevy::shader::load_shader_library!(app, "fog_layers.wesl");
         bevy::shader::load_shader_library!(app, "screen_motion.wesl");
         bevy::shader::load_shader_library!(app, "voxel_biome.wesl");
         bevy::shader::load_shader_library!(app, "water_optics.wesl");
@@ -101,6 +104,21 @@ impl Plugin for VoxelRenderPlugin {
             )
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::InGame)),
+        )
+        .add_systems(
+            PostUpdate,
+            // After the world reports the light around the eye: the cave factor eases
+            // first, then the frame's fog is composed from it.
+            (
+                CameraEnvironment::follow_cave
+                    .run_if(resource_exists::<FogSettings>),
+                FogBuffer::follow.run_if(
+                    resource_exists::<FogBuffer>
+                        .and_then(resource_exists::<FogSettings>),
+                ),
+            )
+                .chain()
+                .in_set(RenderSet::Exposure),
         );
     }
 }

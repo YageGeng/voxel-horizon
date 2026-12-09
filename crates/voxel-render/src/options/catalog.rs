@@ -6,8 +6,8 @@
 use std::ops::RangeInclusive;
 
 use super::{
-    AntiAliasing, PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize,
-    ToneMapper,
+    AntiAliasing, AtmosphereOptions, PostOptions, ShaderOptions,
+    ShadowCascades, ShadowMapSize, ShaftQuality, ToneMapper,
 };
 
 /// One option's value, as the settings screen passes it around.
@@ -46,6 +46,16 @@ pub enum ShaderOption {
     ShadowCascades,
     /// [`LightingOptions::emission`](super::LightingOptions::emission).
     TextureEmission,
+    /// [`AtmosphereOptions::cave_fog`].
+    CaveFog,
+    /// [`AtmosphereOptions::morning_mist`].
+    MorningMist,
+    /// [`AtmosphereOptions::sun_glow`].
+    SunGlow,
+    /// [`AtmosphereOptions::light_shafts`].
+    LightShafts,
+    /// [`AtmosphereOptions::fog_density`].
+    FogDensity,
     /// [`PostOptions::anti_aliasing`].
     AntiAliasing,
     /// [`PostOptions::sharpening`].
@@ -60,6 +70,8 @@ pub enum ShaderOption {
     ToneMapper,
     /// [`PostOptions::saturation`].
     Saturation,
+    /// [`PostOptions::render_scale`].
+    RenderScale,
 }
 
 /// An option whose value is one of a fixed list of variants.
@@ -93,10 +105,15 @@ pub trait Choices: Copy + Default + PartialEq + 'static {
 
 impl ShaderOption {
     /// All options in menu order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 16] = [
         Self::ShadowMapSize,
         Self::ShadowCascades,
         Self::TextureEmission,
+        Self::CaveFog,
+        Self::MorningMist,
+        Self::SunGlow,
+        Self::LightShafts,
+        Self::FogDensity,
         Self::AntiAliasing,
         Self::Sharpening,
         Self::Bloom,
@@ -104,6 +121,7 @@ impl ShaderOption {
         Self::ExposureCompensation,
         Self::ToneMapper,
         Self::Saturation,
+        Self::RenderScale,
     ];
 
     /// The values this option can take.
@@ -121,6 +139,9 @@ impl ShaderOption {
                 OptionDomain::Choices(AntiAliasing::ALL.len())
             }
             Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
+            Self::LightShafts => OptionDomain::Choices(ShaftQuality::ALL.len()),
+            Self::FogDensity => percent(AtmosphereOptions::FOG_DENSITY),
+            Self::RenderScale => percent(PostOptions::RENDER_SCALE),
             Self::Sharpening => percent(PostOptions::SHARPENING),
             Self::Bloom => percent(PostOptions::BLOOM),
             Self::Saturation => percent(PostOptions::SATURATION),
@@ -128,7 +149,11 @@ impl ShaderOption {
                 range: PostOptions::EXPOSURE_COMPENSATION,
                 step: 0.25,
             },
-            Self::EyeAdaptation | Self::TextureEmission => OptionDomain::Flag,
+            Self::EyeAdaptation
+            | Self::TextureEmission
+            | Self::CaveFog
+            | Self::MorningMist
+            | Self::SunGlow => OptionDomain::Flag,
         }
     }
 
@@ -136,6 +161,7 @@ impl ShaderOption {
     #[must_use]
     pub fn get(self, options: &ShaderOptions) -> OptionValue {
         let post = &options.post;
+        let atmosphere = &options.atmosphere;
         match self {
             Self::ShadowMapSize => {
                 OptionValue::Index(options.shadows.map_size.index())
@@ -157,6 +183,14 @@ impl ShaderOption {
             Self::TextureEmission => {
                 OptionValue::Flag(options.lighting.emission)
             }
+            Self::CaveFog => OptionValue::Flag(atmosphere.cave_fog),
+            Self::MorningMist => OptionValue::Flag(atmosphere.morning_mist),
+            Self::SunGlow => OptionValue::Flag(atmosphere.sun_glow),
+            Self::LightShafts => {
+                OptionValue::Index(atmosphere.light_shafts.index())
+            }
+            Self::FogDensity => OptionValue::Number(atmosphere.fog_density),
+            Self::RenderScale => OptionValue::Number(post.render_scale),
         }
     }
 
@@ -195,6 +229,24 @@ impl ShaderOption {
             }
             (Self::TextureEmission, OptionValue::Flag(on)) => {
                 options.lighting.emission = on;
+            }
+            (Self::RenderScale, OptionValue::Number(v)) => {
+                post.render_scale = domain.snap(v);
+            }
+            (Self::CaveFog, OptionValue::Flag(on)) => {
+                options.atmosphere.cave_fog = on;
+            }
+            (Self::MorningMist, OptionValue::Flag(on)) => {
+                options.atmosphere.morning_mist = on;
+            }
+            (Self::SunGlow, OptionValue::Flag(on)) => {
+                options.atmosphere.sun_glow = on;
+            }
+            (Self::LightShafts, OptionValue::Index(i)) => {
+                options.atmosphere.light_shafts = ShaftQuality::at(i);
+            }
+            (Self::FogDensity, OptionValue::Number(v)) => {
+                options.atmosphere.fog_density = domain.snap(v);
             }
             _ => {}
         }
@@ -254,5 +306,15 @@ mod tests {
         // A value of the wrong kind leaves the option alone.
         bloom.set(&mut options, OptionValue::Flag(true));
         assert_eq!(bloom.get(&options), OptionValue::Number(0.35));
+        let density = ShaderOption::FogDensity;
+        density.set(&mut options, OptionValue::Number(5.0));
+        assert_eq!(density.get(&options), OptionValue::Number(2.0));
+        density.set(&mut options, OptionValue::Number(1.33));
+        assert_eq!(density.get(&options), OptionValue::Number(1.35));
+        let scale = ShaderOption::RenderScale;
+        scale.set(&mut options, OptionValue::Number(0.1));
+        assert_eq!(scale.get(&options), OptionValue::Number(0.5));
+        ShaderOption::LightShafts.set(&mut options, OptionValue::Index(5));
+        assert_eq!(options.atmosphere.light_shafts, ShaftQuality::Low);
     }
 }

@@ -175,6 +175,6 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         }
     }
     // Last, so water seen through the air fades with the terrain around it.
-    out.color = apply_fog(out.color, in.world_position.xyz, sky_light);
+    out.color = apply_fog(out.color, in.world_position.xyz, sky_light, block_light, exposure_scale);
     return out;
 }

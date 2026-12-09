@@ -157,5 +157,22 @@
   "settings.shader.saturation": "Saturation",
   "settings.shader.saturation.desc": "Color intensity after tone mapping. Free.",
   "settings.shader.texture_emission": "Texture emission",
-  "settings.shader.texture_emission.desc": "Bright parts of torches, lamps and lit furnaces give off their own light and bloom. Costs integrated GPUs a few milliseconds."
+  "settings.shader.texture_emission.desc": "Bright parts of torches, lamps and lit furnaces give off their own light and bloom. Costs integrated GPUs a few milliseconds.",
+  "settings.shader.category.atmosphere": "Atmosphere",
+  "settings.shader.cave_fog": "Cave fog",
+  "settings.shader.cave_fog.desc": "Deep, enclosed caves fade into a dark haze that glows warm around torches. Nearly free.",
+  "settings.shader.morning_mist": "Morning mist",
+  "settings.shader.morning_mist.desc": "Low mist settles in valleys and over water around sunrise, with a light mist at night. Nearly free.",
+  "settings.shader.sun_glow": "Sun glow",
+  "settings.shader.sun_glow.desc": "Fog brightens toward the sun. Light shafts replace it when they are on. Nearly free.",
+  "settings.shader.light_shafts": "Light shafts",
+  "settings.shader.light_shafts.desc": "Sunbeams through gaps in leaves and terrain, and under water. More steps are smoother and cost more GPU time.",
+  "settings.shader.light_shafts.off": "Off",
+  "settings.shader.light_shafts.low": "Low",
+  "settings.shader.light_shafts.medium": "Medium",
+  "settings.shader.light_shafts.high": "High",
+  "settings.shader.fog_density": "Fog density",
+  "settings.shader.fog_density.desc": "Thickness of the distant haze and the morning mist. Free.",
+  "settings.shader.render_scale": "Render scale",
+  "settings.shader.render_scale.desc": "Share of the screen resolution the world renders at before it is scaled up and sharpened. Lower is much faster and slightly softer; the interface stays sharp."
 }

@@ -9,8 +9,11 @@ fn relative_exposure(exposure: f32) -> f32 {
 // `EyeAdaptation::BASE_EV` names on the Rust side; keep the two in step.
 const INVERSE_EV13_EXPOSURE: f32 = 9830.4;
 
+// The warm color block light lights cells with, before its level.
+const LAMP_COLOR = vec3(1.0, 0.73, 0.40);
+
 // Sky visibility attenuates the sunlit surface. Block light adds warm diffuse light even in
 // shadow, scaled by `exposure_scale` from `relative_exposure`.
 fn illuminate_cell(sunlit: vec3<f32>, albedo: vec3<f32>, sky: f32, lamp: f32, exposure_scale: f32) -> vec3<f32> {
-    return sunlit * (sky * sky) + albedo * vec3(1.0, 0.73, 0.40) * (lamp * lamp * exposure_scale);
+    return sunlit * (sky * sky) + albedo * LAMP_COLOR * (lamp * lamp * exposure_scale);
 }
