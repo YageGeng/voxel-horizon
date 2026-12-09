@@ -4,7 +4,8 @@
 //!
 //! `cargo run -p voxel-game --release --example scenery -- <out-dir> [low|medium|high|ultra] [ticks]`
 //!
-//! Without a preset the adapter picks one, as in the game.
+//! Without a preset the adapter picks one, as in the game. Each view logs the median frame
+//! time of its last 120 frames before its screenshot.
 
 use std::path::PathBuf;
 
@@ -22,10 +23,13 @@ use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 #[derive(Resource)]
 struct OutDir(PathBuf);
 
-/// What the capture reads: loading progress, the terrain, the world to pour water into
-/// and where screenshots go.
+/// What the capture reads: loading progress, the terrain, the world to pour water into,
+/// where screenshots go, and the frame times of the view on screen.
 #[derive(SystemParam)]
 struct Capture<'w, 's> {
+    time: Res<'w, Time<Real>>,
+    /// Frame times of the current view's last frames, in milliseconds.
+    frame_times: Local<'s, Vec<f64>>,
     stats: Option<Res<'w, StreamingStats>>,
     terrain: Option<Res<'w, Generator>>,
     /// Absent until the content has loaded.
@@ -48,6 +52,8 @@ impl View {
     const SEED: i32 = 20_261_128;
     /// Frames spent at each view: streaming the area in, then settling.
     const HOLD: u32 = 360;
+    /// Last frames of each view whose median frame time is logged.
+    const TIMED: u32 = 120;
     /// Column at the top of a slope near spawn that steps down seven blocks over the next
     /// eight toward +x; a source poured on it runs downhill while the first view holds.
     const STREAM_SOURCE: IVec2 = IVec2::new(-2, 4);
@@ -257,7 +263,24 @@ impl View {
         for mut transform in &mut spectator {
             *transform = view.transform(&terrain);
         }
+        // The view's last frames, once streaming and exposure have settled.
+        if local % Self::HOLD >= Self::HOLD - Self::TIMED {
+            capture
+                .frame_times
+                .push(capture.time.delta().as_secs_f64() * 1000.);
+        }
         if local % Self::HOLD == Self::HOLD - 1 {
+            let times = &mut capture.frame_times;
+            times.sort_unstable_by(f64::total_cmp);
+            if let Some(median) = times.get(times.len() / 2) {
+                tracing::info!(
+                    "{}: median frame {:.2} ms over {} frames",
+                    view.name,
+                    median,
+                    times.len()
+                );
+            }
+            times.clear();
             let path = capture.out.0.join(format!("{}.png", view.name));
             tracing::info!("saving {}", path.display());
             commands

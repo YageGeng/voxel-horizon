@@ -4,12 +4,11 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_pbr::prepass::utils::prepass_depth;
 import bevy_pbr::render::mesh_view_bindings::{globals, lights, view};
-import bevy_pbr::render::shadows::fetch_directional_shadow;
 import bevy_pbr::render::utils::interleaved_gradient_noise;
 import bevy_pbr::render::view_transformations::{position_ndc_to_world, uv_to_ndc};
 import voxel_render::fog_layers::{TerrainFog, hg, layer_density};
 import super::shaft_depth::view_depth;
-import super::voxel_sun::sunlight;
+import super::voxel_sun::{sun_visible, sunlight};
 @if(UNDERWATER)
 import voxel_render::water_optics::{WATER_COLOR, WATER_EXTINCTION, transmission};
 
@@ -44,12 +43,6 @@ fn step_span(i: u32, jitter: f32, reach: f32) -> vec2<f32> {
     let s = (f32(i) + jitter) / steps;
     let before = max(s - 1.0 / steps, 0.0);
     return vec2(s * s, s * s - before * before) * reach;
-}
-
-// Whether the sun reaches world `point`, 0 to 1, from its cascaded shadow maps.
-fn sun_visible(point: vec3<f32>, pixel: vec2<f32>) -> f32 {
-    let view_z = (view.view_from_world * vec4(point, 1.0)).z;
-    return fetch_directional_shadow(0u, vec4(point, 1.0), vec3(0.0), view_z, pixel);
 }
 
 // A pseudo-random value in 0..1 for a lattice corner, from an integer hash.
@@ -101,7 +94,7 @@ fn underwater_beams(
         let ripples = value_noise(crossing + drift) * value_noise(crossing * 2.3 - drift.yx);
         let beam = smoothstep(0.15, 0.45, ripples);
         through *= transmission(span.y);
-        scattered += through * WATER_EXTINCTION * span.y * sun_visible(point, pixel)
+        scattered += through * WATER_EXTINCTION * span.y * sun_visible(point, vec3(0.0), pixel)
             * transmission(below * slant) * beam;
     }
     let phase = hg(dot(dir, to_sun), PHASE_G);
@@ -148,7 +141,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let span = step_span(i, jitter, reach);
         let point = eye + dir * span.x;
         let density = layer_density(fog.haze, point.y) + layer_density(fog.mist, point.y);
-        scattered += through * density * span.y * sun_visible(point, full.xy);
+        scattered += through * density * span.y * sun_visible(point, vec3(0.0), full.xy);
         through *= exp(-density * span.y);
     }
     // Weaker toward noon and stronger near the horizon, like Complementary's shafts.

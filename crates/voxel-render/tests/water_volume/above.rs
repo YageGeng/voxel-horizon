@@ -8,10 +8,25 @@ use super::*;
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
 fn deeper_beds_show_through_less() {
+    bed_depth_contrast(false);
+}
+
+/// The same in views with the scene color copy, where water draws in the transmissive pass:
+/// the bed depth copy must land before it.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn deeper_beds_show_through_less_with_optics() {
+    bed_depth_contrast(true);
+}
+
+/// Deepens the bed behind a water face, with water optics when `optics`, and checks that
+/// only the bed light crossing the water changes.
+fn bed_depth_contrast(optics: bool) {
     let views =
         [Msaa::Off, Msaa::Sample4].map(|msaa| View::Perspective(msaa, 0.1));
     let mut scene = Scene::new(&views, UVec2::splat(View::SIZE));
     scene.submerge(false);
+    scene.water_optics(optics, voxel_render::WaterFeatures::default());
     let world = scene.app.world_mut();
     // The depth comparison measures transmitted bed light. A head-on solar glint clips the
     // readback's normalized color range before its two samples can be subtracted.

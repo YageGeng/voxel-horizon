@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use super::{
     AntiAliasing, AtmosphereOptions, PostOptions, ShaderOptions,
-    ShadowCascades, ShadowMapSize, ShaftQuality, ToneMapper,
+    ShadowCascades, ShadowMapSize, ShaftQuality, ToneMapper, WaterReflections,
 };
 
 /// One option's value, as the settings screen passes it around.
@@ -72,6 +72,12 @@ pub enum ShaderOption {
     Saturation,
     /// [`PostOptions::render_scale`].
     RenderScale,
+    /// [`WaterOptions::detail`](super::WaterOptions::detail).
+    WaterDetail,
+    /// [`WaterOptions::caustics`](super::WaterOptions::caustics).
+    WaterCaustics,
+    /// [`WaterOptions::reflections`](super::WaterOptions::reflections).
+    WaterReflections,
 }
 
 /// An option whose value is one of a fixed list of variants.
@@ -105,7 +111,7 @@ pub trait Choices: Copy + Default + PartialEq + 'static {
 
 impl ShaderOption {
     /// All options in menu order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::ShadowMapSize,
         Self::ShadowCascades,
         Self::TextureEmission,
@@ -114,6 +120,9 @@ impl ShaderOption {
         Self::SunGlow,
         Self::LightShafts,
         Self::FogDensity,
+        Self::WaterDetail,
+        Self::WaterCaustics,
+        Self::WaterReflections,
         Self::AntiAliasing,
         Self::Sharpening,
         Self::Bloom,
@@ -140,6 +149,9 @@ impl ShaderOption {
             }
             Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
             Self::LightShafts => OptionDomain::Choices(ShaftQuality::ALL.len()),
+            Self::WaterReflections => {
+                OptionDomain::Choices(WaterReflections::ALL.len())
+            }
             Self::FogDensity => percent(AtmosphereOptions::FOG_DENSITY),
             Self::RenderScale => percent(PostOptions::RENDER_SCALE),
             Self::Sharpening => percent(PostOptions::SHARPENING),
@@ -153,7 +165,9 @@ impl ShaderOption {
             | Self::TextureEmission
             | Self::CaveFog
             | Self::MorningMist
-            | Self::SunGlow => OptionDomain::Flag,
+            | Self::SunGlow
+            | Self::WaterDetail
+            | Self::WaterCaustics => OptionDomain::Flag,
         }
     }
 
@@ -191,6 +205,11 @@ impl ShaderOption {
             }
             Self::FogDensity => OptionValue::Number(atmosphere.fog_density),
             Self::RenderScale => OptionValue::Number(post.render_scale),
+            Self::WaterDetail => OptionValue::Flag(options.water.detail),
+            Self::WaterCaustics => OptionValue::Flag(options.water.caustics),
+            Self::WaterReflections => {
+                OptionValue::Index(options.water.reflections.index())
+            }
         }
     }
 
@@ -247,6 +266,15 @@ impl ShaderOption {
             }
             (Self::FogDensity, OptionValue::Number(v)) => {
                 options.atmosphere.fog_density = domain.snap(v);
+            }
+            (Self::WaterDetail, OptionValue::Flag(on)) => {
+                options.water.detail = on;
+            }
+            (Self::WaterCaustics, OptionValue::Flag(on)) => {
+                options.water.caustics = on;
+            }
+            (Self::WaterReflections, OptionValue::Index(i)) => {
+                options.water.reflections = WaterReflections::at(i);
             }
             _ => {}
         }
@@ -316,5 +344,7 @@ mod tests {
         assert_eq!(scale.get(&options), OptionValue::Number(0.5));
         ShaderOption::LightShafts.set(&mut options, OptionValue::Index(5));
         assert_eq!(options.atmosphere.light_shafts, ShaftQuality::Low);
+        ShaderOption::WaterReflections.set(&mut options, OptionValue::Index(4));
+        assert_eq!(options.water.reflections, WaterReflections::Low);
     }
 }

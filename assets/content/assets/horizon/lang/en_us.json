@@ -159,6 +159,7 @@
   "settings.shader.texture_emission": "Texture emission",
   "settings.shader.texture_emission.desc": "Bright parts of torches, lamps and lit furnaces give off their own light and bloom. Costs integrated GPUs a few milliseconds.",
   "settings.shader.category.atmosphere": "Atmosphere",
+  "settings.shader.category.water": "Water",
   "settings.shader.cave_fog": "Cave fog",
   "settings.shader.cave_fog.desc": "Deep, enclosed caves fade into a dark haze that glows warm around torches. Nearly free.",
   "settings.shader.morning_mist": "Morning mist",
@@ -173,6 +174,15 @@
   "settings.shader.light_shafts.high": "High",
   "settings.shader.fog_density": "Fog density",
   "settings.shader.fog_density.desc": "Thickness of the distant haze and the morning mist. Free.",
+  "settings.shader.water_detail": "Water optics",
+  "settings.shader.water_detail.desc": "Ripples, refraction and shore foam. Caustics and screen-space reflections need it on.",
+  "settings.shader.water_caustics": "Caustics",
+  "settings.shader.water_caustics.desc": "Bright patterns rippled sunlight casts on shallow beds and underwater surfaces.",
+  "settings.shader.water_reflections": "Water reflections",
+  "settings.shader.water_reflections.desc": "Low and High mirror terrain visible on screen; more steps are more accurate and cost more.",
+  "settings.shader.water_reflections.sky": "Sky",
+  "settings.shader.water_reflections.low": "Low",
+  "settings.shader.water_reflections.high": "High",
   "settings.shader.render_scale": "Render scale",
   "settings.shader.render_scale.desc": "Share of the screen resolution the world renders at before it is scaled up and sharpened. Lower is much faster and slightly softer; the interface stays sharp."
 }

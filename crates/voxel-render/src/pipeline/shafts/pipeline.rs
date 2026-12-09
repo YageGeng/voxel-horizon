@@ -18,14 +18,13 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntries, BindingResource, BlendComponent, BlendFactor,
-    BlendOperation, BlendState, Buffer, BufferBinding, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d,
-    FragmentState, LoadOp, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPipelineDescriptor, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages,
+    BindGroupLayoutEntries, BindingResource, BlendFactor, Buffer,
+    BufferBinding, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    DynamicUniformBuffer, Extent3d, FragmentState, LoadOp, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPipelineDescriptor,
+    ShaderStages, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderQueue, ViewQuery,
@@ -34,7 +33,6 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderStartup, RenderSystems};
-use bevy::shader::ShaderDefVal;
 use typed_builder::TypedBuilder;
 
 use super::LightShafts;
@@ -216,17 +214,7 @@ impl SpecializedRenderPipeline for ShaftsPipeline {
     /// One pipeline per pass, view layout and medium. The march overwrites its texture; the
     /// upsample adds light to the view and keeps its alpha.
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let mut shader_defs: Vec<ShaderDefVal> =
-            vec!["SHADOW_FILTER_METHOD_HARDWARE_2X2".into()];
-        for (flag, def) in [
-            (MeshPipelineViewLayoutKey::MULTISAMPLED, "MULTISAMPLED"),
-            (MeshPipelineViewLayoutKey::DEPTH_PREPASS, "DEPTH_PREPASS"),
-            (MeshPipelineViewLayoutKey::ATMOSPHERE, "ATMOSPHERE"),
-        ] {
-            if key.view.contains(flag) {
-                shader_defs.push(def.into());
-            }
-        }
+        let mut shader_defs = FullscreenPass::mesh_view_defs(key.view);
         if key.underwater {
             shader_defs.push("UNDERWATER".into());
         }
@@ -238,18 +226,7 @@ impl SpecializedRenderPipeline for ShaftsPipeline {
                 "light shafts upsample",
                 &self.upsample,
                 &self.upsample_layout,
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::One,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
+                Some(FullscreenPass::additive(BlendFactor::One)),
             ),
         };
         RenderPipelineDescriptor {

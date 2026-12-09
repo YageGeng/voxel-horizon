@@ -6,6 +6,10 @@ import voxel_render::water_surface::surface_color;
 @if(VOXEL_BLEND)
 import super::water_above::water_above;
 @if(VOXEL_BLEND)
+import super::water_foam::{FOAM, foam_cover};
+@if(VOXEL_BLEND)
+import super::water_refraction::{WaterBed, bed_behind};
+@if(VOXEL_BLEND)
 import voxel_render::water_optics::sky_light;
 import super::voxel_fog::apply_fog;
 @if(VOXEL_FOLIAGE)
@@ -119,10 +123,23 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         shaded = in.color.a > 0.5;
     }
 
+    var surface = texel * vec4(modulation, 1.0);
+    // The air side of water reads the bed behind it once, for its foam and its optics.
+    // Shore foam is mixed in after the biome tint so it stays white, and lit with the texture.
+    var foam = 0.0;
+    @if(VOXEL_BLEND)
+    var below: WaterBed;
+    @if(VOXEL_BLEND) {
+        if is_front && water {
+            below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
+            foam = foam_cover(in.world_position.xyz, vertex.world_normal, below, sky_light);
+            surface = vec4(mix(surface.rgb, FOAM, foam), mix(surface.a, 1.0, foam));
+        }
+    }
     pbr_input.material.base_color = alpha_discard(
             pbr_input.material.flags,
             pbr_input.material.alpha_cutoff,
-            texel * vec4(modulation, 1.0),
+            surface,
         );
 
     var out: FragmentOutput;
@@ -167,14 +184,25 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         }
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    // Bed light an opaque water surface adds after fog; see `WaterShade`.
+    var water_bed = vec3(0.0);
+    var opaque_water = false;
     @if(VOXEL_BLEND) {
         out.color = surface_color(view, in.world_position.xyz, out.color);
         // The front side of a water face faces the air.
         if is_front && water {
-            out.color = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light, exposure_scale);
+            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light, exposure_scale, foam, below);
+            out.color = shade.surface;
+            water_bed = shade.bed;
+            opaque_water = shade.opaque;
         }
     }
     // Last, so water seen through the air fades with the terrain around it.
     out.color = apply_fog(out.color, in.world_position.xyz, sky_light, block_light, exposure_scale);
+    // The scene copy's bed was fogged when the opaque pass drew it, so it joins after the
+    // surface's fog, exactly as blending would add the fogged bed behind the surface.
+    if opaque_water {
+        out.color = vec4(out.color.rgb * out.color.a + water_bed, 1.0);
+    }
     return out;
 }

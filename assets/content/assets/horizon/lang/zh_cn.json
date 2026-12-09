@@ -159,6 +159,7 @@
   "settings.shader.texture_emission": "纹理发光",
   "settings.shader.texture_emission.desc": "火把、灯和燃烧的熔炉的亮部自己发光并产生泛光。在核显上要多花几毫秒。",
   "settings.shader.category.atmosphere": "大气",
+  "settings.shader.category.water": "水体",
   "settings.shader.cave_fog": "洞穴雾",
   "settings.shader.cave_fog.desc": "深处封闭的洞穴里，远处沉入暗雾，火把周围的雾被染暖。几乎没有开销。",
   "settings.shader.morning_mist": "晨雾",
@@ -173,6 +174,15 @@
   "settings.shader.light_shafts.high": "高",
   "settings.shader.fog_density": "雾浓度",
   "settings.shader.fog_density.desc": "远处霾和晨雾的浓淡。没有开销。",
+  "settings.shader.water_detail": "水体光学",
+  "settings.shader.water_detail.desc": "波纹、折射和岸边泡沫。焦散和屏幕空间反射都需要开着它。",
+  "settings.shader.water_caustics": "焦散",
+  "settings.shader.water_caustics.desc": "阳光穿过波纹在浅水湖床和水下物体上形成的亮纹。",
+  "settings.shader.water_reflections": "水面反射",
+  "settings.shader.water_reflections.desc": "低、高两档会反射屏幕上可见的地形，步数越多越准、开销越大。",
+  "settings.shader.water_reflections.sky": "天空",
+  "settings.shader.water_reflections.low": "低",
+  "settings.shader.water_reflections.high": "高",
   "settings.shader.render_scale": "渲染缩放",
   "settings.shader.render_scale.desc": "世界按屏幕分辨率的多少比例渲染，再放大并锐化。越低越快、画面略软；界面保持清晰。"
 }

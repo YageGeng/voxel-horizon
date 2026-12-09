@@ -1,5 +1,6 @@
 //! Integrates light through streamed water volumes after the scene depth and color are available.
 
+mod caustics;
 mod pass;
 mod pipeline;
 pub(crate) mod scene;
@@ -12,16 +13,31 @@ use bevy::core_pipeline::{prepass::ViewPrepassTextures, schedule::Core3d};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponentPlugin;
-use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewDepthStencilTexture;
+use caustics::CausticsPipeline;
+pub use caustics::WaterCaustics;
 use pipeline::WaterPipeline;
 pub use pipeline::{WaterGpu, WaterPixelEstimates, WaterSceneBindings};
 use scene::WaterScene;
 use voxel_mesh::WaterVolume;
 
 use crate::CameraEnvironment;
+
+/// The tileable ripple normal map: RG = 0.5 + 0.5·n.xz of an upward normal, B = height. Its
+/// `.meta` file makes every load, including the content pack's folder load, linear with a
+/// repeating, linearly filtered sampler.
+#[derive(Clone, Debug, ExtractResource, Resource)]
+#[extract_app(RenderApp)]
+pub(crate) struct WaterNormals(pub(crate) Handle<Image>);
+
+impl WaterNormals {
+    /// Asset path of the map, which `tools/texgen` generates.
+    pub(crate) const PATH: &str =
+        "content/assets/horizon/textures/environment/water_normal.png";
+}
 
 /// A chunk's disjoint world-space water boxes. Replaced together with its visual mesh.
 #[derive(Clone, Component, Debug)]
@@ -68,7 +84,7 @@ impl WaterPlugin {
     }
 
     /// Copies the opaque scene's depth into the view's depth prepass texture, where water
-    /// surfaces drawn in the transparent pass find the bed behind them. Terrain stays out of
+    /// surfaces, drawn in the transmissive or transparent pass, find the bed behind them. Terrain stays out of
     /// the prepass itself, so this is the copy Bevy makes after it, moved past the terrain.
     fn copy_bed_depth(
         view: ViewQuery<
@@ -97,6 +113,8 @@ impl Plugin for WaterPlugin {
             ExtractResourcePlugin::<WaterScene>::default(),
             ExtractResourcePlugin::<crate::BiomeMap>::default(),
             ExtractResourcePlugin::<crate::SkyLight>::default(),
+            ExtractResourcePlugin::<WaterNormals>::default(),
+            ExtractComponentPlugin::<WaterCaustics>::default(),
             ExtractComponentPlugin::<CameraEnvironment>::default(),
         ))
         .add_systems(PostUpdate, Self::enable_depth)
@@ -106,6 +124,7 @@ impl Plugin for WaterPlugin {
         );
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             WaterPipeline::register(render);
+            CausticsPipeline::register(render);
             transparency::WaterPassOrder::register(render);
             render.add_systems(
                 Core3d,
@@ -198,5 +217,69 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(last_changed(&app), authored_tick);
+    }
+
+    /// The normal map holds directions, not colors, and tiles: it must load as linear data
+    /// with a repeating sampler however it is loaded, so its `.meta` file carries both.
+    #[test]
+    fn water_normals_load_linear_and_repeating() {
+        use bevy::image::{
+            CompressedImageFormats, ImageAddressMode, ImageFilterMode,
+            ImageLoader, ImagePlugin, ImageSampler,
+        };
+        use bevy::render::render_resource::TextureFormat;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")
+                    .into(),
+                ..default()
+            },
+            ImagePlugin::default(),
+        ));
+        // The render plugin registers the image loader in the game; this app has no renderer.
+        app.register_asset_loader(ImageLoader::new(
+            CompressedImageFormats::empty(),
+        ));
+        let handle: Handle<Image> = app
+            .world()
+            .resource::<AssetServer>()
+            .load(WaterNormals::PATH);
+        let mut image = None;
+        for _ in 0..1000 {
+            app.update();
+            image = app
+                .world()
+                .resource::<Assets<Image>>()
+                .get(&handle)
+                .cloned();
+            if image.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let image = image.unwrap_or_else(|| {
+            panic!(
+                "the water normal map did not load: {:?}",
+                app.world()
+                    .resource::<AssetServer>()
+                    .get_load_state(&handle)
+            )
+        });
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        let ImageSampler::Descriptor(sampler) = image.sampler else {
+            panic!("expected an explicit sampler, got {:?}", image.sampler);
+        };
+        for mode in [
+            sampler.address_mode_u,
+            sampler.address_mode_v,
+            sampler.address_mode_w,
+        ] {
+            assert_eq!(mode, ImageAddressMode::Repeat);
+        }
+        assert_eq!(sampler.mag_filter, ImageFilterMode::Linear);
+        assert_eq!(sampler.min_filter, ImageFilterMode::Linear);
     }
 }

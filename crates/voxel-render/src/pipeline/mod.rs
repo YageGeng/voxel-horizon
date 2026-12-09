@@ -10,18 +10,20 @@ mod shafts;
 use bevy::camera::CameraUpdateSystems;
 use bevy::camera::Viewport;
 use bevy::core_pipeline::Core3dSystems;
-use bevy::core_pipeline::core_3d::{
-    main_opaque_pass_3d, main_transparent_pass_3d,
-};
+use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::schedule::Core3d;
+use bevy::pbr::MeshPipelineViewLayoutKey;
+use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{
-    BindGroup, CommandEncoder, RenderPassColorAttachment, RenderPassDescriptor,
+    BindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
+    CommandEncoder, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipeline,
 };
+use bevy::shader::ShaderDefVal;
 use bevy::sprite_render::Material2dPlugin;
 use bevy::ui::UiSystems;
 
@@ -37,7 +39,9 @@ pub(crate) enum ShaderStage {
     /// After the opaque scene: passes that read the prepass's own depth, which holds only
     /// what the prepass drew, such as the terrain motion vectors.
     Deferred,
-    /// After [`Self::Deferred`] and before blended surfaces: passes that overwrite the
+    /// After [`Self::Deferred`] and before blended surfaces, which draw in the transmissive
+    /// pass in views with a scene color copy and in the transparent pass otherwise: passes
+    /// that overwrite the
     /// prepass depth with the whole opaque scene for blended surfaces to read, such as the
     /// water bed depth copy.
     DeferredDepth,
@@ -77,7 +81,7 @@ impl Plugin for ShaderPipelinePlugin {
             (ShaderStage::Deferred, ShaderStage::DeferredDepth)
                 .chain()
                 .after(main_opaque_pass_3d)
-                .before(main_transparent_pass_3d)
+                .before(main_transmissive_pass_3d)
                 .in_set(Core3dSystems::MainPass),
         );
         render.configure_sets(
@@ -107,6 +111,42 @@ pub(crate) struct FullscreenPass<'a> {
 }
 
 impl FullscreenPass<'_> {
+    /// Shader defs a full-screen pass binding Bevy's mesh view bind group at group 0 needs
+    /// for the view layout `key`: its sample count, prepass depth and atmosphere, and the
+    /// shadow filter the voxel materials use.
+    pub(crate) fn mesh_view_defs(
+        key: MeshPipelineViewLayoutKey,
+    ) -> Vec<ShaderDefVal> {
+        let mut defs = vec!["SHADOW_FILTER_METHOD_HARDWARE_2X2".into()];
+        for (flag, def) in [
+            (MeshPipelineViewLayoutKey::MULTISAMPLED, "MULTISAMPLED"),
+            (MeshPipelineViewLayoutKey::DEPTH_PREPASS, "DEPTH_PREPASS"),
+            (MeshPipelineViewLayoutKey::ATMOSPHERE, "ATMOSPHERE"),
+        ] {
+            if key.contains(flag) {
+                defs.push(def.into());
+            }
+        }
+        defs
+    }
+
+    /// Blending that adds the pass's color, scaled by `factor`, to the view's color and
+    /// keeps the view's alpha.
+    pub(crate) const fn additive(factor: BlendFactor) -> BlendState {
+        BlendState {
+            color: BlendComponent {
+                src_factor: factor,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        }
+    }
+
     /// Draws `pipeline` into `target`, with `overlay` as bind group 1 when given.
     pub(crate) fn encode(
         &self,

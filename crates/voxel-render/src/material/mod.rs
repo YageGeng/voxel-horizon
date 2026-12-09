@@ -3,6 +3,7 @@
 
 mod item;
 
+use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey,
@@ -16,10 +17,12 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 use bevy::render::storage::ShaderBuffer;
-use bevy::shader::ShaderRef;
+use bevy::shader::{ShaderDefVal, ShaderRef};
+use typed_builder::TypedBuilder;
 use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
+use crate::water::WaterNormals;
 use crate::water::scene::WaterScene;
 use crate::{BiomeMap, FogBuffer, PACKED_VERTEX, SkyLight};
 
@@ -52,7 +55,7 @@ impl DebugView {
 
 /// Light the voxel shaders add beyond Bevy's PBR, compiled in only where the shader options
 /// use it: every extra instruction per fragment shows on integrated GPUs under dense foliage.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect, TypedBuilder)]
 pub struct VoxelFeatures {
     /// Bright texels of emissive textures glow.
     pub emission: bool,
@@ -61,15 +64,38 @@ pub struct VoxelFeatures {
     pub exposure: bool,
     /// Fog layers beyond the haze and border fog every terrain draws.
     pub fog: FogLayers,
+    /// Effects of the water optics path, which runs only in views with a scene color copy.
+    pub water: WaterFeatures,
 }
 
 impl Default for VoxelFeatures {
     /// Everything on, as standalone scenes without shader options expect.
     fn default() -> Self {
+        Self::builder()
+            .emission(true)
+            .exposure(true)
+            .fog(FogLayers::default())
+            .water(WaterFeatures::default())
+            .build()
+    }
+}
+
+/// Effects water surfaces compile in on top of the optics path. That path needs a view with
+/// `ScreenSpaceTransmission`, so views without one never run them.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect)]
+pub struct WaterFeatures {
+    /// Caustics on the bed seen through the surface.
+    pub caustics: bool,
+    /// Screen-space reflection steps; zero mirrors only the sky.
+    pub ssr_steps: u32,
+}
+
+impl Default for WaterFeatures {
+    /// Everything on, as standalone scenes without shader options expect.
+    fn default() -> Self {
         Self {
-            emission: true,
-            exposure: true,
-            fog: FogLayers::default(),
+            caustics: true,
+            ssr_steps: crate::WaterReflections::High.steps(),
         }
     }
 }
@@ -168,6 +194,11 @@ pub struct VoxelExt<const PREPASS: bool = false> {
     #[storage(111, read_only)]
     #[builder(default)]
     pub sky_light: Handle<ShaderBuffer>,
+    /// The ripple normal map water optics sample, shared by every voxel material.
+    #[texture(112)]
+    #[sampler(113)]
+    #[builder(default)]
+    pub water_normal: Handle<Image>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -236,11 +267,23 @@ impl<const PREPASS: bool> VoxelExt<PREPASS> {
             (features.fog.cave, "VOXEL_CAVE_FOG"),
             (features.fog.mist, "VOXEL_MIST"),
             (features.fog.sun_glow, "VOXEL_SUN_GLOW"),
+            (features.water.caustics, "VOXEL_WATER_CAUSTICS"),
         ];
         Self::define(
             descriptor,
             defs.into_iter().filter(|&(on, _)| on).map(|(_, def)| def),
         );
+        // Only the fragment stage marches reflections: `@if` reads the flag, the march reads
+        // its step count as a constant.
+        if features.water.ssr_steps > 0
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("VOXEL_WATER_SSR".into());
+            fragment.shader_defs.push(ShaderDefVal::UInt(
+                "VOXEL_WATER_SSR_STEPS".into(),
+                features.water.ssr_steps,
+            ));
+        }
     }
 
     /// Draws triangle edges for the main pass; x-ray also ignores occlusion. Depth is still
@@ -294,11 +337,22 @@ impl<const PREPASS: bool> MaterialExtension for VoxelExt<PREPASS> {
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
             Self::apply_features(descriptor, key.bind_group_data.features);
-            // Terrain skips the prepass, so a normal prepass holds no terrain normals.
+            // Terrain skips the prepass, so a normal prepass holds no terrain normals. The
+            // translucent material's transmission marker only routes it into the transmissive
+            // phase, where the scene color copy exists; Bevy's PBR must not spend an extra
+            // environment light and transmission samples on it.
             if let Some(fragment) = &mut descriptor.fragment {
-                fragment
-                    .shader_defs
-                    .retain(|def| *def != "LOAD_PREPASS_NORMALS".into());
+                fragment.shader_defs.retain(|def| {
+                    !matches!(
+                        def,
+                        ShaderDefVal::Bool(name, _) if [
+                            "LOAD_PREPASS_NORMALS",
+                            "STANDARD_MATERIAL_SPECULAR_TRANSMISSION",
+                            "STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION",
+                        ]
+                        .contains(&name.as_ref())
+                    )
+                });
             }
             // shortcut: every cutout block is a plant today, so the whole cutout layer lets
             // sunlight through like leaves; give blocks their own flag once a cutout block
@@ -316,10 +370,9 @@ impl<const PREPASS: bool> MaterialExtension for VoxelExt<PREPASS> {
             && let Some(fragment) = &mut descriptor.fragment
         {
             fragment.shader_defs.push("VOXEL_BLEND".into());
-            fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
-                "WATER_SCENE_BINDING".into(),
-                103,
-            ));
+            fragment
+                .shader_defs
+                .push(ShaderDefVal::UInt("WATER_SCENE_BINDING".into(), 103));
         }
         Ok(())
     }
@@ -412,7 +465,7 @@ impl<M: Asset> LayerMaterials<M> {
 impl<const PREPASS: bool> LayerMaterials<BlockMaterial<PREPASS>> {
     /// Compiles all three materials with `features`, leaving unchanged ones alone so their
     /// pipelines are not re-specialized.
-    pub(crate) fn set_features(
+    pub fn set_features(
         &self,
         assets: &mut Assets<BlockMaterial<PREPASS>>,
         features: VoxelFeatures,
@@ -436,6 +489,7 @@ struct VoxelBindings<'a> {
     biome: &'a BiomeMap,
     fog: &'a FogBuffer,
     sky: &'a SkyLight,
+    normals: &'a WaterNormals,
 }
 
 impl VoxelBindings<'_> {
@@ -452,6 +506,17 @@ impl VoxelBindings<'_> {
                     .then_some(Face::Back),
                 double_sided: alpha_mode == AlphaMode::Blend,
                 alpha_mode,
+                // Routes translucent faces into the transmissive phase, after Bevy copies the
+                // opaque scene for water optics. Views without `ScreenSpaceTransmission` put
+                // them back in the transparent phase by alpha mode, so the low preset is
+                // unchanged. It must stay on: a view with the copy would otherwise draw water
+                // in the transparent phase, reading an all-zero fallback copy. The smallest
+                // positive value leaves `1 - specular_transmission` exactly 1.
+                specular_transmission: if alpha_mode == AlphaMode::Blend {
+                    f32::MIN_POSITIVE
+                } else {
+                    0.0
+                },
                 perceptual_roughness: 1.0,
                 reflectance: 0.1,
                 ..default()
@@ -463,6 +528,7 @@ impl VoxelBindings<'_> {
                 .water(self.water.0.clone())
                 .fog(self.fog.0.clone())
                 .sky_light(self.sky.0.clone())
+                .water_normal(self.normals.0.clone())
                 .paints(textures.paints.clone())
                 .biome(self.biome.image.clone())
                 .fluid(textures.fluid_array.clone())
@@ -484,6 +550,13 @@ impl VoxelBindings<'_> {
     }
 }
 
+/// The two asset stores the voxel materials live in: terrain and held or dropped items.
+#[derive(SystemParam)]
+pub(crate) struct VoxelMaterialStores<'w> {
+    terrain: ResMut<'w, Assets<VoxelMaterial>>,
+    items: ResMut<'w, Assets<ItemMaterial>>,
+}
+
 impl VoxelMaterials {
     /// Creates [`VoxelMaterials`] and [`ItemMaterials`] once the texture array exists.
     pub(crate) fn create(
@@ -491,26 +564,29 @@ impl VoxelMaterials {
         textures: Res<'_, BlockTextures>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         mut images: ResMut<'_, Assets<Image>>,
-        mut terrain: ResMut<'_, Assets<VoxelMaterial>>,
-        mut items: ResMut<'_, Assets<ItemMaterial>>,
+        mut stores: VoxelMaterialStores<'_>,
+        assets: Res<'_, AssetServer>,
     ) {
         let water = WaterScene::new(&mut buffers);
         let biome = BiomeMap::new(&mut images);
         let fog = FogBuffer::new(&mut buffers);
         let sky = SkyLight::new(&mut buffers);
+        let normals = WaterNormals(assets.load(WaterNormals::PATH));
         let bindings = VoxelBindings::builder()
             .textures(&textures)
             .water(&water)
             .biome(&biome)
             .fog(&fog)
             .sky(&sky)
+            .normals(&normals)
             .build();
-        commands.insert_resource(bindings.layers(&mut terrain));
-        commands.insert_resource(bindings.layers(&mut items));
+        commands.insert_resource(bindings.layers(&mut stores.terrain));
+        commands.insert_resource(bindings.layers(&mut stores.items));
         commands.insert_resource(water);
         commands.insert_resource(biome);
         commands.insert_resource(fog);
         commands.insert_resource(sky);
+        commands.insert_resource(normals);
     }
 
     /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.

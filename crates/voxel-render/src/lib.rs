@@ -22,6 +22,7 @@ pub use environment::{
 pub use material::{
     DebugView, FogLayers, ItemMaterial, ItemMaterials, ItemSurface,
     LayerMaterials, VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
+    WaterFeatures,
 };
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
@@ -32,11 +33,12 @@ pub use options::{
     AntiAliasing, AtmosphereOptions, AutoProfile, Choices, LightingOptions,
     OptionDomain, OptionValue, PostOptions, ShaderOption, ShaderOptions,
     ShaderProfile, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
-    ToneMapper, UnknownProfile,
+    ToneMapper, UnknownProfile, WaterOptions, WaterReflections,
 };
 pub use pipeline::{LightShafts, ScaledFrame};
 pub use water::{
-    WaterGpu, WaterPixelEstimates, WaterRegion, WaterSceneBindings,
+    WaterCaustics, WaterGpu, WaterPixelEstimates, WaterRegion,
+    WaterSceneBindings,
 };
 
 /// Systems that prepare render resources when the world starts.
@@ -65,6 +67,7 @@ impl Plugin for VoxelRenderPlugin {
         bevy::shader::load_shader_library!(app, "fog_layers.wesl");
         bevy::shader::load_shader_library!(app, "screen_motion.wesl");
         bevy::shader::load_shader_library!(app, "voxel_biome.wesl");
+        bevy::shader::load_shader_library!(app, "water_normals.wesl");
         bevy::shader::load_shader_library!(app, "water_optics.wesl");
         bevy::shader::load_shader_library!(app, "water_surface.wesl");
         app.add_plugins((

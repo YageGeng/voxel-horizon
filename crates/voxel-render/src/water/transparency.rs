@@ -1,4 +1,8 @@
-//! Places underwater attenuation between all background producers and Bevy's transparent pass.
+//! Places underwater attenuation between all background producers and the passes that draw
+//! translucent geometry: Bevy's transmissive pass, where water and glass draw in views with a
+//! scene color copy, and its transparent pass. Bevy orders some backgrounds, such as its
+//! atmosphere's sky, only before the transparent pass; this also moves them before the
+//! transmissive pass, so the copy water optics read holds the finished background.
 
 use std::any::TypeId;
 
@@ -12,6 +16,7 @@ use bevy::ecs::schedule::{
     graph::{DiGraph, Direction},
 };
 use bevy::ecs::system::IntoSystem;
+use bevy::pbr::main_transmissive_pass_3d;
 use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::GpuResourceAppExt;
@@ -23,12 +28,17 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
 use indexmap::IndexSet;
 
+use super::caustics::ViewCaustics;
 use super::{CameraEnvironment, pipeline::WaterPipeline, scene::WaterScene};
+use crate::pipeline::ShaderStage;
 
-/// Inherits the native transparent pass's predecessors when Bevy builds its render schedule.
+/// Inherits the native transparent pass's predecessors when Bevy builds its render schedule,
+/// for underwater caustics, attenuation and the transmissive pass.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WaterPassOrder {
+    caustics: TypeId,
     attenuation: TypeId,
+    transmissive: TypeId,
     transparent: TypeId,
 }
 
@@ -38,14 +48,23 @@ impl WaterPassOrder {
         let attenuation =
             WaterPipeline::draw.pipe(WaterSwitch::select_for_view::<true>);
         let order = Self {
+            caustics: ViewCaustics::draw.system_type_id(),
             attenuation: attenuation.system_type_id(),
+            transmissive: main_transmissive_pass_3d.system_type_id(),
             transparent: main_transparent_pass_3d.system_type_id(),
         };
         render.init_gpu_resource::<WaterSwitch>();
         render.add_systems(
             Core3d,
             (
-                attenuation.before(main_transparent_pass_3d),
+                // Caustics brighten the scene the attenuation then dims, after the bed
+                // depth copy they read.
+                ViewCaustics::draw
+                    .after(ShaderStage::DeferredDepth)
+                    .before(main_transmissive_pass_3d),
+                attenuation
+                    .after(ViewCaustics::draw)
+                    .before(main_transmissive_pass_3d),
                 WaterSwitch::select_for_view::<false>
                     .after(main_transparent_pass_3d),
             )
@@ -80,30 +99,47 @@ impl ScheduleBuildPass for WaterPassOrder {
         graph: &mut ScheduleGraph,
         mut dependencies: FlattenedDependencies<'_>,
     ) -> Result<(), ScheduleBuildError> {
-        let [Some(water), Some(transparent)] =
-            [self.attenuation, self.transparent].map(|id| {
-                graph.systems.iter().find_map(|(key, system, _)| {
-                    (system.system_type() == id).then_some(key)
-                })
+        let [
+            Some(caustics),
+            Some(water),
+            Some(transmissive),
+            Some(transparent),
+        ] = [
+            self.caustics,
+            self.attenuation,
+            self.transmissive,
+            self.transparent,
+        ]
+        .map(|id| {
+            graph.systems.iter().find_map(|(key, system, _)| {
+                (system.system_type() == id).then_some(key)
             })
+        })
         else {
             tracing::warn!(
-                "could not order underwater attenuation in the 3D schedule"
+                "could not order underwater caustics, attenuation and the transmissive pass in the 3D schedule"
             );
             return Ok(());
         };
+        // Everything that must finish before translucent geometry draws, except the passes
+        // being ordered. Only Bevy's own chain runs between the transmissive and transparent
+        // passes, so none of these follows the transmissive pass.
         let backgrounds: Vec<_> = dependencies
             .neighbors_directed(transparent, Direction::Incoming)
-            .filter(|&key| key != water)
+            .filter(|key| ![caustics, water, transmissive].contains(key))
             .collect();
         for background in backgrounds {
+            dependencies.add_edge(background, caustics);
             dependencies.add_edge(background, water);
+            dependencies.add_edge(background, transmissive);
         }
         Ok(())
     }
 }
 
-/// Copies a view flag in render command order so cameras can share the same material.
+/// Copies a view flag in render command order so cameras can share the same material. The
+/// flag is raised before the transmissive pass and cleared after the transparent pass, so it
+/// covers translucent geometry in either phase.
 #[derive(Resource)]
 struct WaterSwitch(Buffer);
 
@@ -153,7 +189,9 @@ impl WaterSwitch {
 mod tests {
     use super::*;
 
-    /// A sky pass registered after water still has a strict dependency before attenuation.
+    /// A sky pass registered after water, ordered only before the transparent pass the way
+    /// Bevy's atmosphere orders its sky, still runs before attenuation and before the
+    /// transmissive pass copies the scene for water optics.
     #[test]
     fn late_background_pass_precedes_attenuation() {
         let mut render = SubApp::new();
@@ -164,6 +202,9 @@ mod tests {
             Core3d,
             (
                 sky.before(main_transparent_pass_3d),
+                main_transmissive_pass_3d
+                    .before(main_transparent_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
                 main_transparent_pass_3d.in_set(Core3dSystems::MainPass),
             ),
         );
@@ -183,9 +224,18 @@ mod tests {
                 };
                 let attenuation = WaterPipeline::draw
                     .pipe(WaterSwitch::select_for_view::<true>);
-                assert!(metadata.edges_added_by_build_passes.contains(&(
-                    key(sky.system_type_id()),
-                    key(attenuation.system_type_id()),
+                let edges = &metadata.edges_added_by_build_passes;
+                let sky = key(sky.system_type_id());
+                assert!(
+                    edges.contains(&(sky, key(attenuation.system_type_id()),))
+                );
+                assert!(edges.contains(&(
+                    sky,
+                    key(main_transmissive_pass_3d.system_type_id()),
+                )));
+                assert!(edges.contains(&(
+                    sky,
+                    key(ViewCaustics::draw.system_type_id()),
                 )));
             });
     }

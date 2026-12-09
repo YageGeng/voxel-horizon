@@ -40,6 +40,28 @@ def flow(frame):
     return Image.from_fn(lambda x, y: (*WATER.at(stretch(a.at(x, y - shift), .3, .7) * .85 + .05)[:3], WATER_ALPHA), w)
 
 
+def water_normal(size=128, strength=18.0):
+    """Tileable ripple normal map for the water shaders, stored as linear data.
+
+    RG hold the x and z components of an upward unit normal as 0.5 + 0.5 * n, and B the height
+    the normals derive from, which modulates the shore foam. The periodic field makes every
+    edge meet its opposite one, so the map tiles without seams.
+    """
+    field = Field(random.Random(62), [(4, 4, .45), (8, 8, .3), (16, 16, .15), (32, 32, .1)], size, size)
+    height = [[field.at(x, y) for x in range(size)] for y in range(size)]
+
+    def px(x, y):
+        # Central differences wrap around the period; `strength` scales slopes to normals.
+        dx = height[y][(x - 1) % size] - height[y][(x + 1) % size]
+        dz = height[(y - 1) % size][x] - height[(y + 1) % size][x]
+        nx, ny, nz = dx * strength, 2.0, dz * strength
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        red, green = (round(255 * clamp01(0.5 + 0.5 * v / length)) for v in (nx, nz))
+        return red, green, round(255 * height[y][x]), 255
+
+    return Image.from_fn(px, size)
+
+
 def glass():
     """Clear pane in a thin pale frame with two diagonal glints."""
     img = Image()

@@ -7,15 +7,19 @@ mod lighting;
 mod post;
 mod profile;
 mod shadows;
+mod water;
 
+use bevy::ecs::query::QueryData;
 use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
+use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
+use typed_builder::TypedBuilder;
 
-use crate::material::{FogLayers, ItemSurface, VoxelFeatures};
+use crate::material::{FogLayers, ItemSurface, VoxelFeatures, WaterFeatures};
 use crate::{
     CameraEnvironment, ItemMaterial, ItemMaterials, LightShafts, VoxelMaterial,
-    VoxelMaterials,
+    VoxelMaterials, WaterCaustics,
 };
 use crate::{EyeAdaptation, RenderSet};
 use post::{ActiveCameras, PostView};
@@ -26,6 +30,7 @@ pub use lighting::LightingOptions;
 pub use post::{AntiAliasing, PostOptions, ToneMapper};
 pub use profile::{AutoProfile, ShaderProfile, UnknownProfile};
 pub use shadows::{ShadowCascades, ShadowMapSize, ShadowOptions};
+pub use water::{WaterOptions, WaterReflections};
 
 /// Applies shader options to world cameras, suns, the shadow atlas, camera exposure, the
 /// voxel and item materials, and the material family each item draws with.
@@ -80,7 +85,7 @@ impl Plugin for ShaderOptionsPlugin {
 /// The rendering parameters in effect, grouped like the shader settings screen. Field names
 /// are part of the settings file format, so new categories get a field of their own instead
 /// of renaming or growing an existing one.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect, Resource)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, Resource, TypedBuilder)]
 #[reflect(Resource, Default)]
 pub struct ShaderOptions {
     /// Sun shadow map budget.
@@ -91,6 +96,22 @@ pub struct ShaderOptions {
     pub atmosphere: AtmosphereOptions,
     /// Anti-aliasing, bloom, exposure and color grading.
     pub post: PostOptions,
+    /// Water surface optics, caustics and reflections.
+    pub water: WaterOptions,
+}
+
+/// The components of a world camera that shader options set.
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub(crate) struct CameraOptions {
+    /// Anti-aliasing, sharpening, bloom and grading.
+    view: PostView,
+    /// Light shafts, while on.
+    shafts: Option<&'static LightShafts>,
+    /// The scene color copy water optics read, while on.
+    transmission: Option<&'static ScreenSpaceTransmission>,
+    /// Underwater caustics, while on.
+    caustics: Option<&'static WaterCaustics>,
 }
 
 impl Default for ShaderOptions {
@@ -153,21 +174,33 @@ impl ShaderOptions {
     /// The voxel shader features these options use. Exposure-relative light is compiled in
     /// only when eye adaptation or exposure compensation can move exposure away from EV 13;
     /// at EV 13 its scale is exactly 1. The sun glow is the cheap stand-in for light shafts,
-    /// which scatter the same sunlight, so it is compiled out while shafts run.
+    /// which scatter the same sunlight, so it is compiled out while shafts run. Caustics and
+    /// screen-space reflections are drawn by the water optics path, so they need its detail.
     #[must_use]
     pub fn features(&self) -> VoxelFeatures {
         let atmosphere = &self.atmosphere;
-        VoxelFeatures {
-            emission: self.lighting.emission,
-            exposure: self.post.eye_adaptation
-                || self.post.exposure_compensation.abs() > f32::EPSILON,
-            fog: FogLayers {
+        let water = &self.water;
+        VoxelFeatures::builder()
+            .emission(self.lighting.emission)
+            .exposure(
+                self.post.eye_adaptation
+                    || self.post.exposure_compensation.abs() > f32::EPSILON,
+            )
+            .fog(FogLayers {
                 cave: atmosphere.cave_fog,
                 mist: atmosphere.morning_mist,
                 sun_glow: atmosphere.sun_glow
                     && atmosphere.light_shafts == ShaftQuality::Off,
-            },
-        }
+            })
+            .water(WaterFeatures {
+                caustics: water.detail && water.caustics,
+                ssr_steps: if water.detail {
+                    water.reflections.steps()
+                } else {
+                    0
+                },
+            })
+            .build()
     }
 
     /// Compiles the voxel and item materials with only the features the options use; runs
@@ -200,11 +233,7 @@ impl ShaderOptions {
             '_,
             (Ref<'_, DirectionalLight>, &mut CascadeShadowConfig),
         >,
-        mut cameras: Query<
-            '_,
-            '_,
-            (Ref<'_, CameraEnvironment>, PostView, Option<&LightShafts>),
-        >,
+        mut cameras: Query<'_, '_, (Ref<'_, CameraEnvironment>, CameraOptions)>,
         mut commands: Commands<'_, '_>,
     ) {
         let all = options.is_changed();
@@ -220,14 +249,21 @@ impl ShaderOptions {
         {
             options.shadows.apply_map(map.reborrow());
         }
-        for (environment, view, shafts) in &mut cameras {
+        for (environment, camera) in &mut cameras {
             if all || environment.is_added() {
+                let entity = camera.view.entity;
                 options.atmosphere.apply_shafts(
-                    view.entity,
-                    shafts,
+                    entity,
+                    camera.shafts,
                     &mut commands,
                 );
-                options.post.apply(view, &mut commands);
+                options.water.apply_camera(
+                    entity,
+                    camera.transmission,
+                    camera.caustics,
+                    &mut commands,
+                );
+                options.post.apply(camera.view, &mut commands);
             }
         }
     }
@@ -264,7 +300,8 @@ mod tests {
     use bevy::render::camera::TemporalJitter;
     use bevy::render::view::ColorGrading;
 
-    use crate::{CameraEnvironment, LightShafts};
+    use crate::material::WaterFeatures;
+    use crate::{CameraEnvironment, LightShafts, WaterCaustics};
 
     /// An app that applies shader options the way the render plugin does, starting from
     /// `options` when given.
@@ -367,6 +404,72 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(changed(&app), before);
+    }
+
+    /// Caustics and screen-space reflections are drawn by the water optics path, so they
+    /// compile in only with it.
+    #[test]
+    fn water_features_need_detail() {
+        let mut options = ShaderProfile::Ultra.options();
+        options.water.detail = false;
+        assert_eq!(
+            options.features().water,
+            WaterFeatures {
+                caustics: false,
+                ssr_steps: 0
+            }
+        );
+        options.water.detail = true;
+        assert_eq!(
+            options.features().water,
+            WaterFeatures {
+                caustics: true,
+                ssr_steps: WaterReflections::High.steps()
+            }
+        );
+    }
+
+    /// The water options put the scene color copy and caustics on the camera, take them away
+    /// when off, and leave them untouched while the options stay the same.
+    #[test]
+    fn water_options_follow_presets_and_toggles() {
+        let mut app = options_app(Some(ShaderProfile::Low.options()));
+        let camera = spawn_camera(&mut app);
+        app.update();
+        let state = |app: &App| {
+            (
+                app.world()
+                    .get::<ScreenSpaceTransmission>(camera)
+                    .map(|t| t.steps),
+                app.world().get::<WaterCaustics>(camera).is_some(),
+            )
+        };
+        assert_eq!(state(&app), (None, false));
+        *app.world_mut().resource_mut::<ShaderOptions>() =
+            ShaderProfile::Medium.options();
+        app.update();
+        assert_eq!(state(&app), (Some(1), true));
+        app.world_mut()
+            .resource_mut::<ShaderOptions>()
+            .water
+            .caustics = false;
+        app.update();
+        assert_eq!(state(&app), (Some(1), false));
+        let changed = |app: &App| {
+            app.world()
+                .entity(camera)
+                .get_ref::<ScreenSpaceTransmission>()
+                .unwrap()
+                .last_changed()
+        };
+        let before = changed(&app);
+        app.update();
+        app.update();
+        assert_eq!(changed(&app), before);
+        *app.world_mut().resource_mut::<ShaderOptions>() =
+            ShaderProfile::Low.options();
+        app.update();
+        assert_eq!(state(&app), (None, false));
     }
 
     /// Each anti-aliasing mode leaves exactly its own components on the camera, and returning

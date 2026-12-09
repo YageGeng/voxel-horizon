@@ -8,7 +8,7 @@ use wgpu_types::DeviceType;
 use super::{
     AntiAliasing, AtmosphereOptions, LightingOptions, PostOptions,
     ShaderOptions, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
-    ToneMapper,
+    ToneMapper, WaterOptions, WaterReflections,
 };
 
 /// A complete set of shader options, from integrated GPUs to the most capable cards.
@@ -74,27 +74,42 @@ impl ShaderProfile {
             Self::High => (ShaftQuality::Low, 1.0),
             Self::Ultra => (ShaftQuality::High, 0.75),
         };
-        ShaderOptions {
-            shadows: ShadowOptions { map_size, cascades },
-            lighting: LightingOptions { emission: rich },
-            atmosphere: AtmosphereOptions::builder()
-                .cave_fog(rich)
-                .morning_mist(rich)
-                .sun_glow(rich)
-                .light_shafts(light_shafts)
-                .fog_density(1.0)
-                .build(),
-            post: PostOptions::builder()
-                .anti_aliasing(anti_aliasing)
-                .sharpening(sharpening)
-                .bloom(bloom)
-                .eye_adaptation(rich)
-                .exposure_compensation(0.0)
-                .tone_mapper(ToneMapper::Aces)
-                .saturation(1.0)
-                .render_scale(render_scale)
-                .build(),
-        }
+        // Screen-space reflections from the high preset; optics and caustics from medium.
+        let reflections = match self {
+            Self::Low | Self::Medium => WaterReflections::Sky,
+            Self::High => WaterReflections::Low,
+            Self::Ultra => WaterReflections::High,
+        };
+        ShaderOptions::builder()
+            .shadows(ShadowOptions { map_size, cascades })
+            .lighting(LightingOptions { emission: rich })
+            .atmosphere(
+                AtmosphereOptions::builder()
+                    .cave_fog(rich)
+                    .morning_mist(rich)
+                    .sun_glow(rich)
+                    .light_shafts(light_shafts)
+                    .fog_density(1.0)
+                    .build(),
+            )
+            .post(
+                PostOptions::builder()
+                    .anti_aliasing(anti_aliasing)
+                    .sharpening(sharpening)
+                    .bloom(bloom)
+                    .eye_adaptation(rich)
+                    .exposure_compensation(0.0)
+                    .tone_mapper(ToneMapper::Aces)
+                    .saturation(1.0)
+                    .render_scale(render_scale)
+                    .build(),
+            )
+            .water(WaterOptions {
+                detail: rich,
+                caustics: rich,
+                reflections,
+            })
+            .build()
     }
 }
 
@@ -147,6 +162,11 @@ mod tests {
                 0.0,
                 ShaftQuality::Off,
                 1.0,
+                WaterOptions {
+                    detail: false,
+                    caustics: false,
+                    reflections: WaterReflections::Sky,
+                },
             ),
             (
                 ShaderProfile::Medium,
@@ -157,6 +177,11 @@ mod tests {
                 0.5,
                 ShaftQuality::Off,
                 1.0,
+                WaterOptions {
+                    detail: true,
+                    caustics: true,
+                    reflections: WaterReflections::Sky,
+                },
             ),
             (
                 ShaderProfile::High,
@@ -167,6 +192,11 @@ mod tests {
                 0.5,
                 ShaftQuality::Low,
                 1.0,
+                WaterOptions {
+                    detail: true,
+                    caustics: true,
+                    reflections: WaterReflections::Low,
+                },
             ),
             (
                 ShaderProfile::Ultra,
@@ -177,10 +207,24 @@ mod tests {
                 0.5,
                 ShaftQuality::High,
                 0.75,
+                WaterOptions {
+                    detail: true,
+                    caustics: true,
+                    reflections: WaterReflections::High,
+                },
             ),
         ];
-        for (profile, map, cascades, aa, sharpening, bloom, shafts, scale) in
-            expected
+        for (
+            profile,
+            map,
+            cascades,
+            aa,
+            sharpening,
+            bloom,
+            shafts,
+            scale,
+            water,
+        ) in expected
         {
             let options = profile.options();
             assert_eq!(options.shadows.map_size, map, "{profile:?}");
@@ -208,6 +252,7 @@ mod tests {
             assert!(post.exposure_compensation.abs() < 1e-6, "{profile:?}");
             assert_eq!(post.tone_mapper, ToneMapper::Aces, "{profile:?}");
             assert!((post.saturation - 1.0).abs() < 1e-6, "{profile:?}");
+            assert_eq!(options.water, water, "{profile:?}");
         }
     }
 

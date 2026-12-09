@@ -138,6 +138,20 @@ fn tabs_switch_the_visible_rows() {
     assert_eq!(shown_rows(&mut app), 3);
 }
 
+/// The water tab holds the water optics, caustics and reflections.
+#[test]
+fn water_tab_shows_three_rows() {
+    let (mut app, _) = shader_screen();
+    press(&mut app, "Water tab");
+    assert_eq!(shown_rows(&mut app), 3);
+    for option in ["WaterDetail", "WaterCaustics", "WaterReflections"] {
+        assert!(
+            named(&mut app, &format!("{option} shader row")).is_some(),
+            "{option}"
+        );
+    }
+}
+
 /// The atmosphere tab steps light shafts like any other choice.
 #[test]
 fn atmosphere_tab_cycles_light_shafts() {

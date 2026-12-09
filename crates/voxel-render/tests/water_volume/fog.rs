@@ -19,7 +19,7 @@ const DIM_LINEAR: f32 = 0.0331;
 
 /// A uniform environment cube map whose radiance the fixture camera's EV 13 exposure turns
 /// into [`FOG`], for diffuse and specular light alike, so the fog color is predictable.
-fn solid_environment(world: &mut World) -> EnvironmentMapLight {
+pub(super) fn solid_environment(world: &mut World) -> EnvironmentMapLight {
     let exposure = Exposure {
         ev100: EyeAdaptation::BASE_EV,
     }

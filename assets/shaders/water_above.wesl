@@ -1,17 +1,28 @@
 // Water surfaces seen from the air. The water between the surface and the bed behind it
 // absorbs and scatters light as it does around a submerged eye; the opaque scene's depth,
 // copied into the depth prepass texture, locates the bed. On top, the surface mirrors the sky
-// by Fresnel's law and glints in the sun, both rippled by a few crossing waves.
-@if(DEPTH_PREPASS)
-import bevy_pbr::prepass::utils::prepass_depth;
+// by Fresnel's law and glints in the sun.
+//
+// Two paths. Blending: a few crossing sine waves ripple the surface and standard blending
+// lets the bed's light through. Optics, in views with a copy of the opaque scene
+// (`VIEW_TRANSMISSION_TEXTURE`) and on upward faces only: the ripple normal map ripples the
+// surface, which refracts the bed it reads from the copy and covers what lies behind it.
 import bevy_pbr::render::mesh_view_bindings::{globals, lights, view};
-import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
-import bevy_pbr::render::shadows::fetch_directional_shadow;
-import bevy_pbr::render::view_transformations::{frag_coord_to_ndc, position_ndc_to_world};
 import bevy_render::maths::PI;
-import super::voxel_fog::sky_color;
-import super::voxel_sun::sunlight;
+import super::voxel_sun::{sun_visible, sunlight};
+import super::water_reflection::{mirror_direction, sky_reflection, water_reflection};
+import super::water_refraction::WaterBed;
 import voxel_render::water_optics::{transmission, water_scatter, water_tint};
+@if(VIEW_TRANSMISSION_TEXTURE)
+import bevy_pbr::render::mesh_view_bindings::{view_transmission_sampler, view_transmission_texture};
+@if(VIEW_TRANSMISSION_TEXTURE)
+import voxel_render::water_optics::{water_normal, water_normal_sampler};
+@if(VIEW_TRANSMISSION_TEXTURE)
+import voxel_render::water_normals::water_ripples;
+@if(VIEW_TRANSMISSION_TEXTURE)
+import super::water_refraction::refracted_bed;
+@if(VOXEL_WATER_CAUSTICS && VIEW_TRANSMISSION_TEXTURE)
+import super::water_caustics::caustic_light;
 
 // Reflectance of water seen head-on.
 const WATER_F0: f32 = 0.02;
@@ -28,9 +39,6 @@ const WAVES = array<vec4<f32>, 6>(
     vec4(-0.940, 0.342, 2.1, 0.020),
     vec4(0.500, -0.866, 1.4, 0.015),
 );
-// Distance assumed for water whose bed lies past the loaded world.
-const BOTTOMLESS: f32 = 1e4;
-
 // Normal of rippled water at `position` whose face has the flat normal `normal`, where one
 // pixel spans `footprint` blocks of the surface. Only upward faces ripple. Each wave travels
 // at the speed deep water carries waves of its length, taking blocks as metres, and fades out
@@ -69,18 +77,29 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
     var glint = a2 / (PI * lobe * lobe) * fresnel * saturate(dot(rippled, to_light))
         / (4.0 * max(l_dot_h * l_dot_h, 1e-4));
     // Shadows are only worth sampling where the glint shows.
-    if glint > 1e-3 && ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-        let view_z = (view.view_from_world * vec4(position, 1.0)).z;
-        glint *= fetch_directional_shadow(0u, vec4(position, 1.0), normal, view_z, frag_coord.xy);
+    if glint > 1e-3 {
+        glint *= sun_visible(position, normal, frag_coord.xy);
     }
     return sunlight(position) * glint * view.exposure;
 }
 
+// What `water_above` hands back. `surface` is the reflected sky and sun over the lit texture
+// over the water body, in straight alpha. On the blending path the bed's light comes through
+// standard blending and `bed` is zero. On the optics path (`opaque`) the surface reads the
+// bed itself: `bed` is the bed light crossing the water, already fogged by the opaque pass
+// that drew it, and the fragment covers what lies behind it once the caller has fogged
+// `surface` and added `bed`.
+struct WaterShade {
+    surface: vec4<f32>,
+    bed: vec3<f32>,
+    opaque: bool,
+}
+
 // What the eye sees at the front side of a water face at `position` with face normal
 // `normal`: reflected sky and sun over the lit texture `color` over the water body over the
-// bed behind it. `sky_light` and `lamp` are the face's light levels (0..1) and
-// `exposure_scale` the terrain's relative exposure. Returns straight alpha, so standard
-// blending lets through only the bed's light that crosses the water.
+// bed behind it. `sky_light` and `lamp` are the face's light levels (0..1),
+// `exposure_scale` the terrain's relative exposure, `foam` (0..1) how much shore foam
+// covers the face, which hides the reflection, and `below` the bed straight behind it.
 fn water_above(
     color: vec4<f32>,
     frag_coord: vec4<f32>,
@@ -89,35 +108,45 @@ fn water_above(
     sky_light: f32,
     lamp: f32,
     exposure_scale: f32,
-) -> vec4<f32> {
+    foam: f32,
+    below: WaterBed,
+) -> WaterShade {
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
     let eye = to_eye / distance;
-    // Share of the bed's light that crosses the water to the surface.
-    var through = 1.0;
-    @if(DEPTH_PREPASS) {
-        let depth = prepass_depth(frag_coord, 0u);
-        // Reverse Z puts the sky at depth 0.
-        // shortcut: the path runs straight from the surface to the bed, so air the ray crosses
-        // in between, under a glass floor or past the side of a water step, counts as water;
-        // end the path at the water's lower bound if such scenes look too dark in play.
-        var path = BOTTOMLESS;
-        if depth > 0.0 {
-            let bed = position_ndc_to_world(vec3(frag_coord_to_ndc(frag_coord).xy, depth));
-            path = max(length(bed - view.world_position) - distance, 0.0);
-        }
-        through = transmission(path);
-    }
     // A pixel's angular size, stretched along the surface as the view grazes it.
     let pixel = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
     let footprint = distance * pixel / max(abs(dot(eye, normal)), 0.01);
-    let rippled = wave_normal(position, normal, footprint);
+    var rippled: vec3<f32>;
+    // Share of the bed's light that crosses the water to the surface.
+    var through: f32;
+    var bed = vec3(0.0);
+    var opaque = false;
+    @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS) {
+        if normal.y > 0.5 {
+            opaque = true;
+            rippled = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time);
+            let refracted = refracted_bed(frag_coord, position, rippled, normal, distance, below);
+            through = transmission(refracted.bed.path);
+            bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, refracted.uv, 0.0).rgb;
+            // Sunlight this surface focuses onto the bed below it.
+            @if(VOXEL_WATER_CAUSTICS) {
+                bed *= 1.0 + caustic_light(water_normal, water_normal_sampler, refracted.bed.point, position.y, frag_coord.xy);
+            }
+        }
+    }
+    if !opaque {
+        rippled = wave_normal(position, normal, footprint);
+        through = transmission(below.path);
+    }
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - saturate(dot(rippled, eye)), 5.0);
-    var mirrored = reflect(-eye, rippled);
-    // Ripples can tip a grazing reflection below the horizon; fold it back into the sky.
-    mirrored.y = abs(mirrored.y);
-    // Covered water reflects less sky, as it scatters less skylight.
-    let shine = sky_color(mirrored).rgb * (fresnel * sky_light * sky_light)
+    let direction = mirror_direction(eye, rippled);
+    // The sky, or on the optics path terrain on screen as well; foam hides it.
+    var reflection = sky_reflection(direction, sky_light);
+    if opaque {
+        reflection = water_reflection(position, rippled, direction, frag_coord, distance, reflection);
+    }
+    let shine = reflection * (fresnel * (1.0 - foam))
         + sun_glint(position, normal, rippled, eye, frag_coord);
     // Light entering the surface past the reflection and the texture.
     let entering = (1.0 - fresnel) * (1.0 - color.a);
@@ -127,5 +156,6 @@ fn water_above(
         // view.exposure.
         + entering * (1.0 - through) * water_scatter(water_tint(position.xz), sky_light, lamp)
             * exposure_scale;
-    return vec4(rgb / max(alpha, 1e-4), alpha);
+    // The bed's light crossing the water: what blending would let through, 1 - alpha of it.
+    return WaterShade(vec4(rgb / max(alpha, 1e-4), alpha), bed * (entering * through), opaque);
 }

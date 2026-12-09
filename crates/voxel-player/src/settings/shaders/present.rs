@@ -10,20 +10,23 @@ pub(crate) enum ShaderCategory {
     Lighting,
     /// Fog layers and light shafts.
     Atmosphere,
+    /// Water optics, caustics and reflections.
+    Water,
     /// Anti-aliasing, bloom, exposure and grading.
     Post,
 }
 
 impl ShaderCategory {
     /// Tabs in screen order.
-    pub(crate) const ALL: [Self; 3] =
-        [Self::Lighting, Self::Atmosphere, Self::Post];
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Lighting, Self::Atmosphere, Self::Water, Self::Post];
 
     /// Translation key of the tab's name.
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Lighting => "settings.shader.category.lighting",
             Self::Atmosphere => "settings.shader.category.atmosphere",
+            Self::Water => "settings.shader.category.water",
             Self::Post => "settings.shader.category.post",
         }
     }
@@ -66,8 +69,8 @@ pub(crate) trait ShaderPresentation {
 }
 
 impl ShaderPresentation for ShaderOption {
-    /// Lighting for shadow and emission options, atmosphere for fog and light shafts,
-    /// post-processing for the rest.
+    /// Lighting for shadow and emission options, atmosphere for fog and light shafts, water
+    /// for the water surface, post-processing for the rest.
     fn category(self) -> ShaderCategory {
         match self {
             Self::ShadowMapSize
@@ -78,6 +81,9 @@ impl ShaderPresentation for ShaderOption {
             | Self::SunGlow
             | Self::LightShafts
             | Self::FogDensity => ShaderCategory::Atmosphere,
+            Self::WaterDetail
+            | Self::WaterCaustics
+            | Self::WaterReflections => ShaderCategory::Water,
             Self::AntiAliasing
             | Self::Sharpening
             | Self::Bloom
@@ -110,6 +116,9 @@ impl ShaderPresentation for ShaderOption {
             Self::LightShafts => "settings.shader.light_shafts",
             Self::FogDensity => "settings.shader.fog_density",
             Self::RenderScale => "settings.shader.render_scale",
+            Self::WaterDetail => "settings.shader.water_detail",
+            Self::WaterCaustics => "settings.shader.water_caustics",
+            Self::WaterReflections => "settings.shader.water_reflections",
         }
     }
 
@@ -134,6 +143,9 @@ impl ShaderPresentation for ShaderOption {
             Self::LightShafts => "settings.shader.light_shafts.desc",
             Self::FogDensity => "settings.shader.fog_density.desc",
             Self::RenderScale => "settings.shader.render_scale.desc",
+            Self::WaterDetail => "settings.shader.water_detail.desc",
+            Self::WaterCaustics => "settings.shader.water_caustics.desc",
+            Self::WaterReflections => "settings.shader.water_reflections.desc",
         }
     }
 
@@ -166,6 +178,11 @@ impl ShaderPresentation for ShaderOption {
                 "settings.shader.light_shafts.medium",
                 "settings.shader.light_shafts.high",
             ],
+            Self::WaterReflections => &[
+                "settings.shader.water_reflections.sky",
+                "settings.shader.water_reflections.low",
+                "settings.shader.water_reflections.high",
+            ],
             Self::Sharpening
             | Self::Bloom
             | Self::TextureEmission
@@ -176,7 +193,9 @@ impl ShaderPresentation for ShaderOption {
             | Self::MorningMist
             | Self::SunGlow
             | Self::FogDensity
-            | Self::RenderScale => &[],
+            | Self::RenderScale
+            | Self::WaterDetail
+            | Self::WaterCaustics => &[],
         }
     }
 

@@ -22,6 +22,13 @@ struct SkyLight {
 @group(constants::MATERIAL_BIND_GROUP) @binding(111)
 var<storage, read> sky_light: SkyLight;
 
+// The tileable ripple normal map (`WaterNormals`): RG = 0.5 + 0.5·n.xz of an upward normal,
+// B = height. Linear data with a repeating sampler; `water_normals` reads it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(112)
+var water_normal: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113)
+var water_normal_sampler: sampler;
+
 // Linear water tint of the biome at block column `xz`.
 fn water_tint(xz: vec2<f32>) -> vec3<f32> {
     // `BiomeTint::Water`.
@@ -40,6 +47,8 @@ fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
 
 // Extinction of water per block, which `transmission` attenuates light by.
 const WATER_EXTINCTION: f32 = 0.075;
+// Length of water assumed for a bed that lies past the loaded world, such as under the sky.
+const BOTTOMLESS: f32 = 1e4;
 
 // Beer-Lambert transmission through a distance measured in block units.
 fn transmission(path: f32) -> f32 {

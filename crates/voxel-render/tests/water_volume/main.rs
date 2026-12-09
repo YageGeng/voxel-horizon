@@ -6,6 +6,7 @@ mod fog;
 mod geometry;
 mod mining;
 mod motion;
+mod optics;
 mod sampling;
 mod scale;
 mod shafts;
@@ -20,6 +21,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Exposure, RenderTarget, ScalingMode};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{
@@ -34,8 +36,9 @@ use voxel_assets::{BlockTextures, GameState, TextureArrayBuilder};
 use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
-    CameraEnvironment, FogBuffer, MeshBuffersExt, TerrainFog, VoxelMaterials,
-    VoxelRenderPlugin, WaterRegion,
+    CameraEnvironment, FogBuffer, MeshBuffersExt, TerrainFog, VoxelFeatures,
+    VoxelMaterial, VoxelMaterials, VoxelRenderPlugin, WaterFeatures,
+    WaterOptions, WaterRegion,
 };
 
 /// Palette index of the fixture's unshaded white paint; index zero is shaded white.
@@ -47,6 +50,8 @@ const GLOW: u16 = 12;
 const DIM: u16 = 13;
 /// Texture layer of white without emission.
 const PLAIN: u16 = 14;
+/// Texture layer of white at alpha 96: neutral translucent water.
+const CLEAR: u16 = 15;
 /// Emission declared on [`GLOW`] and [`DIM`].
 const EMISSION: EmissionMeta = EmissionMeta {
     strength: 2.0,
@@ -377,15 +382,16 @@ impl Scene {
             builder.push(&name, &image, None).expect("crack layer");
         }
         let glowing = McMeta::builder().emission(EMISSION).build();
-        for (name, value, meta) in [
-            ("glow", 255, Some(&glowing)),
-            ("dim", 51, Some(&glowing)),
-            ("plain", 255, None),
+        for (name, value, alpha, meta) in [
+            ("glow", 255, 255, Some(&glowing)),
+            ("dim", 51, 255, Some(&glowing)),
+            ("plain", 255, 255, None),
+            ("clear", 255, 96, None),
         ] {
             let fill = Image::new_fill(
                 cracks_size,
                 TextureDimension::D2,
-                &[value, value, value, 255],
+                &[value, value, value, alpha],
                 TextureFormat::Rgba8UnormSrgb,
                 RenderAssetUsages::all(),
             );
@@ -616,6 +622,40 @@ impl Scene {
             .insert(Self::water(front, back));
     }
 
+    /// Gives every view the scene color copy water optics read, or takes it away, and
+    /// compiles `features` into the voxel materials.
+    fn water_optics(&mut self, on: bool, features: WaterFeatures) {
+        let world = self.app.world_mut();
+        for (_, camera, _) in &self.views {
+            let mut entity = world.entity_mut(*camera);
+            if on {
+                entity.insert(ScreenSpaceTransmission {
+                    steps: WaterOptions::COPY_STEPS,
+                    ..default()
+                });
+            } else {
+                entity.remove::<ScreenSpaceTransmission>();
+            }
+        }
+        world.resource_scope(
+            |world, mut assets: Mut<'_, Assets<VoxelMaterial>>| {
+                let materials = world.resource::<VoxelMaterials>();
+                let current = assets
+                    .get(&materials.solid)
+                    .expect("solid material")
+                    .extension
+                    .features;
+                materials.set_features(
+                    &mut assets,
+                    VoxelFeatures {
+                        water: features,
+                        ..current
+                    },
+                );
+            },
+        );
+    }
+
     /// Changes camera immersion independently of mesh and texture lifetimes.
     fn submerge(&mut self, enabled: bool) {
         for (view, camera, _) in &self.views {
@@ -708,6 +748,19 @@ impl Scene {
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
 fn blends_only_water_in_front_of_visible_geometry() {
+    blends_only_water(false);
+}
+
+/// The same with the scene color copy water optics read: glass and water drawn in the
+/// transmissive phase stay inside the underwater switch's bracket.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn blends_only_water_in_front_of_visible_geometry_with_optics() {
+    blends_only_water(true);
+}
+
+/// Streams water behind glass, with water optics when `optics`, and checks every view.
+fn blends_only_water(optics: bool) {
     let mut scene = Scene::new(
         &[
             View::Dry,
@@ -721,6 +774,7 @@ fn blends_only_water_in_front_of_visible_geometry() {
         ],
         UVec2::splat(View::SIZE),
     );
+    scene.water_optics(optics, WaterFeatures::default());
     let [near, far] = scene.regions;
     let daylight = [Vec3::X, Vec3::Z];
     // The expected path lengths end at the front pane (1), rear pane (4), and wall (7).
