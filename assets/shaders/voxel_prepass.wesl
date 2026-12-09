@@ -1,8 +1,15 @@
-// Only alpha-tested draws need a texture sample to determine shadow coverage.
-// Cutout shadows use the first animation frame.
+// Prepass and shadow fragment stage. Only alpha-tested draws sample the texture for
+// coverage, and cutout shadows use the first animation frame. Items in the camera prepass
+// also write their motion vectors.
 
 import super::voxel_io::VoxelOutput;
 import bevy_pbr::prepass::io::FragmentOutput;
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::render::mesh_view_bindings::view;
+@if(MOTION_VECTOR_PREPASS)
+import voxel_render::screen_motion::screen_motion;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var block_array: texture_2d_array<f32>;
@@ -31,6 +38,13 @@ fn fragment(in: VoxelOutput) -> FragmentOutput {
     var out: FragmentOutput;
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.frag_depth = in.unclipped_depth;
+    // The same unjittered screen motion Bevy's own prepass writes, so TAA treats items like
+    // any other moving mesh.
+    @if(MOTION_VECTOR_PREPASS) {
+        let current = view.unjittered_clip_from_world * in.world_position;
+        let previous = previous_view_uniforms.unjittered_clip_from_world * in.previous_world_position;
+        out.motion_vector = screen_motion(current, previous);
+    }
     return out;
 }
 @else

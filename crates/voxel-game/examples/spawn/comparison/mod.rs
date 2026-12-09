@@ -19,7 +19,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use std::time::Instant;
-use voxel_render::TerrainQuality;
+use voxel_render::ShaderOptions;
 use voxel_world::{
     ChunkMeshes, FaceCulling, MeshTask, NeedsMesh, SectionCensus,
     SectionCulling, StreamingStats, TerrainOrder,
@@ -149,7 +149,7 @@ struct Readback<'w, 's> {
     diagnostics: Res<'w, DiagnosticsStore>,
     device: Res<'w, RenderDevice>,
     window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
-    quality: Res<'w, TerrainQuality>,
+    options: Res<'w, ShaderOptions>,
     time: Res<'w, Time<Real>>,
     shader_clock: ResMut<'w, Time>,
     capture: Res<'w, Capture>,
@@ -340,7 +340,7 @@ impl Epoch {
         }
         println!(
             "{name} {:?} {}x{} sections {:?}, triangles {:?}",
-            *read.quality,
+            read.options.profile(),
             read.window.physical_width(),
             read.window.physical_height(),
             sample.sections,

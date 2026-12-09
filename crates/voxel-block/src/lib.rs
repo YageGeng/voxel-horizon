@@ -34,11 +34,12 @@ pub use registry::{BlockDef, BlockRegistry, EmissionTable};
 pub use resolve::{ItemShape, ModelResolver};
 pub use schema::{
     AnimationMeta, BadVariant, BiomeTint, BlockDataFile, BlockStateFile,
-    CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile, FaceFile,
-    FluidFile, FromJson, FuelFile, FuelMapFile, IngredientFile, ItemDataFile,
-    KnappingFile, Layer, LightEmission, McMeta, ModelFile, RecipeFile,
-    RecipeResultFile, RotationFile, SmeltingResultFile, TagEntry, TagFile,
-    ToolFile, TransformFile, VariantModel, VariantValue, ViewMedium,
+    CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile,
+    EmissionMeta, FaceFile, FluidFile, FromJson, FuelFile, FuelMapFile,
+    IngredientFile, ItemDataFile, KnappingFile, Layer, LightEmission, McMeta,
+    ModelFile, RecipeFile, RecipeResultFile, RotationFile, SmeltingResultFile,
+    TagEntry, TagFile, ToolFile, TransformFile, VariantModel, VariantValue,
+    ViewMedium,
 };
 pub use state::{BakedFace, BlockState, SupportType, TileKey};
 pub use tags::{TagExpander, TagId};

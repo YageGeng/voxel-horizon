@@ -1,10 +1,13 @@
-//! Voxel rendering: array-texture material, mesh conversion and the sky.
+//! Voxel rendering: block and item materials, mesh conversion, the sky, shader options with
+//! post-processing and eye adaptation, and terrain motion vectors.
 
 mod biome_map;
 mod environment;
 mod material;
 mod mesh;
 mod mining;
+mod options;
+mod pipeline;
 mod water;
 
 use bevy::pbr::MaterialPlugin;
@@ -12,24 +15,37 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
-pub use environment::{CameraEnvironment, DayTime, TerrainFog, TerrainQuality};
-pub use material::{DebugView, VoxelExt, VoxelMaterial, VoxelMaterials};
+pub use environment::{
+    CameraEnvironment, DayTime, EyeAdaptation, FogBuffer, TerrainFog,
+};
+pub use material::{
+    DebugView, ItemMaterial, ItemMaterials, ItemSurface, LayerMaterials,
+    VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
+};
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
     MissingPaint, PACKED_VERTEX, SortableMesh, TerrainFaces,
 };
 pub use mining::{CrackTarget, MiningCracks};
+pub use options::{
+    AntiAliasing, AutoProfile, Choices, LightingOptions, OptionDomain,
+    OptionValue, PostOptions, ShaderOption, ShaderOptions, ShaderProfile,
+    ShadowCascades, ShadowMapSize, ShadowOptions, ToneMapper, UnknownProfile,
+};
 pub use water::{WaterPixelEstimates, WaterRegion, WaterSceneBindings};
 
 /// Systems that prepare render resources when the world starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub enum RenderSet {
-    /// Creates [`VoxelMaterials`] and the environment.
+    /// Creates [`VoxelMaterials`], [`ItemMaterials`] and the environment.
     Materials,
+    /// Adapts world cameras' exposure to the light around their eye; systems that report
+    /// that light run before it.
+    Exposure,
 }
 
-/// Registers the voxel material and sets up materials and the sky on
-/// entering `InGame`.
+/// Registers the terrain and item materials, the shader options and stages, and sets up the
+/// materials and the sky on entering `InGame`.
 pub struct VoxelRenderPlugin;
 
 impl Plugin for VoxelRenderPlugin {
@@ -41,14 +57,18 @@ impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "biome_grid.wesl");
         bevy::shader::load_shader_library!(app, "cell_light.wesl");
+        bevy::shader::load_shader_library!(app, "screen_motion.wesl");
         bevy::shader::load_shader_library!(app, "voxel_biome.wesl");
         bevy::shader::load_shader_library!(app, "water_optics.wesl");
         bevy::shader::load_shader_library!(app, "water_surface.wesl");
         app.add_plugins((
             MaterialPlugin::<VoxelMaterial>::default(),
+            MaterialPlugin::<ItemMaterial>::default(),
             mining::MiningOverlayPlugin,
             water::WaterPlugin,
             environment::SkyProbePlugin,
+            pipeline::ShaderPipelinePlugin,
+            options::ShaderOptionsPlugin,
         ))
         .init_resource::<DayTime>()
         .add_systems(
@@ -72,11 +92,6 @@ impl Plugin for VoxelRenderPlugin {
             )
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::InGame)),
-        )
-        .add_systems(
-            Update,
-            TerrainQuality::apply
-                .run_if(resource_exists_and_changed::<TerrainQuality>),
         );
     }
 }

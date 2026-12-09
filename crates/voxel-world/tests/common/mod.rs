@@ -181,11 +181,7 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()));
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
-    app.insert_resource(VoxelMaterials {
-        solid: Handle::default(),
-        cutout: Handle::default(),
-        translucent: Handle::default(),
-    });
+    app.init_resource::<VoxelMaterials>();
     let mut config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
         "../../../../assets/content/data/horizon/worldgen/settings.json"
     ))

@@ -1,7 +1,8 @@
 // Forward, depth and shadow passes must sample the same side of a cutout edge.
 struct VoxelOutput {
     @builtin(position) position: vec4<f32>,
-    @if(!PREPASS_PIPELINE)
+    // Prepass motion vectors compare this frame's and last frame's world positions.
+    @if(!PREPASS_PIPELINE || MOTION_VECTOR_PREPASS)
     @location(0) world_position: vec4<f32>,
     @if(!PREPASS_PIPELINE)
     @location(1) world_normal: vec3<f32>,
@@ -17,4 +18,10 @@ struct VoxelOutput {
     @location(5) @interpolate(flat) instance_index: u32,
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     @location(6) unclipped_depth: f32,
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    @location(7) previous_world_position: vec4<f32>,
+    // [strength, threshold] of the face's block layer as two packed halves; zero for faces
+    // that do not glow. Constant over a face.
+    @if(!PREPASS_PIPELINE && VOXEL_EMISSION)
+    @location(8) @interpolate(flat) emission: u32,
 }

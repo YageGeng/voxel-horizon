@@ -10,7 +10,7 @@ use voxel_assets::Items;
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_inventory::Item;
 use voxel_mesh::MeshBuffers;
-use voxel_render::{MeshBuffersExt, VoxelMaterial, VoxelMaterials};
+use voxel_render::{ItemSurface, MeshBuffersExt};
 
 use super::DroppedItem;
 use super::lighting::ItemLight;
@@ -21,15 +21,16 @@ pub struct ItemVisual {
     /// Poses from the item model's `display`.
     pub display: ItemDisplay,
     mesh: Mesh3d,
-    material: MeshMaterial3d<VoxelMaterial>,
+    /// Render layer; the renderer attaches the material the anti-aliasing needs.
+    surface: ItemSurface,
 }
 
 impl ItemVisual {
-    /// Mesh, material and a light sample taken at the entity's own world cell.
+    /// Mesh, render layer and a light sample taken at the entity's own world cell.
     pub fn lit(self) -> impl Bundle {
         (
             self.mesh,
-            self.material,
+            self.surface,
             ItemLight::default(),
             MeshTag::default(),
         )
@@ -57,12 +58,11 @@ impl ItemPose for DisplayTransform {
 #[derive(Default, Resource)]
 pub struct ItemModels(HashMap<Item, ItemVisual>);
 
-/// Builds and caches item models from the loaded pack's registry and terrain materials.
+/// Builds and caches item models from the loaded pack's registry.
 #[derive(SystemParam)]
 pub struct ItemRenderer<'w> {
     models: ResMut<'w, ItemModels>,
     items: Res<'w, Items>,
-    materials: Res<'w, VoxelMaterials>,
     meshes: ResMut<'w, Assets<Mesh>>,
 }
 
@@ -88,9 +88,7 @@ impl ItemRenderer<'_> {
                 self.meshes
                     .add(geometry.into_mesh(RenderAssetUsages::RENDER_WORLD)),
             ),
-            material: MeshMaterial3d(
-                self.materials.for_layer(def.model.layer).clone(),
-            ),
+            surface: ItemSurface(def.model.layer),
         };
         self.models.0.insert(item, visual.clone());
         Some(visual)

@@ -1,8 +1,10 @@
-//! Player preferences and the interface text they shape: language, font and field of view.
+//! Player preferences and the interface text they shape: language, font, field of view and
+//! shader options.
 
 mod controls;
 mod options;
 mod panel;
+mod shaders;
 mod skin;
 
 use std::ops::RangeInclusive;
@@ -12,61 +14,20 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::settings::{ReflectSettingsGroup, SettingsGroup};
 use bevy::text::{FontSource, GenericFontFamily};
+use bevy::ui_widgets::SliderValue;
 use typed_builder::TypedBuilder;
 use voxel_assets::Translations;
-use voxel_render::TerrainQuality;
+use voxel_render::AutoProfile;
 
 pub(crate) use panel::SettingsPanel;
+pub(crate) use shaders::ShaderPanel;
+pub use shaders::{ShaderPreset, ShaderSettings};
 pub(crate) use skin::Skin;
 
 use crate::{PlayerCamera, SpectatorCamera};
 
 /// Cameras that look at the world and follow the field-of-view setting.
 type WorldLens = Or<(With<PlayerCamera>, With<SpectatorCamera>)>;
-
-/// Rendering budget chosen in the settings.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect)]
-#[reflect(Default)]
-pub enum Graphics {
-    /// The tier the GPU type suggests.
-    #[default]
-    Auto,
-    /// Always [`TerrainQuality::Performance`].
-    Performance,
-    /// Always [`TerrainQuality::High`].
-    High,
-}
-
-impl Graphics {
-    /// The fixed tier, or `None` when the GPU decides.
-    #[must_use]
-    pub const fn tier(self) -> Option<TerrainQuality> {
-        match self {
-            Self::Auto => None,
-            Self::Performance => Some(TerrainQuality::Performance),
-            Self::High => Some(TerrainQuality::High),
-        }
-    }
-
-    /// Translation key of this choice's name.
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Auto => "settings.quality.auto",
-            Self::Performance => "settings.quality.performance",
-            Self::High => "settings.quality.high",
-        }
-    }
-}
-
-impl From<TerrainQuality> for Graphics {
-    /// The fixed choice that always renders at `tier`.
-    fn from(tier: TerrainQuality) -> Self {
-        match tier {
-            TerrainQuality::Performance => Self::Performance,
-            TerrainQuality::High => Self::High,
-        }
-    }
-}
 
 /// Player preferences. The game executable loads and saves them in `settings.toml`;
 /// examples and tests keep the defaults in memory.
@@ -88,9 +49,9 @@ pub struct GameSettings {
     /// Horizontal radius of streamed terrain, in chunks.
     #[builder(default = 12)]
     pub render_distance: i32,
-    /// Rendering budget.
+    /// Shader preset and options.
     #[builder(default)]
-    pub graphics: Graphics,
+    pub shaders: ShaderSettings,
     /// Locale code such as `zh_cn`; a code the content pack does not offer follows the system.
     #[builder(default)]
     pub language: String,
@@ -100,7 +61,7 @@ pub struct GameSettings {
 }
 
 impl Default for GameSettings {
-    /// A 45° lens, vsync, no frame cap, a 12-chunk view, automatic quality, the system
+    /// A 45° lens, vsync, no frame cap, a 12-chunk view, the automatic shader preset, the system
     /// language and font.
     fn default() -> Self {
         Self::builder().build()
@@ -153,6 +114,8 @@ impl GameSettings {
             );
             self.render_distance = chunks;
         }
+        // Options are only read back while custom; a fixed preset overwrites them anyway.
+        self.shaders.options.repair();
     }
 
     /// Shortest time between frames, or `None` without a cap.
@@ -287,13 +250,19 @@ pub(crate) struct SettingsUi;
 
 impl Plugin for SettingsUi {
     fn build(&self, app: &mut App) {
-        // Empty until the content pack loads and replaces it, which relabels every text.
         app.register_type::<GameSettings>()
+            // The renderer sets the adapter's preset; apps without it show high for automatic.
+            .init_resource::<AutoProfile>()
             .init_resource::<GameSettings>()
+            // Empty until the content pack loads and replaces it, which relabels every text.
             .init_resource::<Translations>()
             .add_observer(GameSettings::adopt_font)
             .add_observer(SettingsPanel::activate)
             .add_observer(SettingsPanel::slide)
+            .add_observer(SettingsPanel::click)
+            .add_observer(ShaderPanel::activate)
+            .add_observer(ShaderPanel::click)
+            .add_observer(ShaderPanel::slide)
             .add_systems(
                 Update,
                 (
@@ -304,6 +273,8 @@ impl Plugin for SettingsUi {
                             .or_eager(any_match_filter::<Added<PlayerCamera>>),
                     ),
                     skin::Skin::paint.run_if(any_with_component::<Skin>),
+                    ShaderPanel::describe
+                        .run_if(any_with_component::<ShaderPanel>),
                     options::OptionList::bind
                         .run_if(any_with_component::<SettingsPanel>),
                 ),
@@ -313,6 +284,15 @@ impl Plugin for SettingsUi {
                 (
                     SettingsPanel::sync
                         .run_if(any_with_component::<SettingsPanel>),
+                    (ShaderPanel::show_tab, ShaderPanel::sync)
+                        .run_if(any_with_component::<ShaderPanel>),
+                    SettingsPanel::refresh_labels
+                        .run_if(any_with_component::<controls::ValueLabel>),
+                    // Only when a slider value or a switch state changed, including new ones.
+                    skin::Gauge::place_sliders
+                        .run_if(any_match_filter::<Changed<SliderValue>>),
+                    skin::Gauge::place_knobs
+                        .run_if(any_match_filter::<Changed<skin::Skin>>),
                     LocalizedText::refresh,
                 )
                     .chain()

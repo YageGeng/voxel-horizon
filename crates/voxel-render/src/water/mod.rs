@@ -8,12 +8,7 @@ mod tree;
 
 use std::sync::Arc;
 
-use bevy::core_pipeline::{
-    Core3dSystems,
-    core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
-    prepass::ViewPrepassTextures,
-    schedule::Core3d,
-};
+use bevy::core_pipeline::{prepass::ViewPrepassTextures, schedule::Core3d};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponentPlugin;
@@ -114,9 +109,7 @@ impl Plugin for WaterPlugin {
             render.add_systems(
                 Core3d,
                 Self::copy_bed_depth
-                    .after(main_opaque_pass_3d)
-                    .before(main_transparent_pass_3d)
-                    .in_set(Core3dSystems::MainPass),
+                    .in_set(crate::pipeline::ShaderStage::DeferredDepth),
             );
         }
     }

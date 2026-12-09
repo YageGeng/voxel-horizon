@@ -203,11 +203,7 @@ fn rendered_scene() -> App {
     app.init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<voxel_render::VoxelMaterial>()
-        .insert_resource(voxel_render::VoxelMaterials {
-            solid: Handle::default(),
-            cutout: Handle::default(),
-            translucent: Handle::default(),
-        });
+        .init_resource::<voxel_render::VoxelMaterials>();
     app.world_mut()
         .spawn(voxel_player::HandGrip(voxel_player::Hand::Off));
     app
@@ -252,11 +248,8 @@ fn flake_uses_the_players_voxel_light() {
         Some(&voxel_world::LightFrom(player))
     );
     assert!(world.get::<bevy::mesh::MeshTag>(core).is_some());
-    assert!(
-        world
-            .get::<MeshMaterial3d<voxel_render::VoxelMaterial>>(core)
-            .is_some()
-    );
+    // The renderer picks the material family from this layer.
+    assert!(world.get::<voxel_render::ItemSurface>(core).is_some());
     // Each vertex opts into the same per-instance light channel as a held item.
     let mesh = world
         .resource::<Assets<Mesh>>()

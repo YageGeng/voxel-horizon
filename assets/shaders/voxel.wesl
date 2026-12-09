@@ -11,7 +11,7 @@ import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
 import super::voxel_sun::daylight;
-import voxel_render::cell_light::illuminate_cell;
+import voxel_render::cell_light::{illuminate_cell, relative_exposure};
 import bevy_pbr::render::mesh_view_bindings::{lights, view};
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
@@ -36,6 +36,10 @@ var fluid_array: texture_2d_array<f32>;
 @if(VOXEL_BLEND)
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var<storage, read> fluid_animations: array<vec2<u32>>;
+
+// Brightest-channel range over which emissive texels fade in above their layer's threshold;
+// `EmissionMeta::threshold` documents it for texture authors.
+const EMISSION_FADE: f32 = 0.15;
 
 // Current frame of an animated layer from its [frames, frame_ms] entry.
 fn animation_frame(anim: vec2<u32>) -> u32 {
@@ -113,6 +117,12 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
 
     var out: FragmentOutput;
     out.color = pbr_input.material.base_color;
+    // Exactly 1 at EV 13, where the options keep exposure unless eye adaptation or
+    // compensation can move it; without VOXEL_EXPOSURE the constant folds away.
+    var exposure_scale = 1.0;
+    @if(VOXEL_EXPOSURE) {
+        exposure_scale = relative_exposure(view.exposure);
+    }
     if shaded {
         out.color = apply_pbr_lighting(pbr_input);
         @if(VOXEL_FOLIAGE) {
@@ -123,23 +133,35 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         // Faces without directional shading, like vanilla unshaded plants, take the daylight
         // that reaches them and the night's ambient light, at the 0.45 share Bevy's ambient
         // term gives the rough faces around them.
+        // The daylight share is relative to EV 13; the ambient term is already exposed.
         out.color = vec4(
-                out.color.rgb * (daylight(in.world_position.xyz) + 0.45 * lights.ambient_color.rgb * view.exposure),
+                out.color.rgb * (daylight(in.world_position.xyz) * exposure_scale + 0.45 * lights.ambient_color.rgb * view.exposure),
                 out.color.a,
             );
     }
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
     let block_light = level / 15.0;
     out.color = vec4(
-            illuminate_cell(out.color.rgb, pbr_input.material.base_color.rgb, sky_light, block_light),
+            illuminate_cell(out.color.rgb, pbr_input.material.base_color.rgb, sky_light, block_light, exposure_scale),
             out.color.a,
         );
+    // Bright texels of an emissive layer add their own light, fading in above the threshold so
+    // darker parts of the same texture stay unlit.
+    @if(VOXEL_EMISSION) {
+        // Most faces do not glow; they skip the unpacking along with the rest.
+        if in.emission != 0u {
+            let emission = unpack2x16float(in.emission);
+            let brightest = max(texel.r, max(texel.g, texel.b));
+            let mask = smoothstep(emission.y, emission.y + EMISSION_FADE, brightest);
+            out.color = vec4(out.color.rgb + pbr_input.material.base_color.rgb * (emission.x * mask * exposure_scale), out.color.a);
+        }
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(VOXEL_BLEND) {
         out.color = surface_color(view, in.world_position.xyz, out.color);
         // Water faces carry negative AO; their front side faces the air.
         if is_front && in.uv_b.y < 0.0 {
-            out.color = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light);
+            out.color = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light, exposure_scale);
         }
     }
     // Last, so water seen through the air fades with the terrain around it.

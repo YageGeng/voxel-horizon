@@ -1,11 +1,18 @@
 //! Layer-major RGBA8 mipmaps for blended and alpha-tested voxel textures.
 
-/// One animation frame and the filtering selected for its texture.
-#[derive(Debug)]
+/// One animation frame, the filtering selected for its texture and its per-layer tables.
+#[derive(Debug, typed_builder::TypedBuilder)]
 pub(super) struct TextureLayer {
+    /// RGBA8 texels of this frame, edge × edge.
     pub(super) pixels: Vec<u8>,
+    /// `[frames, frame_ms]` of the texture this frame belongs to.
     pub(super) animation: [u32; 2],
+    /// Keeps the cutout silhouette while filtering mips.
+    #[builder(default)]
     pub(super) preserve_coverage: bool,
+    /// `[strength, threshold]` of the texture's emission; zero for unlit textures.
+    #[builder(default)]
+    pub(super) emission: [f32; 2],
 }
 
 impl TextureLayer {
@@ -141,11 +148,11 @@ mod tests {
             })
             .collect();
         for preserve_coverage in [false, true] {
-            let layer = TextureLayer {
-                pixels: pixels.clone(),
-                animation: [1, 1],
-                preserve_coverage,
-            };
+            let layer = TextureLayer::builder()
+                .pixels(pixels.clone())
+                .animation([1, 1])
+                .preserve_coverage(preserve_coverage)
+                .build();
             let mut data = Vec::new();
             layer.append_mips(4, &mut data);
             assert_eq!(&data[..64], &pixels);

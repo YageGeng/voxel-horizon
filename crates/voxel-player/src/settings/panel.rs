@@ -1,43 +1,66 @@
 //! The settings screen: a glass panel of grouped preferences that apply as they change.
 
 use bevy::ecs::system::SystemParam;
+use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, SliderThumb, SliderValue, ValueChange};
+use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use voxel_assets::{GameState, Translations};
+use voxel_render::{AutoProfile, ShaderProfile};
 use voxel_world::SaveWorld;
 
-use super::controls::{Gauge, KNOB, SettingControl, THUMB, TRACK, ValueLabel};
+use super::controls::{CycleClick, SettingControl, ValueLabel};
 use super::options::{Choice, OptionList, OptionLists};
 use super::skin::Skin;
-use super::{GameSettings, LocalizedText};
-use crate::menu::CloseInventory;
+use super::{GameSettings, LocalizedText, ShaderPreset};
+use crate::menu::{CloseInventory, SettingsPage};
 use crate::theme::{EDGE, GlassScreen, TEXT, TEXT_DIM};
 
-/// What a pressed entity may be: a control, a tier segment or a list entry.
-type Pressable = (
-    Option<&'static SettingControl>,
-    Option<&'static Skin>,
-    Option<&'static Choice>,
-);
-
-/// Parts that move with a value: slider thumbs, rail fills and the switch knob.
-type Moving = Or<(With<SliderThumb>, With<Gauge>)>;
+/// What a pressed entity may be: a control or a list entry.
+type Pressable = (Option<&'static SettingControl>, Option<&'static Choice>);
 
 /// What the settings screen shows, read together for every value label.
 #[derive(SystemParam)]
 pub(super) struct SettingsView<'w> {
     settings: Res<'w, GameSettings>,
     translations: Res<'w, Translations>,
+    auto: Res<'w, AutoProfile>,
 }
 
 impl SettingsView<'_> {
     /// Whether any shown value may differ from the last sync.
-    fn changed(&self) -> bool {
-        self.settings.is_changed() || self.translations.is_changed()
+    pub(super) fn changed(&self) -> bool {
+        self.settings.is_changed()
+            || self.translations.is_changed()
+            || self.auto.is_changed()
+    }
+
+    /// The preset automatic resolves to.
+    pub(super) fn auto(&self) -> ShaderProfile {
+        self.auto.0
+    }
+
+    /// Name of the shader preset: custom once edited, and automatic with the preset it
+    /// resolved to, since the player cannot otherwise see what automatic chose.
+    fn preset(&self) -> String {
+        let shaders = &self.settings.shaders;
+        match shaders.preset {
+            _ if shaders.custom => self.text("settings.shader.preset.custom"),
+            ShaderPreset::Auto => format!(
+                "{} ({})",
+                self.text(ShaderPreset::Auto.key()),
+                self.text(ShaderPreset::from(self.auto()).key())
+            ),
+            preset => self.text(preset.key()),
+        }
+    }
+
+    /// The preferences shown.
+    pub(super) fn settings(&self) -> &GameSettings {
+        &self.settings
     }
 
     /// Interface text in the current language, or the key without a content pack.
-    fn text(&self, key: &'static str) -> String {
+    pub(super) fn text(&self, key: &'static str) -> String {
         self.translations
             .text(self.settings.locale(&self.translations), key)
             .to_owned()
@@ -52,7 +75,7 @@ impl SettingsView<'_> {
     }
 
     /// Text shown for `control`'s current value.
-    fn value(&self, control: SettingControl) -> String {
+    pub(super) fn value(&self, control: SettingControl) -> String {
         let settings = &*self.settings;
         match control {
             SettingControl::Fov => format!("{:.0}°", settings.fov),
@@ -79,8 +102,9 @@ impl SettingsView<'_> {
                 self.text("settings.font.system")
             }
             SettingControl::Font => settings.font.clone(),
+            SettingControl::ShaderPreset => self.preset(),
             SettingControl::Vsync
-            | SettingControl::Quality
+            | SettingControl::ShaderScreen
             | SettingControl::Done
             | SettingControl::Leave => String::new(),
         }
@@ -183,7 +207,7 @@ impl SettingsPanel {
         }
     }
 
-    /// Applies a press: a list entry, a graphics tier, the switch, a drop-down, or Done.
+    /// Applies a press: a list entry, the switch, a drop-down, or Done.
     pub(super) fn activate(
         event: On<'_, '_, Activate>,
         pressed: Query<'_, '_, Pressable>,
@@ -191,7 +215,7 @@ impl SettingsPanel {
         translations: Res<'_, Translations>,
         mut lists: OptionLists<'_, '_>,
     ) {
-        let Ok((control, skin, choice)) = pressed.get(event.entity) else {
+        let Ok((control, choice)) = pressed.get(event.entity) else {
             return;
         };
         if let Some(choice) = choice {
@@ -206,12 +230,6 @@ impl SettingsPanel {
                 choice.control,
                 choice.value
             );
-            lists.close();
-            return;
-        }
-        if let Some(&Skin::Segment(tier)) = skin {
-            settings.graphics = tier;
-            tracing::info!("settings: graphics {:?}", tier);
             lists.close();
             return;
         }
@@ -239,8 +257,28 @@ impl SettingsPanel {
             SettingControl::Fov
             | SettingControl::RenderDistance
             | SettingControl::FrameLimit
-            | SettingControl::Quality => {}
+            | SettingControl::ShaderPreset => {}
+            SettingControl::ShaderScreen => {
+                lists.commands.trigger(SettingsPage::Shaders);
+            }
         }
+    }
+
+    /// Steps the shader preset forward on a left click and back on a right click.
+    pub(super) fn click(
+        event: On<'_, '_, PointerClick>,
+        controls: Query<'_, '_, &SettingControl>,
+        mut settings: ResMut<'_, GameSettings>,
+        auto: Res<'_, AutoProfile>,
+    ) {
+        if controls.get(event.entity) != Ok(&SettingControl::ShaderPreset) {
+            return;
+        }
+        let Some(forward) = event.button.cycle_forward() else {
+            return;
+        };
+        settings.shaders.cycle(auto.0, forward);
+        tracing::info!("settings: shader preset {:?}", settings.shaders.preset);
     }
 
     /// Stores a slider's new position in the settings.
@@ -267,18 +305,12 @@ impl SettingsPanel {
         );
     }
 
-    /// Shows current values: slider positions, rail fills, the switch knob and value labels.
+    /// Shows current values: slider values and the vertical sync switch.
     pub(super) fn sync(
         view: SettingsView<'_>,
         panels: Query<'_, '_, Ref<'_, Self>>,
         sliders: Query<'_, '_, (Entity, &SettingControl, &SliderValue)>,
-        mut moving: Query<
-            '_,
-            '_,
-            (&ChildOf, &mut Node, Option<&Gauge>),
-            Moving,
-        >,
-        mut labels: Query<'_, '_, (&ValueLabel, &mut Text)>,
+        mut switches: Query<'_, '_, (&SettingControl, &mut Skin)>,
         mut commands: Commands<'_, '_>,
     ) {
         if !(view.changed() || panels.iter().any(|panel| panel.is_added())) {
@@ -291,31 +323,21 @@ impl SettingsPanel {
                 commands.entity(entity).insert(SliderValue(wanted));
             }
         }
-        for (parent, mut node, gauge) in &mut moving {
-            if gauge == Some(&Gauge::Knob) {
-                node.left = px(if settings.vsync { KNOB.1 } else { KNOB.0 });
-                continue;
-            }
-            let Ok((_, control, _)) = sliders.get(parent.parent()) else {
-                continue;
-            };
-            let Some((start, end, _)) = control.range() else {
-                continue;
-            };
-            let travel = (control.slider_value(settings) - start)
-                / (end - start)
-                * (TRACK - THUMB);
-            // The fill reaches the thumb's center; the thumb itself moves along.
-            if gauge.is_some() {
-                node.width = px(travel + THUMB / 2.);
-            } else {
-                node.left = px(travel);
+        for (control, mut skin) in &mut switches {
+            if *control == SettingControl::Vsync {
+                skin.set_if_neq(Skin::Switch(settings.vsync));
             }
         }
+    }
+
+    /// Shows each value label's current value, on any settings screen.
+    pub(super) fn refresh_labels(
+        view: SettingsView<'_>,
+        mut labels: Query<'_, '_, (Ref<'_, ValueLabel>, &mut Text)>,
+    ) {
         for (label, mut text) in &mut labels {
-            let shown = view.value(label.0);
-            if text.0 != shown {
-                text.0 = shown;
+            if view.changed() || label.is_added() {
+                text.set_if_neq(Text(view.value(label.0)));
             }
         }
     }

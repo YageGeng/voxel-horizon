@@ -1,23 +1,12 @@
 //! The inputs on the settings screen, each naming the preference it edits.
 
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{
-    Button as PressButton, Slider, SliderRange, SliderStep, SliderThumb,
-    SliderValue, TrackClick,
-};
+use bevy::ui_widgets::Button as PressButton;
 
 use super::skin::Skin;
-use super::{GameSettings, Graphics, LocalizedText};
-use crate::theme::{ACCENT, EDGE, GLOW, RAIL, TEXT_BRIGHT};
-
-/// Width of every control, so their left edges line up.
-pub(super) const CONTROL: f32 = 300.;
-/// Slider track width, leaving room for the value beside it.
-pub(super) const TRACK: f32 = 210.;
-/// Slider thumb width; the thumb travels the track minus its own width.
-pub(super) const THUMB: f32 = 14.;
-/// Switch knob offset when off and when on, inside the 42-pixel track.
-pub(super) const KNOB: (f32, f32) = (2., 24.);
+use super::{GameSettings, LocalizedText};
+use crate::theme::{ACCENT, TEXT_BRIGHT};
 
 /// An input on the settings screen, naming the preference it edits.
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
@@ -26,7 +15,10 @@ pub(super) enum SettingControl {
     RenderDistance,
     Vsync,
     FrameLimit,
-    Quality,
+    /// The shader preset, stepped forward by a left click and back by a right click.
+    ShaderPreset,
+    /// Opens the shader settings screen.
+    ShaderScreen,
     Language,
     Font,
     Done,
@@ -42,7 +34,8 @@ impl SettingControl {
             &[
                 Self::Fov,
                 Self::RenderDistance,
-                Self::Quality,
+                Self::ShaderPreset,
+                Self::ShaderScreen,
                 Self::Vsync,
                 Self::FrameLimit,
             ],
@@ -57,7 +50,8 @@ impl SettingControl {
             Self::RenderDistance => "settings.render_distance",
             Self::Vsync => "settings.vsync",
             Self::FrameLimit => "settings.frame_limit",
-            Self::Quality => "settings.quality",
+            Self::ShaderPreset => "settings.shader",
+            Self::ShaderScreen => "settings.shader.screen",
             Self::Language => "settings.language",
             Self::Font => "settings.font",
             Self::Done => "settings.done",
@@ -111,13 +105,22 @@ impl SettingControl {
             .unwrap_or(0)
     }
 
-    /// Spawns the input for this preference: a slider, switch, segments, drop-down or button.
+    /// Spawns the input for this preference: a slider, switch, cycle box, drop-down or button.
     pub(super) fn spawn(self, commands: &mut Commands<'_, '_>) -> Entity {
         let name = Name::new(format!("{self:?} setting"));
         match (self, self.range()) {
-            (_, Some(range)) => self.slider(commands, name, range),
-            (Self::Vsync, None) => self.switch(commands, name),
-            (Self::Quality, None) => self.segments(commands, name),
+            (_, Some((start, end, step))) => Skin::slider(
+                commands,
+                (self, name),
+                ValueLabel(self),
+                start..=end,
+                step,
+            ),
+            (Self::Vsync, None) => Skin::switch(commands, (self, name)),
+            (Self::ShaderPreset, None) => {
+                Skin::cycle(commands, (self, name), ValueLabel(self))
+            }
+            (Self::ShaderScreen, None) => self.open(commands, name),
             (Self::Done | Self::Leave, None) => {
                 Skin::button(commands, self.key()).insert((self, name)).id()
             }
@@ -125,175 +128,24 @@ impl SettingControl {
         }
     }
 
-    /// A rail lit up to a glowing thumb over `start..=end` in `step`s, with the value beside it.
-    fn slider(
-        self,
-        commands: &mut Commands<'_, '_>,
-        name: Name,
-        (start, end, step): (f32, f32, f32),
-    ) -> Entity {
-        let rail = Node {
-            position_type: PositionType::Absolute,
-            left: px(0),
-            top: px(7),
-            height: px(4),
-            border_radius: BorderRadius::all(px(2)),
-            ..default()
-        };
-        let slider = commands
-            .spawn((
-                Slider {
-                    track_click: TrackClick::Snap,
-                    ..default()
-                },
-                SliderRange::new(start, end),
-                SliderStep(step),
-                SliderValue(start),
-                self,
-                name,
-                Node {
-                    width: px(TRACK),
-                    height: px(18),
-                    flex_shrink: 0.,
-                    ..default()
-                },
-                children![
-                    (
-                        Pickable::IGNORE,
-                        Node {
-                            right: px(0),
-                            ..rail.clone()
-                        },
-                        BackgroundColor(RAIL),
-                    ),
-                    (
-                        Gauge::Fill,
-                        Pickable::IGNORE,
-                        rail,
-                        BackgroundColor(ACCENT),
-                        BoxShadow::new(GLOW, px(0), px(0), px(0), px(6)),
-                    ),
-                    (
-                        SliderThumb,
-                        Pickable::IGNORE,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            top: px(2),
-                            width: px(THUMB),
-                            height: px(THUMB),
-                            border: UiRect::all(px(2)),
-                            border_radius: BorderRadius::MAX,
-                            ..default()
-                        },
-                        BackgroundColor(TEXT_BRIGHT),
-                        BorderColor::all(ACCENT),
-                        BoxShadow::new(GLOW, px(0), px(0), px(2), px(8)),
-                    ),
-                ],
-            ))
-            .id();
-        let value = commands
-            .spawn((
-                ValueLabel(self),
-                TextFont::from_font_size(14.),
-                TextColor(ACCENT),
-            ))
-            .id();
+    /// An outlined button opening another screen, labelled with this control's action.
+    fn open(self, commands: &mut Commands<'_, '_>, name: Name) -> Entity {
         commands
-            .spawn(Node {
-                width: px(CONTROL),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                ..default()
-            })
-            .add_children(&[slider, value])
-            .id()
-    }
-
-    /// A pill switch whose knob slides right and lights up when on.
-    fn switch(self, commands: &mut Commands<'_, '_>, name: Name) -> Entity {
-        let switch = commands
             .spawn((
                 PressButton,
                 self,
                 name,
-                Skin::Switch,
-                Node {
-                    width: px(44),
-                    height: px(22),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::MAX,
-                    ..default()
-                },
+                Skin::Field,
+                Skin::field(),
                 children![(
-                    Gauge::Knob,
-                    Pickable::IGNORE,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: px(2),
-                        left: px(KNOB.0),
-                        width: px(16),
-                        height: px(16),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(TEXT_BRIGHT),
-                )],
-            ))
-            .id();
-        // Left-aligned in the control column like the wider inputs.
-        commands
-            .spawn(Node {
-                width: px(CONTROL),
-                ..default()
-            })
-            .add_child(switch)
-            .id()
-    }
-
-    /// One button per graphics tier, the chosen one filled and the tier automatic mode picked
-    /// outlined.
-    fn segments(self, commands: &mut Commands<'_, '_>, name: Name) -> Entity {
-        let bar = commands
-            .spawn((
-                self,
-                name,
-                Node {
-                    width: px(CONTROL),
-                    height: px(28),
-                    padding: UiRect::all(px(2)),
-                    column_gap: px(2),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
-                    ..default()
-                },
-                BorderColor::all(EDGE),
-            ))
-            .id();
-        for tier in [Graphics::Auto, Graphics::Performance, Graphics::High] {
-            commands.spawn((
-                PressButton,
-                Skin::Segment(tier),
-                Name::new(format!("{tier:?} quality")),
-                Node {
-                    flex_grow: 1.,
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(3)),
-                    ..default()
-                },
-                ChildOf(bar),
-                children![(
-                    LocalizedText(tier.key()),
+                    LocalizedText("settings.shader.open"),
                     TextFont::from_font_size(14.),
                     TextColor(TEXT_BRIGHT),
                     TextLayout::no_wrap(),
                     Pickable::IGNORE,
                 )],
-            ));
-        }
-        bar
+            ))
+            .id()
     }
 
     /// An outlined box showing the current choice, with a caret for its list.
@@ -304,16 +156,7 @@ impl SettingControl {
                 self,
                 name,
                 Skin::Field,
-                Node {
-                    width: px(CONTROL),
-                    height: px(28),
-                    padding: UiRect::horizontal(px(10)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
-                    ..default()
-                },
+                Skin::field(),
                 children![
                     (
                         ValueLabel(self),
@@ -351,13 +194,20 @@ impl SettingControl {
 #[require(Text)]
 pub(super) struct ValueLabel(pub(super) SettingControl);
 
-/// A part that moves with its control's value.
-#[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Gauge {
-    /// The lit part of a slider's rail, up to the thumb.
-    Fill,
-    /// The vertical sync switch's knob.
-    Knob,
+/// Which way a click steps a cycle box, which reads its button from the click itself.
+pub(super) trait CycleClick {
+    /// Forward on the primary button, back on the secondary, not at all on the middle one.
+    fn cycle_forward(self) -> Option<bool>;
+}
+
+impl CycleClick for PointerButton {
+    fn cycle_forward(self) -> Option<bool> {
+        match self {
+            Self::Primary => Some(true),
+            Self::Secondary => Some(false),
+            Self::Middle => None,
+        }
+    }
 }
 
 #[cfg(test)]

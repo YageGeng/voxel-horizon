@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, Items, KnappingRecipes};
 use voxel_block::{BlockId, Face, TextureRef};
 use voxel_inventory::KnappingPattern;
-use voxel_render::VoxelMaterials;
+use voxel_render::ItemSurface;
 use voxel_world::{LightFrom, MiningDebris};
 
 use super::{CellRemoved, Knapping};
@@ -31,7 +31,6 @@ pub struct KnapCore {
 #[derive(SystemParam)]
 pub(super) struct CoreAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    voxel: Res<'w, VoxelMaterials>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
     outline: Local<'s, Option<Handle<StandardMaterial>>>,
 }
@@ -223,7 +222,6 @@ impl KnapCore {
             .block
             .zip(blocks.as_deref())
             .map(|(block, blocks)| blocks.0.default_state(block));
-        let material = assets.voxel.for_layer(item.model.layer).clone();
         let outline = assets.outline_material();
         let flake = assets.meshes.add(Self::mesh(work.removed, Some(texture)));
         let keep = assets.meshes.add(Self::mesh(recipe.pattern.waste(), None));
@@ -239,7 +237,7 @@ impl KnapCore {
             Visibility::Hidden,
             LightFrom(player),
             Mesh3d(flake),
-            MeshMaterial3d(material),
+            ItemSurface(item.model.layer),
             ChildOf(grip),
             children![(Mesh3d(keep), MeshMaterial3d(outline))],
         ));

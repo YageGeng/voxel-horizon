@@ -1,8 +1,10 @@
 //! Offscreen readback of opaque walls and production voxel glass through streamed water.
 
 mod above;
+mod exposure;
 mod geometry;
 mod mining;
+mod motion;
 mod sampling;
 mod throughput;
 
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use bevy::app::PluginsState;
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::camera::{Exposure, RenderTarget, ScalingMode};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
@@ -25,7 +27,7 @@ use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::{BlockTextures, GameState, TextureArrayBuilder};
-use voxel_block::{Aabb, ResourceLocation};
+use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
     CameraEnvironment, MeshBuffersExt, VoxelMaterials, VoxelRenderPlugin,
@@ -34,6 +36,18 @@ use voxel_render::{
 
 /// Palette index of the fixture's unshaded white paint; index zero is shaded white.
 const UNSHADED: u16 = 1;
+
+/// Texture layer, after the two panes and the ten crack stages, of white that glows.
+const GLOW: u16 = 12;
+/// Texture layer of dark grey declared with [`EMISSION`] but below its threshold.
+const DIM: u16 = 13;
+/// Texture layer of white without emission.
+const PLAIN: u16 = 14;
+/// Emission declared on [`GLOW`] and [`DIM`].
+const EMISSION: EmissionMeta = EmissionMeta {
+    strength: 2.0,
+    threshold: 0.5,
+};
 
 /// Packed quad in the XY plane facing +Z with Bevy's `Rectangle` corners and UVs; every
 /// corner copies `vertex`'s layer, light and paint.
@@ -141,8 +155,15 @@ impl View {
             .spawn((
                 Camera3d::default(),
                 projection,
-                CameraEnvironment { underwater },
+                CameraEnvironment {
+                    underwater,
+                    ..default()
+                },
                 msaa,
+                // The production camera's exposure, at which custom light keeps its tuned level.
+                Exposure {
+                    ev100: voxel_render::EyeAdaptation::BASE_EV,
+                },
                 Tonemapping::None,
                 DebandDither::Disabled,
                 RenderTarget::Image(target.clone().into()),
@@ -335,6 +356,7 @@ impl Scene {
         });
 
         // Match the generated pack's resolution and keep the two glass panes in layers 0 and 1.
+        let cracks_size = cracks[0].1.texture_descriptor.size;
         let mut builder = TextureArrayBuilder::default();
         for (name, rgba) in
             [("red", [255, 0, 0, 160]), ("blue", [0, 0, 255, 192])]
@@ -353,7 +375,31 @@ impl Scene {
         for (name, image) in cracks {
             builder.push(&name, &image, None).expect("crack layer");
         }
+        let glowing = McMeta::builder().emission(EMISSION).build();
+        for (name, value, meta) in [
+            ("glow", 255, Some(&glowing)),
+            ("dim", 51, Some(&glowing)),
+            ("plain", 255, None),
+        ] {
+            let fill = Image::new_fill(
+                cracks_size,
+                TextureDimension::D2,
+                &[value, value, value, 255],
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::all(),
+            );
+            builder
+                .push(&id(&format!("block/{name}")), &fill, meta)
+                .expect("emission layer");
+        }
         let built = builder.finish();
+        assert_eq!(
+            built.table.get(&id("block/glow")).map(|t| t.base_layer),
+            Some(GLOW)
+        );
+        let emission = world
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::new(built.emissions, RenderAssetUsages::all()));
         let array = world.resource_mut::<Assets<Image>>().add(built.image);
         let animations = world.resource_mut::<Assets<ShaderBuffer>>().add(
             ShaderBuffer::new(built.animations, RenderAssetUsages::all()),
@@ -372,6 +418,7 @@ impl Scene {
                 .fluid_animations(animations.clone())
                 .array(array)
                 .animations(animations)
+                .emission(emission)
                 .paints(paints)
                 .table(built.table)
                 .build(),

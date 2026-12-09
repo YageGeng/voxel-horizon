@@ -1,5 +1,6 @@
 // Both water passes integrate the same disjoint, illuminated intervals up to the visible surface.
 import bevy_render::view::View;
+import super::cell_light::relative_exposure;
 import super::water_optics::{ray_origin, transmission, water_scatter, water_tint};
 
 struct Node {
@@ -127,14 +128,15 @@ fn water_overlay(eye: vec3<f32>, segment: vec3<f32>) -> vec4<f32> {
     return vec4(scatter, 1.0 - through);
 }
 
-// Geometry admitted by a negative orthographic near plane can lie behind the eye.
+// The water in front of `end`, exposed for `camera`. Geometry admitted by a negative
+// orthographic near plane can lie behind the eye.
 fn surface_overlay(camera: View, end: vec3<f32>) -> vec4<f32> {
     let eye = ray_origin(camera, end);
     let segment = end - eye;
     if camera.clip_from_view[3][3] == 1.0 && dot(segment, camera.world_from_view[2].xyz) >= 0.0 {
         return vec4(0.0);
     }
-    return water_overlay(eye, segment);
+    return exposed(camera, water_overlay(eye, segment));
 }
 
 // Blended surfaces retain their own alpha and attenuate only their incoming color.
@@ -144,6 +146,11 @@ fn surface_color(camera: View, end: vec3<f32>, color: vec4<f32>) -> vec4<f32> {
     }
     let overlay = surface_overlay(camera, end);
     return vec4(color.rgb * (1.0 - overlay.a) + overlay.rgb, color.a);
+}
+
+// Scales an overlay's scattered light, computed at EV 13, to `camera`'s exposure.
+fn exposed(camera: View, overlay: vec4<f32>) -> vec4<f32> {
+    return vec4(overlay.rgb * relative_exposure(camera.exposure), overlay.a);
 }
 
 // A sky pixel has no depth. Extend its ray past the root bounds of the finite water scene.

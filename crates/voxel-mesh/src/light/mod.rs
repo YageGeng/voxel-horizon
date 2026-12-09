@@ -14,10 +14,25 @@ use voxel_chunk::{Chunk, ChunkNeighborhood, ChunkPos, LocalPos};
 pub struct LightLevels(u8);
 
 impl LightLevels {
+    /// The brightest sky or block light level.
+    pub const MAX: u8 = 15;
+
     /// Encodes sky deficit and lamp intensity in the same order used by voxel faces.
     #[must_use]
     pub fn new(sky: u8, lamp: u8) -> Self {
         Self(((15 - sky.min(15)) << 4) | lamp.min(15))
+    }
+
+    /// Sky light level, 0 to 15.
+    #[must_use]
+    pub const fn sky(self) -> u8 {
+        15 - (self.0 >> 4)
+    }
+
+    /// Block light level, 0 to 15.
+    #[must_use]
+    pub const fn lamp(self) -> u8 {
+        self.0 & 15
     }
 }
 
@@ -224,5 +239,23 @@ impl CellLights {
                 cells.get(local.index()).copied().unwrap_or_default()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The accessors return what `new` packed, with inputs above 15 clamped.
+    #[test]
+    fn level_accessors_invert_new() {
+        for sky in 0..16 {
+            for lamp in 0..16 {
+                let levels = LightLevels::new(sky, lamp);
+                assert_eq!((levels.sky(), levels.lamp()), (sky, lamp));
+            }
+        }
+        let bright = LightLevels::new(20, 99);
+        assert_eq!((bright.sky(), bright.lamp()), (15, 15));
     }
 }

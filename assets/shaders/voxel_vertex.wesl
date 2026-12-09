@@ -5,6 +5,11 @@ import super::voxel_io::VoxelOutput;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
 
+// [strength, threshold] of each block array layer's emission; zero for layers that do not glow.
+@if(!PREPASS_PIPELINE && VOXEL_EMISSION)
+@group(constants::MATERIAL_BIND_GROUP) @binding(110)
+var<storage, read> layer_emission: array<vec2<f32>>;
+
 // Both packed and editable meshes use the same clip positions and texture coordinates.
 @vertex
 fn vertex(vertex: VoxelInput) -> VoxelOutput {
@@ -20,6 +25,16 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
+    }
+    // Only meshes drawn into the prepass, which are items, reach the motion vector branch;
+    // terrain never enters it.
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+        out.world_position = world_position;
+        let previous = mesh_functions::get_previous_world_from_local(vertex.instance_index);
+        out.previous_world_position = mesh_functions::mesh_position_local_to_world(
+                previous,
+                vec4<f32>(v.position, 1.0),
+            );
     }
     // Zero normals (tilted faces) stay zero and are derived in the fragment stage.
     @if(!PREPASS_PIPELINE) {
@@ -46,5 +61,15 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
     }
     @if(!PREPASS_PIPELINE)
     out.instance_index = vertex.instance_index;
+    // Emission is constant per layer, so it is read once per vertex rather than per
+    // fragment. Flowing water (negative layers) never glows.
+    @if(!PREPASS_PIPELINE && VOXEL_EMISSION) {
+        out.emission = 0u;
+        if v.uv_b.x >= 0.0 {
+            // Clamped so a layer past the table never reads out of bounds.
+            let layer = min(u32(v.uv_b.x + 0.5), arrayLength(&layer_emission) - 1u);
+            out.emission = pack2x16float(layer_emission[layer]);
+        }
+    }
     return out;
 }

@@ -87,7 +87,6 @@ impl Plugin for KnappingPlugin {
                             Knapping::striking
                                 .or_eager(any_with_component::<KnapCore>),
                         )
-                        .run_if(resource_exists::<voxel_render::VoxelMaterials>)
                         .run_if(resource_exists::<Assets<StandardMaterial>>)
                         .run_if(resource_exists::<Assets<Mesh>>),
                     KnappingHint::follow,

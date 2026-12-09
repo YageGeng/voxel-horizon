@@ -1,4 +1,7 @@
-//! The voxel material: StandardMaterial lighting with an array texture.
+//! Voxel block materials, terrain outside the camera prepass and items inside it:
+//! StandardMaterial lighting with the block texture array.
+
+mod item;
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
@@ -18,7 +21,9 @@ use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
 use crate::water::scene::WaterScene;
-use crate::{BiomeMap, PACKED_VERTEX, TerrainFog};
+use crate::{BiomeMap, FogBuffer, PACKED_VERTEX};
+
+pub use item::ItemSurface;
 
 /// Debug rendering of voxel triangles, cycled with F6.
 #[repr(u8)]
@@ -45,29 +50,57 @@ impl DebugView {
     }
 }
 
+/// Light the voxel shaders add beyond Bevy's PBR, compiled in only where the shader options
+/// use it: every extra instruction per fragment shows on integrated GPUs under dense foliage.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect)]
+pub struct VoxelFeatures {
+    /// Bright texels of emissive textures glow.
+    pub emission: bool,
+    /// Custom light follows the view's exposure, which eye adaptation and exposure
+    /// compensation move away from EV 13.
+    pub exposure: bool,
+}
+
+impl Default for VoxelFeatures {
+    /// Everything on, as standalone scenes without shader options expect.
+    fn default() -> Self {
+        Self {
+            emission: true,
+            exposure: true,
+        }
+    }
+}
+
 /// Pipeline specialization key derived from the material extension.
 #[repr(C)]
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct VoxelExtKey {
     debug: DebugView,
+    features: VoxelFeatures,
 }
 
-impl From<&VoxelExt> for VoxelExtKey {
-    /// Only the debug view changes the pipeline; bindings are per-material data.
-    fn from(extension: &VoxelExt) -> Self {
+impl<const PREPASS: bool> From<&VoxelExt<PREPASS>> for VoxelExtKey {
+    /// Only the debug view and the light features change the pipeline; bindings are
+    /// per-material data.
+    fn from(extension: &VoxelExt<PREPASS>) -> Self {
         Self {
             debug: extension.debug,
+            features: extension.features,
         }
     }
 }
 
 /// Material extension binding the block texture array, its animation
 /// table and the face paint palette read by the packed vertex decoder.
+///
+/// `PREPASS` decides whether meshes drawn with it enter the camera prepass, which Bevy fixes
+/// per material type: terrain stays out (water and temporal anti-aliasing recover its depth
+/// and motion after the opaque pass), while items, which move, draw their own motion there.
 #[derive(
     Asset, AsBindGroup, Clone, Debug, Reflect, typed_builder::TypedBuilder,
 )]
 #[bind_group_data(VoxelExtKey)]
-pub struct VoxelExt {
+pub struct VoxelExt<const PREPASS: bool = false> {
     /// All block textures, one layer per texture or animation frame.
     #[texture(100, dimension = "2d_array")]
     #[sampler(101)]
@@ -89,10 +122,10 @@ pub struct VoxelExt {
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub biome: Handle<Image>,
-    /// Haze and border fog applied after lighting.
-    #[uniform(107)]
+    /// Haze and border fog applied after lighting: the shared [`FogBuffer`].
+    #[storage(107, read_only)]
     #[builder(default)]
-    pub fog: TerrainFog,
+    pub fog: Handle<ShaderBuffer>,
     /// Flowing water frames at twice the block edge, like vanilla, kept apart from the block array;
     /// sampled with the block sampler.
     #[texture(108, dimension = "2d_array")]
@@ -102,12 +135,19 @@ pub struct VoxelExt {
     #[storage(109, read_only)]
     #[builder(default)]
     pub fluid_animations: Handle<ShaderBuffer>,
+    /// `[strength, threshold]` per block array layer: the light its bright texels give off.
+    #[storage(110, read_only)]
+    #[builder(default)]
+    pub emission: Handle<ShaderBuffer>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
+    /// Light features compiled into the pipeline; part of the pipeline key, not a binding.
+    #[builder(default)]
+    pub features: VoxelFeatures,
 }
 
-impl VoxelExt {
+impl<const PREPASS: bool> VoxelExt<PREPASS> {
     /// Prepass and shadow shader: alpha-tests cutout texels.
     const PREPASS_SHADER: &str = "shaders/voxel_prepass.wesl";
 
@@ -138,13 +178,37 @@ impl VoxelExt {
         if !prepass {
             defs.extend(["VERTEX_NORMALS", "VERTEX_COLORS"]);
         }
+        Self::define(descriptor, defs);
+        Ok(())
+    }
+
+    /// Adds `defs` to both the vertex and the fragment stage.
+    fn define(
+        descriptor: &mut RenderPipelineDescriptor,
+        defs: impl IntoIterator<Item = &'static str>,
+    ) {
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(fragment) = &mut descriptor.fragment {
                 fragment.shader_defs.push(def.into());
             }
         }
-        Ok(())
+    }
+
+    /// Compiles in the light features the material asks for, in both stages: the vertex
+    /// stage reads emission, the fragment stage applies it.
+    fn apply_features(
+        descriptor: &mut RenderPipelineDescriptor,
+        features: VoxelFeatures,
+    ) {
+        let defs = [
+            (features.emission, "VOXEL_EMISSION"),
+            (features.exposure, "VOXEL_EXPOSURE"),
+        ];
+        Self::define(
+            descriptor,
+            defs.into_iter().filter(|&(on, _)| on).map(|(_, def)| def),
+        );
     }
 
     /// Draws triangle edges for the main pass; x-ray also ignores occlusion. Depth is still
@@ -165,7 +229,7 @@ impl VoxelExt {
     }
 }
 
-impl MaterialExtension for VoxelExt {
+impl<const PREPASS: bool> MaterialExtension for VoxelExt<PREPASS> {
     /// Only blended surfaces need to integrate water before alpha composition.
     fn specialize(
         _: &MaterialExtensionPipeline,
@@ -197,6 +261,7 @@ impl MaterialExtension for VoxelExt {
         }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
+            Self::apply_features(descriptor, key.bind_group_data.features);
             // Terrain skips the prepass, so a normal prepass holds no terrain normals.
             if let Some(fragment) = &mut descriptor.fragment {
                 fragment
@@ -229,48 +294,76 @@ impl MaterialExtension for VoxelExt {
 
     /// Decodes the packed vertex for the forward pass.
     fn vertex_shader() -> ShaderRef {
-        VoxelExt::VERTEX_SHADER.into()
+        Self::VERTEX_SHADER.into()
     }
 
     /// Decodes the packed vertex for prepass and shadow passes.
     fn prepass_vertex_shader() -> ShaderRef {
-        VoxelExt::VERTEX_SHADER.into()
+        Self::VERTEX_SHADER.into()
     }
 
+    /// Forward fragment shader.
     fn fragment_shader() -> ShaderRef {
-        VoxelExt::SHADER.into()
+        Self::SHADER.into()
     }
 
+    /// Prepass and shadow fragment shader.
     fn prepass_fragment_shader() -> ShaderRef {
-        VoxelExt::PREPASS_SHADER.into()
+        Self::PREPASS_SHADER.into()
     }
 
     /// Keeps terrain out of the camera prepass. Water reads terrain depth copied after the
     /// opaque pass instead, which on integrated GPUs costs far less than drawing all terrain
-    /// twice; shadows still use the prepass shaders.
+    /// twice; shadows still use the prepass shaders. Items enter it to write their motion.
     fn enable_prepass() -> bool {
-        false
+        PREPASS
     }
 }
 
-/// Block material: Bevy PBR lighting, fog and shadows, voxel textures.
-pub type VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelExt>;
+/// A voxel material: Bevy PBR lighting, fog and shadows with voxel textures, in or out of the
+/// camera prepass.
+pub type BlockMaterial<const PREPASS: bool> =
+    ExtendedMaterial<StandardMaterial, VoxelExt<PREPASS>>;
 
-/// The three shared block materials, one per render layer.
+/// Block material of terrain, which stays out of the camera prepass.
+pub type VoxelMaterial = BlockMaterial<false>;
+
+/// Item material: the block material for dropped and held items, which also draw into the
+/// camera prepass so temporal anti-aliasing sees their own motion.
+pub type ItemMaterial = BlockMaterial<true>;
+
+/// Three shared materials of one kind, one per block render layer.
 #[derive(Clone, Debug, Resource)]
-pub struct VoxelMaterials {
+pub struct LayerMaterials<M: Asset> {
     /// Opaque faces. No alpha test, so the GPU keeps early depth rejection.
-    pub solid: Handle<VoxelMaterial>,
+    pub solid: Handle<M>,
     /// Cutout faces such as leaves (alpha-tested).
-    pub cutout: Handle<VoxelMaterial>,
+    pub cutout: Handle<M>,
     /// Water, glass and other blended faces.
-    pub translucent: Handle<VoxelMaterial>,
+    pub translucent: Handle<M>,
 }
 
-impl VoxelMaterials {
+/// The shared terrain materials.
+pub type VoxelMaterials = LayerMaterials<VoxelMaterial>;
+
+/// The shared materials of dropped and held items.
+pub type ItemMaterials = LayerMaterials<ItemMaterial>;
+
+impl<M: Asset> Default for LayerMaterials<M> {
+    /// Placeholder handles, for apps that build item models without rendering them.
+    fn default() -> Self {
+        Self {
+            solid: Handle::default(),
+            cutout: Handle::default(),
+            translucent: Handle::default(),
+        }
+    }
+}
+
+impl<M: Asset> LayerMaterials<M> {
     /// Material drawing faces of the given block render layer.
     #[must_use]
-    pub fn for_layer(&self, layer: Layer) -> &Handle<VoxelMaterial> {
+    pub fn for_layer(&self, layer: Layer) -> &Handle<M> {
         match layer {
             Layer::Opaque => &self.solid,
             Layer::Cutout => &self.cutout,
@@ -278,58 +371,109 @@ impl VoxelMaterials {
         }
     }
 
-    /// Creates [`VoxelMaterials`] once the texture array exists.
+    /// All three materials.
+    fn all(&self) -> [&Handle<M>; 3] {
+        [&self.solid, &self.cutout, &self.translucent]
+    }
+}
+
+impl<const PREPASS: bool> LayerMaterials<BlockMaterial<PREPASS>> {
+    /// Compiles all three materials with `features`, leaving unchanged ones alone so their
+    /// pipelines are not re-specialized.
+    pub(crate) fn set_features(
+        &self,
+        assets: &mut Assets<BlockMaterial<PREPASS>>,
+        features: VoxelFeatures,
+    ) {
+        for handle in self.all() {
+            let unchanged = assets
+                .get(handle)
+                .is_none_or(|m| m.extension.features == features);
+            if !unchanged && let Some(mut material) = assets.get_mut(handle) {
+                material.extension.features = features;
+            }
+        }
+    }
+}
+
+/// The bindings every voxel material of a content pack shares.
+#[derive(typed_builder::TypedBuilder)]
+struct VoxelBindings<'a> {
+    textures: &'a BlockTextures,
+    water: &'a WaterScene,
+    biome: &'a BiomeMap,
+    fog: &'a FogBuffer,
+}
+
+impl VoxelBindings<'_> {
+    /// A voxel material for faces blended with `alpha_mode`.
+    fn material<const PREPASS: bool>(
+        &self,
+        alpha_mode: AlphaMode,
+    ) -> BlockMaterial<PREPASS> {
+        let textures = self.textures;
+        ExtendedMaterial {
+            base: StandardMaterial {
+                // Water and glass share a draw; only water shades its back faces.
+                cull_mode: (alpha_mode != AlphaMode::Blend)
+                    .then_some(Face::Back),
+                double_sided: alpha_mode == AlphaMode::Blend,
+                alpha_mode,
+                perceptual_roughness: 1.0,
+                reflectance: 0.1,
+                ..default()
+            },
+            extension: VoxelExt::builder()
+                .array(textures.array.clone())
+                .animations(textures.animations.clone())
+                .emission(textures.emission.clone())
+                .water(self.water.0.clone())
+                .fog(self.fog.0.clone())
+                .paints(textures.paints.clone())
+                .biome(self.biome.image.clone())
+                .fluid(textures.fluid_array.clone())
+                .fluid_animations(textures.fluid_animations.clone())
+                .build(),
+        }
+    }
+
+    /// The three layer materials of one kind.
+    fn layers<const PREPASS: bool>(
+        &self,
+        assets: &mut Assets<BlockMaterial<PREPASS>>,
+    ) -> LayerMaterials<BlockMaterial<PREPASS>> {
+        LayerMaterials {
+            solid: assets.add(self.material(AlphaMode::Opaque)),
+            cutout: assets.add(self.material(AlphaMode::Mask(0.5))),
+            translucent: assets.add(self.material(AlphaMode::Blend)),
+        }
+    }
+}
+
+impl VoxelMaterials {
+    /// Creates [`VoxelMaterials`] and [`ItemMaterials`] once the texture array exists.
     pub(crate) fn create(
         mut commands: Commands<'_, '_>,
         textures: Res<'_, BlockTextures>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         mut images: ResMut<'_, Assets<Image>>,
-        mut materials: ResMut<'_, Assets<VoxelMaterial>>,
+        mut terrain: ResMut<'_, Assets<VoxelMaterial>>,
+        mut items: ResMut<'_, Assets<ItemMaterial>>,
     ) {
         let water = WaterScene::new(&mut buffers);
         let biome = BiomeMap::new(&mut images);
-        let mut make = |alpha_mode| {
-            materials.add(VoxelMaterial {
-                base: StandardMaterial {
-                    // Water and glass share a draw; only water shades its back faces.
-                    cull_mode: (alpha_mode != AlphaMode::Blend)
-                        .then_some(Face::Back),
-                    double_sided: alpha_mode == AlphaMode::Blend,
-                    alpha_mode,
-                    perceptual_roughness: 1.0,
-                    reflectance: 0.1,
-                    ..default()
-                },
-                extension: VoxelExt::builder()
-                    .array(textures.array.clone())
-                    .animations(textures.animations.clone())
-                    .water(water.0.clone())
-                    .paints(textures.paints.clone())
-                    .biome(biome.image.clone())
-                    .fluid(textures.fluid_array.clone())
-                    .fluid_animations(textures.fluid_animations.clone())
-                    .build(),
-            })
-        };
-        let solid = make(AlphaMode::Opaque);
-        let cutout = make(AlphaMode::Mask(0.5));
-        let translucent = make(AlphaMode::Blend);
+        let fog = FogBuffer::new(&mut buffers);
+        let bindings = VoxelBindings::builder()
+            .textures(&textures)
+            .water(&water)
+            .biome(&biome)
+            .fog(&fog)
+            .build();
+        commands.insert_resource(bindings.layers(&mut terrain));
+        commands.insert_resource(bindings.layers(&mut items));
         commands.insert_resource(water);
         commands.insert_resource(biome);
-        commands.insert_resource(VoxelMaterials {
-            solid,
-            cutout,
-            translucent,
-        });
-    }
-
-    /// Gives all three voxel materials `fog`, rebuilding their bind groups.
-    pub fn set_fog(&self, assets: &mut Assets<VoxelMaterial>, fog: TerrainFog) {
-        for handle in [&self.solid, &self.cutout, &self.translucent] {
-            if let Some(mut material) = assets.get_mut(handle) {
-                material.extension.fog = fog;
-            }
-        }
+        commands.insert_resource(fog);
     }
 
     /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.
@@ -353,9 +497,7 @@ impl VoxelMaterials {
             .get(&materials.solid)
             .map_or(DebugView::Off, |m| m.extension.debug)
             .next();
-        for handle in
-            [&materials.solid, &materials.cutout, &materials.translucent]
-        {
+        for handle in materials.all() {
             if let Some(mut material) = assets.get_mut(handle) {
                 material.extension.debug = view;
             }
@@ -371,7 +513,7 @@ mod tests {
     /// The extension is built through its builder; the debug view defaults to normal shading.
     #[test]
     fn voxel_ext_builder_defaults_to_shaded_view() {
-        let extension = VoxelExt::builder()
+        let extension = VoxelExt::<false>::builder()
             .array(Handle::default())
             .animations(Handle::default())
             .biome(Handle::default())

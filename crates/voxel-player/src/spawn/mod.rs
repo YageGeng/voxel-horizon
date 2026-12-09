@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, GameState};
 use voxel_block::{BlockId, BlockRegistry, ViewMedium};
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_render::{CameraEnvironment, TerrainQuality};
+use voxel_render::CameraEnvironment;
 use voxel_world::{Generator, StreamingAnchor};
 use voxel_worldgen::TerrainGenerator;
 
@@ -143,9 +143,7 @@ impl Player {
         mut commands: Commands<'_, '_>,
         site: Res<'_, SpawnSite>,
         saved: Option<Res<'_, SavedPlayer>>,
-        quality: Option<Res<'_, TerrainQuality>>,
     ) {
-        let msaa = quality.as_deref().copied().unwrap_or_default().msaa();
         let feet = saved.as_deref().map_or_else(
             || site.0.as_vec3() + Vec3::new(0.5, 0., 0.5),
             SavedPlayer::position,
@@ -172,7 +170,6 @@ impl Player {
             ))
             .with_child((
                 Camera3d::default(),
-                msaa,
                 PlayerCamera,
                 IsDefaultUiCamera,
                 StreamingAnchor,
@@ -185,7 +182,6 @@ impl Player {
             ));
         commands.spawn((
             Camera3d::default(),
-            msaa,
             Camera {
                 is_active: false,
                 ..default()

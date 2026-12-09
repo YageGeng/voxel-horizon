@@ -10,6 +10,8 @@ use bevy::render::{
     view::{ViewTarget, ViewUniformOffset},
 };
 
+use crate::pipeline::FullscreenPass;
+
 use super::{
     CameraEnvironment,
     pipeline::{WaterBindings, WaterPipeline, WaterPixelEstimates},
@@ -73,11 +75,14 @@ impl WaterPipeline {
         let encoder = ctx.command_encoder();
         let diagnostics = recorder.as_deref();
         let span = diagnostics.time_span(encoder, "underwater_attenuation");
-        let pass = FullscreenPass {
-            group: &bindings.group,
-            offset: offset.offset,
-            viewport: viewport.as_ref(),
-        };
+        // Both stages share the camera's viewport and dynamic view uniform.
+        let offsets = [offset.offset];
+        let pass = FullscreenPass::builder()
+            .label("underwater attenuation")
+            .group(&bindings.group)
+            .offsets(&offsets)
+            .viewport(viewport.as_ref())
+            .build();
         if let Some((pipeline, pixel)) = estimate {
             pass.encode(
                 encoder,
@@ -101,45 +106,5 @@ impl WaterPipeline {
             estimate.map(|(_, pixel)| &pixel.group),
         );
         span.end(encoder);
-    }
-}
-
-/// Both stages share the camera's viewport and dynamic view uniform.
-struct FullscreenPass<'a> {
-    group: &'a BindGroup,
-    offset: u32,
-    viewport: Option<&'a Viewport>,
-}
-
-impl FullscreenPass<'_> {
-    /// Uses identical viewport and uniform offsets in both stages, including split-screen views.
-    fn encode(
-        &self,
-        encoder: &mut CommandEncoder,
-        pipeline: &RenderPipeline,
-        target: RenderPassColorAttachment<'_>,
-        overlay: Option<&BindGroup>,
-    ) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("underwater attenuation"),
-            color_attachments: &[Some(target)],
-            ..default()
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, self.group, &[self.offset]);
-        if let Some(group) = overlay {
-            pass.set_bind_group(1, group, &[]);
-        }
-        if let Some(v) = self.viewport {
-            pass.set_viewport(
-                v.physical_position.x as f32,
-                v.physical_position.y as f32,
-                v.physical_size.x as f32,
-                v.physical_size.y as f32,
-                v.depth.start,
-                v.depth.end,
-            );
-        }
-        pass.draw(0..3, 0..1);
     }
 }

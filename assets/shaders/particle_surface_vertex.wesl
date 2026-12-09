@@ -47,7 +47,14 @@ if directional > 0.0 && (paint & 0x01000000u) != 0u {
     directional *= particle_shadow(surface_position, normal_world);
 }
 let shade = select(1.0, 0.45 + 0.55 * directional, (paint & 0x01000000u) != 0u);
-let illumination = voxel_render::cell_light::illuminate_cell(surface_skylight(sun, shade), vec3<f32>(1.0), sky, lamp);
+let exposure_scale = voxel_render::cell_light::relative_exposure(view.exposure);
+let illumination = voxel_render::cell_light::illuminate_cell(
+    surface_skylight(sun, shade, exposure_scale),
+    vec3<f32>(1.0),
+    sky,
+    lamp,
+    exposure_scale,
+);
 let base_layer = surface_word(face);
 let frames = max(1u, surface_word(face + 2u));
 let duration = max(1u, surface_word(face + 3u));

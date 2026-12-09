@@ -59,11 +59,7 @@ impl FenceScene {
             .register_asset_loader(ImageLoader::new(
                 CompressedImageFormats::empty(),
             ))
-            .insert_resource(VoxelMaterials {
-                solid: Handle::default(),
-                cutout: Handle::default(),
-                translucent: Handle::default(),
-            })
+            .init_resource::<VoxelMaterials>()
             .insert_resource(
                 StreamingConfig::builder()
                     .radius(1)

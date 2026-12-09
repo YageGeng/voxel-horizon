@@ -1,9 +1,9 @@
 //! Sun, atmosphere, the night sky, the time of day and fog.
 
 mod daytime;
+mod exposure;
 mod fog;
 mod probe;
-mod quality;
 mod sky;
 
 use bevy::camera::Exposure;
@@ -19,23 +19,37 @@ use bevy::render::extract_component::ExtractComponent;
 use voxel_assets::GameState;
 
 pub use daytime::DayTime;
-pub use fog::TerrainFog;
+pub use exposure::EyeAdaptation;
+pub use fog::{FogBuffer, TerrainFog};
 pub(crate) use probe::SkyProbePlugin;
 use probe::{InactiveSkyView, SkyProbeLuts};
-pub use quality::TerrainQuality;
 pub(crate) use sky::SkyDome;
 
-/// Components a world camera needs for sky, exposure and distance fog.
+/// Components a world camera needs for sky, exposure and distance fog, and the game state
+/// around its eye that shader effects follow, like the variables Iris gives shader packs.
 ///
 /// Water seen from the air reads the depth of the bed behind it from the depth prepass
 /// texture, which the water plugin fills once the opaque pass has drawn the terrain.
-#[derive(Component, Clone, Copy, Default, ExtractComponent)]
-#[require(DepthPrepass)]
+#[derive(Component, Clone, Copy, ExtractComponent)]
+#[require(DepthPrepass, EyeAdaptation)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, InactiveSkyView, SkyProbeLuts))]
 pub struct CameraEnvironment {
     /// Whether the eye is inside the rendered volume of a water block.
     pub underwater: bool,
+    /// Sky and block light, 0 to 1, of the cell around the eye.
+    pub eye_light: Vec2,
+}
+
+impl Default for CameraEnvironment {
+    /// A dry eye in open daylight, which leaves exposure at its tuned level until the world
+    /// reports the real light.
+    fn default() -> Self {
+        Self {
+            underwater: false,
+            eye_light: Vec2::new(1.0, 0.0),
+        }
+    }
 }
 
 impl CameraEnvironment {
@@ -65,7 +79,6 @@ impl CameraEnvironment {
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,
-        quality: Option<Res<'_, TerrainQuality>>,
     ) {
         commands.spawn((
             Self::atmosphere(media.add(Self::medium())),
@@ -73,16 +86,12 @@ impl CameraEnvironment {
         ));
         commands.spawn((
             DespawnOnExit(GameState::InGame),
+            // Shader options size the shadow cascades when the sun spawns.
             DirectionalLight {
                 shadow_maps_enabled: true,
                 illuminance: lux::RAW_SUNLIGHT,
                 ..default()
             },
-            quality
-                .as_deref()
-                .copied()
-                .unwrap_or_default()
-                .sun_shadows(),
         ));
         tracing::info!("environment spawned: sun and atmosphere");
     }
@@ -95,7 +104,9 @@ impl CameraEnvironment {
             AtmosphereSettings::default(),
             AtmosphereEnvironmentMapLight::default(),
             // RAW_SUNLIGHT is very bright; raise exposure to match.
-            Exposure { ev100: 13.0 },
+            Exposure {
+                ev100: EyeAdaptation::BASE_EV,
+            },
             Tonemapping::AcesFitted,
         )
     }

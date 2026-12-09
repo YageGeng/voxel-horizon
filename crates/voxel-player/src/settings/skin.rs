@@ -1,17 +1,29 @@
-//! How each surface of the settings and title screens answers the pointer and the
-//! preferences it shows.
+//! How each surface of the settings and title screens answers the pointer, and the widgets
+//! built from those surfaces: buttons, boxes, sliders and switches.
+
+use std::ops::RangeInclusive;
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::Button as PressButton;
-
-use voxel_render::TerrainQuality;
-
-use super::{GameSettings, Graphics, LocalizedText};
-use crate::theme::{
-    ACCENT, ACCENT_FILL, ACCENT_HOVER, ACCENT_SOFT, EDGE, FIELD, FIELD_HOVER,
-    GLOW, ROW_HOVER, TEXT_BRIGHT,
+use bevy::ui_widgets::{
+    Button as PressButton, Slider, SliderRange, SliderStep, SliderThumb,
+    SliderValue, TrackClick,
 };
+
+use super::LocalizedText;
+use crate::theme::{
+    ACCENT, ACCENT_FILL, ACCENT_HOVER, EDGE, FIELD, FIELD_HOVER, GLOW, RAIL,
+    ROW_HOVER, TEXT_BRIGHT,
+};
+
+/// Width of every control, so their left edges line up.
+pub(super) const CONTROL: f32 = 300.;
+/// Slider track width, leaving room for the value beside it.
+pub(super) const TRACK: f32 = 210.;
+/// Slider thumb width; the thumb travels the track minus its own width.
+pub(super) const THUMB: f32 = 14.;
+/// Switch knob offset when off and when on, inside the 42-pixel track.
+pub(super) const KNOB: (f32, f32) = (2., 24.);
 
 /// A surface of a menu screen that lights up under the pointer or when chosen.
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
@@ -21,10 +33,8 @@ pub(crate) enum Skin {
     Row,
     /// An outlined box such as a drop-down.
     Field,
-    /// The choice of one graphics tier.
-    Segment(Graphics),
-    /// The vertical sync switch's track.
-    Switch,
+    /// A switch's track, lit while on; its panel keeps the state current.
+    Switch(bool),
     /// The screen's main action.
     Primary,
     /// One entry of an open list.
@@ -34,35 +44,15 @@ pub(crate) enum Skin {
 }
 
 impl Skin {
-    /// Face and outline for this surface, given the pointer, the preferences it shows and
-    /// the tier automatic mode `picked`.
-    fn colors(
-        self,
-        hovered: bool,
-        settings: &GameSettings,
-        picked: Option<Graphics>,
-    ) -> (Color, Color) {
+    /// Face and outline for this surface, given the pointer.
+    fn colors(self, hovered: bool) -> (Color, Color) {
         let lit = |on: Color, off: Color| if hovered { on } else { off };
         match self {
             Self::Row => (lit(ROW_HOVER, Color::NONE), Color::NONE),
             Self::Field => (lit(FIELD_HOVER, FIELD), lit(ACCENT, EDGE)),
-            Self::Segment(tier) if settings.graphics == tier => {
-                (ACCENT_FILL, ACCENT)
-            }
-            // Automatic mode outlines the tier it runs at instead of naming it.
-            Self::Segment(tier)
-                if settings.graphics == Graphics::Auto
-                    && picked == Some(tier) =>
-            {
-                (lit(FIELD_HOVER, Color::NONE), ACCENT_SOFT)
-            }
-            Self::Segment(_) | Self::Choice => {
-                (lit(FIELD_HOVER, Color::NONE), Color::NONE)
-            }
-            Self::Switch if settings.vsync => {
-                (lit(ACCENT_HOVER, ACCENT_FILL), ACCENT)
-            }
-            Self::Switch => (lit(FIELD_HOVER, FIELD), lit(ACCENT, EDGE)),
+            Self::Choice => (lit(FIELD_HOVER, Color::NONE), Color::NONE),
+            Self::Switch(true) => (lit(ACCENT_HOVER, ACCENT_FILL), ACCENT),
+            Self::Switch(false) => (lit(FIELD_HOVER, FIELD), lit(ACCENT, EDGE)),
             Self::Primary => (lit(ACCENT_HOVER, ACCENT_FILL), ACCENT),
             Self::Entry(true) => (FIELD_HOVER, ACCENT),
             Self::Entry(false) => (lit(ROW_HOVER, Color::NONE), Color::NONE),
@@ -100,10 +90,8 @@ impl Skin {
         ))
     }
 
-    /// Repaints surfaces whose pointer state or shown preference changed; idle frames write nothing.
+    /// Repaints surfaces whose pointer state or shown state changed; idle frames write nothing.
     pub(super) fn paint(
-        settings: Res<'_, GameSettings>,
-        quality: Option<Res<'_, TerrainQuality>>,
         mut surfaces: Query<
             '_,
             '_,
@@ -115,14 +103,244 @@ impl Skin {
             ),
         >,
     ) {
-        let changed = settings.is_changed()
-            || quality.as_ref().is_some_and(Res::is_changed);
-        let picked = quality.as_deref().copied().map(Graphics::from);
         for (skin, hovered, mut face, mut edge) in &mut surfaces {
-            if changed || skin.is_changed() || hovered.is_changed() {
-                let (fill, line) = skin.colors(hovered.0, &settings, picked);
+            if skin.is_changed() || hovered.is_changed() {
+                let (fill, line) = skin.colors(hovered.0);
                 face.set_if_neq(BackgroundColor(fill));
                 edge.set_if_neq(BorderColor::all(line));
+            }
+        }
+    }
+
+    /// A rail lit up to a glowing thumb over `start..=end` in `step`s, with the value beside it.
+    /// `input` marks the slider for its panel and `value` the label showing its value.
+    pub(super) fn slider(
+        commands: &mut Commands<'_, '_>,
+        input: impl Bundle,
+        value: impl Bundle,
+        range: RangeInclusive<f32>,
+        step: f32,
+    ) -> Entity {
+        let (start, end) = range.into_inner();
+        let rail = Node {
+            position_type: PositionType::Absolute,
+            left: px(0),
+            top: px(7),
+            height: px(4),
+            border_radius: BorderRadius::all(px(2)),
+            ..default()
+        };
+        let slider = commands
+            .spawn((
+                Slider {
+                    track_click: TrackClick::Snap,
+                    ..default()
+                },
+                SliderRange::new(start, end),
+                SliderStep(step),
+                SliderValue(start),
+                input,
+                Node {
+                    width: px(TRACK),
+                    height: px(18),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+                children![
+                    (
+                        Pickable::IGNORE,
+                        Node {
+                            right: px(0),
+                            ..rail.clone()
+                        },
+                        BackgroundColor(RAIL),
+                    ),
+                    (
+                        Gauge::Fill,
+                        Pickable::IGNORE,
+                        rail,
+                        BackgroundColor(ACCENT),
+                        BoxShadow::new(GLOW, px(0), px(0), px(0), px(6)),
+                    ),
+                    (
+                        SliderThumb,
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: px(2),
+                            width: px(THUMB),
+                            height: px(THUMB),
+                            border: UiRect::all(px(2)),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(TEXT_BRIGHT),
+                        BorderColor::all(ACCENT),
+                        BoxShadow::new(GLOW, px(0), px(0), px(2), px(8)),
+                    ),
+                ],
+            ))
+            .id();
+        let value = commands
+            .spawn((value, TextFont::from_font_size(14.), TextColor(ACCENT)))
+            .id();
+        commands
+            .spawn(Node {
+                width: px(CONTROL),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .add_children(&[slider, value])
+            .id()
+    }
+
+    /// A pill switch whose knob slides right and lights up when on; `input` marks it for its
+    /// panel, which keeps its [`Skin::Switch`] state current.
+    pub(super) fn switch(
+        commands: &mut Commands<'_, '_>,
+        input: impl Bundle,
+    ) -> Entity {
+        let switch = commands
+            .spawn((
+                PressButton,
+                input,
+                Skin::Switch(false),
+                Node {
+                    width: px(44),
+                    height: px(22),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                children![(
+                    Gauge::Knob,
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: px(2),
+                        left: px(KNOB.0),
+                        width: px(16),
+                        height: px(16),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BackgroundColor(TEXT_BRIGHT),
+                )],
+            ))
+            .id();
+        // Left-aligned in the control column like the wider inputs.
+        commands
+            .spawn(Node {
+                width: px(CONTROL),
+                ..default()
+            })
+            .add_child(switch)
+            .id()
+    }
+
+    /// The outlined box every boxed input shares.
+    pub(super) fn field() -> Node {
+        Node {
+            width: px(CONTROL),
+            height: px(28),
+            padding: UiRect::horizontal(px(10)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(4)),
+            ..default()
+        }
+    }
+
+    /// An outlined box showing the current choice. It is not a `Button`, which would also
+    /// activate on a right click; clicks arrive as `PointerClick` and carry their button.
+    /// `input` marks the box for its panel and `value` the label showing the choice.
+    pub(super) fn cycle(
+        commands: &mut Commands<'_, '_>,
+        input: impl Bundle,
+        value: impl Bundle,
+    ) -> Entity {
+        commands
+            .spawn((
+                input,
+                Skin::Field,
+                Self::field(),
+                children![(
+                    value,
+                    TextFont::from_font_size(14.),
+                    TextColor(TEXT_BRIGHT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                )],
+            ))
+            .id()
+    }
+}
+
+/// A part that moves with its control's value.
+#[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Gauge {
+    /// The lit part of a slider's rail, up to the thumb.
+    Fill,
+    /// A switch's knob, placed by the switch's [`Skin::Switch`] state.
+    Knob,
+}
+
+/// Parts that move with a slider's value: its thumb and its lit rail.
+type SliderParts = Or<(With<SliderThumb>, With<Gauge>)>;
+
+impl Gauge {
+    /// Moves every slider's thumb to its value and lights its rail up to the thumb's center,
+    /// on any screen.
+    pub(super) fn place_sliders(
+        sliders: Query<'_, '_, (&SliderValue, &SliderRange)>,
+        mut parts: Query<
+            '_,
+            '_,
+            (&ChildOf, &mut Node, Option<&Self>),
+            SliderParts,
+        >,
+    ) {
+        for (parent, mut node, gauge) in &mut parts {
+            if gauge == Some(&Self::Knob) {
+                continue;
+            }
+            let Ok((value, range)) = sliders.get(parent.parent()) else {
+                continue;
+            };
+            let span = (range.end() - range.start()).max(f32::EPSILON);
+            let travel = (value.0 - range.start()) / span * (TRACK - THUMB);
+            if gauge.is_some() {
+                let width = px(travel + THUMB / 2.);
+                if node.width != width {
+                    node.width = width;
+                }
+            } else if node.left != px(travel) {
+                node.left = px(travel);
+            }
+        }
+    }
+
+    /// Slides each switch's knob to the side its [`Skin::Switch`] state shows, on any screen.
+    pub(super) fn place_knobs(
+        switches: Query<'_, '_, Ref<'_, Skin>>,
+        mut knobs: Query<'_, '_, (&ChildOf, &Self, &mut Node)>,
+    ) {
+        for (parent, gauge, mut node) in &mut knobs {
+            if *gauge != Self::Knob {
+                continue;
+            }
+            let Ok(skin) = switches.get(parent.parent()) else {
+                continue;
+            };
+            let left = px(if *skin == Skin::Switch(true) {
+                KNOB.1
+            } else {
+                KNOB.0
+            });
+            if node.left != left {
+                node.left = left;
             }
         }
     }

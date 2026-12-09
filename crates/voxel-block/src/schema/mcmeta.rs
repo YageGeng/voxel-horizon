@@ -3,18 +3,39 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use typed_builder::TypedBuilder;
 
 /// A `*.png.mcmeta` file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
 pub struct McMeta {
     /// Animation settings; absent for still textures.
+    #[builder(default, setter(strip_option))]
     pub animation: Option<AnimationMeta>,
     /// Optional alpha multiplier in 255ths, applied before building mipmaps.
     #[serde(rename = "horizon:opacity")]
+    #[builder(default, setter(strip_option))]
     pub opacity: Option<u8>,
     /// Preserves the silhouette at the renderer's half-alpha cutoff when filtering this texture.
     #[serde(default, rename = "horizon:preserve_alpha_coverage")]
+    #[builder(default)]
     pub preserve_alpha_coverage: bool,
+    /// Light the texture's bright texels give off on their own; absent for unlit textures.
+    #[serde(rename = "horizon:emission")]
+    #[builder(default, setter(strip_option))]
+    pub emission: Option<EmissionMeta>,
+}
+
+/// Emission of a texture's bright texels, such as a torch's flame. Texels fade in from
+/// `threshold` to `threshold + 0.15` of their brightest channel, so darker parts of the same
+/// texture (the stick) stay unlit.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct EmissionMeta {
+    /// Added light at full mask, as a multiple of the texel's color at EV 13.
+    pub strength: f32,
+    /// Brightest-channel value in linear light, 0 to 1 (after sRGB decoding, so 0.5 is about
+    /// sRGB 188), where texels start to glow; they reach full strength 0.15 above it
+    /// (`EMISSION_FADE` in `voxel.wesl`).
+    pub threshold: f32,
 }
 
 /// Animation settings of a vertical frame strip.
@@ -59,6 +80,19 @@ mod tests {
         let a = m.animation.unwrap();
         assert_eq!(a.frametime, 2);
         assert!(a.other.contains_key("interpolate"));
+    }
+
+    /// Emission lives under the engine's own key and is absent by default.
+    #[test]
+    fn emission_reads_the_horizon_key() {
+        let m = McMeta::from_json(
+            r#"{"horizon:emission":{"strength":6.0,"threshold":0.55}}"#,
+        )
+        .unwrap();
+        let emission = m.emission.unwrap();
+        assert!((emission.strength - 6.0).abs() < 1e-6);
+        assert!((emission.threshold - 0.55).abs() < 1e-6);
+        assert!(McMeta::from_json("{}").unwrap().emission.is_none());
     }
 
     /// frametime is in ticks of 50 ms and defaults to one tick.

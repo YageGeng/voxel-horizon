@@ -32,11 +32,7 @@ fn display() -> ItemDisplay {
 fn scene() -> (App, Entity) {
     let mut app = common::player_app(true);
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
-    app.insert_resource(VoxelMaterials {
-        solid: Handle::default(),
-        cutout: Handle::default(),
-        translucent: Handle::default(),
-    });
+    app.init_resource::<VoxelMaterials>();
     let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
     app.insert_resource(Items(Arc::new(common::pickaxe_items(
         &blocks,

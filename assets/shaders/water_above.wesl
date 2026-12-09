@@ -78,8 +78,9 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
 
 // What the eye sees at the front side of a water face at `position` with face normal
 // `normal`: reflected sky and sun over the lit texture `color` over the water body over the
-// bed behind it. `sky_light` and `lamp` are the face's light levels (0..1). Returns straight
-// alpha, so standard blending lets through only the bed's light that crosses the water.
+// bed behind it. `sky_light` and `lamp` are the face's light levels (0..1) and
+// `exposure_scale` the terrain's relative exposure. Returns straight alpha, so standard
+// blending lets through only the bed's light that crosses the water.
 fn water_above(
     color: vec4<f32>,
     frag_coord: vec4<f32>,
@@ -87,6 +88,7 @@ fn water_above(
     normal: vec3<f32>,
     sky_light: f32,
     lamp: f32,
+    exposure_scale: f32,
 ) -> vec4<f32> {
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
@@ -121,6 +123,9 @@ fn water_above(
     let entering = (1.0 - fresnel) * (1.0 - color.a);
     let alpha = 1.0 - entering * through;
     let rgb = shine + (1.0 - fresnel) * color.a * color.rgb
-        + entering * (1.0 - through) * water_scatter(water_tint(position.xz), sky_light, lamp);
+        // Scattering is computed at EV 13; the reflected sky and the glint already carry
+        // view.exposure.
+        + entering * (1.0 - through) * water_scatter(water_tint(position.xz), sky_light, lamp)
+            * exposure_scale;
     return vec4(rgb / max(alpha, 1e-4), alpha);
 }

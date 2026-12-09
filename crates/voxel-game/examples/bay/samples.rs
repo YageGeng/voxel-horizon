@@ -206,7 +206,10 @@ mod tests {
         };
         app.world_mut().spawn((
             StreamingAnchor,
-            CameraEnvironment { underwater: true },
+            CameraEnvironment {
+                underwater: true,
+                ..default()
+            },
             RenderTarget::Image(Handle::<Image>::default().into()),
         ));
         app

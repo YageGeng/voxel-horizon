@@ -1,11 +1,9 @@
 //! Publishes a sampled chunk light as a per-instance mesh tag.
 use bevy::ecs::{change_detection::Tick, query::QueryData};
 use bevy::{mesh::MeshTag, prelude::*};
-use voxel_chunk::ChunkPos;
 
 use super::DroppedItem;
-use crate::ChunkMap;
-use crate::lighting::{ChunkIllumination, LightDemand};
+use crate::lighting::LightReader;
 
 #[derive(Component, Default)]
 pub(super) struct ItemLight(Option<(IVec3, Entity, Tick)>);
@@ -33,9 +31,7 @@ pub(super) struct LitObject {
 impl ItemLight {
     /// Requests each object's occupied field and updates its tag on cell or light changes.
     pub(super) fn sample(
-        map: Res<'_, ChunkMap>,
-        fields: Query<'_, '_, Ref<'_, ChunkIllumination>>,
-        mut demand: ResMut<'_, LightDemand>,
+        mut lights: LightReader<'_, '_>,
         holders: Query<'_, '_, &GlobalTransform>,
         mut objects: Query<'_, '_, LitObject>,
     ) {
@@ -57,23 +53,14 @@ impl ItemLight {
                 (None, None) => object.global.translation(),
             };
             let cell = position.floor().as_ivec3();
-            let (chunk, local) = ChunkPos::from_world(cell);
-            let Some(&id) = map.0.get(&chunk) else {
-                continue;
-            };
-            demand.extend([chunk]);
-            let Ok(field) = fields.get(id) else {
-                continue;
-            };
-            let stamp = Some((cell, id, field.last_changed()));
-            if object.sample.0 != stamp
-                && let Some(lights) = &field.0
+            if let Some(sample) = lights.sample(cell)
+                && object.sample.0 != Some(sample.stamp)
             {
                 object.tag.set_if_neq(MeshTag::new(u32::from(u8::from(
-                    lights.at(local),
+                    sample.levels,
                 ))));
                 object.visibility.set_if_neq(Visibility::Inherited);
-                object.sample.0 = stamp;
+                object.sample.0 = Some(sample.stamp);
             }
         }
     }

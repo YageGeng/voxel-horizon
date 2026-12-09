@@ -1,0 +1,6 @@
+{
+  "horizon:emission": {
+    "strength": 6.0,
+    "threshold": 0.55
+  }
+}

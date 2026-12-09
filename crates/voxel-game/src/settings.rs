@@ -1,18 +1,17 @@
 //! The player's saved preferences: loaded at launch, applied to the window, frame pacing and
-//! render quality, and written back after changes.
+//! shader options, and written back after changes.
 
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use bevy::render::renderer::RenderAdapterInfo;
 use bevy::settings::{SaveSettingsDeferred, SaveSettingsSync, SettingsPlugin};
 use bevy::window::{PresentMode, PrimaryWindow};
 use voxel_player::GameSettings;
-use voxel_render::TerrainQuality;
+use voxel_render::{AutoProfile, ShaderOptions};
 use voxel_world::StreamingConfig;
 
 /// Loads [`GameSettings`] from `voxel-horizon/settings.toml` in the user's config directory
-/// (`~/.config` on Linux) and keeps the window, frame cap, render quality and terrain streaming
+/// (`~/.config` on Linux) and keeps the window, frame cap, shader options and terrain streaming
 /// radius in step with them.
 ///
 /// Only the game executable adds this, so examples and tests never touch the player's file.
@@ -27,7 +26,7 @@ impl Plugin for SavedSettings {
             Update,
             (
                 Self::apply_vsync,
-                Self::apply_quality,
+                Self::apply_shaders,
                 Self::apply_render_distance,
                 Self::save_later,
             )
@@ -59,18 +58,20 @@ impl SavedSettings {
         }
     }
 
-    /// Resolves the chosen graphics tier, letting the GPU type decide in automatic mode.
-    fn apply_quality(
-        settings: Res<'_, GameSettings>,
-        adapter: Res<'_, RenderAdapterInfo>,
-        mut quality: ResMut<'_, TerrainQuality>,
+    /// Renders with the chosen shader preset or custom options, letting the adapter decide
+    /// what automatic means. A fixed preset also stores the options it renders with, so the
+    /// saved file shows real values to anyone who edits it.
+    fn apply_shaders(
+        mut settings: ResMut<'_, GameSettings>,
+        auto: Res<'_, AutoProfile>,
+        mut options: ResMut<'_, ShaderOptions>,
     ) {
-        quality.set_if_neq(
-            settings
-                .graphics
-                .tier()
-                .unwrap_or_else(|| adapter.device_type.into()),
-        );
+        let effective = settings.shaders.effective(auto.0);
+        // Custom options are their own effective value, so only fixed presets write back.
+        if settings.shaders.options != effective {
+            settings.shaders.options = effective;
+        }
+        options.set_if_neq(effective);
     }
 
     /// Streams terrain out to the chosen distance; other preference changes leave the
@@ -142,6 +143,22 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use voxel_render::ShaderProfile;
+
+    /// A preset that is not custom writes the options it renders with back into the
+    /// settings, so the saved file shows what actually renders.
+    #[test]
+    fn fixed_presets_store_their_effective_options() {
+        let mut world = World::new();
+        world.insert_resource(GameSettings::default());
+        world.insert_resource(AutoProfile(ShaderProfile::Low));
+        world.insert_resource(ShaderProfile::High.options());
+        world.run_system_once(SavedSettings::apply_shaders).unwrap();
+        let low = ShaderProfile::Low.options();
+        assert_eq!(world.resource::<ShaderOptions>(), &low);
+        assert_eq!(world.resource::<GameSettings>().shaders.options, low);
+    }
 
     /// No cap and late frames never wait; an early frame waits for the rest of its budget.
     #[test]

@@ -20,7 +20,9 @@ fn open_sky_fragments_follow_the_solar_spectrum() {
     let world = scene.app.world_mut();
     let mut cameras = world.query_filtered::<Entity, With<Camera3d>>();
     let camera = cameras.single(world).expect("one offscreen camera");
-    world.entity_mut(camera).insert(Exposure { ev100: 13. });
+    world.entity_mut(camera).insert(Exposure {
+        ev100: voxel_render::EyeAdaptation::BASE_EV,
+    });
     world.insert_resource(DayTime {
         ticks: 6000,
         advance: false,

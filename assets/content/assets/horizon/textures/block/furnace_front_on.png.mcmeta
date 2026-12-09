@@ -2,5 +2,9 @@
   "animation": {
     "interpolate": true,
     "frametime": 40
+  },
+  "horizon:emission": {
+    "strength": 4.0,
+    "threshold": 0.6
   }
 }

@@ -1,0 +1,258 @@
+//! The value catalog: one entry per shader option, with its domain and the code that reads and
+//! writes it on [`ShaderOptions`]. The settings screen, change marks, reset and repair all go
+//! through it, so adding an option needs only its presentation entries on the settings
+//! screen, not new widgets.
+
+use std::ops::RangeInclusive;
+
+use super::{
+    AntiAliasing, PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize,
+    ToneMapper,
+};
+
+/// One option's value, as the settings screen passes it around.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OptionValue {
+    /// Position in a list of choices.
+    Index(usize),
+    /// A slider value.
+    Number(f32),
+    /// A switch.
+    Flag(bool),
+}
+
+/// The values an option can take.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionDomain {
+    /// One of this many choices.
+    Choices(usize),
+    /// A number inside `range`, on multiples of `step`.
+    Range {
+        /// Smallest and largest value.
+        range: RangeInclusive<f32>,
+        /// Distance between neighboring values.
+        step: f32,
+    },
+    /// On or off.
+    Flag,
+}
+
+/// Every option the shader settings screen offers.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ShaderOption {
+    /// [`ShadowOptions::map_size`](super::ShadowOptions::map_size).
+    ShadowMapSize,
+    /// [`ShadowOptions::cascades`](super::ShadowOptions::cascades).
+    ShadowCascades,
+    /// [`LightingOptions::emission`](super::LightingOptions::emission).
+    TextureEmission,
+    /// [`PostOptions::anti_aliasing`].
+    AntiAliasing,
+    /// [`PostOptions::sharpening`].
+    Sharpening,
+    /// [`PostOptions::bloom`].
+    Bloom,
+    /// [`PostOptions::eye_adaptation`].
+    EyeAdaptation,
+    /// [`PostOptions::exposure_compensation`].
+    ExposureCompensation,
+    /// [`PostOptions::tone_mapper`].
+    ToneMapper,
+    /// [`PostOptions::saturation`].
+    Saturation,
+}
+
+/// An option whose value is one of a fixed list of variants.
+pub trait Choices: Copy + Default + PartialEq + 'static {
+    /// The variants in menu order.
+    const ALL: &'static [Self];
+
+    /// This variant's position in [`Self::ALL`].
+    fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&c| c == self)
+            .unwrap_or_default()
+    }
+
+    /// The next variant, or the previous one when not `forward`, wrapping around the list.
+    #[must_use]
+    fn step(self, forward: bool) -> Self {
+        let back = Self::ALL.len().saturating_sub(1);
+        Self::at(self.index() + if forward { 1 } else { back })
+    }
+
+    /// The variant at `index`, wrapping past either end of the list.
+    fn at(index: usize) -> Self {
+        Self::ALL
+            .get(index % Self::ALL.len().max(1))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl ShaderOption {
+    /// All options in menu order.
+    pub const ALL: [Self; 10] = [
+        Self::ShadowMapSize,
+        Self::ShadowCascades,
+        Self::TextureEmission,
+        Self::AntiAliasing,
+        Self::Sharpening,
+        Self::Bloom,
+        Self::EyeAdaptation,
+        Self::ExposureCompensation,
+        Self::ToneMapper,
+        Self::Saturation,
+    ];
+
+    /// The values this option can take.
+    #[must_use]
+    pub fn domain(self) -> OptionDomain {
+        let percent = |range| OptionDomain::Range { range, step: 0.05 };
+        match self {
+            Self::ShadowMapSize => {
+                OptionDomain::Choices(ShadowMapSize::ALL.len())
+            }
+            Self::ShadowCascades => {
+                OptionDomain::Choices(ShadowCascades::ALL.len())
+            }
+            Self::AntiAliasing => {
+                OptionDomain::Choices(AntiAliasing::ALL.len())
+            }
+            Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
+            Self::Sharpening => percent(PostOptions::SHARPENING),
+            Self::Bloom => percent(PostOptions::BLOOM),
+            Self::Saturation => percent(PostOptions::SATURATION),
+            Self::ExposureCompensation => OptionDomain::Range {
+                range: PostOptions::EXPOSURE_COMPENSATION,
+                step: 0.25,
+            },
+            Self::EyeAdaptation | Self::TextureEmission => OptionDomain::Flag,
+        }
+    }
+
+    /// This option's current value in `options`.
+    #[must_use]
+    pub fn get(self, options: &ShaderOptions) -> OptionValue {
+        let post = &options.post;
+        match self {
+            Self::ShadowMapSize => {
+                OptionValue::Index(options.shadows.map_size.index())
+            }
+            Self::ShadowCascades => {
+                OptionValue::Index(options.shadows.cascades.index())
+            }
+            Self::AntiAliasing => {
+                OptionValue::Index(post.anti_aliasing.index())
+            }
+            Self::ToneMapper => OptionValue::Index(post.tone_mapper.index()),
+            Self::Sharpening => OptionValue::Number(post.sharpening),
+            Self::Bloom => OptionValue::Number(post.bloom),
+            Self::Saturation => OptionValue::Number(post.saturation),
+            Self::ExposureCompensation => {
+                OptionValue::Number(post.exposure_compensation)
+            }
+            Self::EyeAdaptation => OptionValue::Flag(post.eye_adaptation),
+            Self::TextureEmission => {
+                OptionValue::Flag(options.lighting.emission)
+            }
+        }
+    }
+
+    /// Writes `value` into `options`: numbers are clamped into the range and snapped to the
+    /// step, choice indices wrap, and a value of the wrong kind is ignored.
+    pub fn set(self, options: &mut ShaderOptions, value: OptionValue) {
+        let domain = self.domain();
+        let post = &mut options.post;
+        match (self, value) {
+            (Self::ShadowMapSize, OptionValue::Index(i)) => {
+                options.shadows.map_size = ShadowMapSize::at(i);
+            }
+            (Self::ShadowCascades, OptionValue::Index(i)) => {
+                options.shadows.cascades = ShadowCascades::at(i);
+            }
+            (Self::AntiAliasing, OptionValue::Index(i)) => {
+                post.anti_aliasing = AntiAliasing::at(i);
+            }
+            (Self::ToneMapper, OptionValue::Index(i)) => {
+                post.tone_mapper = ToneMapper::at(i);
+            }
+            (Self::Sharpening, OptionValue::Number(v)) => {
+                post.sharpening = domain.snap(v);
+            }
+            (Self::Bloom, OptionValue::Number(v)) => {
+                post.bloom = domain.snap(v)
+            }
+            (Self::Saturation, OptionValue::Number(v)) => {
+                post.saturation = domain.snap(v);
+            }
+            (Self::ExposureCompensation, OptionValue::Number(v)) => {
+                post.exposure_compensation = domain.snap(v);
+            }
+            (Self::EyeAdaptation, OptionValue::Flag(on)) => {
+                post.eye_adaptation = on;
+            }
+            (Self::TextureEmission, OptionValue::Flag(on)) => {
+                options.lighting.emission = on;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl OptionDomain {
+    /// Clamps `value` into a range domain and snaps it to the step; other domains return it
+    /// unchanged. Snapping divides a whole number of steps by the steps per unit, so a
+    /// snapped 0.3 is bit-identical to the literal `0.3` the presets use.
+    fn snap(&self, value: f32) -> f32 {
+        let Self::Range { range, step } = self else {
+            return value;
+        };
+        let per_unit = (1.0 / step).round();
+        let snapped = (value * per_unit).round() / per_unit;
+        snapped.clamp(*range.start(), *range.end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ShaderProfile;
+
+    /// Each preset's value of each option survives a write into another preset and a read.
+    #[test]
+    fn every_option_round_trips() {
+        for profile in ShaderProfile::ALL {
+            let source = profile.options();
+            for option in ShaderOption::ALL {
+                let mut target = ShaderProfile::Low.options();
+                option.set(&mut target, option.get(&source));
+                assert_eq!(
+                    option.get(&target),
+                    option.get(&source),
+                    "{profile:?} {option:?}"
+                );
+            }
+        }
+    }
+
+    /// Numbers clamp into the range and snap to the step; indices wrap.
+    #[test]
+    fn set_clamps_and_snaps() {
+        let mut options = ShaderProfile::Low.options();
+        let exposure = ShaderOption::ExposureCompensation;
+        exposure.set(&mut options, OptionValue::Number(5.0));
+        assert_eq!(exposure.get(&options), OptionValue::Number(2.0));
+        exposure.set(&mut options, OptionValue::Number(0.3));
+        assert_eq!(exposure.get(&options), OptionValue::Number(0.25));
+        let bloom = ShaderOption::Bloom;
+        bloom.set(&mut options, OptionValue::Number(0.33));
+        assert_eq!(bloom.get(&options), OptionValue::Number(0.35));
+        ShaderOption::AntiAliasing.set(&mut options, OptionValue::Index(5));
+        assert_eq!(options.post.anti_aliasing, AntiAliasing::Smaa);
+        // A value of the wrong kind leaves the option alone.
+        bloom.set(&mut options, OptionValue::Flag(true));
+        assert_eq!(bloom.get(&options), OptionValue::Number(0.35));
+    }
+}

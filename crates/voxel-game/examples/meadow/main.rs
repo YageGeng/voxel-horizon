@@ -20,7 +20,7 @@ use bevy::{
 use voxel_assets::{GameState, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::PlayerSet;
-use voxel_render::TerrainQuality;
+use voxel_render::ShaderProfile;
 
 /// Records raw wall-clock frame intervals or an independently acknowledged capture sequence.
 #[derive(Resource)]
@@ -107,7 +107,7 @@ impl Output {
     }
 }
 
-/// Starts a fresh game with a fixed quality budget, window size, seed and uncapped redraws.
+/// Starts a fresh game with the low shader preset, window size, seed and uncapped redraws.
 fn main() -> AppExit {
     const USAGE: &str = "Usage: meadow <output-directory> [--shots]";
     let mut args = std::env::args_os().skip(1);
@@ -161,7 +161,7 @@ fn main() -> AppExit {
             );
     }
     app.insert_resource(WorldSeed(Route::SEED))
-        .insert_resource(TerrainQuality::Performance)
+        .insert_resource(ShaderProfile::Low.options())
         .insert_resource(WinitSettings::continuous())
         .insert_resource(Output {
             directory,

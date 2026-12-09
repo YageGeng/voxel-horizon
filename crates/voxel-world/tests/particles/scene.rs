@@ -3,7 +3,9 @@ use std::sync::{Arc, Once, mpsc};
 use std::time::{Duration, Instant};
 
 use bevy::app::PluginsState;
-use bevy::camera::{RenderTarget, ScalingMode, visibility::RenderLayers};
+use bevy::camera::{
+    Exposure, RenderTarget, ScalingMode, visibility::RenderLayers,
+};
 use bevy::color::ColorToComponents;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::ecs::system::RunSystemOnce;
@@ -120,6 +122,10 @@ impl Scene {
                     ..default()
                 },
                 Msaa::Off,
+                // The production camera's exposure, at which custom light keeps its tuned level.
+                Exposure {
+                    ev100: voxel_render::EyeAdaptation::BASE_EV,
+                },
                 Tonemapping::None,
                 DebandDither::Disabled,
                 RenderTarget::Image(target.clone().into()),

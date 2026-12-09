@@ -26,10 +26,10 @@ use bevy::{
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
-use voxel_render::TerrainQuality;
+use voxel_render::{ShaderOptions, ShaderProfile};
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
-/// Runs the normal game with an optional quality override and a bounded frame sample.
+/// Runs the normal game with an optional shader preset override and a bounded frame sample.
 fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins(GamePlugin)
@@ -37,6 +37,10 @@ fn main() -> AppExit {
     let mut compare = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if let Ok(profile) = arg.parse::<ShaderProfile>() {
+            app.insert_resource(profile.options());
+            continue;
+        }
         match arg.as_str() {
             "shot" => {
                 let Some(path) = args.next() else {
@@ -89,15 +93,12 @@ fn main() -> AppExit {
             "small" => {
                 app.add_systems(Startup, SpawnFrames::small_window);
             }
-            "high" => {
-                app.insert_resource(TerrainQuality::High);
-            }
-            "performance" => {
-                app.insert_resource(TerrainQuality::Performance);
+            "fullscreen" => {
+                app.add_systems(Startup, SpawnFrames::fullscreen);
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [high|performance] [small] [rear] [passes] [travel] [shot <png>]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [rear] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
             }
@@ -190,6 +191,15 @@ impl SpawnFrames {
         window.resolution.set(960., 540.);
     }
 
+    /// Covers the whole monitor at its native resolution, which frame budgets are set for.
+    fn fullscreen(
+        mut window: Single<'_, '_, &mut Window, With<PrimaryWindow>>,
+    ) {
+        window.mode = bevy::window::WindowMode::BorderlessFullscreen(
+            bevy::window::MonitorSelection::Current,
+        );
+    }
+
     /// Face the wooded hillside at the shipped spawn instead of the adjacent dirt wall.
     fn face_canopy(mut players: Query<'_, '_, &mut Look, Added<Look>>) {
         for mut look in &mut players {
@@ -204,7 +214,7 @@ impl SpawnFrames {
         stats: Option<Res<'_, StreamingStats>>,
         time: Res<'_, Time<Real>>,
         window: Single<'_, '_, &Window, With<PrimaryWindow>>,
-        quality: Res<'_, TerrainQuality>,
+        options: Res<'_, ShaderOptions>,
         diagnostics: Res<'_, DiagnosticsStore>,
         shot: Option<Res<'_, ShotPath>>,
         mut commands: Commands<'_, '_>,
@@ -242,7 +252,7 @@ impl SpawnFrames {
             let ms = |frame: Duration| frame.as_secs_f64() * 1000.;
             println!(
                 "{:?} at {}x{} (scale {}), {} frames: {:.1} FPS, median {:.2} ms, P95 {:.2} ms",
-                *quality,
+                options.profile(),
                 window.physical_width(),
                 window.physical_height(),
                 window.scale_factor(),

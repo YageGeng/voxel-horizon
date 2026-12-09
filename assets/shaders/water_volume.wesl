@@ -2,7 +2,7 @@
 import bevy_render::view::View;
 import super::water_sharing::smooth_overlay;
 import voxel_render::water_optics::{ray_origin, surface_position};
-import voxel_render::water_surface::{sky_distance, surface_overlay, water_overlay};
+import voxel_render::water_surface::{exposed, sky_distance, surface_overlay, water_overlay};
 
 @group(0) @binding(0)
 var<uniform> view: View;
@@ -36,7 +36,7 @@ fn overlay(position: vec2<f32>, depth: f32) -> vec4<f32> {
     if view.clip_from_view[3][3] != 1.0 {
         direction = normalize(end - eye);
     }
-    return water_overlay(eye, direction * sky_distance(eye));
+    return exposed(view, water_overlay(eye, direction * sky_distance(eye)));
 }
 
 // Device depth is affine over a rasterized triangle. For the standard four-sample pattern,

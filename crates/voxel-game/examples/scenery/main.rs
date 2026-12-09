@@ -2,9 +2,9 @@
 //! screenshot at each, so look changes (biome colors, fog, lighting, water) can be compared
 //! from the same poses. A water source poured on a slope near spawn shows flowing water.
 //!
-//! `cargo run -p voxel-game --release --example scenery -- <out-dir> [high|performance]`
+//! `cargo run -p voxel-game --release --example scenery -- <out-dir> [low|medium|high|ultra] [ticks]`
 //!
-//! Without a tier the adapter picks one, as in the game.
+//! Without a preset the adapter picks one, as in the game.
 
 use std::path::PathBuf;
 
@@ -12,9 +12,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use voxel_assets::WorldSeed;
+use voxel_block::BlockId;
 use voxel_game::GamePlugin;
 use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
-use voxel_render::{DayTime, TerrainQuality};
+use voxel_render::{DayTime, ShaderProfile};
 use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.
@@ -50,7 +51,14 @@ impl View {
     /// Column at the top of a slope near spawn that steps down seven blocks over the next
     /// eight toward +x; a source poured on it runs downhill while the first view holds.
     const STREAM_SOURCE: IVec2 = IVec2::new(-2, 4);
-    const VIEWS: [Self; 12] = [
+    /// Column over a sealed stone chamber dug under the spawn hills, lit only by a torch:
+    /// where exposure adapts to the dark and the torch's flame blooms.
+    const CAVE: IVec2 = IVec2::new(8, -6);
+    /// Depth of the chamber's floor below the surface.
+    const CAVE_DEPTH: i32 = 14;
+    /// Height of the chamber, in blocks.
+    const CAVE_HEIGHT: i32 = 4;
+    const VIEWS: [Self; 13] = [
         // Down the slope east of spawn, looking west up the steps at the water poured on its
         // top as it runs toward the eye in sloped, flowing surfaces.
         Self {
@@ -130,6 +138,14 @@ impl View {
             focus: Vec3::new(16., 8., -424.),
             offset: Vec3::new(14., 26., 14.),
         },
+        // Inside the sealed chamber under (8, -6), looking down across it at the torch on its
+        // floor after the eye has had the view's hold to adapt to the dark. The focus stays
+        // on the chamber's column, whose surface the chamber's depth is measured from.
+        Self {
+            name: "cave",
+            focus: Vec3::new(8.5, -13.5, -6.5),
+            offset: Vec3::new(-2.5, 1.8, 2.3),
+        },
     ];
 
     /// Spectator transform at this view, looking at the focus point.
@@ -140,6 +156,46 @@ impl View {
         let focus = self.focus + Vec3::Y * ground as f32;
         Transform::from_translation(focus + self.offset)
             .looking_at(focus, Vec3::Y)
+    }
+
+    /// Hollows a 7×7 chamber [`Self::CAVE_DEPTH`] blocks under [`Self::CAVE`] and stands a
+    /// torch on its floor one block -z of the center, under the cave view's focus; the rock
+    /// around seals it from the sky.
+    fn dig_cave(world: &mut VoxelWorld<'_, '_>, terrain: &Generator) {
+        let ground = terrain.0.surface_height(Self::CAVE.x, Self::CAVE.y);
+        let floor = ground - Self::CAVE_DEPTH;
+        let registry = world.registry();
+        let Some(torch) = registry
+            .block_by_name("torch")
+            .map(|block| registry.default_state(block))
+        else {
+            tracing::warn!("there is no torch to light the cave");
+            return;
+        };
+        for x in -3..=3 {
+            for z in -3..=3 {
+                for y in 0..Self::CAVE_HEIGHT {
+                    let cell = IVec3::new(
+                        Self::CAVE.x + x,
+                        floor + y,
+                        Self::CAVE.y + z,
+                    );
+                    if let Err(error) = world.set_block(cell, BlockId::AIR) {
+                        tracing::warn!(
+                            "could not dig the cave at {cell}: {error}"
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        // The cell whose center the cave view aims at: (8.5, -6.5), since the view takes its
+        // ground height from the column the focus truncates to.
+        let center = IVec3::new(Self::CAVE.x, floor, Self::CAVE.y - 1);
+        match world.set_block(center, torch) {
+            Ok(_) => tracing::info!("lit a cave at {center}"),
+            Err(error) => tracing::warn!("could not light the cave: {error}"),
+        }
     }
 
     /// Switches to the spectator once the spawn area is loaded, holds each view and
@@ -180,6 +236,9 @@ impl View {
                     }
                     None => tracing::warn!("there is no water to pour"),
                 }
+                if let Some(world) = capture.world.as_mut() {
+                    Self::dig_cave(world, &terrain);
+                }
             }
             2 => keys.release(KeyCode::F4),
             _ => {}
@@ -209,7 +268,7 @@ impl View {
 }
 
 /// Runs the game on the reference seed without the player's avatar in view: `scenery
-/// [out] [high|performance] [ticks]`, the clock stopped at `ticks`, by default
+/// [out] [low|medium|high|ultra] [ticks]`, the clock stopped at `ticks`, by default
 /// [`DayTime::TUNED`], when the sun stands where the views were tuned.
 fn main() -> AppExit {
     let mut args = std::env::args().skip(1);
@@ -217,20 +276,16 @@ fn main() -> AppExit {
         .next()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let mut app = App::new();
-    match args.next().as_deref() {
-        None => {}
-        Some("high") => {
-            app.insert_resource(TerrainQuality::High);
-        }
-        Some("performance") => {
-            app.insert_resource(TerrainQuality::Performance);
-        }
-        // A mistyped tier must not fall back to the adapter's pick and mislabel the shots.
-        Some(other) => {
-            eprintln!(
-                "unknown quality tier {other}, expected high or performance"
-            );
-            return AppExit::error();
+    if let Some(name) = args.next() {
+        // A mistyped preset must not fall back to the adapter's pick and mislabel the shots.
+        match name.parse::<ShaderProfile>() {
+            Ok(profile) => {
+                app.insert_resource(profile.options());
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                return AppExit::error();
+            }
         }
     }
     let ticks = match args.next().map(|ticks| ticks.parse()) {

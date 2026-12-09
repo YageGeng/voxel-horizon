@@ -1,9 +1,10 @@
 //! Streaming settings.
 
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_chunk::Chunk;
-use voxel_render::{TerrainFog, VoxelMaterial, VoxelMaterials};
+use voxel_render::{FogBuffer, TerrainFog};
 
 /// How far and how fast chunks stream.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
@@ -55,22 +56,19 @@ impl StreamingConfig {
     /// Where the border fog starts, as a fraction of where it ends.
     const FOG_START: f32 = 0.6;
 
-    /// Moves the voxel materials' border fog with the meshed radius, and gives it to
-    /// materials created after the radius was set. Other frames leave the materials alone,
-    /// so their bind groups are not rebuilt.
+    /// Moves the border fog of every voxel and item material with the meshed radius, and
+    /// gives it to the shared fog buffer once it is created. Other frames leave the buffer
+    /// alone.
     pub(crate) fn fade_border(
         config: Res<'_, Self>,
-        materials: Option<Res<'_, VoxelMaterials>>,
-        mut assets: ResMut<'_, Assets<VoxelMaterial>>,
+        fog_buffer: Res<'_, FogBuffer>,
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
     ) {
-        let Some(materials) = materials else {
-            return;
-        };
-        if !config.is_changed() && !materials.is_added() {
+        if !config.is_changed() && !fog_buffer.is_added() {
             return;
         }
         let fog = TerrainFog::from(&*config);
-        materials.set_fog(&mut assets, fog);
+        fog_buffer.set(&mut buffers, fog);
         tracing::info!(
             "terrain fades out from {:.0} to {:.0} blocks at radius {}",
             fog.border_start,
@@ -97,58 +95,45 @@ impl StreamingConfig {
 mod tests {
     use super::*;
 
-    /// Materials get the fog once they exist and again when the radius changes; frames
-    /// without changes leave them unmodified.
+    /// The shared fog buffer gets the fog once it exists and again when the radius changes;
+    /// frames without changes leave it unmodified.
     #[test]
     fn fade_border_follows_the_radius() {
         let mut world = World::new();
         world.init_resource::<StreamingConfig>();
-        world.init_resource::<Assets<VoxelMaterial>>();
+        world.init_resource::<Assets<ShaderBuffer>>();
         let mut schedule = Schedule::default();
-        schedule.add_systems(StreamingConfig::fade_border);
-        // Before the materials exist there is nothing to update.
+        schedule.add_systems(
+            StreamingConfig::fade_border.run_if(resource_exists::<FogBuffer>),
+        );
+        // Before the buffer exists there is nothing to update.
         schedule.run(&mut world);
-        let mut assets = world.resource_mut::<Assets<VoxelMaterial>>();
-        let [solid, cutout, translucent] = [(); 3].map(|()| {
-            assets.add(VoxelMaterial {
-                base: StandardMaterial::default(),
-                extension: voxel_render::VoxelExt::builder()
-                    .array(Handle::default())
-                    .animations(Handle::default())
-                    .water(Handle::default())
-                    .paints(Handle::default())
-                    .biome(Handle::default())
-                    .build(),
-            })
-        });
-        world.insert_resource(VoxelMaterials {
-            solid: solid.clone(),
-            cutout,
-            translucent,
-        });
-        let fog_of = |world: &World| {
+        let fog =
+            FogBuffer::new(&mut world.resource_mut::<Assets<ShaderBuffer>>());
+        let handle = fog.0.clone();
+        world.insert_resource(fog);
+        let words = |world: &World| {
             world
-                .resource::<Assets<VoxelMaterial>>()
-                .get(&solid)
-                .map(|m| m.extension.fog)
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&handle)
+                .and_then(|b| b.cast_slice::<f32>().map(<[f32]>::to_vec))
         };
+        let written = |fog: TerrainFog| Some(Vec::<f32>::from(fog));
         schedule.run(&mut world);
-        let fog = TerrainFog::from(&StreamingConfig::default());
-        assert_eq!(fog_of(&world), Some(fog));
+        let far = TerrainFog::from(&StreamingConfig::default());
+        assert_eq!(words(&world), written(far));
         world.resource_mut::<StreamingConfig>().radius = 4;
         schedule.run(&mut world);
         let near =
             TerrainFog::from(&StreamingConfig::builder().radius(4).build());
-        assert_eq!(fog_of(&world), Some(near));
+        assert_eq!(words(&world), written(near));
         // An idle frame keeps a fog written behind the system's back.
-        if let Some(mut material) = world
-            .resource_mut::<Assets<VoxelMaterial>>()
-            .get_mut(&solid)
-        {
-            material.extension.fog = fog;
-        }
+        world
+            .resource::<FogBuffer>()
+            .clone()
+            .set(&mut world.resource_mut::<Assets<ShaderBuffer>>(), far);
         schedule.run(&mut world);
-        assert_eq!(fog_of(&world), Some(fog));
+        assert_eq!(words(&world), written(far));
     }
 
     /// Border fog ends inside the terrain the camera can see from anywhere in its anchor

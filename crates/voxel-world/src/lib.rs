@@ -7,6 +7,7 @@ mod config;
 mod connections;
 mod drops;
 mod edit;
+mod eye;
 mod fluid;
 mod furnace;
 mod generate;
@@ -22,7 +23,6 @@ mod streaming;
 mod task;
 mod tick;
 mod translucent;
-mod underwater;
 mod unload;
 mod visibility;
 
@@ -150,8 +150,9 @@ impl Plugin for VoxelWorldPlugin {
             )
             .add_systems(
                 PostUpdate,
-                VoxelReader::update_camera_media
+                VoxelReader::update_eye
                     .after(bevy::transform::TransformSystems::Propagate)
+                    .before(voxel_render::RenderSet::Exposure)
                     .run_if(in_state(GameState::InGame)),
             )
             .add_systems(
@@ -164,7 +165,8 @@ impl Plugin for VoxelWorldPlugin {
                         .after(ChunkPlanner::plan)
                         .in_set(StreamingSet::Plan)
                         .run_if(resource_exists::<voxel_render::BiomeMap>),
-                    StreamingConfig::fade_border,
+                    StreamingConfig::fade_border
+                        .run_if(resource_exists::<voxel_render::FogBuffer>),
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.
                     (GenTask::collect, GenTask::dispatch)

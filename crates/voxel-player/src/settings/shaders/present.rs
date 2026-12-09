@@ -1,0 +1,181 @@
+//! How each shader option appears on the settings screen: its category, text and number
+//! format. Values, ranges and steps live with the options in `voxel-render`.
+
+use voxel_render::ShaderOption;
+
+/// A tab of the shader settings screen, like the sub-screens of Iris's shader options.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ShaderCategory {
+    /// Shadows and light the voxel shaders add.
+    Lighting,
+    /// Anti-aliasing, bloom, exposure and grading.
+    Post,
+}
+
+impl ShaderCategory {
+    /// Tabs in screen order.
+    pub(crate) const ALL: [Self; 2] = [Self::Lighting, Self::Post];
+
+    /// Translation key of the tab's name.
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Lighting => "settings.shader.category.lighting",
+            Self::Post => "settings.shader.category.post",
+        }
+    }
+}
+
+/// How a slider's number reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NumberFormat {
+    /// `50%`.
+    Percent,
+    /// `+0.50 EV`.
+    Ev,
+    /// `1.00`.
+    Ratio,
+}
+
+impl NumberFormat {
+    /// `value` written in this format.
+    pub(crate) fn show(self, value: f32) -> String {
+        match self {
+            Self::Percent => format!("{:.0}%", value * 100.),
+            Self::Ev => format!("{value:+.2} EV"),
+            Self::Ratio => format!("{value:.2}"),
+        }
+    }
+}
+
+/// The settings screen's view of a shader option.
+pub(crate) trait ShaderPresentation {
+    /// The tab the option is listed under.
+    fn category(self) -> ShaderCategory;
+    /// Translation key of the option's name.
+    fn key(self) -> &'static str;
+    /// Translation key of what the option does and roughly what it costs.
+    fn description(self) -> &'static str;
+    /// Translation keys of a choice option's values, in index order; empty otherwise.
+    fn choice_keys(self) -> &'static [&'static str];
+    /// How a slider option's number reads.
+    fn format(self) -> NumberFormat;
+}
+
+impl ShaderPresentation for ShaderOption {
+    /// Lighting for shadow and emission options, post-processing for the rest.
+    fn category(self) -> ShaderCategory {
+        match self {
+            Self::ShadowMapSize
+            | Self::ShadowCascades
+            | Self::TextureEmission => ShaderCategory::Lighting,
+            Self::AntiAliasing
+            | Self::Sharpening
+            | Self::Bloom
+            | Self::EyeAdaptation
+            | Self::ExposureCompensation
+            | Self::ToneMapper
+            | Self::Saturation => ShaderCategory::Post,
+        }
+    }
+
+    /// `settings.shader.<option>`.
+    fn key(self) -> &'static str {
+        match self {
+            Self::ShadowMapSize => "settings.shader.shadow_map_size",
+            Self::ShadowCascades => "settings.shader.shadow_cascades",
+            Self::TextureEmission => "settings.shader.texture_emission",
+            Self::AntiAliasing => "settings.shader.anti_aliasing",
+            Self::Sharpening => "settings.shader.sharpening",
+            Self::Bloom => "settings.shader.bloom",
+            Self::EyeAdaptation => "settings.shader.eye_adaptation",
+            Self::ExposureCompensation => {
+                "settings.shader.exposure_compensation"
+            }
+            Self::ToneMapper => "settings.shader.tone_mapper",
+            Self::Saturation => "settings.shader.saturation",
+        }
+    }
+
+    /// `settings.shader.<option>.desc`.
+    fn description(self) -> &'static str {
+        match self {
+            Self::ShadowMapSize => "settings.shader.shadow_map_size.desc",
+            Self::ShadowCascades => "settings.shader.shadow_cascades.desc",
+            Self::TextureEmission => "settings.shader.texture_emission.desc",
+            Self::AntiAliasing => "settings.shader.anti_aliasing.desc",
+            Self::Sharpening => "settings.shader.sharpening.desc",
+            Self::Bloom => "settings.shader.bloom.desc",
+            Self::EyeAdaptation => "settings.shader.eye_adaptation.desc",
+            Self::ExposureCompensation => {
+                "settings.shader.exposure_compensation.desc"
+            }
+            Self::ToneMapper => "settings.shader.tone_mapper.desc",
+            Self::Saturation => "settings.shader.saturation.desc",
+        }
+    }
+
+    /// `settings.shader.<option>.<value>` for each choice, in the options' index order.
+    fn choice_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::ShadowMapSize => &[
+                "settings.shader.shadow_map_size.1024",
+                "settings.shader.shadow_map_size.2048",
+                "settings.shader.shadow_map_size.4096",
+            ],
+            Self::ShadowCascades => &[
+                "settings.shader.shadow_cascades.two",
+                "settings.shader.shadow_cascades.four",
+            ],
+            Self::AntiAliasing => &[
+                "settings.shader.anti_aliasing.off",
+                "settings.shader.anti_aliasing.smaa",
+                "settings.shader.anti_aliasing.msaa4",
+                "settings.shader.anti_aliasing.taa",
+            ],
+            Self::ToneMapper => &[
+                "settings.shader.tone_mapper.aces",
+                "settings.shader.tone_mapper.agx",
+                "settings.shader.tone_mapper.tony_mc_mapface",
+            ],
+            Self::Sharpening
+            | Self::Bloom
+            | Self::TextureEmission
+            | Self::EyeAdaptation
+            | Self::ExposureCompensation
+            | Self::Saturation => &[],
+        }
+    }
+
+    /// EV for exposure compensation, a plain ratio for saturation, percent otherwise.
+    fn format(self) -> NumberFormat {
+        match self {
+            Self::ExposureCompensation => NumberFormat::Ev,
+            Self::Saturation => NumberFormat::Ratio,
+            _ => NumberFormat::Percent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_render::{OptionDomain, ShaderProfile};
+
+    /// Every option has a tab, and every choice option names each of its values.
+    #[test]
+    fn every_option_is_presented() {
+        for option in ShaderOption::ALL {
+            assert!(ShaderCategory::ALL.contains(&option.category()));
+            if let OptionDomain::Choices(count) = option.domain() {
+                assert_eq!(option.choice_keys().len(), count, "{option:?}");
+            }
+        }
+        let options = ShaderProfile::High.options();
+        assert!(matches!(
+            ShaderOption::Bloom.get(&options),
+            voxel_render::OptionValue::Number(_)
+        ));
+        assert_eq!(NumberFormat::Ev.show(0.5), "+0.50 EV");
+        assert_eq!(NumberFormat::Percent.show(0.35), "35%");
+    }
+}

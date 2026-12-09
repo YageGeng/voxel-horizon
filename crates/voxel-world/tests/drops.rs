@@ -11,7 +11,7 @@ use voxel_assets::{Blocks, GameState, Items};
 use voxel_block::{BlockId, Face, ItemDisplay};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{Container, ItemStack};
-use voxel_render::{VoxelMaterial, VoxelMaterials};
+use voxel_render::{ItemSurface, VoxelMaterial, VoxelMaterials};
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkMap, DroppedItem, DroppedItemPlugin,
 };
@@ -115,9 +115,9 @@ fn mined_item_arcs_and_spins_on_a_slab() {
     assert!((resting.y..=resting.y + 0.051).contains(&next.translation.y));
 }
 
-/// Model handles are shared by kind, and glass uses the blended terrain material.
+/// Model handles are shared by kind, and glass draws on the blended render layer.
 #[test]
-fn drops_share_model_geometry_and_select_material_by_layer() {
+fn drops_share_model_geometry_and_keep_their_render_layer() {
     let mut app = scene();
     let a = spawn(&mut app, "slab", 1, Vec3::new(1., 2., 2.));
     let b = spawn(&mut app, "slab", 1, Vec3::new(4., 2., 2.));
@@ -134,14 +134,14 @@ fn drops_share_model_geometry_and_select_material_by_layer() {
     assert!(vertices.iter().all(|v| v.item_light));
     assert!(vertices.iter().all(|v| (-0.5..=0.).contains(&v.position.y)));
     assert_eq!(mesh.attributes().count(), 1);
-    let materials = w.resource::<VoxelMaterials>();
+    // The renderer attaches the material of the family in use to these layers.
     assert_eq!(
-        w.get::<MeshMaterial3d<VoxelMaterial>>(a).unwrap().0,
-        materials.solid
+        w.get::<ItemSurface>(a),
+        Some(&ItemSurface(voxel_block::Layer::Opaque))
     );
     assert_eq!(
-        w.get::<MeshMaterial3d<VoxelMaterial>>(glass).unwrap().0,
-        materials.translucent
+        w.get::<ItemSurface>(glass),
+        Some(&ItemSurface(voxel_block::Layer::Translucent))
     );
 }
 

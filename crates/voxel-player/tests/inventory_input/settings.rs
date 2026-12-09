@@ -1,43 +1,19 @@
 //! The Escape settings screen, translated interface text and the hovered item's name.
 use bevy::input::ButtonState;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui_widgets::ValueChange;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use super::{button, center, common, key, layout, named, pointer, tap};
+use super::{
+    button, captured_scene, center, click_named, common, key, layout, named,
+    pointer, tap, texts,
+};
 use common::press;
 use voxel_player::{
-    GameSettings, Inventory, Item, MoveIntent, PlayerCamera, SpectatorCamera,
+    GameSettings, Inventory, Item, MoveIntent, PlayerCamera, ShaderPreset,
+    SpectatorCamera,
 };
-
-/// A focused window holding a captured cursor, as during play.
-fn captured_scene() -> (App, Entity) {
-    let mut app = common::player_app(true);
-    let window = app
-        .world_mut()
-        .spawn((
-            Window::default(),
-            PrimaryWindow,
-            CursorOptions {
-                grab_mode: CursorGrabMode::Locked,
-                visible: false,
-                ..default()
-            },
-        ))
-        .id();
-    app.update();
-    (app, window)
-}
-
-/// Every visible text, for checking what the player reads.
-fn texts(app: &mut App) -> Vec<String> {
-    let world = app.world_mut();
-    world
-        .query::<&Text>()
-        .iter(world)
-        .map(|text| text.0.clone())
-        .collect()
-}
 
 /// Escape opens settings that block play and free the cursor; Escape again gives both back.
 /// With the inventory open, Escape only closes the inventory.
@@ -81,8 +57,8 @@ fn escape_opens_settings_that_hold_the_pointer_until_closed() {
     assert!(named(&mut app, "Settings screen").is_none());
 }
 
-/// The language list switches every label to Chinese, the switch, tier segments and slider
-/// apply at once, and Done closes the screen; idle frames leave the text alone.
+/// The language list switches every label to Chinese, the switch and slider apply at once,
+/// and Done closes the screen; idle frames leave the text alone.
 #[test]
 fn settings_controls_translate_text_and_move_the_lens() {
     let (mut app, _) = captured_scene();
@@ -92,12 +68,7 @@ fn settings_controls_translate_text_and_move_the_lens() {
     assert_eq!(app.world().resource::<GameSettings>().language, "zh_cn");
     assert!(named(&mut app, "Language choice zh_cn").is_none());
     press(&mut app, "Vsync setting");
-    press(&mut app, "High quality");
-    let settings = app.world().resource::<GameSettings>();
-    assert_eq!(
-        (settings.vsync, settings.graphics),
-        (false, voxel_player::Graphics::High)
-    );
+    assert!(!app.world().resource::<GameSettings>().vsync);
     let shown = texts(&mut app);
     for expected in ["设置", "视野", "简体中文", "背包已满"] {
         assert!(
@@ -231,4 +202,42 @@ fn reopened_inventory_labels_the_same_offhand() {
         assert_eq!(app.world().get::<Text>(label).unwrap().0, "副手");
         tap(&mut app, KeyCode::Escape);
     }
+}
+
+/// The shader preset box steps forward on a left click and back on a right click, names
+/// automatic's resolved preset and shows custom edits as custom.
+#[test]
+fn preset_button_cycles_both_ways() {
+    let (mut app, window) = captured_scene();
+    tap(&mut app, KeyCode::Escape);
+    let preset =
+        |app: &App| app.world().resource::<GameSettings>().shaders.preset;
+    assert_eq!(preset(&app), ShaderPreset::Auto);
+    assert!(texts(&mut app).iter().any(|t| t == "Automatic (High)"));
+    click_named(
+        &mut app,
+        window,
+        "ShaderPreset setting",
+        PointerButton::Primary,
+    );
+    assert_eq!(preset(&app), ShaderPreset::Low);
+    click_named(
+        &mut app,
+        window,
+        "ShaderPreset setting",
+        PointerButton::Secondary,
+    );
+    click_named(
+        &mut app,
+        window,
+        "ShaderPreset setting",
+        PointerButton::Secondary,
+    );
+    assert_eq!(preset(&app), ShaderPreset::Ultra);
+    app.world_mut()
+        .resource_mut::<GameSettings>()
+        .shaders
+        .custom = true;
+    app.update();
+    assert!(texts(&mut app).iter().any(|t| t == "Custom"));
 }

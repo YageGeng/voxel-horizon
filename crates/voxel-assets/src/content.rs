@@ -59,6 +59,9 @@ pub struct BlockTextures {
     pub array: Handle<Image>,
     /// `[frames, frame_ms]` per layer, read by the voxel shader.
     pub animations: Handle<ShaderBuffer>,
+    /// `[strength, threshold]` per layer: how brightly a layer's bright texels glow.
+    #[builder(default)]
+    pub emission: Handle<ShaderBuffer>,
     /// Frame count and duration per texture layer for particle material tables.
     #[builder(default)]
     pub layer_animations: Vec<[u32; 2]>,

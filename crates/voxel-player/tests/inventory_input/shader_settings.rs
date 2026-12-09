@@ -1,0 +1,137 @@
+//! The shader settings screen: categories, cycling choices both ways, change marks against
+//! the picked preset, reset, and descriptions of the hovered option.
+
+use bevy::picking::hover::Hovered;
+use bevy::picking::pointer::PointerButton;
+use bevy::prelude::*;
+use bevy::ui_widgets::ValueChange;
+
+use super::{captured_scene, click_named, common, named, tap, texts};
+use common::press;
+use voxel_player::{GameSettings, ShaderPreset};
+use voxel_render::{AntiAliasing, ShaderProfile};
+
+/// A captured scene on the high preset with the shader settings screen open.
+fn shader_screen() -> (App, Entity) {
+    let (mut app, window) = captured_scene();
+    app.world_mut()
+        .resource_mut::<GameSettings>()
+        .shaders
+        .preset = ShaderPreset::High;
+    tap(&mut app, KeyCode::Escape);
+    press(&mut app, "ShaderScreen setting");
+    (app, window)
+}
+
+/// The anti-aliasing the settings now render with.
+fn anti_aliasing(app: &App) -> AntiAliasing {
+    app.world()
+        .resource::<GameSettings>()
+        .shaders
+        .effective(ShaderProfile::High)
+        .post
+        .anti_aliasing
+}
+
+/// Rows of the screen that are shown.
+fn shown_rows(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query::<(&Name, &Node)>()
+        .iter(world)
+        .filter(|(name, node)| {
+            name.as_str().ends_with(" shader row")
+                && node.display != Display::None
+        })
+        .count()
+}
+
+/// The settings screen opens the shader screen; Escape steps back to settings, then to play.
+#[test]
+fn shader_settings_open_from_settings_and_escape_returns() {
+    let (mut app, _) = shader_screen();
+    assert!(named(&mut app, "Shader settings screen").is_some());
+    assert!(named(&mut app, "Settings screen").is_none());
+    tap(&mut app, KeyCode::Escape);
+    assert!(named(&mut app, "Shader settings screen").is_none());
+    assert!(named(&mut app, "Settings screen").is_some());
+    tap(&mut app, KeyCode::Escape);
+    assert!(named(&mut app, "Settings screen").is_none());
+}
+
+/// A right click steps a choice back once, a left click forward; returning to the preset's
+/// value is no longer custom.
+#[test]
+fn right_press_then_click_steps_back_once() {
+    let (mut app, window) = shader_screen();
+    press(&mut app, "Post tab");
+    let row = "AntiAliasing shader option";
+    click_named(&mut app, window, row, PointerButton::Secondary);
+    assert_eq!(anti_aliasing(&app), AntiAliasing::Msaa4);
+    assert!(app.world().resource::<GameSettings>().shaders.custom);
+    click_named(&mut app, window, row, PointerButton::Primary);
+    assert_eq!(anti_aliasing(&app), AntiAliasing::Taa);
+    assert!(!app.world().resource::<GameSettings>().shaders.custom);
+}
+
+/// An edited value is marked until reset restores the preset.
+#[test]
+fn edited_rows_are_marked_and_reset_restores_the_base() {
+    let (mut app, _) = shader_screen();
+    press(&mut app, "Post tab");
+    let slider = named(&mut app, "ExposureCompensation shader option").unwrap();
+    app.world_mut().trigger(ValueChange {
+        source: slider,
+        value: 0.5_f32,
+        is_final: true,
+    });
+    app.update();
+    let label = named(&mut app, "ExposureCompensation shader value").unwrap();
+    let marked = |app: &App| app.world().get::<Text>(label).unwrap().0.clone();
+    assert_eq!(marked(&app), "+0.50 EV •");
+    let edited = *app.world().get::<TextColor>(label).unwrap();
+    press(&mut app, "Shader reset");
+    assert!(!app.world().resource::<GameSettings>().shaders.custom);
+    assert_eq!(marked(&app), "+0.00 EV");
+    assert_ne!(*app.world().get::<TextColor>(label).unwrap(), edited);
+    assert!(!texts(&mut app).iter().any(|t| t.ends_with(" •")));
+}
+
+/// The eye adaptation switch shows its own option, not vertical sync.
+#[test]
+fn eye_adaptation_switch_shows_its_own_state() {
+    let (mut app, _) = shader_screen();
+    app.world_mut().resource_mut::<GameSettings>().vsync = false;
+    press(&mut app, "Post tab");
+    app.update();
+    let switch = named(&mut app, "EyeAdaptation shader option").unwrap();
+    let knob = app.world().get::<Children>(switch).unwrap()[0];
+    assert_eq!(app.world().get::<Node>(knob).unwrap().left, px(24));
+}
+
+/// Hovering a row shows what the option does.
+#[test]
+fn hovering_a_row_shows_its_description() {
+    let (mut app, _) = shader_screen();
+    press(&mut app, "Post tab");
+    let row = named(&mut app, "Bloom shader row").unwrap();
+    app.world_mut().entity_mut(row).insert(Hovered(true));
+    app.update();
+    let shown = texts(&mut app);
+    assert!(
+        shown.iter().any(|t| t.starts_with("Light bleeding around")),
+        "{shown:?}"
+    );
+}
+
+/// Each category tab shows only its own rows.
+#[test]
+fn tabs_switch_the_visible_rows() {
+    let (mut app, _) = shader_screen();
+    app.update();
+    assert_eq!(shown_rows(&mut app), 3);
+    press(&mut app, "Post tab");
+    assert_eq!(shown_rows(&mut app), 7);
+    press(&mut app, "Lighting tab");
+    assert_eq!(shown_rows(&mut app), 3);
+}

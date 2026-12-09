@@ -389,6 +389,10 @@ impl ContentAssets<'_> {
                         built.animations,
                         RenderAssetUsages::RENDER_WORLD,
                     )))
+                    .emission(self.shader_buffers.add(ShaderBuffer::new(
+                        built.emissions,
+                        RenderAssetUsages::RENDER_WORLD,
+                    )))
                     .paints(self.shader_buffers.add(ShaderBuffer::new(
                         paints,
                         RenderAssetUsages::RENDER_WORLD,

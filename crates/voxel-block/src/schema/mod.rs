@@ -22,7 +22,7 @@ pub use block_data::{
 pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
 pub use composite::{CompositeLayer, CompositeTextureFile};
 pub use item_data::{ItemDataFile, ToolFile};
-pub use mcmeta::{AnimationMeta, McMeta};
+pub use mcmeta::{AnimationMeta, EmissionMeta, McMeta};
 pub use model::{
     DisplayFile, ElementFile, FaceFile, ModelFile, RotationFile, TransformFile,
 };

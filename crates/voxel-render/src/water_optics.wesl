@@ -19,10 +19,11 @@ fn water_tint(xz: vec2<f32>) -> vec3<f32> {
 }
 
 // Light that water of linear biome tint `tint`, lit by sky and block light levels `sky` and
-// `lamp` (0..1), scatters toward the eye, per unit of its opacity. Scattering follows the
-// tint, so each biome's water keeps the hue of its surface.
+// `lamp` (0..1), scatters toward the eye, per unit of its opacity, at EV 13. Scattering follows
+// the tint, so each biome's water keeps the hue of its surface. Callers scale the result by
+// `relative_exposure` of their view.
 fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
-    return WATER_COLOR / WATER_TINT * illuminate_cell(tint, tint, sky, lamp);
+    return WATER_COLOR / WATER_TINT * illuminate_cell(tint, tint, sky, lamp, 1.0);
 }
 
 // Beer-Lambert transmission through a distance measured in block units.

@@ -183,7 +183,8 @@ fn tilted_cutout_lighting_matches_the_normal_prepass() {
     {
         *transform =
             Transform::default().looking_to(Vec3::new(1., 0., -1.), Vec3::Y);
-        light.illuminance = 800.;
+        // Tuned for Bevy's default EV 9.7; the fixture camera's EV 13 needs 2^3.3 times more.
+        light.illuminance = 8000.;
         light.shadow_maps_enabled = false;
     }
     let mut buffers = MeshBuffers::builder()

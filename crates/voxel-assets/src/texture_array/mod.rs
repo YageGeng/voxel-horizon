@@ -54,6 +54,9 @@ impl TextureArrayBuilder {
             .map(AnimationMeta::frame_ms);
         let opacity = meta.and_then(|m| m.opacity).unwrap_or(u8::MAX);
         let preserve_coverage = meta.is_some_and(|m| m.preserve_alpha_coverage);
+        let emission = meta
+            .and_then(|m| m.emission)
+            .map_or([0.0; 2], |e| [e.strength, e.threshold]);
         // Names are built only on the error paths.
         let name = || id.to_string();
         let actual = image.size();
@@ -103,10 +106,14 @@ impl TextureArrayBuilder {
         // Every frame layer carries its animation's parameters; still
         // textures are one frame lasting 1 ms (never advances).
         let animation = [u32::from(frame_count), u32::from(frame_ms).max(1)];
-        let layer = |pixels| TextureLayer {
-            pixels,
-            animation,
-            preserve_coverage,
+        // Every frame of an emissive texture glows alike.
+        let layer = |pixels| {
+            TextureLayer::builder()
+                .pixels(pixels)
+                .animation(animation)
+                .preserve_coverage(preserve_coverage)
+                .emission(emission)
+                .build()
         };
         if frames == 1 {
             // A still texture is one layer: keep its pixels without a copy.
@@ -239,16 +246,19 @@ impl TextureArrayBuilder {
         // every mip of layer 1, and so on.
         let mut layers = self.layers;
         if layers.is_empty() {
-            layers.push(TextureLayer {
-                pixels: vec![0u8; (size * size) as usize * Self::TEXEL],
-                animation: [1, 1],
-                preserve_coverage: false,
-            });
+            layers.push(
+                TextureLayer::builder()
+                    .pixels(vec![0u8; (size * size) as usize * Self::TEXEL])
+                    .animation([1, 1])
+                    .build(),
+            );
         }
         let mut data = Vec::new();
         let mut animations = Vec::with_capacity(layers.len());
+        let mut emissions = Vec::with_capacity(layers.len());
         for layer in layers {
             animations.push(layer.animation);
+            emissions.push(layer.emission);
             layer.append_mips(size as usize, &mut data);
         }
         let mut image = Image::new_uninit(
@@ -277,6 +287,7 @@ impl TextureArrayBuilder {
             image,
             table: TextureTable(self.table),
             animations,
+            emissions,
         }
     }
 }
@@ -290,6 +301,8 @@ pub struct TextureArray {
     pub table: TextureTable,
     /// `[frames, frame_ms]` per layer, indexed by layer.
     pub animations: Vec<[u32; 2]>,
+    /// `[strength, threshold]` per layer, indexed by layer; zero where nothing glows.
+    pub emissions: Vec<[f32; 2]>,
 }
 
 impl TextureArray {
@@ -466,14 +479,12 @@ mod tests {
 
     /// Metadata of a strip animated at `ticks` per frame.
     fn animated(ticks: u32) -> McMeta {
-        McMeta {
-            animation: Some(voxel_block::AnimationMeta {
+        McMeta::builder()
+            .animation(voxel_block::AnimationMeta {
                 frametime: ticks,
                 other: std::collections::BTreeMap::new(),
-            }),
-            opacity: None,
-            preserve_alpha_coverage: false,
-        }
+            })
+            .build()
     }
 
     /// Texture id `block/<name>`.
@@ -504,6 +515,22 @@ mod tests {
             matches!(err, ContentError::TextureSize { ref texture, .. } if texture == "horizon:block/b")
         );
         assert!(err.to_string().contains("`horizon:block/b`"));
+    }
+
+    /// Declared emission reaches every frame layer of its texture; other layers stay dark.
+    #[test]
+    fn emission_reaches_every_frame_of_its_layer() {
+        let mut b = TextureArrayBuilder::default();
+        b.push(&id("stick"), &image(16, 16, 1), None).unwrap();
+        let mut flame = animated(2);
+        flame.emission = Some(voxel_block::EmissionMeta {
+            strength: 6.0,
+            threshold: 0.55,
+        });
+        b.push(&id("flame"), &image(16, 32, 2), Some(&flame))
+            .unwrap();
+        let built = b.finish();
+        assert_eq!(built.emissions, vec![[0.0, 0.0], [6.0, 0.55], [6.0, 0.55]]);
     }
 
     #[test]

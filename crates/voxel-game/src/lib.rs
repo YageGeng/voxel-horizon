@@ -14,7 +14,7 @@ use bevy::render::renderer::RenderAdapterInfo;
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::{GameState, VoxelAssetsPlugin};
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
-use voxel_render::{TerrainQuality, VoxelMaterials, VoxelRenderPlugin};
+use voxel_render::{ShaderOptions, VoxelMaterials, VoxelRenderPlugin};
 use voxel_world::{
     FaceCulling, SectionCulling, StreamingSet, TerrainOrder, VoxelWorldPlugin,
 };
@@ -68,7 +68,7 @@ impl Plugin for GamePlugin {
         .insert_resource(TerrainOrder::Automatic)
         .add_systems(
             PreStartup,
-            (TerrainQuality::configure_game, Self::configure_terrain),
+            (ShaderOptions::configure_game, Self::configure_terrain),
         )
         .add_systems(Startup, Self::log_startup)
         .add_systems(Update, Self::log_state_transitions)

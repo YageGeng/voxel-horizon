@@ -20,8 +20,9 @@ struct TerrainFog {
     haze_height: f32,
 }
 
+// The shared fog buffer every voxel material binds.
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
-var<uniform> fog: TerrainFog;
+var<storage, read> fog: TerrainFog;
 
 // Exposed sky radiance along `dir`, with alpha 1, or zero when the view has no environment map.
 fn sky_color(dir: vec3<f32>) -> vec4<f32> {

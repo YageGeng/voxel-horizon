@@ -8,7 +8,7 @@ mod pointer;
 mod storage;
 
 use crate::hud::InventoryHud;
-use crate::settings::SettingsPanel;
+use crate::settings::{SettingsPanel, ShaderPanel};
 use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -70,6 +70,16 @@ pub(crate) struct OpenBlockMenu(pub(crate) MenuBlock);
 #[derive(Event)]
 pub(crate) struct CloseInventory;
 
+/// A page of the settings screen; triggered as an event, it turns the open settings screen
+/// to that page, keeping the pointer.
+#[derive(Clone, Copy, Debug, Eq, Event, PartialEq)]
+pub(crate) enum SettingsPage {
+    /// The main settings.
+    Main,
+    /// The shader settings.
+    Shaders,
+}
+
 #[derive(SystemParam)]
 pub(crate) struct MenuControls<'w, 's> {
     commands: Commands<'w, 's>,
@@ -84,8 +94,8 @@ pub(crate) struct MenuControls<'w, 's> {
 pub(crate) enum Screen {
     /// The player inventory, beside the menu of the block it was opened from.
     Inventory(Option<MenuBlock>),
-    /// Player preferences.
-    Settings,
+    /// Player preferences, on one of their pages.
+    Settings(SettingsPage),
     /// Knapping flint held in both hands.
     Knapping,
 }
@@ -104,7 +114,7 @@ impl Screen {
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
             }
-            Self::Settings | Self::Knapping => None,
+            Self::Settings(_) | Self::Knapping => None,
         }
     }
 }
@@ -157,7 +167,7 @@ impl InventoryMenu {
     pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
-            Screen::Settings | Screen::Knapping => None,
+            Screen::Settings(_) | Screen::Knapping => None,
         }
     }
 
@@ -187,14 +197,52 @@ impl InventoryMenu {
         if self.open.is_some() {
             return;
         }
-        let panel = match screen.layout() {
-            Some(layout) => InventoryHud::panel(&mut controls.commands, layout),
-            None => SettingsPanel::spawn(
+        let panel = Self::spawn_panel(controls, screen);
+        self.open_with(controls, screen, panel);
+    }
+
+    /// Builds the panel `screen` shows.
+    fn spawn_panel(
+        controls: &mut MenuControls<'_, '_>,
+        screen: Screen,
+    ) -> Entity {
+        match (screen, screen.layout()) {
+            (_, Some(layout)) => {
+                InventoryHud::panel(&mut controls.commands, layout)
+            }
+            (Screen::Settings(SettingsPage::Shaders), None) => {
+                ShaderPanel::spawn(&mut controls.commands)
+            }
+            (_, None) => SettingsPanel::spawn(
                 &mut controls.commands,
                 controls.save.is_some(),
             ),
+        }
+    }
+
+    /// Turns the open settings screen to another page, keeping the pointer and the cursor
+    /// state the screen will restore when it closes.
+    pub(crate) fn turn_page(
+        event: On<'_, '_, SettingsPage>,
+        mut menu: ResMut<'_, Self>,
+        mut controls: MenuControls<'_, '_>,
+    ) {
+        let screen = Screen::Settings(*event);
+        let Some(open) = menu.open.as_mut() else {
+            return;
         };
-        self.open_with(controls, screen, panel);
+        if !matches!(open.screen, Screen::Settings(_)) || open.screen == screen
+        {
+            return;
+        }
+        controls.commands.entity(open.panel).despawn();
+        open.panel = Self::spawn_panel(&mut controls, screen);
+        tracing::debug!(
+            "settings turned from {:?} to {:?}",
+            open.screen,
+            screen
+        );
+        open.screen = screen;
     }
 
     /// Shows `screen` built as `panel` and takes the pointer from the world.
@@ -274,7 +322,13 @@ impl InventoryMenu {
         let escape = keys.just_pressed(KeyCode::Escape);
         let inventory = keys.just_pressed(KeyCode::KeyE);
         match menu.open.as_ref().map(|open| open.screen) {
-            Some(Screen::Settings | Screen::Knapping) if escape => {
+            // The shader page steps back to the main settings first.
+            Some(Screen::Settings(SettingsPage::Shaders)) if escape => {
+                controls.commands.trigger(SettingsPage::Main);
+            }
+            Some(Screen::Settings(SettingsPage::Main) | Screen::Knapping)
+                if escape =>
+            {
                 menu.close(&mut controls);
             }
             Some(Screen::Inventory(_)) if escape || inventory => {
@@ -283,7 +337,9 @@ impl InventoryMenu {
             None if inventory => {
                 menu.open(&mut controls, Screen::Inventory(None))
             }
-            None if escape => menu.open(&mut controls, Screen::Settings),
+            None if escape => {
+                menu.open(&mut controls, Screen::Settings(SettingsPage::Main));
+            }
             _ => {}
         }
     }

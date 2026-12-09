@@ -41,7 +41,7 @@ pub use knapping::{
     Blow, KnapCell, KnapCore, KnapHover, Knapping, Session, Work,
 };
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
-pub use settings::{GameSettings, Graphics, LocalizedText};
+pub use settings::{GameSettings, LocalizedText, ShaderPreset, ShaderSettings};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
 /// Ordered player phases.
@@ -85,6 +85,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<voxel_world::Furnaces>()
             .add_observer(InventoryMenu::open_block)
             .add_observer(InventoryMenu::invalidated)
+            .add_observer(InventoryMenu::turn_page)
             .init_resource::<InventoryPointer>()
             .add_message::<CursorCapture>()
             .add_observer(InventorySlot::enter)

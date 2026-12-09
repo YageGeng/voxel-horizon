@@ -7,8 +7,8 @@ use bevy::ui_widgets::{Button as PressButton, ScrollArea};
 use voxel_assets::Translations;
 
 use super::GameSettings;
-use super::controls::{CONTROL, SettingControl};
-use super::skin::Skin;
+use super::controls::SettingControl;
+use super::skin::{CONTROL, Skin};
 use crate::theme::{ACCENT, EDGE, GLOW, POPUP, TEXT};
 
 /// Height of one entry, fixed so a scroll offset maps straight to an entry index.
