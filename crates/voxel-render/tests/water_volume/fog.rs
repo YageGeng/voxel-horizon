@@ -6,8 +6,10 @@ use bevy::light::EnvironmentMapLight;
 use bevy::render::render_resource::{
     TextureViewDescriptor, TextureViewDimension,
 };
+use voxel_assets::GameState;
 use voxel_render::{
-    BorderFog, EyeAdaptation, FogLayers, HeightLayer, VoxelMaterial,
+    BorderFog, EyeAdaptation, FogLayers, FogSettings, HeightLayer,
+    VoxelMaterial,
 };
 
 use super::*;
@@ -20,14 +22,27 @@ const DIM_LINEAR: f32 = 0.0331;
 /// A uniform environment cube map whose radiance the fixture camera's EV 13 exposure turns
 /// into [`FOG`], for diffuse and specular light alike, so the fog color is predictable.
 pub(super) fn solid_environment(world: &mut World) -> EnvironmentMapLight {
+    split_environment(world, FOG, FOG)
+}
+
+/// An environment cube map whose radiance the fixture camera's exposure turns into `above`
+/// over the horizon and `below` under it, like a sky over dark ground.
+fn split_environment(
+    world: &mut World,
+    above: Vec3,
+    below: Vec3,
+) -> EnvironmentMapLight {
+    /// Texels per cube face edge, about 1.4 degrees each, so the horizon is a sharp edge
+    /// like the atmosphere's; the upper half of each side face is sky.
+    const SIDE: u32 = 64;
     let exposure = Exposure {
         ev100: EyeAdaptation::BASE_EV,
     }
     .exposure();
     let mut image = Image::new_fill(
         Extent3d {
-            width: 1,
-            height: 1,
+            width: SIDE,
+            height: SIDE,
             depth_or_array_layers: 6,
         },
         TextureDimension::D2,
@@ -35,16 +50,29 @@ pub(super) fn solid_environment(world: &mut World) -> EnvironmentMapLight {
         TextureFormat::Rgba16Float,
         RenderAssetUsages::all(),
     );
-    let radiance = FOG / exposure;
+    let color = |radiance: Vec3| {
+        let radiance = radiance / exposure;
+        Color::linear_rgb(radiance.x, radiance.y, radiance.z)
+    };
+    // Faces in +X, -X, +Y, -Y, +Z, -Z order; side faces run from +Y at row 0 down.
     for face in 0..6 {
-        image
-            .set_color_at_3d(
-                0,
-                0,
-                face,
-                Color::linear_rgb(radiance.x, radiance.y, radiance.z),
-            )
-            .expect("cube face texel");
+        for y in 0..SIDE {
+            let sky = match face {
+                2 => true,
+                3 => false,
+                _ => y < SIDE / 2,
+            };
+            for x in 0..SIDE {
+                image
+                    .set_color_at_3d(
+                        x,
+                        y,
+                        face,
+                        color(if sky { above } else { below }),
+                    )
+                    .expect("cube face texel");
+            }
+        }
     }
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
@@ -200,6 +228,77 @@ fn cave_fog_darkens_distance_and_warms_near_lamps() {
         bare.abs_diff_eq(expected, 0.02),
         "{bare}, expected {expected}"
     );
+}
+
+/// Haze scatters skylight, so it takes the same color looking a little up or a little down:
+/// the dark ground under the horizon of the sky map must not tint fog below eye level, or a
+/// seam follows the eye's horizon across the terrain.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn fog_color_does_not_change_at_the_eye_horizon() {
+    let mut scene = fog_scene();
+    let world = scene.app.world_mut();
+    let environment = split_environment(world, FOG, Vec3::splat(0.1));
+    let camera = scene.views.first().expect("dry camera").1;
+    scene.app.world_mut().entity_mut(camera).insert(environment);
+    // A wall 40 blocks ahead in haze dense enough to hide it entirely.
+    spawn_wall(&mut scene, DIM, 0, 0., -38.99, 60.);
+    scene.write_fog(
+        TerrainFog::builder()
+            .haze(HeightLayer {
+                density: 0.5,
+                floor: 100.,
+                height: 48.,
+            })
+            .build(),
+    );
+    compile_layers(
+        &mut scene,
+        FogLayers {
+            sun_glow: false,
+            ..ALL_LAYERS
+        },
+    );
+    // Ten degrees above and below the eye's horizon.
+    let offset = 14;
+    let up = scene.pixel(
+        "fog above the horizon",
+        View::CENTER,
+        View::CENTER - offset,
+    );
+    let down = scene.pixel(
+        "fog below the horizon",
+        View::CENTER,
+        View::CENTER + offset,
+    );
+    assert!(up.abs_diff_eq(down, 0.03), "above {up}, below {down}");
+}
+
+/// Beyond the loaded world, under the horizon, a world shows the haze's horizon color
+/// rather than the ground of the sky map, so terrain fading out at the border meets the same
+/// color behind it, at the border's distance like the terrain there.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn void_beyond_the_world_takes_the_horizon_fog() {
+    let mut scene = fog_scene();
+    let world = scene.app.world_mut();
+    let environment = split_environment(world, FOG, Vec3::splat(0.1));
+    let camera = scene.views.first().expect("dry camera").1;
+    world.entity_mut(camera).insert(environment);
+    // A world being played publishes its fog settings, whose border fade ends 40 blocks
+    // out; the fixture has no terrain at all.
+    world.insert_resource(State::new(GameState::InGame));
+    world.insert_resource(FogSettings {
+        border: BorderFog {
+            start: 20.,
+            end: 40.,
+        },
+        sea_level: None,
+    });
+    // Ten degrees below the eye's horizon.
+    let void =
+        scene.pixel("void below the horizon", View::CENTER, View::CENTER + 14);
+    assert!(void.abs_diff_eq(FOG, 0.03), "{void}, expected {FOG}");
 }
 
 /// Fog toward the sun is brighter than fog away from it; without the glow both match.

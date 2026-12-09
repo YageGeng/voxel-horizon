@@ -23,6 +23,7 @@ use voxel_assets::GameState;
 pub use daylight::{Daylight, SkyLight};
 pub use daytime::DayTime;
 pub use exposure::EyeAdaptation;
+pub(crate) use fog::VoidSkirt;
 pub use fog::{BorderFog, FogBuffer, FogSettings, HeightLayer, TerrainFog};
 pub(crate) use probe::SkyProbePlugin;
 use probe::{InactiveSkyView, SkyProbeLuts};

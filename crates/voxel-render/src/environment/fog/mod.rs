@@ -3,6 +3,7 @@
 
 mod cave;
 mod layers;
+mod void;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
@@ -11,6 +12,7 @@ use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
 
 pub use layers::{BorderFog, HeightLayer, TerrainFog};
+pub(crate) use void::VoidSkirt;
 
 use super::{CameraEnvironment, DayTime};
 use crate::ShaderOptions;

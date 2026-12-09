@@ -1,7 +1,9 @@
 // Air fog over voxel surfaces: cave fog, a height haze with the morning mist, the sun's glow
 // in them, and a border fog that fades terrain out before the edge of the loaded world. The
-// haze and border fog take the color the sky pass draws along the view ray, read from the
-// atmosphere's environment cubemap, so fully faded terrain matches whatever lies behind it.
+// haze and border fog take the color of the sky the atmosphere's environment cubemap holds
+// along the view ray, raised to just above the horizon for rays looking down: haze scatters
+// skylight, not the ground under the horizon. Under the horizon the void skirt beyond the
+// terrain takes the same color, so fully faded terrain matches whatever lies behind it.
 import bevy_pbr::render::mesh_view_bindings::{light_probes, view};
 @if(ENVIRONMENT_MAP)
 import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
@@ -36,6 +38,9 @@ const CAVE_EXTINCTION: f32 = 0.015;
 const SUN_GLOW: f32 = 0.05;
 // Forward scattering of the glow: high, so it gathers around the sun.
 const SUN_GLOW_G: f32 = 0.75;
+// Least slope, about one degree above the horizon, of the direction fog takes its sky color
+// from; rays looking lower are raised to it.
+const HORIZON_SLOPE: f32 = 0.02;
 
 // Exposed sky radiance along `dir`, with alpha 1, or zero when the view has no environment map.
 fn sky_color(dir: vec3<f32>) -> vec4<f32> {
@@ -83,6 +88,7 @@ fn apply_fog(
     exposure_scale: f32,
 ) -> vec4<f32> {
     let ray = position - view.world_position;
+    let horizontal = length(ray.xz);
     var rgb = color.rgb;
     // Cave fog needs no sky color, so it applies before views without one return.
     // Fog values are the same for every fragment, so these branches never diverge.
@@ -93,9 +99,13 @@ fn apply_fog(
             rgb = mix(rgb, lit * exposure_scale, thickness);
         }
     }
-    // The sky along the ray, which is what fully faded terrain must match.
-    let sky = sky_color(ray);
-    if sky.a == 0.0 {
+    // Haze and mist scatter skylight, so rays looking down take the sky just above the
+    // horizon: the sky map's ground below the horizon would otherwise tint the fog below the
+    // eye's horizon, a seam that follows the eye across the terrain. The floor keeps a ray
+    // straight down from folding into a zero direction.
+    let lift = max(HORIZON_SLOPE * horizontal, 1e-4);
+    let air = sky_color(vec3(ray.x, max(ray.y, lift), ray.z));
+    if air.a == 0.0 {
         return vec4(rgb, color.a);
     }
     // Haze and mist share one transmittance: their optical depths add.
@@ -105,15 +115,17 @@ fn apply_fog(
             depth += height_optical_depth(fog.mist, view.world_position, ray);
         }
     }
-    var scattered = sky.rgb;
+    var scattered = air.rgb;
     @if(VOXEL_SUN_GLOW) {
         scattered += sun_glow(ray);
     }
     // Haze in caves and under canopies scatters little skylight, like the surface itself.
     rgb = mix(rgb, scattered * sky_light * sky_light, 1.0 - exp(-depth));
     let reach = saturate(
-            (length(ray.xz) - fog.border_start) / max(fog.border_end - fog.border_start, 1.0),
+            (horizontal - fog.border_start) / max(fog.border_end - fog.border_start, 1.0),
         );
-    rgb = mix(rgb, sky.rgb, reach * reach * (3.0 - 2.0 * reach));
+    // The border fades into the same air: the sky above the horizon, and under it the void
+    // skirt beyond the terrain, which this fade covers entirely.
+    rgb = mix(rgb, air.rgb, reach * reach * (3.0 - 2.0 * reach));
     return vec4(rgb, color.a);
 }

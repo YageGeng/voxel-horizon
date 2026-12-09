@@ -104,9 +104,26 @@ impl Plugin for VoxelRenderPlugin {
                     ),
                 ),
                 environment::SkyDome::follow,
+                environment::VoidSkirt::follow
+                    .run_if(resource_exists::<FogSettings>.and_then(
+                        any_with_component::<environment::VoidSkirt>,
+                    )),
             )
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::InGame)),
+        )
+        .add_systems(
+            Update,
+            // Worlds publish fog settings; scenes without them, such as the render tests,
+            // have no border to fade into the void.
+            environment::VoidSkirt::spawn.run_if(
+                in_state(GameState::InGame)
+                    .and_then(resource_exists::<FogSettings>)
+                    .and_then(resource_exists::<VoxelMaterials>)
+                    .and_then(not(
+                        any_with_component::<environment::VoidSkirt>,
+                    )),
+            ),
         )
         .add_systems(
             PostUpdate,
