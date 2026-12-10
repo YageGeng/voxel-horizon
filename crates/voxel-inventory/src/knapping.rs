@@ -77,12 +77,6 @@ impl KnappingPattern {
         Self::ALL & !self.0
     }
 
-    /// How many cells are still to knock off once those in `removed` are gone.
-    #[must_use]
-    pub const fn remaining(self, removed: u128) -> u32 {
-        (self.waste() & !removed).count_ones()
-    }
-
     /// The cells of column `col`.
     const fn column(col: usize) -> u128 {
         let mut cells = 0;
@@ -100,16 +94,28 @@ impl KnappingPattern {
     /// The last column's cells.
     const EAST_EDGE: u128 = Self::column(Self::SIZE - 1);
 
-    /// Whether the kept cells no longer share an edge with any waste still on the flake once
-    /// those in `removed` are gone: the rest falls away and the shape is done.
-    #[must_use]
-    pub const fn is_cut_free(self, removed: u128) -> bool {
+    /// The waste cells sharing an edge with a kept cell: knocking these off cuts the shape
+    /// free and the rest falls away; touching corners do not hold it.
+    const fn cut(self) -> u128 {
         let keep = self.0;
         // Each kept cell's four neighbours; shifting along a row must not wrap to the next.
         let east = (keep & !Self::EAST_EDGE) << 1;
         let west = (keep & !Self::WEST_EDGE) >> 1;
         let around = east | west | keep << Self::SIZE | keep >> Self::SIZE;
-        around & self.waste() & !removed == 0
+        around & self.waste()
+    }
+
+    /// How many cells of the cut are still on the flake once those in `removed` are gone.
+    #[must_use]
+    pub const fn remaining(self, removed: u128) -> u32 {
+        (self.cut() & !removed).count_ones()
+    }
+
+    /// Whether the shape is cut free once those in `removed` are gone: no waste left on the
+    /// flake shares an edge with it.
+    #[must_use]
+    pub const fn is_cut_free(self, removed: u128) -> bool {
+        self.remaining(removed) == 0
     }
 }
 
@@ -144,11 +150,13 @@ mod tests {
         assert_eq!(pattern.waste().count_ones(), 99);
     }
 
-    /// The count left falls as waste cells come off and reaches zero when all are gone.
+    /// The count left covers only the cut around the shape, reaching zero as it comes free.
     #[test]
-    fn remaining_counts_down() {
+    fn remaining_counts_the_cut() {
         let pattern = KnappingPattern::parse(&rows(&[0])).unwrap();
-        assert_eq!(pattern.remaining(0b1110), 96);
+        assert_eq!(pattern.remaining(0), 2, "cells 1 and 10");
+        assert_eq!(pattern.remaining(0b1110), 1, "10 still holds");
+        assert_eq!(pattern.remaining(1 << 50), 2, "far waste does not count");
         assert_eq!(pattern.remaining(pattern.waste()), 0);
     }
 

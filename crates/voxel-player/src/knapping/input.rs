@@ -12,6 +12,10 @@ use super::view::KnapCore;
 use super::{KnapCell, Knapping};
 use crate::PlayerCamera;
 
+/// The longest gap, in pixels, between the points a held sweep samples along one move: well
+/// under a cell on screen, so a quick flick cannot skip one.
+const SWEEP_STEP: f32 = 8.;
+
 /// The flake cell under the cursor while striking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Resource)]
 pub struct KnapHover(pub Option<usize>);
@@ -29,7 +33,8 @@ pub(super) struct KnapPointer<'w, 's> {
 
 impl KnapPointer<'_, '_> {
     /// Delivers each primary-window left press at its original position as a click, then
-    /// each move while the button stays held as a sweep, and returns the final hover.
+    /// each move while the button stays held as a sweep along the path from the previous
+    /// position, and returns the final hover.
     fn read(
         &mut self,
         mut press: impl FnMut(Vec2, fn(usize) -> KnapCell),
@@ -49,10 +54,19 @@ impl KnapPointer<'_, '_> {
         for event in self.events.read() {
             match event {
                 WindowEvent::CursorMoved(moved) if moved.window == primary => {
-                    cursor = Some(moved.position);
+                    let to = moved.position;
                     if *self.held {
-                        press(moved.position, KnapCell::Sweep);
+                        // Moves arrive sparsely; sample the path between them.
+                        let from = cursor.unwrap_or(to);
+                        let steps =
+                            (from.distance(to) / SWEEP_STEP).ceil().max(1.);
+                        let mut step = 0.;
+                        while step < steps {
+                            step += 1.;
+                            press(from.lerp(to, step / steps), KnapCell::Sweep);
+                        }
                     }
+                    cursor = Some(to);
                 },
                 WindowEvent::CursorLeft(left) if left.window == primary => {
                     cursor = None;
@@ -235,6 +249,56 @@ mod tests {
         assert_eq!(
             world.run_system(cursor).unwrap(),
             (None, vec![Vec2::splat(10.)])
+        );
+    }
+
+    /// A long move with the button held is sampled along its path, so no cell is skipped;
+    /// releasing the button stops sweeping.
+    #[test]
+    fn held_sweeps_sample_the_whole_path() {
+        use bevy::input::ButtonState;
+        use bevy::input::mouse::MouseButtonInput;
+        use bevy::window::CursorMoved;
+
+        let mut app = App::new();
+        app.add_message::<WindowEvent>();
+        let world = app.world_mut();
+        let window = world.spawn((Window::default(), PrimaryWindow)).id();
+        let moved = |position| {
+            WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position,
+                delta: None,
+            })
+        };
+        let button = |state| {
+            WindowEvent::MouseButtonInput(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            })
+        };
+        world.write_message(moved(Vec2::ZERO));
+        world.write_message(button(ButtonState::Pressed));
+        world.write_message(moved(Vec2::new(100., 0.)));
+        world.write_message(button(ButtonState::Released));
+        world.write_message(moved(Vec2::new(200., 0.)));
+        let sweep =
+            world.register_system(|mut pointer: KnapPointer<'_, '_>| {
+                let mut swept = Vec::new();
+                pointer.read(|at, ask| {
+                    if matches!(ask(0), KnapCell::Sweep(_)) {
+                        swept.push(at.x);
+                    }
+                });
+                swept
+            });
+        let swept = world.run_system(sweep).unwrap();
+        assert_eq!(swept.last(), Some(&100.), "ends where the move does");
+        let gaps = std::iter::once(0.).chain(swept.iter().copied());
+        assert!(
+            gaps.zip(&swept).all(|(a, b)| b - a <= SWEEP_STEP),
+            "{swept:?}"
         );
     }
 

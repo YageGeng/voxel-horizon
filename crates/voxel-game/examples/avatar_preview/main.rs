@@ -302,6 +302,10 @@ const SHOTS: &[Shot] = &[
 /// Frames each shot runs before its capture; long enough for walking to reach full stride.
 const LEAD: u32 = 40;
 
+/// Frames the freshly built stage runs before the first shot, so the terrain's light field
+/// and the sky's light probe are ready even for a shot that captures early.
+const WARMUP: u32 = LEAD;
+
 /// Frames left after a capture for its readback to land.
 const TAIL: u32 = 12;
 
@@ -312,9 +316,10 @@ struct Plan {
     shots: Vec<Shot>,
 }
 
-/// Progress through the plan: the shot index and the frame within it.
+/// Progress through the plan: the warm-up frames run, the shot index and the frame within it.
 #[derive(Default, Resource)]
 struct Progress {
+    warmed: u32,
     shot: usize,
     frame: u32,
 }
@@ -601,6 +606,10 @@ impl Progress {
         mut commands: Commands<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
+        if progress.warmed < WARMUP {
+            progress.warmed += 1;
+            return;
+        }
         let Some(&shot) = plan.shots.get(progress.shot) else {
             let missing: Vec<_> = plan
                 .shots

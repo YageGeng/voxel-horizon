@@ -164,7 +164,11 @@ impl KnappingHint {
             LocalizedText("knapping.hint"),
             TextFont::from_font_size(14.),
             TextColor(TEXT_DIM),
-            TextShadow::default(),
+            // Bevy's default 4 px offset reads as a second line of text at this size.
+            TextShadow {
+                offset: Vec2::ONE,
+                ..default()
+            },
         ));
     }
 

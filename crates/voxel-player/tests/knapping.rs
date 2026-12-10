@@ -610,21 +610,24 @@ fn hint_shows_with_two_flints_at_the_sky() {
     assert!(!hint_shown(&mut app), "one flint");
 }
 
-/// The progress line names the result and counts the cells left.
+/// The progress line names the result and counts the cells still holding the shape.
 #[test]
 fn progress_counts_down() {
     let mut app = scene();
     knap(&mut app, 0);
+    // Recipe 0 keeps cell 0, held by cells 1 and 10; a far cell does not count.
     strike(&mut app, 5, 20);
     let line = common::named(&mut app, "Knapping progress").unwrap();
     let text = app.world().get::<Children>(line).unwrap()[0];
-    assert!(app.world().get::<Text>(text).unwrap().0.contains("98"));
+    assert!(app.world().get::<Text>(text).unwrap().0.contains("2 left"));
+    strike(&mut app, 1, 20);
+    assert!(app.world().get::<Text>(text).unwrap().0.contains("1 left"));
     // Changing locale while the flake stays still must also refresh its cached progress.
     app.world_mut()
         .resource_mut::<voxel_player::GameSettings>()
         .language = "zh_cn".into();
     app.update();
     let localized = &app.world().get::<Text>(text).unwrap().0;
-    assert!(localized.contains("还剩 98 格"), "{localized}");
+    assert!(localized.contains("还剩 1 格"), "{localized}");
     assert!(localized.contains("Esc 取消"), "{localized}");
 }
