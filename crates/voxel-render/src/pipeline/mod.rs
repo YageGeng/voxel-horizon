@@ -37,17 +37,13 @@ use shafts::ShaftsPipeline;
 /// deferred renderer, which this game does not use.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub(crate) enum ShaderStage {
-    /// After the opaque scene: passes that read the prepass's own depth, which holds only
-    /// what the prepass drew, such as the camera motion vectors of the sky.
+    /// After the opaque scene: passes that find what the prepass left undrawn by comparing
+    /// its depth with the scene's, such as the camera motion vectors of the sky.
     Deferred,
-    /// After [`Self::Deferred`] and before blended surfaces, which draw in the transmissive
-    /// pass in views with a scene color copy and in the transparent pass otherwise: passes
-    /// that overwrite the prepass depth with the whole opaque scene for blended surfaces to
-    /// read, such as the water bed depth copy.
-    DeferredDepth,
-    /// After [`Self::DeferredDepth`], whose copy completes the prepass depth with the whole
-    /// opaque scene, and before underwater caustics and blended surfaces: passes that darken
-    /// the opaque scene from its depth, such as screen-space ambient occlusion.
+    /// After [`Self::Deferred`] and before underwater caustics and blended surfaces, which
+    /// draw in the transmissive pass in views with a scene color copy and in the transparent
+    /// pass otherwise: passes that darken the opaque scene from its depth, such as
+    /// screen-space ambient occlusion.
     Occlusion,
     /// After the scene, multisampling resolved, and before temporal anti-aliasing: passes
     /// that add light over the finished scene, such as light shafts.
@@ -82,11 +78,7 @@ impl Plugin for ShaderPipelinePlugin {
         };
         render.configure_sets(
             Core3d,
-            (
-                ShaderStage::Deferred,
-                ShaderStage::DeferredDepth,
-                ShaderStage::Occlusion,
-            )
+            (ShaderStage::Deferred, ShaderStage::Occlusion)
                 .chain()
                 .after(main_opaque_pass_3d)
                 .before(main_transmissive_pass_3d)

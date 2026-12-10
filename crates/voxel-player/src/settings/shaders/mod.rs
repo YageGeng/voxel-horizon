@@ -169,7 +169,6 @@ mod tests {
         // Everything that separates high from ultra.
         for (option, value) in [
             (ShaderOption::LightShafts, OptionValue::Index(3)),
-            (ShaderOption::RenderScale, OptionValue::Number(0.75)),
             (ShaderOption::WaterReflections, OptionValue::Index(2)),
             (ShaderOption::Occlusion, OptionValue::Index(2)),
             (ShaderOption::SoftShadows, OptionValue::Index(3)),

@@ -45,10 +45,11 @@ impl ShaderProfile {
                 0.0,
                 0.0,
             ),
+            // Multisampling cost the medium preset 2.5 ms at 3200 × 2000; SMAA costs under 1.
             Self::Medium => (
                 ShadowMapSize::S2048,
                 ShadowCascades::Four,
-                AntiAliasing::Msaa4,
+                AntiAliasing::Smaa,
                 0.0,
                 0.5,
             ),
@@ -68,11 +69,10 @@ impl ShaderProfile {
             ),
         };
         let rich = self != Self::Low;
-        let (light_shafts, render_scale) = match self {
-            Self::Low | Self::Medium => (ShaftQuality::Off, 1.0),
-            // Native resolution: half-resolution shafts already cost as much as Ultra's.
-            Self::High => (ShaftQuality::Low, 1.0),
-            Self::Ultra => (ShaftQuality::High, 0.75),
+        let light_shafts = match self {
+            Self::Low | Self::Medium => ShaftQuality::Off,
+            Self::High => ShaftQuality::Low,
+            Self::Ultra => ShaftQuality::High,
         };
         // Screen-space reflections from the high preset; optics and caustics from medium.
         let reflections = match self {
@@ -128,7 +128,11 @@ impl ShaderProfile {
                     .exposure_compensation(0.0)
                     .tone_mapper(ToneMapper::Aces)
                     .saturation(1.0)
-                    .render_scale(render_scale)
+                    // Every preset renders at three quarters of native resolution: the voxel
+                    // shader's cost grows with every pixel it lights, above all on the
+                    // integrated GPUs the low preset serves, and the sharpened upscale, with
+                    // temporal anti-aliasing from high, keeps most of the detail.
+                    .render_scale(0.75)
                     .build(),
             )
             .water(WaterOptions {
@@ -188,7 +192,7 @@ mod tests {
                 0.0,
                 0.0,
                 ShaftQuality::Off,
-                1.0,
+                0.75,
                 WaterOptions {
                     detail: false,
                     caustics: false,
@@ -199,11 +203,11 @@ mod tests {
                 ShaderProfile::Medium,
                 ShadowMapSize::S2048,
                 ShadowCascades::Four,
-                AntiAliasing::Msaa4,
+                AntiAliasing::Smaa,
                 0.0,
                 0.5,
                 ShaftQuality::Off,
-                1.0,
+                0.75,
                 WaterOptions {
                     detail: true,
                     caustics: true,
@@ -218,7 +222,7 @@ mod tests {
                 0.3,
                 0.5,
                 ShaftQuality::Low,
-                1.0,
+                0.75,
                 WaterOptions {
                     detail: true,
                     caustics: true,

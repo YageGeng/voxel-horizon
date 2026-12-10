@@ -313,6 +313,13 @@ mod tests {
     use crate::material::WaterFeatures;
     use crate::{CameraEnvironment, LightShafts, WaterCaustics};
 
+    /// `profile`'s options at native resolution, where the world camera sharpens itself.
+    fn native(profile: ShaderProfile) -> ShaderOptions {
+        let mut options = profile.options();
+        options.post.render_scale = 1.0;
+        options
+    }
+
     /// An app that applies shader options the way the render plugin does, starting from
     /// `options` when given.
     fn options_app(options: Option<ShaderOptions>) -> App {
@@ -384,7 +391,7 @@ mod tests {
     /// scales its frame up.
     #[test]
     fn scaled_world_cameras_leave_sharpening_to_the_present_camera() {
-        let mut app = options_app(Some(ShaderProfile::High.options()));
+        let mut app = options_app(Some(native(ShaderProfile::High)));
         let camera = spawn_camera(&mut app);
         app.update();
         let sharpened = |app: &App| {
@@ -557,8 +564,8 @@ mod tests {
     /// Full bloom is twice Bevy's natural bloom, and zero bloom or sharpening removes its pass.
     #[test]
     fn bloom_and_sharpening_at_zero_remove_their_components() {
-        // High renders at native resolution, where the world camera itself sharpens.
-        let mut app = options_app(Some(ShaderProfile::High.options()));
+        // At native resolution the world camera itself sharpens.
+        let mut app = options_app(Some(native(ShaderProfile::High)));
         let camera = spawn_camera(&mut app);
         app.update();
         {

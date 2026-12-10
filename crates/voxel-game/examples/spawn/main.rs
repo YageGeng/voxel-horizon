@@ -4,6 +4,8 @@
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
 //! Pass `rear` to sample the player-controlled third-person camera at the same spawn.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
+//! Pass `render-scale <x>` after a preset to override its render scale, or `smaa` to switch its
+//! anti-aliasing to SMAA.
 //! Pass `without <effect>` after a preset to turn that effect off and measure its cost against
 //! the preset; run without an effect name to list them.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
@@ -33,6 +35,55 @@ use voxel_render::{
     ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, WaterReflections,
 };
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
+
+/// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>` or
+/// `without <effect>`, which turns one effect off to measure its cost.
+fn edit_preset(
+    options: &mut ShaderOptions,
+    edit: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<(), String> {
+    match edit {
+        "smaa" => options.post.anti_aliasing = AntiAliasing::Smaa,
+        "render-scale" => {
+            options.post.render_scale =
+                args.next().and_then(|arg| arg.parse().ok()).ok_or(
+                    "render-scale takes a number, like `low render-scale 0.5`",
+                )?;
+        }
+        _ => match args.next().unwrap_or_default().as_str() {
+            "soft-shadows" => options.shadows.soft_shadows = SoftShadows::Off,
+            "occlusion" => options.lighting.occlusion = Occlusion::Off,
+            "colored-light" => {
+                options.lighting.colored_light = ColoredLight::Off;
+            }
+            "light-shafts" => {
+                options.atmosphere.light_shafts = ShaftQuality::Off;
+            }
+            "taa" => options.post.anti_aliasing = AntiAliasing::Off,
+            "bloom" => options.post.bloom = 0.0,
+            "sharpening" => options.post.sharpening = 0.0,
+            "upscaling" => options.post.render_scale = 1.0,
+            "ambient" => options.lighting.ambient = false,
+            "held-light" => options.lighting.held_light = false,
+            "shadow-detail" => options.shadows.map_size = ShadowMapSize::S2048,
+            "cascades" => options.shadows.cascades = ShadowCascades::Two,
+            "reflections" => options.water.reflections = WaterReflections::Sky,
+            "fog-layers" => {
+                options.atmosphere.cave_fog = false;
+                options.atmosphere.morning_mist = false;
+                options.atmosphere.sun_glow = false;
+            }
+            _ => {
+                return Err("without expects soft-shadows, occlusion, colored-light, \
+                    light-shafts, taa, bloom, sharpening, upscaling, ambient, held-light, \
+                    shadow-detail, cascades, reflections or fog-layers"
+                    .into());
+            }
+        },
+    }
+    Ok(())
+}
 
 /// Runs the normal game with an optional shader preset override and a bounded frame sample.
 fn main() -> AppExit {
@@ -92,53 +143,16 @@ fn main() -> AppExit {
             "rear" => {
                 app.insert_resource(voxel_player::PlayerView::Rear);
             }
-            "without" => {
-                let feature = args.next().unwrap_or_default();
+            "without" | "smaa" | "render-scale" => {
                 let Some(mut options) =
                     app.world_mut().get_resource_mut::<ShaderOptions>()
                 else {
-                    eprintln!(
-                        "without follows a preset, like `ultra without occlusion`"
-                    );
+                    eprintln!("{arg} follows a preset, like `ultra {arg} ...`");
                     return AppExit::error();
                 };
-                match feature.as_str() {
-                    "soft-shadows" => {
-                        options.shadows.soft_shadows = SoftShadows::Off;
-                    }
-                    "occlusion" => options.lighting.occlusion = Occlusion::Off,
-                    "colored-light" => {
-                        options.lighting.colored_light = ColoredLight::Off;
-                    }
-                    "light-shafts" => {
-                        options.atmosphere.light_shafts = ShaftQuality::Off;
-                    }
-                    "taa" => options.post.anti_aliasing = AntiAliasing::Off,
-                    "bloom" => options.post.bloom = 0.0,
-                    "sharpening" => options.post.sharpening = 0.0,
-                    "upscaling" => options.post.render_scale = 1.0,
-                    "ambient" => options.lighting.ambient = false,
-                    "held-light" => options.lighting.held_light = false,
-                    "shadow-detail" => {
-                        options.shadows.map_size = ShadowMapSize::S2048;
-                    }
-                    "cascades" => {
-                        options.shadows.cascades = ShadowCascades::Two;
-                    }
-                    "reflections" => {
-                        options.water.reflections = WaterReflections::Sky;
-                    }
-                    "fog-layers" => {
-                        options.atmosphere.cave_fog = false;
-                        options.atmosphere.morning_mist = false;
-                        options.atmosphere.sun_glow = false;
-                    }
-                    _ => {
-                        eprintln!(
-                            "without expects soft-shadows, occlusion, colored-light, light-shafts, taa, bloom, sharpening, upscaling, ambient, held-light, shadow-detail, cascades, reflections or fog-layers"
-                        );
-                        return AppExit::error();
-                    }
+                if let Err(error) = edit_preset(&mut options, &arg, &mut args) {
+                    eprintln!("{error}");
+                    return AppExit::error();
                 }
             }
             "passes" => {

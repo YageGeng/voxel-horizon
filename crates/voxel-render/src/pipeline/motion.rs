@@ -100,8 +100,8 @@ impl CameraMotion {
     /// Entry shader of the pass.
     const SHADER: &str = "shaders/camera_motion.wesl";
 
-    /// Registers the pipeline, per-view bindings and the pass before the bed depth copy
-    /// overwrites the prepass depth it compares against.
+    /// Registers the pipeline, per-view bindings and the pass, which compares the prepass
+    /// depth with the scene's after the opaque pass.
     pub(crate) fn register(render: &mut SubApp) {
         render
             .init_resource::<Reprojections>()

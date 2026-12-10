@@ -1,11 +1,15 @@
-//! Keeps per-camera atmosphere lookup tables and generated light probes valid across camera switches.
+//! Keeps per-camera atmosphere lookup tables and generated light probes valid across camera switches,
+//! and refreshes the filtered sky probes only every few frames.
 
 use bevy::light::AtmosphereEnvironmentMapLight;
+use bevy::pbr::generate::RenderEnvironmentMap;
 use bevy::pbr::{AtmosphereSettings, resources::AtmosphereTextures};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::texture::CachedTexture;
-use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::render::{
+    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+};
 
 use super::CameraEnvironment;
 
@@ -145,7 +149,53 @@ impl SkyProbeLuts {
     }
 }
 
-/// Keeps generated lighting on its authoring camera and selects only active render views.
+/// How old a view's filtered sky probe is, in frames. Bevy filters a generated environment
+/// map every frame, which cost an integrated GPU almost a tenth of its frame, while the sky
+/// it holds changes over minutes; views refresh it every [`Self::INTERVAL`] frames instead.
+#[derive(Component, Debug, Default)]
+pub(crate) struct SkyProbeAge(u32);
+
+impl SkyProbeAge {
+    /// Frames between refreshes of a view's filtered sky probe.
+    const INTERVAL: u32 = 8;
+
+    /// Whether this frame refreshes the probe, starting with the first, and counts the frame.
+    fn refreshes(&mut self) -> bool {
+        let fresh = self.0 == 0;
+        self.0 = (self.0 + 1) % Self::INTERVAL;
+        fresh
+    }
+
+    /// Keeps Bevy from filtering each view's sky probe, extracted again every frame, except
+    /// on refresh frames: without its render-world environment map, the view's probe keeps the
+    /// maps it filtered last.
+    fn throttle(
+        mut commands: Commands<'_, '_>,
+        mut views: Query<
+            '_,
+            '_,
+            (Entity, Option<&mut Self>),
+            With<RenderEnvironmentMap>,
+        >,
+    ) {
+        for (entity, age) in &mut views {
+            let refreshes = match age {
+                Some(mut age) => age.refreshes(),
+                None => {
+                    // A new view refreshes on its first frame, which this one counts.
+                    commands.entity(entity).insert(Self(1));
+                    true
+                }
+            };
+            if !refreshes {
+                commands.entity(entity).remove::<RenderEnvironmentMap>();
+            }
+        }
+    }
+}
+
+/// Keeps generated lighting on its authoring camera, selects only active render views and
+/// refreshes their sky probes every few frames.
 pub(crate) struct SkyProbePlugin;
 
 impl Plugin for SkyProbePlugin {
@@ -158,6 +208,12 @@ impl Plugin for SkyProbePlugin {
                 .register_disabling_component::<InactiveSkyView>();
             render_app
                 .add_systems(ExtractSchedule, InactiveSkyView::extract)
+                // After the extracted environment maps land, before Bevy prepares to filter
+                // them.
+                .add_systems(
+                    Render,
+                    SkyProbeAge::throttle.in_set(RenderSystems::PrepareViews),
+                )
                 .add_observer(SkyProbeLuts::retain);
         }
     }
@@ -179,6 +235,15 @@ mod tests {
     use bevy::render::extract_component::ExtractComponentPlugin;
     use bevy::render::sync_world::MainEntity;
     use bevy::render::{Render, RenderSystems};
+
+    /// A view refreshes its sky probe on its first frame and every eighth after.
+    #[test]
+    fn sky_probes_refresh_every_eighth_frame() {
+        let mut age = SkyProbeAge::default();
+        let refreshed: Vec<usize> =
+            (0..17).filter(|_| age.refreshes()).collect();
+        assert_eq!(refreshed, [0, 8, 16]);
+    }
 
     /// A round trip through the spectator keeps both cameras' generated cubemaps and sky settings.
     #[test]

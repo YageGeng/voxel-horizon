@@ -11,8 +11,8 @@ fn deeper_beds_show_through_less() {
     bed_depth_contrast(false);
 }
 
-/// The same in views with the scene color copy, where water draws in the transmissive pass:
-/// the bed depth copy must land before it.
+/// The same in views with the scene color copy, where water draws in the transmissive pass
+/// and reads the bed from the prepass depth.
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
 fn deeper_beds_show_through_less_with_optics() {

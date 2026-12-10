@@ -9,15 +9,11 @@ mod tree;
 
 use std::sync::Arc;
 
-use bevy::core_pipeline::{prepass::ViewPrepassTextures, schedule::Core3d};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::TextureUsages;
-use bevy::render::renderer::{RenderContext, ViewQuery};
-use bevy::render::view::ViewDepthStencilTexture;
 use caustics::CausticsPipeline;
 pub use caustics::WaterCaustics;
 use pipeline::WaterPipeline;
@@ -83,33 +79,6 @@ impl WaterPlugin {
             }
         }
     }
-
-    /// Copies the opaque scene's depth into the view's depth prepass texture, where water
-    /// surfaces, drawn in the transmissive or transparent pass, find the bed behind them,
-    /// including opaque meshes that stay out of the prepass.
-    fn copy_bed_depth(
-        view: ViewQuery<
-            '_,
-            '_,
-            (&ViewDepthStencilTexture, &ViewPrepassTextures),
-        >,
-        mut ctx: RenderContext<'_, '_>,
-    ) {
-        let (depth, prepass) = view.into_inner();
-        let Some(bed) = &prepass.depth else {
-            return;
-        };
-        let recorder = ctx.diagnostic_recorder();
-        let encoder = ctx.command_encoder();
-        let diagnostics = recorder.as_deref();
-        let span = diagnostics.time_span(encoder, "bed_depth_copy");
-        encoder.copy_texture_to_texture(
-            depth.texture().as_image_copy(),
-            bed.texture.texture.as_image_copy(),
-            prepass.size,
-        );
-        span.end(encoder);
-    }
 }
 
 impl Plugin for WaterPlugin {
@@ -132,11 +101,6 @@ impl Plugin for WaterPlugin {
             WaterPipeline::register(render);
             CausticsPipeline::register(render);
             transparency::WaterPassOrder::register(render);
-            render.add_systems(
-                Core3d,
-                Self::copy_bed_depth
-                    .in_set(crate::pipeline::ShaderStage::DeferredDepth),
-            );
         }
     }
 }

@@ -10,7 +10,9 @@ use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
 use bevy::render::renderer::RenderAdapterInfo;
+use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::{GameState, VoxelAssetsPlugin};
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
@@ -39,6 +41,10 @@ impl Plugin for GamePlugin {
                 })
                 .set(AssetPlugin {
                     file_path: GamePlugin::ASSETS.into(),
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    render_creation: Self::wgpu_settings().into(),
                     ..default()
                 })
                 .set(TaskPoolPlugin {
@@ -110,6 +116,17 @@ impl GamePlugin {
             *order,
             *faces
         );
+    }
+
+    /// Renderer settings: Bevy's defaults, which follow the `WGPU_*` environment variables,
+    /// without texture binding arrays. The game has one environment map, the sky's; with
+    /// binding arrays Bevy samples it through its light probe array instead, indexing
+    /// cubemaps in a loop per pixel, which took a third of an integrated GPU's frame.
+    fn wgpu_settings() -> WgpuSettings {
+        WgpuSettings {
+            disabled_features: Some(WgpuFeatures::TEXTURE_BINDING_ARRAY),
+            ..default()
+        }
     }
 
     /// Task pools for a streaming world: chunk generation and meshing run on
