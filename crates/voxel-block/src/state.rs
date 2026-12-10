@@ -233,7 +233,7 @@ impl BlockState {
                 for part in parts {
                     draw(part.faces_at(cell));
                 }
-            }
+            },
         }
     }
 

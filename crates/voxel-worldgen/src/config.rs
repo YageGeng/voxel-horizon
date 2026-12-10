@@ -149,7 +149,7 @@ impl WorldgenConfig {
                 [a, b] if noise <= b[0] => {
                     let t = (noise - a[0]) / (b[0] - a[0]).max(f32::EPSILON);
                     Some(a[1] + (b[1] - a[1]) * t)
-                }
+                },
                 _ => None,
             })
             .unwrap_or(last[1])

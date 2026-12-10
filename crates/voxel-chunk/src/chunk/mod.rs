@@ -102,14 +102,14 @@ impl Chunk {
                     *self = Self::Uniform(id);
                 }
                 old
-            }
+            },
             Self::Dense(storage) => {
                 let old = std::mem::replace(&mut storage.data[index], id);
                 if let Some(lights) = storage.lights.get_mut() {
                     lights.replace(p, old, id);
                 }
                 old
-            }
+            },
             Self::Uniform(current) => *current,
         }
     }
@@ -151,7 +151,7 @@ impl Chunk {
         let cache = match self {
             Self::Uniform(id) => {
                 return LightSources::Uniform(table.level(*id));
-            }
+            },
             Self::Paletted(storage) => &storage.lights,
             Self::Dense(storage) => &storage.lights,
         };
@@ -229,17 +229,17 @@ impl Chunk {
                         emit(i, *id);
                     }
                 }
-            }
+            },
             Self::Paletted(storage) => {
                 storage.data.for_each_matching(matches, emit)
-            }
+            },
             Self::Dense(storage) => {
                 for (i, &id) in storage.data.iter().enumerate() {
                     if matches(id) {
                         emit(i, id);
                     }
                 }
-            }
+            },
         }
     }
 
@@ -252,7 +252,7 @@ impl Chunk {
                 if let Some(row) = storage.data.get(start..start + 32) {
                     out.copy_from_slice(row);
                 }
-            }
+            },
         }
     }
 }
@@ -281,7 +281,7 @@ impl PartialEq for Chunk {
             (Self::Dense(a), Self::Dense(b)) => a.data == b.data,
             _ => {
                 (0..Self::VOLUME).all(|i| self.at_index(i) == other.at_index(i))
-            }
+            },
         }
     }
 }

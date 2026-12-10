@@ -230,7 +230,7 @@ impl View {
                         (water * Vec3::new(1.0, 0.73, 0.40))
                             .lerp(color, trans(far))
                             * trans(path.min(2.0))
-                    }
+                    },
                     PoolLight::Striped => {
                         // Integrate the known, separated slabs back to front as a pixel reference.
                         let mut result = color;
@@ -245,7 +245,7 @@ impl View {
                             result = source.lerp(result, trans(wet));
                         }
                         result
-                    }
+                    },
                     PoolLight::Daylight => water.lerp(color, trans(path)),
                 }
             };

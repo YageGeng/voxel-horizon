@@ -12,7 +12,7 @@ fn main() -> AppExit {
         Err(message) => {
             eprintln!("{message}");
             return AppExit::error();
-        }
+        },
     };
     options
         .into_survival_app((GamePlugin, SavedSettings), SaveRoot::platform())

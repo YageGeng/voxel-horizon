@@ -104,10 +104,10 @@ impl Table {
                 {
                     *byte = lo | (hi << 4);
                 }
-            }
+            },
             Self::Byte { indices, .. } => {
                 indices[group * 8..group * 8 + 8].copy_from_slice(&slots);
-            }
+            },
         }
     }
 }
@@ -148,11 +148,11 @@ impl ChunkPalette {
                 let slot =
                     usize::from((indices[index / 2] >> ((index % 2) * 4)) & 15);
                 (slot, slots[slot].id)
-            }
+            },
             Table::Byte { slots, indices } => {
                 let slot = usize::from(indices[index]);
                 (slot, slots[slot].id)
-            }
+            },
         }
     }
 
@@ -173,13 +173,13 @@ impl ChunkPalette {
             None if matches!(self.table, Table::Nibble { .. }) => {
                 self.table.widen();
                 16
-            }
+            },
             None => {
                 // Keep the source valid for the caller that decodes it into full-width cells.
                 self.table.slots_mut()[old].count += 1;
                 self.live += usize::from(emptied);
                 return false;
-            }
+            },
         };
         let entry = &mut self.table.slots_mut()[slot];
         self.live += usize::from(entry.count == 0);
@@ -190,7 +190,7 @@ impl ChunkPalette {
                 let shift = (index % 2) * 4;
                 let pair = &mut indices[index / 2];
                 *pair = (*pair & !(15 << shift)) | ((slot as u8) << shift);
-            }
+            },
             Table::Byte { indices, .. } => indices[index] = slot as u8,
         }
         true
@@ -311,12 +311,12 @@ impl ChunkPalette {
                         slots[usize::from(byte >> 4)].id,
                     ];
                 }
-            }
+            },
             Table::Byte { slots, indices } => {
                 for (&slot, cell) in indices[start..start + N].iter().zip(out) {
                     *cell = slots[usize::from(slot)].id;
                 }
-            }
+            },
         }
     }
 
@@ -356,12 +356,12 @@ impl ChunkPalette {
                     emit(2 * i, pair & 15);
                     emit(2 * i + 1, pair >> 4);
                 }
-            }
+            },
             Table::Byte { indices, .. } => {
                 for (i, &slot) in indices.iter().enumerate() {
                     emit(i, slot);
                 }
-            }
+            },
         }
     }
 }

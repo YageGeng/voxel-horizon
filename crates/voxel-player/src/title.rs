@@ -195,14 +195,14 @@ impl TitleMenu<'_, '_> {
                     seed,
                     problem: None,
                 };
-            }
+            },
             TitleAction::Delete => menu.ask_delete(),
             TitleAction::ConfirmDelete => menu.delete(),
             TitleAction::Create => menu.create(),
             TitleAction::Back => *menu.page = TitlePage::list(&menu.root, None),
             TitleAction::Quit => {
                 menu.exit.write(AppExit::Success);
-            }
+            },
         }
     }
 
@@ -480,7 +480,7 @@ impl TitleBuilder<'_, '_, '_> {
                         detail.insert(0, folder.to_string());
                     }
                     (level.name.clone(), detail.join(" · "))
-                }
+                },
                 Err(error) => (
                     folder.to_string(),
                     format!("{}: {error}", self.text("title.unreadable")),

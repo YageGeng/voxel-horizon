@@ -122,7 +122,7 @@ fn main() -> AppExit {
             _ => {
                 eprintln!("{USAGE}");
                 return AppExit::error();
-            }
+            },
         }
     }
     if let Err(error) = fs::create_dir_all(&directory) {

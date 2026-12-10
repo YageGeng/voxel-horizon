@@ -144,7 +144,7 @@ impl ShaderOptions {
             let start = match before {
                 OptionValue::Number(value) if value.is_nan() => {
                     option.get(&defaults)
-                }
+                },
                 value => value,
             };
             option.set(self, start);

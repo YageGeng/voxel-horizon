@@ -237,7 +237,7 @@ impl CellLights {
             Self::Uniform(level) => *level,
             Self::Grid(cells) => {
                 cells.get(local.index()).copied().unwrap_or_default()
-            }
+            },
         }
     }
 }

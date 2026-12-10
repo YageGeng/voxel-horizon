@@ -199,10 +199,10 @@ mod tests {
         match mode {
             BayMode::Timing(_) => {
                 app.add_systems(Last, Samples::collect.run_if(Bay::ready))
-            }
+            },
             BayMode::Census => {
                 app.add_systems(Last, Coverage::collect.run_if(Bay::ready))
-            }
+            },
         };
         app.world_mut().spawn((
             StreamingAnchor,

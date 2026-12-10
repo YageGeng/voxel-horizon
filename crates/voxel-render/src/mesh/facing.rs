@@ -45,7 +45,7 @@ impl FaceDirections {
     /// Reads both triangle windings for either baked AO diagonal; other topology keeps the entire mesh.
     fn winding(mut corners: [Vec3; 4], triangle: [u32; 6]) -> Option<Self> {
         match triangle {
-            [0, 1, 2, 0, 2, 3] => {}
+            [0, 1, 2, 0, 2, 3] => {},
             [0, 1, 3, 1, 2, 3] => corners.rotate_left(1),
             _ => return None,
         }

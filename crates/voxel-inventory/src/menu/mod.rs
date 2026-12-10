@@ -73,10 +73,10 @@ impl ItemFilter {
             Self::Any => true,
             Self::Smeltable => {
                 recipes.is_some_and(|book| book.smelting(stack).is_some())
-            }
+            },
             Self::Fuel => {
                 recipes.is_some_and(|book| book.burn_time(stack.item).is_some())
-            }
+            },
             Self::Nothing => false,
         }
     }
@@ -341,7 +341,7 @@ impl<'a> ContainerMenu<'a> {
                 Some(None) => u32::from(stack.item.max_stack_size()),
                 Some(Some(existing)) if existing.stacks_with(stack) => {
                     u32::from(existing.room())
-                }
+                },
                 _ => 0,
             })
             .sum()
@@ -449,7 +449,7 @@ impl<'a> ContainerMenu<'a> {
                     count: held.count + batch.count,
                     ..held
                 }
-            }
+            },
             Some(_) => return,
         };
         if self.take_whole(slot).is_some() {
@@ -477,7 +477,7 @@ impl<'a> ContainerMenu<'a> {
                     self.pick_whole(slot);
                 }
                 return;
-            }
+            },
             (Some(stack), None) => {
                 let taken = match button {
                     Button::Left => stack.count,
@@ -487,10 +487,10 @@ impl<'a> ContainerMenu<'a> {
                     stack.with_count(stack.count - taken),
                     stack.with_count(taken),
                 )
-            }
+            },
             (Some(stack), Some(held)) if !stack.stacks_with(held) => {
                 (Some(held), Some(stack))
-            }
+            },
             (stack, Some(held)) => {
                 let base = stack.unwrap_or(ItemStack { count: 0, ..held });
                 let wanted = match button {
@@ -502,7 +502,7 @@ impl<'a> ContainerMenu<'a> {
                     base.with_count(base.count + moved),
                     held.with_count(held.count - moved),
                 )
-            }
+            },
         };
         self.set(slot, cell);
         *self.carried = carried;
@@ -569,16 +569,16 @@ impl<'a> ContainerMenu<'a> {
             {
                 self.set(a, second);
                 self.set(b, first);
-            }
+            },
             (true, false) if second.is_none() => {
                 let batch = self.take_whole(a);
                 self.set(b, batch);
-            }
+            },
             (false, true) if first.is_none() => {
                 let batch = self.take_whole(b);
                 self.set(a, batch);
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 
@@ -654,9 +654,9 @@ impl<'a> ContainerMenu<'a> {
                             &mut batch,
                         );
                     }
-                }
+                },
                 Some(held) if held.stacks_with(stack) => self.pick_whole(slot),
-                _ => {}
+                _ => {},
             }
             return;
         }

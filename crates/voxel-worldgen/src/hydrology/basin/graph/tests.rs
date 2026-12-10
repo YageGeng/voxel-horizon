@@ -169,13 +169,13 @@ fn bundled_confluences_reach_their_lake_and_ocean_in_world_blocks() {
             let q = (x + dx, z + dz);
             match g.water_at(q.0, q.1) {
                 Some((WaterBody::Lake, 60)) if seen.insert(q) => lake.push(q),
-                Some((WaterBody::Lake | WaterBody::River, 60)) => {}
+                Some((WaterBody::Lake | WaterBody::River, 60)) => {},
                 None => {
                     assert!(g.surface_height(q.0, q.1) >= 60);
-                }
+                },
                 other => {
                     panic!("uncontained lake perimeter at {q:?}: {other:?}")
-                }
+                },
             }
         }
     }
@@ -229,9 +229,9 @@ fn clipped_edge_rivers_drain_to_an_in_bounds_lake() {
                 match stamp {
                     Mark::Wet(WaterBody::Lake, ..) => {
                         sinks.insert(q);
-                    }
+                    },
                     Mark::Wet(WaterBody::River, ..) => sources.push(q),
-                    _ => {}
+                    _ => {},
                 }
             }
         }

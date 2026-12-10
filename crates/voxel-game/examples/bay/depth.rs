@@ -73,11 +73,11 @@ impl Coverage {
                     );
                 }
                 output.finish();
-            }
+            },
             Err(error) => {
                 tracing::error!("Cannot read bay coverage counters: {error}");
                 output.exit.write(AppExit::error());
-            }
+            },
         }
         output.commands.remove_resource::<Self>();
     }
@@ -164,7 +164,7 @@ impl Census {
         let pipeline = match cache.get_compute_pipeline_state(census.pipeline) {
             CachedPipelineState::Ok(Pipeline::ComputePipeline(pipeline)) => {
                 pipeline
-            }
+            },
             CachedPipelineState::Err(
                 error @ (ShaderCacheError::ProcessShaderError(_)
                 | ShaderCacheError::CreateShaderModule(_)),
@@ -172,7 +172,7 @@ impl Census {
                 request.complete(Err(error.to_string()));
                 *submitted = true;
                 return;
-            }
+            },
             _ => return,
         };
         let (depth, Some(overlay)) = view.into_inner() else {

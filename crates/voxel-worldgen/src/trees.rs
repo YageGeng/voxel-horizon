@@ -102,7 +102,7 @@ impl Tree {
             Some(climate) => climate,
             None if grows(TerrainGenerator::MAX_TREE_DENSITY) => {
                 g.vegetation(x, z)
-            }
+            },
             None => return None,
         };
         if !grows(density) {

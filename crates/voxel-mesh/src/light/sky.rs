@@ -40,7 +40,7 @@ impl SkyLight<'_> {
                 } else {
                     0
                 }
-            }
+            },
             Self::Direct(heights) => {
                 let p = cell + IVec3::splat(LightVolume::MARGIN);
                 if cell.y
@@ -53,7 +53,7 @@ impl SkyLight<'_> {
                 } else {
                     0
                 }
-            }
+            },
             Self::Field(field) => field.face_level(cell, None, 0),
         }
     }

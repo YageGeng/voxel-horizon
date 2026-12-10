@@ -194,10 +194,10 @@ impl DroppedItem {
                 match next {
                     Some(key) => {
                         commands.entity(id).insert((key, PendingMerge));
-                    }
+                    },
                     None => {
                         commands.entity(id).remove::<MergeSlot>();
-                    }
+                    },
                 }
             }
         }

@@ -59,7 +59,7 @@ impl SlotStores<'_> {
                 MenuBlock::Chest(id) => self.chests.get(id)?.stack(index),
                 MenuBlock::Furnace(id) => {
                     self.furnaces.get(id)?.slots.stack(index)
-                }
+                },
                 MenuBlock::CraftingTable(_) => None,
             },
             Slot::Result(section) => section.crafted(
@@ -151,7 +151,7 @@ impl MenuStorage<'_> {
             Some(BlockSlots::Chest(chest)) => Self::act_on(menu, chest, action),
             Some(BlockSlots::Furnace(slots)) => {
                 Self::act_on(menu, slots, action)
-            }
+            },
         };
         if *self.player != bag {
             self.player.set_changed();

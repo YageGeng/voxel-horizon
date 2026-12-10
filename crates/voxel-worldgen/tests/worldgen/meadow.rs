@@ -260,7 +260,7 @@ fn meadow_tracks_the_grassland_climate() {
                 Biome::Plains | Biome::Forest => {
                     let i = usize::from(biome == Biome::Forest);
                     plants[i] += u64::from(id != BlockId::AIR);
-                }
+                },
                 Biome::Desert | Biome::Snowy => assert_eq!(id, BlockId::AIR),
             }
         }

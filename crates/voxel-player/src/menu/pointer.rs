@@ -208,7 +208,7 @@ impl PanelEvents {
                 // PostUpdate will rebuild the physical rectangles after this batch.
                 self.active = false;
                 self.cancel(window.cursor_position());
-            }
+            },
             WindowEvent::CursorMoved(e) if e.window == primary => {
                 self.position = Some(e.position);
                 // Only a held gesture acts on the slots it enters; a press sets where it starts.
@@ -216,10 +216,10 @@ impl PanelEvents {
                     let slot = panel.cell(e.position).map(|(_, slot)| slot);
                     storage.act(|menu| self.mouse.moved(menu, slot, shift));
                 }
-            }
+            },
             WindowEvent::CursorLeft(e) if e.window == primary => {
                 self.cancel(None);
-            }
+            },
             WindowEvent::MouseButtonInput(e) if e.window == primary => {
                 let button = match e.button {
                     MouseButton::Left => Button::Left,
@@ -244,8 +244,8 @@ impl PanelEvents {
                         self.mouse.release(menu, button, pointed, shift)
                     }
                 });
-            }
-            _ => {}
+            },
+            _ => {},
         }
         None
     }

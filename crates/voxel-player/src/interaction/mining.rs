@@ -117,11 +117,11 @@ impl MinedBlock {
                     state: old,
                     cell: hit.cell,
                 });
-            }
-            Ok(_) => {}
+            },
+            Ok(_) => {},
             Err(err) => {
                 tracing::debug!("mining at {} failed: {}", hit.cell, err)
-            }
+            },
         }
     }
 }
@@ -199,7 +199,7 @@ impl Mining {
                                     .unwrap_or(BlockId::AIR)
                             }),
                     )
-                }
+                },
                 Damage::InProgress(..) => None,
                 Damage::Complete(drops) => {
                     commands.trigger(MinedBlock {
@@ -208,7 +208,7 @@ impl Mining {
                         drops,
                     });
                     None
-                }
+                },
             }
         });
         if visible.is_none() {

@@ -124,7 +124,7 @@ impl Furnace {
                             self.cooking_time(recipes);
                         self.burn(recipe);
                     }
-                }
+                },
                 _ => self.timers.cooking_time_spent = 0,
             }
         } else if self.timers.cooking_time_spent > 0 {

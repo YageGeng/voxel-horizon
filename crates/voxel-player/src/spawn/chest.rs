@@ -119,7 +119,7 @@ impl StarterChest {
                         tracing::info!("placed starter chest at {}", cell);
                         commands.remove_resource::<Self>();
                         return;
-                    }
+                    },
                     Err(_) if player_obstructs => return,
                     Err(error) => tracing::debug!(
                         "starter chest site {} rejected: {}",

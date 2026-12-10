@@ -56,7 +56,7 @@ impl VoxelWorld<'_, '_> {
                         cell,
                         err
                     );
-                }
+                },
             }
         }
     }

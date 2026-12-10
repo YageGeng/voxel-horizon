@@ -195,7 +195,7 @@ impl SkyProbeAge {
                     // A new view refreshes on its first frame, which this one counts.
                     commands.entity(entity).insert(Self(1));
                     true
-                }
+                },
             };
             if !refreshes {
                 commands.entity(entity).remove::<RenderEnvironmentMap>();

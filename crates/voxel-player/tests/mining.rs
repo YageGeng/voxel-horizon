@@ -120,7 +120,7 @@ impl Scene {
                 match *event {
                     MiningDebris::Hit { .. } => thrown.hits += 1,
                     MiningDebris::Break { .. } => thrown.breaks += 1,
-                    MiningDebris::Chips { .. } => {}
+                    MiningDebris::Chips { .. } => {},
                 }
             },
         );

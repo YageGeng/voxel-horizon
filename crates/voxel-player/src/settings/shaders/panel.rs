@@ -184,7 +184,7 @@ impl ShaderPanel {
             OptionDomain::Choices(_) => Skin::cycle(commands, input, value),
             OptionDomain::Range { range, step } => {
                 Skin::slider(commands, input, value, range, step)
-            }
+            },
             OptionDomain::Flag => Skin::switch(commands, input),
         };
         commands
@@ -384,13 +384,13 @@ impl ShaderPanel {
                     {
                         commands.entity(entity).insert(SliderValue(wanted));
                     }
-                }
+                },
                 OptionValue::Flag(on) => {
                     if let Some(mut skin) = skin {
                         skin.set_if_neq(Skin::Switch(on));
                     }
-                }
-                OptionValue::Index(_) => {}
+                },
+                OptionValue::Index(_) => {},
             }
         }
         for (&ShaderValue(option), mut text, mut color) in &mut values {

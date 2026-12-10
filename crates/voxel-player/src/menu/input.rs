@@ -73,8 +73,8 @@ impl InputWindow<'_, '_> {
                 focused = active;
                 *input.modifiers = Modifiers::default();
                 batch.cancel(None);
-            }
-            _ if !focused => {}
+            },
+            _ if !focused => {},
             InventoryEvent::Key(key, state) => {
                 if gameplay && key == KeyCode::Escape && state.is_pressed() {
                     grab = CursorGrabMode::None;
@@ -107,11 +107,11 @@ impl InputWindow<'_, '_> {
                         storage.act(|menu| menu.swap(slot, offhand));
                     }
                 }
-            }
+            },
             InventoryEvent::Select(slot) if gameplay => {
                 selected_by_digit = true;
                 input.hotbar.select(slot);
-            }
+            },
             // Vanilla number keys swap the hovered slot with that hotbar slot.
             InventoryEvent::Select(slot) => {
                 if let Some(hovered) = batch.hovered(panel)
@@ -119,11 +119,11 @@ impl InputWindow<'_, '_> {
                 {
                     storage.act(|menu| menu.swap(hovered, hotbar));
                 }
-            }
+            },
             // Number selection wins over later wheel motion in the same batch.
             InventoryEvent::Scroll(wheel) if gameplay && !selected_by_digit => {
                 input.hotbar.scroll(wheel)
-            }
+            },
             // Mouse Tweaks' wheel: each notch down sends one item of the hovered stack across
             // the menu, and each notch up brings one back.
             InventoryEvent::Scroll(wheel) if batch.active => {
@@ -141,12 +141,12 @@ impl InputWindow<'_, '_> {
                         }
                     });
                 }
-            }
+            },
             InventoryEvent::Capture
                 if gameplay && grab == CursorGrabMode::None =>
             {
                 grab = CursorGrabMode::Locked
-            }
+            },
             InventoryEvent::Pointer(event) => {
                 if let Some((_, w, _)) = primary
                     && let Some(amount) = batch.read(
@@ -161,8 +161,8 @@ impl InputWindow<'_, '_> {
                 {
                     storage.act(|menu| player.throw_carried(menu, amount));
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         });
         if let Some((_, _, cursor)) = primary
             && grab != cursor.grab_mode

@@ -101,13 +101,13 @@ impl IconView {
             // 2:1 pixel diagonals.
             Self::Block => {
                 Vec3::new(p.x - p.z, 0.5 * (p.x + p.z) - p.y, p.element_sum())
-            }
+            },
             // Display poses act on the model centered on the origin.
             Self::Posed(pose) => {
                 let q =
                     pose.rotation * ((p - 0.5) * pose.scale) + pose.translation;
                 Vec3::new(q.x, -q.y, q.z)
-            }
+            },
         }
     }
 

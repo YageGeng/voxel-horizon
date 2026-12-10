@@ -562,7 +562,7 @@ fn every_action_conserves_items() {
                     spread.paint(&menu, at(next(3), next(27)));
                 }
                 menu.spread(&spread);
-            }
+            },
         }
         drop(menu);
         assert_eq!(scene.total(), total);

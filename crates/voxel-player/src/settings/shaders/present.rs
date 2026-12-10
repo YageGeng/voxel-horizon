@@ -119,7 +119,7 @@ impl ShaderPresentation for ShaderOption {
             Self::EyeAdaptation => "settings.shader.eye_adaptation",
             Self::ExposureCompensation => {
                 "settings.shader.exposure_compensation"
-            }
+            },
             Self::ToneMapper => "settings.shader.tone_mapper",
             Self::Saturation => "settings.shader.saturation",
             Self::CaveFog => "settings.shader.cave_fog",
@@ -152,7 +152,7 @@ impl ShaderPresentation for ShaderOption {
             Self::EyeAdaptation => "settings.shader.eye_adaptation.desc",
             Self::ExposureCompensation => {
                 "settings.shader.exposure_compensation.desc"
-            }
+            },
             Self::ToneMapper => "settings.shader.tone_mapper.desc",
             Self::Saturation => "settings.shader.saturation.desc",
             Self::CaveFog => "settings.shader.cave_fog.desc",

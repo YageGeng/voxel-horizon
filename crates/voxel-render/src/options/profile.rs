@@ -86,13 +86,13 @@ impl ShaderProfile {
             Self::Low => (Occlusion::Off, SoftShadows::Off, ColoredLight::Off),
             Self::Medium => {
                 (Occlusion::Low, SoftShadows::Off, ColoredLight::Off)
-            }
+            },
             Self::High => {
                 (Occlusion::Low, SoftShadows::Medium, ColoredLight::Near)
-            }
+            },
             Self::Ultra => {
                 (Occlusion::High, SoftShadows::Large, ColoredLight::Far)
-            }
+            },
         };
         ShaderOptions::builder()
             .shadows(ShadowOptions {

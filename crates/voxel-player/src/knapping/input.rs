@@ -42,10 +42,10 @@ impl KnapPointer<'_, '_> {
             match event {
                 WindowEvent::CursorMoved(moved) if moved.window == primary => {
                     cursor = Some(moved.position);
-                }
+                },
                 WindowEvent::CursorLeft(left) if left.window == primary => {
                     cursor = None;
-                }
+                },
                 WindowEvent::MouseButtonInput(input)
                     if input.window == primary
                         && input.button == MouseButton::Left
@@ -54,8 +54,8 @@ impl KnapPointer<'_, '_> {
                     if let Some(at) = cursor {
                         press(at);
                     }
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         *self.last = Some((primary, cursor));

@@ -79,7 +79,7 @@ impl WaterOptions {
         match copy {
             Some(steps) => {
                 entity.insert(ScreenSpaceTransmission { steps, ..default() })
-            }
+            },
             None => entity.remove::<ScreenSpaceTransmission>(),
         };
         if lit {

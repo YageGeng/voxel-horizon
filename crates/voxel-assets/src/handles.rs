@@ -68,12 +68,12 @@ impl LoadingHandles {
                 commands.insert_resource(content.hotbar);
                 commands.insert_resource(content.translations);
                 next.set(after.map_or(GameState::InGame, |after| after.0));
-            }
+            },
             Err(err) => {
                 tracing::error!("content loading failed: {}", err);
                 commands.insert_resource(ContentFailure(err.to_string()));
                 exit.write(AppExit::error());
-            }
+            },
         }
     }
 }

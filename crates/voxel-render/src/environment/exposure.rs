@@ -50,7 +50,7 @@ impl EyeAdaptation {
                 };
                 current.smooth_nudge(&target, 1.0 / tau, dt);
                 current
-            }
+            },
         };
         self.offset = Some(offset);
         offset

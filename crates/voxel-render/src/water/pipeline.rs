@@ -117,8 +117,8 @@ impl SpecializedRenderPipeline for WaterPipeline {
             WaterStage::Resolve => {
                 shader_defs.push("RESOLVE".into());
                 layout.push(self.overlay_layout.clone());
-            }
-            WaterStage::Direct => {}
+            },
+            WaterStage::Direct => {},
         }
         RenderPipelineDescriptor {
             label: Some("water volume".into()),

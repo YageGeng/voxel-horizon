@@ -121,10 +121,10 @@ impl DropIndex {
                 }
                 let old = entry.insert(bin);
                 self.remove(old, id);
-            }
+            },
             Entry::Vacant(entry) => {
                 entry.insert(bin);
-            }
+            },
         }
         self.chunks
             .entry(bin.chunk())

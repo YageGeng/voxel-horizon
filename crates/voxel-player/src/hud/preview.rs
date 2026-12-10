@@ -203,7 +203,7 @@ impl ItemTooltip {
                         return;
                     };
                     name
-                }
+                },
                 Named::Hint(key) => translations.text(locale, key).to_owned(),
             };
             text.0 = name;

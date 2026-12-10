@@ -341,7 +341,7 @@ impl VoxelWorld<'_, '_> {
             .settle(cells)
             .and_then(|c| self.apply_changes(c, None))
         {
-            Ok(()) => {}
+            Ok(()) => {},
             Err(err) => {
                 // Independent chunks can arrive together. A malformed connection cycle
                 // must not discard healthy updates elsewhere in the same load batch.
@@ -361,7 +361,7 @@ impl VoxelWorld<'_, '_> {
                         );
                     }
                 }
-            }
+            },
         }
     }
 

@@ -36,7 +36,7 @@ impl<const N: usize> Container<N> {
             Some(empty) => {
                 *empty = Some(stack);
                 0
-            }
+            },
             None => stack.count,
         }
     }

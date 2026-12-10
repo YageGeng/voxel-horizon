@@ -115,7 +115,7 @@ impl SavedPlayer {
                 let mut snapshot = slots.clone();
                 state.settle_core(&mut snapshot);
                 names.save_slots(&snapshot)
-            }
+            },
             _ => names.save_slots(slots),
         };
         let saved = Self::builder()
@@ -137,7 +137,7 @@ impl SavedPlayer {
             Ok(()) => tracing::info!("saved the player at {}", pos.curr),
             Err(error) => {
                 tracing::error!("cannot write {}: {}", Self::FILE, error);
-            }
+            },
         }
     }
 
@@ -163,7 +163,7 @@ impl SavedPlayer {
                     error
                 );
                 None
-            }
+            },
             None => None,
         };
         let Some(saved) = saved else {

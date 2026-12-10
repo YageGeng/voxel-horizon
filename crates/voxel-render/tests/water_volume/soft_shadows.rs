@@ -79,7 +79,7 @@ impl Scene {
                 match sums.get_mut(i) {
                     Some((_, sum)) => {
                         sum.iter_mut().zip(row).for_each(|(s, v)| *s += v)
-                    }
+                    },
                     None => sums.push((view, row)),
                 }
             }

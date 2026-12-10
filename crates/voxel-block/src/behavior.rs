@@ -221,7 +221,7 @@ impl BlockBehavior {
             CollisionShape::Fence => solid && links.is_some(),
             CollisionShape::Gate => {
                 solid && facing.is_some() && toggle.is_some()
-            }
+            },
         };
         if !valid {
             return Err(RegistryError::BadBehavior {
@@ -264,7 +264,7 @@ impl BlockBehavior {
             max: Vec3::new(xx, HEIGHT, zz),
         };
         match self.shape {
-            CollisionShape::Model => {}
+            CollisionShape::Model => {},
             CollisionShape::Gate => {
                 boxes.clear();
                 if self
@@ -278,7 +278,7 @@ impl BlockBehavior {
                         slab(LO, 0., HI, 1.)
                     });
                 }
-            }
+            },
             CollisionShape::Fence => {
                 let Some(links) = &self.links else { return };
                 let [north, east, south, west] =
@@ -297,7 +297,7 @@ impl BlockBehavior {
                 if east {
                     boxes.push(slab(HI, LO, 1., HI));
                 }
-            }
+            },
         }
     }
 }

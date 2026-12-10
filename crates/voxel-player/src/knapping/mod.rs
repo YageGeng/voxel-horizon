@@ -188,10 +188,10 @@ impl Work {
                 self.removed |= 1 << cell;
                 self.blow = Some((start, Blow::Follow));
                 return Some(cell);
-            }
+            },
             Blow::Follow if elapsed >= STRIKE => self.blow = None,
             Blow::Bounce if elapsed >= BOUNCE => self.blow = None,
-            _ => {}
+            _ => {},
         }
         None
     }
@@ -221,7 +221,7 @@ impl Knapping {
             Self::Idle => None,
             Self::Choosing(session) | Self::Striking(session, _) => {
                 Some(session)
-            }
+            },
         }
     }
 
@@ -368,7 +368,7 @@ impl Knapping {
         Some(match work.blow {
             Some((start, Blow::Strike(_) | Blow::Follow)) => {
                 ("knapstrike", phase(start, STRIKE))
-            }
+            },
             Some((start, Blow::Bounce)) => ("knapbounce", phase(start, BOUNCE)),
             None => ("knapready", None),
         })

@@ -142,12 +142,12 @@ impl MenuMouse {
                 menu.collect(slot);
                 self.gesture = Gesture::Idle;
                 return;
-            }
+            },
             Gesture::Spread { spread, plan } => {
                 spread.paint(menu, slot);
                 *plan = menu.plan(spread);
-            }
-            Gesture::Drip { .. } => {}
+            },
+            Gesture::Drip { .. } => {},
             _ if shift => {
                 if let Some(kind) = repeat.and_then(|press| press.quick_moved) {
                     tracing::debug!(
@@ -160,7 +160,7 @@ impl MenuMouse {
                 }
                 quick_moved = menu.stack(slot);
                 menu.quick_move(slot);
-            }
+            },
             _ => menu.click(slot, button),
         }
         self.last = Some(
@@ -197,12 +197,12 @@ impl MenuMouse {
             Gesture::Spread { spread, .. } => match (spread.slots(), pointed) {
                 (&[slot], _) | (&[], Pointed::Slot(slot)) => {
                     Pointed::Slot(slot)
-                }
+                },
                 (&[], pointed) => pointed,
                 _ => {
                     menu.spread(&spread);
                     return None;
-                }
+                },
             },
             Gesture::Drip {
                 left: false,
@@ -210,7 +210,7 @@ impl MenuMouse {
             } => origin.map_or(pointed, Pointed::Slot),
             Gesture::Idle | Gesture::Sweep | Gesture::Drip { .. } => {
                 return None;
-            }
+            },
         };
         match clicked {
             Pointed::Slot(slot) if shift => menu.quick_move(slot),
@@ -220,8 +220,8 @@ impl MenuMouse {
                     Button::Left => TransferAmount::Stack,
                     Button::Right => TransferAmount::One,
                 });
-            }
-            Pointed::Frame => {}
+            },
+            Pointed::Frame => {},
         }
         None
     }
@@ -252,7 +252,7 @@ impl MenuMouse {
         };
         let held = menu.carried();
         match &mut self.gesture {
-            Gesture::Idle => {}
+            Gesture::Idle => {},
             // Carrying, Shift moves only stacks of the carried kind.
             Gesture::Sweep if shift => {
                 if held.is_none_or(|held| {
@@ -261,13 +261,13 @@ impl MenuMouse {
                 }) {
                     menu.quick_move(slot);
                 }
-            }
+            },
             Gesture::Sweep => menu.gather(slot),
             Gesture::Spread { spread, plan } => {
                 if spread.paint(menu, slot) {
                     *plan = menu.plan(spread);
                 }
-            }
+            },
             Gesture::Drip { .. } => menu.drip(slot),
         }
     }

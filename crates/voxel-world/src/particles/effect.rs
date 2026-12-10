@@ -96,7 +96,7 @@ impl Scatter {
                     + w.lit(Vec3::Y) * range(up);
                 let count = if matches!(self, Self::Hit) { 2 } else { 3 };
                 (count, position, velocity)
-            }
+            },
             Self::Break => {
                 // Every cell in the 4x4x4 lattice gets exactly one fragment.
                 let i = w.attr(Attribute::PARTICLE_COUNTER);
@@ -112,7 +112,7 @@ impl Scatter {
                     + range((-lateral, lateral))
                         .vec3(range(up), range((-lateral, lateral)));
                 (64, unit * extent, velocity)
-            }
+            },
         };
         let (min, max) = self.lifetime();
         let attributes = [

@@ -350,7 +350,7 @@ impl ItemBaker<'_> {
                     model.faces.len()
                 );
                 Ok(model)
-            }
+            },
         }
     }
 

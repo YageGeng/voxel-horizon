@@ -64,19 +64,19 @@ impl BasinTile {
                     bed: (level - i16::from(depth)).max(WORLD_BOTTOM as i16),
                     ceiling: level + i16::from(clearance) + 1,
                 });
-            }
+            },
             Some(&Mark::Wet(kind, level, depth)) => {
                 let level = i32::from(level);
                 land.height = (level - i32::from(depth)).max(WORLD_BOTTOM);
                 land.water = Some((kind, level));
                 land.shore = false;
-            }
+            },
             Some(&Mark::Ledge(cave)) => {
                 land.cave = Some(cave);
                 land.shore = false;
-            }
+            },
             Some(Mark::Shore) => land.shore = true,
-            _ => {}
+            _ => {},
         }
     }
 }

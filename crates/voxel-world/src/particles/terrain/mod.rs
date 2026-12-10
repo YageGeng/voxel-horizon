@@ -287,7 +287,7 @@ impl CollisionTable {
                         );
                     }
                     SHAPED
-                }
+                },
             };
             classes.push(class);
         }

@@ -160,12 +160,12 @@ impl Footprint {
                         for x in left.max(b + 1)..=right {
                             visit(self.at(t + offset, x), t);
                         }
-                    }
+                    },
                     None => {
                         for x in left..=right {
                             visit(self.at(t + offset, x), t);
                         }
-                    }
+                    },
                 }
             }
         }

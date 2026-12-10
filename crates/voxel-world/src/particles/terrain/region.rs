@@ -34,7 +34,7 @@ impl LightRegion {
                     Vec3::new(-side, up.0 - radial, -side),
                     Vec3::new(side, up.1 + radial, side),
                 )
-            }
+            },
             Scatter::Hit | Scatter::Chips => {
                 let direction = burst.direction;
                 let sideways = if burst.kind == Scatter::Hit {
@@ -50,7 +50,7 @@ impl LightRegion {
                     slow.min(fast) - lateral * sideways + Vec3::Y * up.0,
                     slow.max(fast) + lateral * sideways + Vec3::Y * up.1,
                 )
-            }
+            },
         };
         let time = burst.kind.lifetime().1;
         let (gravity, step) = (TerrainMotion::GRAVITY, TerrainMotion::MAX_STEP);

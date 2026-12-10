@@ -55,10 +55,10 @@ impl Basin {
                 let (up, depth, headroom) = match tile.0.get_mut(i) {
                     Some(Mark::Wet(WaterBody::River, up, depth)) => {
                         (*up, depth, 0)
-                    }
+                    },
                     Some(Mark::Passage(up, depth, height)) => {
                         (*up, depth, *height)
-                    }
+                    },
                     Some(Mark::Ledge(ledge)) => {
                         // A shelf must share at least one dry cell face with a surviving passage.
                         let lowest = ledge.bed.max(down) + 1;
@@ -68,7 +68,7 @@ impl Basin {
                             draining.visit(key, i);
                         }
                         continue;
-                    }
+                    },
                     _ => continue,
                 };
                 if !(down..=down + 1).contains(&up) {

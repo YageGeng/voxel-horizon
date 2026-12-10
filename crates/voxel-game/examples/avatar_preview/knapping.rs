@@ -197,11 +197,11 @@ impl KnapDriver<'_, '_> {
             1 => {
                 work.removed == before
                     && matches!(work.blow, Some((_, Blow::Strike(hit))) if hit == cell)
-            }
+            },
             _ => {
                 work.removed == after
                     && matches!(work.blow, Some((_, Blow::Follow)))
-            }
+            },
         };
         if !accepted {
             return Err(format!(
@@ -268,16 +268,16 @@ impl KnapDriver<'_, '_> {
         let press = match frame {
             f if f == Self::OPEN => {
                 Some((MouseButton::Right, ButtonState::Pressed))
-            }
+            },
             f if f == Self::OPEN + 1 => {
                 Some((MouseButton::Right, ButtonState::Released))
-            }
+            },
             f if f == Self::OPEN + 4 && !matches!(act, Act::KnapPicker) => {
                 Some((MouseButton::Left, ButtonState::Pressed))
-            }
+            },
             f if f == Self::OPEN + 5 && !matches!(act, Act::KnapPicker) => {
                 Some((MouseButton::Left, ButtonState::Released))
-            }
+            },
             _ => None,
         };
         if let Some((button, state)) = press {

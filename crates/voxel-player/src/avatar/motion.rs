@@ -29,12 +29,12 @@ impl HandSwing {
     /// A new tap may buffer one follow-up. Holding only repeats a stroke once it finishes.
     pub(crate) fn strike(&mut self, now: Duration, pressed: bool) {
         match self.0 {
-            Some(start) if start > now => {}
+            Some(start) if start > now => {},
             Some(start) if now.saturating_sub(start) < Self::PERIOD => {
                 if pressed {
                     self.0 = Some(start.saturating_add(Self::PERIOD));
                 }
-            }
+            },
             _ => self.0 = Some(now),
         }
     }

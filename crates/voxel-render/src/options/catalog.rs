@@ -159,24 +159,24 @@ impl ShaderOption {
         match self {
             Self::ShadowMapSize => {
                 OptionDomain::Choices(ShadowMapSize::ALL.len())
-            }
+            },
             Self::ShadowCascades => {
                 OptionDomain::Choices(ShadowCascades::ALL.len())
-            }
+            },
             Self::AntiAliasing => {
                 OptionDomain::Choices(AntiAliasing::ALL.len())
-            }
+            },
             Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
             Self::SoftShadows => OptionDomain::Choices(SoftShadows::ALL.len()),
             Self::Occlusion => OptionDomain::Choices(Occlusion::ALL.len()),
             Self::ColoredLight => {
                 OptionDomain::Choices(ColoredLight::ALL.len())
-            }
+            },
             Self::CaveBrightness => percent(LightingOptions::CAVE_BRIGHTNESS),
             Self::LightShafts => OptionDomain::Choices(ShaftQuality::ALL.len()),
             Self::WaterReflections => {
                 OptionDomain::Choices(WaterReflections::ALL.len())
-            }
+            },
             Self::FogDensity => percent(AtmosphereOptions::FOG_DENSITY),
             Self::RenderScale => percent(PostOptions::RENDER_SCALE),
             Self::Sharpening => percent(PostOptions::SHARPENING),
@@ -206,51 +206,51 @@ impl ShaderOption {
         match self {
             Self::ShadowMapSize => {
                 OptionValue::Index(options.shadows.map_size.index())
-            }
+            },
             Self::ShadowCascades => {
                 OptionValue::Index(options.shadows.cascades.index())
-            }
+            },
             Self::AntiAliasing => {
                 OptionValue::Index(post.anti_aliasing.index())
-            }
+            },
             Self::ToneMapper => OptionValue::Index(post.tone_mapper.index()),
             Self::Sharpening => OptionValue::Number(post.sharpening),
             Self::Bloom => OptionValue::Number(post.bloom),
             Self::Saturation => OptionValue::Number(post.saturation),
             Self::ExposureCompensation => {
                 OptionValue::Number(post.exposure_compensation)
-            }
+            },
             Self::EyeAdaptation => OptionValue::Flag(post.eye_adaptation),
             Self::TextureEmission => {
                 OptionValue::Flag(options.lighting.emission)
-            }
+            },
             Self::SoftShadows => {
                 OptionValue::Index(options.shadows.soft_shadows.index())
-            }
+            },
             Self::Occlusion => {
                 OptionValue::Index(options.lighting.occlusion.index())
-            }
+            },
             Self::ColoredLight => {
                 OptionValue::Index(options.lighting.colored_light.index())
-            }
+            },
             Self::HeldLight => OptionValue::Flag(options.lighting.held_light),
             Self::AmbientModel => OptionValue::Flag(options.lighting.ambient),
             Self::CaveBrightness => {
                 OptionValue::Number(options.lighting.cave_brightness)
-            }
+            },
             Self::CaveFog => OptionValue::Flag(atmosphere.cave_fog),
             Self::MorningMist => OptionValue::Flag(atmosphere.morning_mist),
             Self::SunGlow => OptionValue::Flag(atmosphere.sun_glow),
             Self::LightShafts => {
                 OptionValue::Index(atmosphere.light_shafts.index())
-            }
+            },
             Self::FogDensity => OptionValue::Number(atmosphere.fog_density),
             Self::RenderScale => OptionValue::Number(post.render_scale),
             Self::WaterDetail => OptionValue::Flag(options.water.detail),
             Self::WaterCaustics => OptionValue::Flag(options.water.caustics),
             Self::WaterReflections => {
                 OptionValue::Index(options.water.reflections.index())
-            }
+            },
         }
     }
 
@@ -262,80 +262,80 @@ impl ShaderOption {
         match (self, value) {
             (Self::ShadowMapSize, OptionValue::Index(i)) => {
                 options.shadows.map_size = ShadowMapSize::at(i);
-            }
+            },
             (Self::ShadowCascades, OptionValue::Index(i)) => {
                 options.shadows.cascades = ShadowCascades::at(i);
-            }
+            },
             (Self::AntiAliasing, OptionValue::Index(i)) => {
                 post.anti_aliasing = AntiAliasing::at(i);
-            }
+            },
             (Self::ToneMapper, OptionValue::Index(i)) => {
                 post.tone_mapper = ToneMapper::at(i);
-            }
+            },
             (Self::Sharpening, OptionValue::Number(v)) => {
                 post.sharpening = domain.snap(v);
-            }
+            },
             (Self::Bloom, OptionValue::Number(v)) => {
                 post.bloom = domain.snap(v)
-            }
+            },
             (Self::Saturation, OptionValue::Number(v)) => {
                 post.saturation = domain.snap(v);
-            }
+            },
             (Self::ExposureCompensation, OptionValue::Number(v)) => {
                 post.exposure_compensation = domain.snap(v);
-            }
+            },
             (Self::EyeAdaptation, OptionValue::Flag(on)) => {
                 post.eye_adaptation = on;
-            }
+            },
             (Self::TextureEmission, OptionValue::Flag(on)) => {
                 options.lighting.emission = on;
-            }
+            },
             (Self::SoftShadows, OptionValue::Index(i)) => {
                 options.shadows.soft_shadows = SoftShadows::at(i);
-            }
+            },
             (Self::Occlusion, OptionValue::Index(i)) => {
                 options.lighting.occlusion = Occlusion::at(i);
-            }
+            },
             (Self::ColoredLight, OptionValue::Index(i)) => {
                 options.lighting.colored_light = ColoredLight::at(i);
-            }
+            },
             (Self::HeldLight, OptionValue::Flag(on)) => {
                 options.lighting.held_light = on;
-            }
+            },
             (Self::AmbientModel, OptionValue::Flag(on)) => {
                 options.lighting.ambient = on;
-            }
+            },
             (Self::CaveBrightness, OptionValue::Number(v)) => {
                 options.lighting.cave_brightness = domain.snap(v);
-            }
+            },
             (Self::RenderScale, OptionValue::Number(v)) => {
                 post.render_scale = domain.snap(v);
-            }
+            },
             (Self::CaveFog, OptionValue::Flag(on)) => {
                 options.atmosphere.cave_fog = on;
-            }
+            },
             (Self::MorningMist, OptionValue::Flag(on)) => {
                 options.atmosphere.morning_mist = on;
-            }
+            },
             (Self::SunGlow, OptionValue::Flag(on)) => {
                 options.atmosphere.sun_glow = on;
-            }
+            },
             (Self::LightShafts, OptionValue::Index(i)) => {
                 options.atmosphere.light_shafts = ShaftQuality::at(i);
-            }
+            },
             (Self::FogDensity, OptionValue::Number(v)) => {
                 options.atmosphere.fog_density = domain.snap(v);
-            }
+            },
             (Self::WaterDetail, OptionValue::Flag(on)) => {
                 options.water.detail = on;
-            }
+            },
             (Self::WaterCaustics, OptionValue::Flag(on)) => {
                 options.water.caustics = on;
-            }
+            },
             (Self::WaterReflections, OptionValue::Index(i)) => {
                 options.water.reflections = WaterReflections::at(i);
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 }

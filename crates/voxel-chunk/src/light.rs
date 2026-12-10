@@ -31,7 +31,7 @@ impl LightSources<'_> {
                     }
                 }
                 return;
-            }
+            },
             Self::Sparse(cells) => cells.as_ref(),
             Self::Shared(cells) => cells.as_ref(),
         };
@@ -56,7 +56,7 @@ impl LightSources<'_> {
                     cell.clamp(IVec3::ZERO, IVec3::splat(Chunk::SIZE - 1)),
                     *level,
                 );
-            }
+            },
             Self::Sparse(cells) => cells.as_ref(),
             Self::Shared(cells) => cells.as_ref(),
         };
@@ -152,12 +152,12 @@ impl SourceIndex {
         match self.cells.binary_search_by_key(&index, |&(i, _)| i) {
             Ok(i) if level == 0 => {
                 self.cells.remove(i);
-            }
+            },
             Ok(i) => {
                 if let Some(source) = self.cells.get_mut(i) {
                     source.1 = level;
                 }
-            }
+            },
             Err(i) => self.cells.insert(i, (index, level)),
         }
     }

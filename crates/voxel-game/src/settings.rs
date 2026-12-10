@@ -120,7 +120,7 @@ impl FrameLimiter {
         match (budget, self.last) {
             (Some(budget), Some(last)) => {
                 (last + budget).saturating_duration_since(now)
-            }
+            },
             _ => Duration::ZERO,
         }
     }

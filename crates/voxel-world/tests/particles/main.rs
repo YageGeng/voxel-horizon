@@ -330,7 +330,7 @@ fn shipped_particle_surfaces_preserve_color_and_alpha() {
                         "stone should sample a predominantly grey texture"
                     );
                     verified = true;
-                }
+                },
                 "grass" => {
                     let green = image
                         .pixels
@@ -343,13 +343,13 @@ fn shipped_particle_surfaces_preserve_color_and_alpha() {
                         image.pixels.len()
                     );
                     verified = true;
-                }
+                },
                 _ => {
                     scene.background(Color::BLACK);
                     let black = scene.capture();
                     verified = image.blended_with(&black) > 4;
                     scene.background(Color::srgb(1., 0., 1.));
-                }
+                },
             }
             if verified {
                 image.save(name);

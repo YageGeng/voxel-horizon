@@ -193,7 +193,7 @@ impl HabitatTile<'_> {
                 } else {
                     self.roles.short_grass
                 }
-            }
+            },
         })
     }
 

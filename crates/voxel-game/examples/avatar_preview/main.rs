@@ -684,11 +684,11 @@ impl Progress {
                 act if matches!(act, Act::Flint) || act.knaps() => {
                     give(LOOSE, stage.flint, 8);
                     give(Inventory::OFFHAND, stage.flint, 8);
-                }
+                },
                 Act::OpenInventory => {
                     give(LOOSE, stage.flint, 8);
                     give(LOOSE + 1, stage.rock, 4);
-                }
+                },
                 Act::Stones => {
                     let flint = stage.rock_cell() - IVec3::X;
                     for (cell, block) in [
@@ -702,8 +702,8 @@ impl Progress {
                             );
                         }
                     }
-                }
-                _ => {}
+                },
+                _ => {},
             }
             if let Some(chosen) = HotbarSelection::new(slot) {
                 *selection = chosen;
@@ -729,7 +729,7 @@ impl Progress {
                     );
                     exit.write(AppExit::error());
                     return;
-                }
+                },
             }
         } else {
             match shot.act {
@@ -761,27 +761,27 @@ impl Progress {
             Act::Sprint(_) if frame == 1 => {
                 keys.press(KeyCode::KeyW);
                 keys.press(KeyCode::ControlLeft);
-            }
+            },
             Act::Swing(_) | Act::SwingOffhand(_) if frame == LEAD => {
                 mouse.press(MouseButton::Left)
-            }
+            },
             Act::Place | Act::PlaceOff | Act::PickUp if frame == LEAD => {
                 mouse.press(MouseButton::Right)
-            }
+            },
             // The menu toggles on a press the input systems see next frame.
             Act::KnapDone if frame + 6 == capture => {
                 key(KeyCode::KeyE, "e", ButtonState::Pressed);
-            }
+            },
             Act::KnapDone if frame + 5 == capture => {
                 key(KeyCode::KeyE, "e", ButtonState::Released);
-            }
+            },
             Act::OpenInventory if frame == 1 => {
                 key(KeyCode::KeyE, "e", ButtonState::Pressed);
-            }
+            },
             Act::OpenInventory if frame == 2 => {
                 key(KeyCode::KeyE, "e", ButtonState::Released);
-            }
-            _ => {}
+            },
+            _ => {},
         }
         if frame == capture {
             let path = plan.out.join(format!("{}.png", shot.name));
@@ -825,7 +825,7 @@ impl Progress {
                     && *view == PlayerView::First =>
             {
                 None
-            }
+            },
             Lens::Orbit(degrees) => Some(degrees.to_radians()),
             Lens::First | Lens::Rear => None,
         };

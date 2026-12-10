@@ -64,13 +64,13 @@ impl DeviceInput<'_, '_> {
                     if e.window == window {
                         dispatch(InventoryEvent::Key(e.key_code, e.state));
                     }
-                }
+                },
                 WindowEvent::MouseWheel(e) => {
                     native_wheel = true;
                     if e.window == window {
                         dispatch(InventoryEvent::Scroll(e));
                     }
-                }
+                },
                 WindowEvent::MouseButtonInput(e) if gameplay => {
                     if e.button == MouseButton::Left && e.state.is_pressed() {
                         left = false;
@@ -78,15 +78,15 @@ impl DeviceInput<'_, '_> {
                             dispatch(InventoryEvent::Capture);
                         }
                     }
-                }
+                },
                 WindowEvent::WindowFocused(e) if e.window == window => {
                     dispatch(InventoryEvent::Focus(e.focused))
-                }
+                },
                 WindowEvent::KeyboardFocusLost(_) => {
                     dispatch(InventoryEvent::Focus(false))
-                }
+                },
                 _ if !gameplay => dispatch(InventoryEvent::Pointer(event)),
-                _ => {}
+                _ => {},
             }
         }
         if gameplay {
@@ -160,8 +160,8 @@ impl Modifiers {
                 } else {
                     TransferAmount::One
                 });
-            }
-            _ => {}
+            },
+            _ => {},
         }
         None
     }

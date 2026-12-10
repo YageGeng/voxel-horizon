@@ -130,8 +130,8 @@ fn the_flame_and_arrow_follow_the_furnace() {
                 ("Furnace flame", Val::Percent(fill), _) => flame = Some(fill),
                 ("Furnace progress", _, Val::Percent(fill)) => {
                     arrow = Some(fill)
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         // Whole pixels of the flame's 14 and the arrow's 24.

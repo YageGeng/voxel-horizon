@@ -206,10 +206,10 @@ impl Recipe {
         let empty = match &shape {
             Shape::Shaped { cells, .. } => {
                 cells.iter().flatten().any(Ingredient::is_empty)
-            }
+            },
             Shape::Shapeless(ingredients) => {
                 ingredients.iter().any(Ingredient::is_empty)
-            }
+            },
         };
         if empty {
             return Err(RecipeError::EmptyIngredient);
@@ -232,7 +232,7 @@ impl Recipe {
                             (Some(None), None) => true,
                             (Some(Some(ingredient)), Some(stack)) => {
                                 ingredient.test(*stack)
-                            }
+                            },
                             _ => false,
                         }
                     })
@@ -240,12 +240,12 @@ impl Recipe {
                 input.width == *width
                     && input.cells.len() == cells.len()
                     && (fits(false) || fits(true))
-            }
+            },
             Shape::Shapeless(ingredients) => {
                 input.item_count == ingredients.len()
                     && Pairing::new(ingredients)
                         .pair(input.cells.iter().flatten(), 0)
-            }
+            },
         }
     }
 }

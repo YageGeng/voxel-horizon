@@ -140,7 +140,7 @@ impl SkyDome {
         match uvs {
             Some(uvs) => {
                 mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-            }
+            },
             None => mesh,
         }
     }

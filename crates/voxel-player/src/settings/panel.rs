@@ -86,13 +86,13 @@ impl SettingsView<'_> {
             ),
             SettingControl::FrameLimit if settings.max_fps == 0 => {
                 self.text("settings.frame_limit.unlimited")
-            }
+            },
             SettingControl::FrameLimit => settings.max_fps.to_string(),
             SettingControl::Language
                 if self.translations.offers(&settings.language) =>
             {
                 self.language(&settings.language).to_owned()
-            }
+            },
             SettingControl::Language => format!(
                 "{} ({})",
                 self.text("settings.language.system"),
@@ -100,7 +100,7 @@ impl SettingsView<'_> {
             ),
             SettingControl::Font if settings.font.is_empty() => {
                 self.text("settings.font.system")
-            }
+            },
             SettingControl::Font => settings.font.clone(),
             SettingControl::ShaderPreset => self.preset(),
             SettingControl::Vsync
@@ -242,7 +242,7 @@ impl SettingsPanel {
                 settings.vsync = !settings.vsync;
                 tracing::info!("settings: vsync {}", settings.vsync);
                 lists.close();
-            }
+            },
             SettingControl::Shaders => {
                 settings.shaders.enabled = !settings.shaders.enabled;
                 tracing::info!(
@@ -250,10 +250,10 @@ impl SettingsPanel {
                     settings.shaders.enabled
                 );
                 lists.close();
-            }
+            },
             SettingControl::Language | SettingControl::Font => {
                 lists.toggle(control, &settings, &translations);
-            }
+            },
             SettingControl::Done => lists.commands.trigger(CloseInventory),
             // Everything is on disk before the exit systems take the world apart.
             SettingControl::Leave => {
@@ -262,14 +262,14 @@ impl SettingsPanel {
                 );
                 lists.commands.trigger(SaveWorld { wait: true });
                 lists.commands.set_state(GameState::Title);
-            }
+            },
             SettingControl::Fov
             | SettingControl::RenderDistance
             | SettingControl::FrameLimit
-            | SettingControl::ShaderPreset => {}
+            | SettingControl::ShaderPreset => {},
             SettingControl::ShaderScreen => {
                 lists.commands.trigger(SettingsPage::Shaders);
-            }
+            },
         }
     }
 
@@ -303,10 +303,10 @@ impl SettingsPanel {
             Ok(SettingControl::Fov) => settings.fov = event.value,
             Ok(SettingControl::RenderDistance) => {
                 settings.render_distance = event.value.round() as i32;
-            }
+            },
             Ok(SettingControl::FrameLimit) => {
                 settings.max_fps = SettingControl::frame_cap(event.value);
-            }
+            },
             _ => return,
         }
         tracing::debug!(
@@ -339,11 +339,11 @@ impl SettingsPanel {
             match control {
                 SettingControl::Vsync => {
                     skin.set_if_neq(Skin::Switch(settings.vsync));
-                }
+                },
                 SettingControl::Shaders => {
                     skin.set_if_neq(Skin::Switch(settings.shaders.enabled));
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
     }

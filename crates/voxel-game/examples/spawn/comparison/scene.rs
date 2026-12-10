@@ -76,7 +76,7 @@ impl Scene<'_, '_> {
         let (eye, yaw) = match scene {
             Viewpoint::Hillside => {
                 (feet + Vec3::Y * Player::EYE_HEIGHT, std::f32::consts::PI)
-            }
+            },
             Viewpoint::Wall => (feet + Vec3::Y * Player::EYE_HEIGHT, 0.),
             Viewpoint::Cave => (
                 self.cave_eye().ok_or("no clear underground gallery")?,
@@ -92,7 +92,7 @@ impl Scene<'_, '_> {
                     );
                 }
                 (eye, 0.)
-            }
+            },
         };
         self.camera.translation = eye - feet;
         self.player.1.yaw = yaw;

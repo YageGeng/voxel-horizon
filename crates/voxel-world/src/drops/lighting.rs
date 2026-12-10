@@ -49,7 +49,7 @@ impl ItemLight {
                         continue;
                     };
                     holder.translation()
-                }
+                },
                 (None, None) => object.global.translation(),
             };
             let cell = position.floor().as_ivec3();

@@ -52,16 +52,16 @@ fn edit_preset(
                 args.next().and_then(|arg| arg.parse().ok()).ok_or(
                     "render-scale takes a number, like `low render-scale 0.5`",
                 )?;
-        }
+        },
         _ => match args.next().unwrap_or_default().as_str() {
             "soft-shadows" => options.shadows.soft_shadows = SoftShadows::Off,
             "occlusion" => options.lighting.occlusion = Occlusion::Off,
             "colored-light" => {
                 options.lighting.colored_light = ColoredLight::Off;
-            }
+            },
             "light-shafts" => {
                 options.atmosphere.light_shafts = ShaftQuality::Off;
-            }
+            },
             "taa" => options.post.anti_aliasing = AntiAliasing::Off,
             "bloom" => options.post.bloom = 0.0,
             "sharpening" => options.post.sharpening = 0.0,
@@ -75,13 +75,13 @@ fn edit_preset(
                 options.atmosphere.cave_fog = false;
                 options.atmosphere.morning_mist = false;
                 options.atmosphere.sun_glow = false;
-            }
+            },
             _ => {
                 return Err("without expects soft-shadows, occlusion, colored-light, \
                     light-shafts, taa, bloom, sharpening, upscaling, ambient, held-light, \
                     shadow-detail, cascades, reflections or fog-layers"
                     .into());
-            }
+            },
         },
     }
     Ok(())
@@ -106,7 +106,7 @@ fn main() -> AppExit {
                     return AppExit::error();
                 };
                 app.insert_resource(ShotPath(PathBuf::from(path)));
-            }
+            },
             "compare" => compare = Some(comparison::Comparison::Sections),
             "order" => compare = Some(comparison::Comparison::Order),
             "native" => {
@@ -114,7 +114,7 @@ fn main() -> AppExit {
                     FaceCulling::Disabled,
                     TerrainOrder::Native,
                 ))
-            }
+            },
             "ranges" => compare = Some(comparison::Comparison::Ranges),
             "faces" => compare = Some(comparison::Comparison::Faces),
             "faces-off" => {
@@ -122,13 +122,13 @@ fn main() -> AppExit {
                     FaceCulling::Disabled,
                     TerrainOrder::Near,
                 ))
-            }
+            },
             "faces-on" => {
                 compare = Some(comparison::Comparison::Spawn(
                     FaceCulling::Enabled,
                     TerrainOrder::Near,
                 ))
-            }
+            },
             "travel" => {
                 app.init_resource::<Travel>()
                     .add_systems(
@@ -141,10 +141,10 @@ fn main() -> AppExit {
                             .after(SpawnFrames::sample)
                             .run_if(resource_exists::<Generator>),
                     );
-            }
+            },
             "rear" => {
                 app.insert_resource(voxel_player::PlayerView::Rear);
-            }
+            },
             "without" | "smaa" | "render-scale" | "classic" => {
                 let Some(mut options) =
                     app.world_mut().get_resource_mut::<ShaderOptions>()
@@ -156,22 +156,22 @@ fn main() -> AppExit {
                     eprintln!("{error}");
                     return AppExit::error();
                 }
-            }
+            },
             "passes" => {
                 app.add_plugins(RenderDiagnosticsPlugin);
-            }
+            },
             "small" => {
                 app.add_systems(Startup, SpawnFrames::small_window);
-            }
+            },
             "fullscreen" => {
                 app.add_systems(Startup, SpawnFrames::fullscreen);
-            }
+            },
             _ => {
                 eprintln!(
                     "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [without <effect>] [rear] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
-            }
+            },
         }
     }
     // Fixed spawn layouts only pick the backend and lift the refresh-rate cap, so they can fly too;

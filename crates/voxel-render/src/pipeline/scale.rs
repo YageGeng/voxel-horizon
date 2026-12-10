@@ -170,7 +170,7 @@ impl ScaleContext<'_, '_> {
             Some(frame) => {
                 let old = frame.image.clone();
                 (self.rebuild(&old, shape, logical), true)
-            }
+            },
             None => (self.start(&original, shape, logical), true),
         };
         if reshaped {
@@ -325,7 +325,7 @@ impl ScaleContext<'_, '_> {
                 };
                 let window = self.windows.get(entity).ok()?;
                 Some((window.physical_size(), window.scale_factor()))
-            }
+            },
             RenderTarget::Image(image) => self
                 .images
                 .get(&image.handle)

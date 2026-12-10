@@ -165,16 +165,16 @@ fn chest_drag_cancellation_keeps_every_item() {
                         w.set_block(CELL, id).unwrap();
                     })
                     .unwrap();
-            }
+            },
             "unload" => {
                 app.world_mut()
                     .resource_mut::<voxel_world::ChunkMap>()
                     .0
                     .remove(&voxel_chunk::ChunkPos::default());
-            }
+            },
             "distance" => {
                 common::place_player(&mut app, Vec3::new(2.5, 0., 15.5))
-            }
+            },
             "spectator" => key(&mut app, KeyCode::F4, ButtonState::Pressed),
             "dpi" => {
                 app.world_mut().write_message(WindowEvent::from(
@@ -183,7 +183,7 @@ fn chest_drag_cancellation_keeps_every_item() {
                         scale_factor: 2.,
                     },
                 ));
-            }
+            },
             _ => {
                 app.world_mut().write_message(WindowEvent::from(
                     WindowFocused {
@@ -191,7 +191,7 @@ fn chest_drag_cancellation_keeps_every_item() {
                         focused: false,
                     },
                 ));
-            }
+            },
         }
         button(&mut app, MouseButton::Left, ButtonState::Released);
         app.update();

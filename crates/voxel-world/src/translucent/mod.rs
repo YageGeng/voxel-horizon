@@ -193,7 +193,7 @@ impl SortTask {
                         err
                     );
                     continue;
-                }
+                },
             };
             if workspace
                 .source_tick

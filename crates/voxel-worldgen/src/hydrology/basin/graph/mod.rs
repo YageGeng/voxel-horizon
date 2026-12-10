@@ -436,7 +436,7 @@ impl<F: Fn(Point) -> Landform> Planner<F> {
                     }
                     route.publish(basin, profiles, |p| self.sample(p));
                     return true;
-                }
+                },
                 Err(failed) => dirty = route.retry(&failed),
             }
         }

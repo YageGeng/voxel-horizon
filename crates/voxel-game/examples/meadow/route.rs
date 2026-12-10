@@ -82,7 +82,7 @@ impl Route {
             122..=301 => Some("spawn"),
             frame if (Self::WALK + 2..=Self::END + 1).contains(&frame) => {
                 Some("travel")
-            }
+            },
             _ => None,
         }
     }

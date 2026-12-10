@@ -26,7 +26,7 @@ impl LaunchOptions {
                 tracing::info!("saved worlds live in {}", root.0.display());
                 app.insert_resource(root)
                     .insert_resource(AfterLoading(GameState::Title));
-            }
+            },
             None => tracing::warn!(
                 "no data folder for saved worlds; this world will not be saved"
             ),
@@ -63,18 +63,18 @@ impl LaunchOptions {
                     options.terrain =
                         Some((TerrainOrder::Native, FaceCulling::Disabled));
                     continue;
-                }
+                },
                 "--face-culling" => {
                     options.terrain =
                         Some((TerrainOrder::Near, FaceCulling::Enabled));
                     continue;
-                }
+                },
                 "--seed" => {
                     args.next().ok_or(INVALID_SEED)?.to_string_lossy().parse()
-                }
+                },
                 flag if let Some(value) = flag.strip_prefix("--seed=") => {
                     value.parse()
-                }
+                },
                 _ => continue,
             };
             options.seed = Some(WorldSeed(

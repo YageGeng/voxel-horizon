@@ -79,7 +79,7 @@ impl<T: AsRef<[Option<ItemStack>]> + Default + Send + Sync + 'static>
                 self.generation = next;
                 entry.insert((next, T::default()));
                 next
-            }
+            },
         };
         Some(BlockEntityId { cell, generation })
     }

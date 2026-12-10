@@ -111,7 +111,7 @@ impl<'a> RecipeResolver<'a> {
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 Recipe::shaped(pattern, key, self.result(result)?)
-            }
+            },
             RecipeFile::Shapeless {
                 ingredients,
                 result,
@@ -124,7 +124,7 @@ impl<'a> RecipeResolver<'a> {
             ),
             RecipeFile::Smelting { .. } => {
                 return Err("a smelting recipe does not craft".to_owned());
-            }
+            },
         };
         recipe.map_err(|err| err.to_string())
     }

@@ -212,7 +212,7 @@ impl Epoch {
                     } else {
                         TerrainOrder::Asset
                     }
-                }
+                },
                 Comparison::Ranges => {
                     *read.order = TerrainOrder::Near;
                     *read.layout.facing = if cull {
@@ -220,8 +220,8 @@ impl Epoch {
                     } else {
                         FaceCulling::Disabled
                     };
-                }
-                _ => {}
+                },
+                _ => {},
             }
             *read.mode = if cull || *read.comparison != Comparison::Sections {
                 SectionCulling::Cull

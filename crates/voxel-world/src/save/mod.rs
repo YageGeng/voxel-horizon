@@ -279,7 +279,7 @@ impl WorldSave {
                         error
                     );
                     generator.generate_with_connections(pos)
-                }
+                },
             }
         }))
     }

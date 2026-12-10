@@ -98,49 +98,49 @@ impl ContentFiles {
         match kind {
             ContentKind::BlockState => {
                 self.states.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::BlockData => {
                 self.data.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::ItemData => {
                 self.items.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Model => {
                 self.models.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Tag => {
                 self.tags.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::ItemTag => {
                 self.item_tags.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Recipe => {
                 self.recipes.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Knapping => {
                 self.knapping.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Fuels => {
                 self.fuels.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::McMeta => {
                 self.mcmeta.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::CompositeTexture => {
                 self.composites.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Lang => {
                 self.lang.insert(id, serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Worldgen if default_ns => {
                 self.worldgen = Some(serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Hotbar if default_ns => {
                 self.hotbar = Some(serde_json::from_str(text)?);
-            }
+            },
             ContentKind::Worldgen
             | ContentKind::Hotbar
-            | ContentKind::Texture => {}
+            | ContentKind::Texture => {},
         }
         Ok(())
     }
@@ -186,7 +186,7 @@ impl ContentAssets<'_> {
                     path: ContentKind::ROOT.to_owned(),
                     reason: err.to_string(),
                 })
-            }
+            },
             RecursiveDependencyLoadState::Loaded => LoadStatus::Ready,
             _ => LoadStatus::Loading,
         }

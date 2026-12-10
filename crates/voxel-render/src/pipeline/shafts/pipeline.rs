@@ -221,7 +221,7 @@ impl SpecializedRenderPipeline for ShaftsPipeline {
         let (label, shader, layout, blend) = match key.pass {
             ShaftsPass::March => {
                 ("light shafts march", &self.march, &self.march_layout, None)
-            }
+            },
             ShaftsPass::Upsample => (
                 "light shafts upsample",
                 &self.upsample,

@@ -157,7 +157,7 @@ impl PagePatch {
                 None => return pack(*id, None).repeat(count),
                 Some(CellLights::Uniform(level)) => {
                     return pack(*id, Some(u8::from(*level))).repeat(count);
-                }
+                },
                 _ => (),
             }
         }

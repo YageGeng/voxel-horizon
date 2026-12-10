@@ -261,7 +261,7 @@ impl MeshContext<'_, '_> {
                 match &mut lights {
                     Some(cells) => {
                         mesher.build_with_cell_lights(pos, &sky, cells)
-                    }
+                    },
                     None => mesher.build_with_sky(pos, &sky),
                 }
             });
@@ -311,7 +311,7 @@ impl MeshAssets<'_, '_> {
                 );
                 self.commands.entity(entity).insert((NeedsMesh, Retries(1)));
                 return false;
-            }
+            },
             Err(message) => {
                 tracing::warn!(
                     "chunk {:?} meshing failed twice, skipping: {}",
@@ -319,7 +319,7 @@ impl MeshAssets<'_, '_> {
                     message
                 );
                 return false;
-            }
+            },
         };
         self.stats.record_mesh(outcome.elapsed);
         if outcome.elapsed > StreamingStats::SLOW_TASK {
@@ -423,13 +423,13 @@ impl MeshAssets<'_, '_> {
         let (mesh, directional, material) = match draw {
             LayerMesh::Opaque(mesh, faces) => {
                 (mesh, Some(faces), &self.materials.solid)
-            }
+            },
             LayerMesh::Cutout(mesh, faces) => {
                 (mesh, Some(faces), &self.materials.cutout)
-            }
+            },
             LayerMesh::Translucent(mesh) => {
                 (mesh, None, &self.materials.translucent)
-            }
+            },
         };
         let slice = tracked.map(|pos| {
             TerrainSlice::builder()
@@ -446,7 +446,7 @@ impl MeshAssets<'_, '_> {
                 let mut entity = self.commands.entity(child);
                 entity.insert(mesh);
                 entity
-            }
+            },
             None => self.commands.spawn((
                 mesh,
                 MeshMaterial3d(material.clone()),

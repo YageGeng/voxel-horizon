@@ -52,11 +52,11 @@ impl TranslucentQuads {
                 for (dst, src) in indices[span].iter_mut().zip(changed) {
                     *dst = *src as u16;
                 }
-            }
+            },
             Some(Indices::U32(indices)) => {
                 indices.resize(next.len(), 0);
                 indices[span].copy_from_slice(changed);
-            }
+            },
             None => mesh.insert_indices(Indices::U32(next.clone())),
         }
     }

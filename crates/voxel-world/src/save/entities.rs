@@ -190,7 +190,7 @@ impl WorldEntities<'_, '_> {
             ),
             Err(error) => {
                 tracing::error!("cannot write {}: {}", Self::FILE, error);
-            }
+            },
         }
     }
 
@@ -210,7 +210,7 @@ impl WorldEntities<'_, '_> {
                     error
                 );
                 return;
-            }
+            },
         };
         let names = ItemNames(&items.0);
         let now = entities.time.elapsed();

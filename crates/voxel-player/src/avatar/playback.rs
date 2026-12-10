@@ -207,10 +207,10 @@ impl LayerBlend {
             match w.seek {
                 Some(time) => {
                     active.set_speed(0.).seek_to(time);
-                }
+                },
                 None => {
                     active.set_speed(w.speed);
-                }
+                },
             }
         }
     }

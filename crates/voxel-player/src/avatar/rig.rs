@@ -199,11 +199,11 @@ impl AvatarRig {
             match entry.name.as_str() {
                 "ItemAnchor" => {
                     joint.insert(HandGrip(Hand::Main));
-                }
+                },
                 "ItemAnchorL" => {
                     joint.insert(HandGrip(Hand::Off));
-                }
-                _ => {}
+                },
+                _ => {},
             }
             if let Some(share) = entry.view_pitch {
                 joint.insert(PitchShare(share));

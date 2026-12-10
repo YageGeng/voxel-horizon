@@ -116,12 +116,12 @@ impl HeldCache {
                     && !blocks.is_changed() =>
             {
                 pose
-            }
+            },
             _ => {
                 let pose = HeldPose::of(&items.0, &blocks.0, item);
                 self.0 = Some((item, pose));
                 pose
-            }
+            },
         }
     }
 }

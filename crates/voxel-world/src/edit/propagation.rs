@@ -125,11 +125,11 @@ impl ConnectionUpdate<'_, '_> {
             Entry::Occupied(mut previous) => {
                 previous.get_mut().after = after;
                 true
-            }
+            },
             Entry::Vacant(slot) => {
                 slot.insert(BlockChange { before, after });
                 false
-            }
+            },
         }
     }
 

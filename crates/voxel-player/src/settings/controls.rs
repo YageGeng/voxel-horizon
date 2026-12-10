@@ -71,13 +71,13 @@ impl SettingControl {
         match self {
             Self::Fov => {
                 Some((*GameSettings::FOV.start(), *GameSettings::FOV.end(), 1.))
-            }
+            },
             Self::RenderDistance => {
                 Some((*chunks.start() as f32, *chunks.end() as f32, 1.))
-            }
+            },
             Self::FrameLimit => {
                 Some((*fps.start() as f32, (*fps.end() + 10) as f32, 10.))
-            }
+            },
             _ => None,
         }
     }
@@ -122,14 +122,14 @@ impl SettingControl {
             ),
             (Self::Vsync | Self::Shaders, None) => {
                 Skin::switch(commands, (self, name))
-            }
+            },
             (Self::ShaderPreset, None) => {
                 Skin::cycle(commands, (self, name), ValueLabel(self))
-            }
+            },
             (Self::ShaderScreen, None) => self.open(commands, name),
             (Self::Done | Self::Leave, None) => {
                 Skin::button(commands, self.key()).insert((self, name)).id()
-            }
+            },
             (_, None) => self.select(commands, name),
         }
     }

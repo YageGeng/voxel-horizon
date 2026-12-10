@@ -107,13 +107,13 @@ impl Screen {
             Self::Inventory(None) => Some(&MenuLayout::INVENTORY),
             Self::Inventory(Some(MenuBlock::Chest(_))) => {
                 Some(&MenuLayout::CHEST)
-            }
+            },
             Self::Inventory(Some(MenuBlock::CraftingTable(_))) => {
                 Some(&MenuLayout::CRAFTING)
-            }
+            },
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
-            }
+            },
             Self::Settings(_) | Self::Knapping => None,
         }
     }
@@ -209,10 +209,10 @@ impl InventoryMenu {
         match (screen, screen.layout()) {
             (_, Some(layout)) => {
                 InventoryHud::panel(&mut controls.commands, layout)
-            }
+            },
             (Screen::Settings(SettingsPage::Shaders), None) => {
                 ShaderPanel::spawn(&mut controls.commands)
-            }
+            },
             (_, None) => SettingsPanel::spawn(
                 &mut controls.commands,
                 controls.save.is_some(),
@@ -325,22 +325,22 @@ impl InventoryMenu {
             // The shader page steps back to the main settings first.
             Some(Screen::Settings(SettingsPage::Shaders)) if escape => {
                 controls.commands.trigger(SettingsPage::Main);
-            }
+            },
             Some(Screen::Settings(SettingsPage::Main) | Screen::Knapping)
                 if escape =>
             {
                 menu.close(&mut controls);
-            }
+            },
             Some(Screen::Inventory(_)) if escape || inventory => {
                 menu.close(&mut controls);
-            }
+            },
             None if inventory => {
                 menu.open(&mut controls, Screen::Inventory(None))
-            }
+            },
             None if escape => {
                 menu.open(&mut controls, Screen::Settings(SettingsPage::Main));
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 

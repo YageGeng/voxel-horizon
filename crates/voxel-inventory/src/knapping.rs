@@ -45,12 +45,12 @@ impl KnappingPattern {
             for (col, cell) in line.chars().enumerate() {
                 match cell {
                     '#' => keep |= 1 << (row * Self::SIZE + col),
-                    '_' => {}
+                    '_' => {},
                     other => {
                         return Err(format!(
                             "pattern row {row} holds `{other}`, not `#` or `_`"
                         ));
-                    }
+                    },
                 }
             }
         }

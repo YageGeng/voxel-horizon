@@ -136,7 +136,7 @@ impl GenResults<'_, '_> {
                 if !connections.is_empty() {
                     ready.insert(GeneratedConnections::from(connections));
                 }
-            }
+            },
             Err(message) if retried < 1 => {
                 tracing::warn!(
                     "chunk {:?} generation panicked, retrying: {}",
@@ -145,7 +145,7 @@ impl GenResults<'_, '_> {
                 );
                 let task = GenTask::spawn(&self.generator, pos);
                 self.commands.entity(entity).insert((task, Retries(1)));
-            }
+            },
             Err(message) => {
                 tracing::warn!(
                     "chunk {:?} generation failed twice, skipping: {}",
@@ -154,7 +154,7 @@ impl GenResults<'_, '_> {
                 );
                 self.commands.entity(entity).despawn();
                 self.map.0.remove(&pos);
-            }
+            },
         }
     }
 }

@@ -74,17 +74,17 @@ impl TextureArrayBuilder {
             None if actual == expected => 1,
             Some(_) if actual.x == size && actual.y.is_multiple_of(size) => {
                 actual.y / size
-            }
+            },
             Some(_) if actual.x == size => {
                 return Err(ContentError::BadAnimStrip { texture: name() });
-            }
+            },
             _ => {
                 return Err(ContentError::TextureSize {
                     texture: name(),
                     expected,
                     actual,
                 });
-            }
+            },
         };
         let bad_strip = || ContentError::BadAnimStrip { texture: name() };
         let frame_count = u8::try_from(frames).map_err(|_e| bad_strip())?;

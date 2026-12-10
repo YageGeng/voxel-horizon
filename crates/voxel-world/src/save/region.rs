@@ -106,7 +106,7 @@ impl RegionStore {
         let mut file = match File::open(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(None);
-            }
+            },
             // Buffered, since the table is read a few bytes at a time.
             file => BufReader::new(file?),
         };
@@ -187,7 +187,7 @@ impl RegionStore {
         let entries = match fs::read_dir(&self.dir) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(HashSet::new());
-            }
+            },
             entries => entries?,
         };
         let mut saved = HashSet::new();

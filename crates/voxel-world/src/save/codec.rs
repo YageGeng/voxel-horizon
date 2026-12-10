@@ -104,7 +104,7 @@ impl ChunkCodec<'_> {
                     cells.len(),
                     count
                 )))
-            }
+            },
             _ => Ok(Chunk::from_fn(|pos| {
                 cells
                     .get(pos.index())

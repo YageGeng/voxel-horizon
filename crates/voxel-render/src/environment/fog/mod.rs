@@ -96,7 +96,7 @@ impl FogInputs<'_, '_> {
         let mist = match self.settings.sea_level {
             Some(sea) if misty => {
                 HeightLayer::mist(sea).scaled(density * self.time.mist())
-            }
+            },
             _ => HeightLayer::NONE,
         };
         // ponytail: one cave factor for all views, from the active world camera; split

@@ -23,15 +23,15 @@ impl Condition {
         match self {
             Self::All(children) => {
                 children.iter().all(|child| child.matches(values))
-            }
+            },
             Self::Any(children) => {
                 children.iter().any(|child| child.matches(values))
-            }
+            },
             Self::Property(name, allowed) => {
                 values.iter().any(|(property, value)| {
                     name == property && allowed.iter().any(|v| v == value)
                 })
-            }
+            },
         }
     }
 }
@@ -274,8 +274,8 @@ impl BlockBaker<'_> {
                         first.sides = None;
                         first.models =
                             format!("{}, {}", first.models, part.models);
-                    }
-                    Some(_) => {}
+                    },
+                    Some(_) => {},
                 }
             }
             choices.push(ModelChoice { end, faces });
@@ -330,7 +330,7 @@ impl BlockBaker<'_> {
                     } else {
                         Condition::Any(children)
                     }
-                }
+                },
                 _ => {
                     let known = self.data.properties.get(property).ok_or_else(
                         || {
@@ -356,7 +356,7 @@ impl BlockBaker<'_> {
                         allowed.push(choice.to_owned());
                     }
                     Condition::Property(property.clone(), allowed)
-                }
+                },
             };
             clauses.push(clause);
         }

@@ -257,14 +257,14 @@ impl Target {
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));
                 view.gestures.play(Gesture::Place, hand);
-            }
-            Some(Ok(_)) => {}
+            },
+            Some(Ok(_)) => {},
             Some(Err(err)) => {
                 tracing::debug!("place at {} failed: {}", cell, err)
-            }
+            },
             None => {
                 tracing::debug!("place at {} failed: nothing holds it", cell)
-            }
+            },
         }
     }
 }
@@ -344,7 +344,7 @@ impl HeldBlock<'_> {
             Err(err) => {
                 tracing::debug!("pick up at {} failed: {}", cell, err);
                 false
-            }
+            },
         }
     }
 

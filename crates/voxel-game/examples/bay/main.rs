@@ -46,7 +46,7 @@ fn main() -> AppExit {
         _ => {
             eprintln!("Usage: bay [4|off|census] [capture.png]");
             return AppExit::error();
-        }
+        },
     };
     let capture = args.next().map(PathBuf::from);
     let mut app = App::new();

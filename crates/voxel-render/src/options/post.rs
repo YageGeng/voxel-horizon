@@ -211,38 +211,38 @@ impl PostOptions {
         match bloom {
             _ if self.bloom <= 0.0 => {
                 camera.remove::<Bloom>();
-            }
+            },
             Some(mut bloom) => {
                 if (bloom.intensity - intensity).abs() > f32::EPSILON {
                     bloom.intensity = intensity;
                 }
-            }
+            },
             None => {
                 camera.insert(Bloom {
                     intensity,
                     ..Bloom::NATURAL
                 });
-            }
+            },
         }
         match sharpening {
             // Below native resolution the present camera sharpens after scaling up instead.
             _ if self.sharpening <= 0.0 || self.render_scale < 1.0 => {
                 camera.remove::<ContrastAdaptiveSharpening>();
-            }
+            },
             Some(mut cas) => {
                 if (cas.sharpening_strength - self.sharpening).abs()
                     > f32::EPSILON
                 {
                     cas.sharpening_strength = self.sharpening;
                 }
-            }
+            },
             None => {
                 camera.insert(ContrastAdaptiveSharpening {
                     enabled: true,
                     sharpening_strength: self.sharpening,
                     denoise: false,
                 });
-            }
+            },
         }
     }
 }

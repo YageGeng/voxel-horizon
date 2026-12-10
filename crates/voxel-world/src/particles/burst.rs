@@ -28,7 +28,7 @@ impl Burst {
             ),
             MiningDebris::Chips { state, point, away } => {
                 (Scatter::Chips, state, point.as_dvec3(), away, Vec3::ZERO)
-            }
+            },
             MiningDebris::Break { state, cell } => {
                 let bounds = registry
                     .state(state)
@@ -44,7 +44,7 @@ impl Burst {
                     Vec3::ZERO,
                     bounds.max - bounds.min,
                 )
-            }
+            },
         };
         Self::builder()
             .kind(kind)

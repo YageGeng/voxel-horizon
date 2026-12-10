@@ -174,7 +174,7 @@ impl TerrainVisibility<'_, '_> {
                 let indices = match slice.draw(bounds, &mut slice_view) {
                     SliceDraw::Hidden => {
                         return *terrain.mode == SectionCulling::Measure;
-                    }
+                    },
                     SliceDraw::Full => None,
                     SliceDraw::Partial(runs) => Some(runs),
                 };

@@ -122,11 +122,11 @@ impl FromIterator<StateLight> for LightCodes {
                     None if palette.len() <= room => {
                         palette.push(value);
                         palette.len() - 1
-                    }
+                    },
                     None => {
                         clamped += 1;
                         room
-                    }
+                    },
                 };
                 // The palette holds at most `room + 1` entries, so the code fits a byte.
                 Self::FIRST_SOURCE
@@ -329,7 +329,7 @@ impl ColoredLightVolume {
         match wanted {
             Some(extent) => {
                 commands.insert_resource(Self::new(extent, &blocks.0));
-            }
+            },
             None => commands.remove_resource::<Self>(),
         }
         tracing::info!("colored light volume now {:?}", wanted);

@@ -111,14 +111,14 @@ impl ContentKind {
                     ContentKind::Worldgen,
                     "worldgen/settings".to_owned(),
                 ));
-            }
+            },
             "hotbar.json" => {
                 return Some((ContentKind::Hotbar, "hotbar".to_owned()));
-            }
+            },
             "data_maps/item/furnace_fuels.json" => {
                 return Some((ContentKind::Fuels, "furnace_fuels".to_owned()));
-            }
-            _ => {}
+            },
+            _ => {},
         }
         if let Some(name) = rest.strip_prefix("block/") {
             return Some((

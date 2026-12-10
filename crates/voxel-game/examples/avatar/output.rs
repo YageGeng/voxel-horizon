@@ -73,14 +73,14 @@ impl Output {
                             "saved avatar screenshot {}",
                             path.display()
                         );
-                    }
+                    },
                     Err(err) => {
                         tracing::error!(
                             "invalid or unwritable avatar screenshot {}: {err}",
                             path.display()
                         );
                         exit.write(AppExit::error());
-                    }
+                    },
                 }
             },
         );

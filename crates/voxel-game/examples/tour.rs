@@ -199,7 +199,7 @@ impl TourInfo<'_, '_> {
                     err
                 );
                 false
-            }
+            },
         }
     }
 
@@ -298,7 +298,7 @@ impl TourInfo<'_, '_> {
                     repeat: false,
                     window: Entity::PLACEHOLDER,
                 });
-            }
+            },
             35 => info.fill_grid(&[(0, "log")]),
             40 => shot(&mut commands, "inventory.png"),
             41 => info.point_at(
@@ -338,7 +338,7 @@ impl TourInfo<'_, '_> {
                     return;
                 }
                 shot(&mut commands, "dropped.png");
-            }
+            },
             60 => shot(&mut commands, "player.png"),
             70 | 82 => keys.press(KeyCode::F3),
             71 | 83 => keys.release(KeyCode::F3),
@@ -351,13 +351,13 @@ impl TourInfo<'_, '_> {
                     t.rotation =
                         Quat::from_euler(EulerRot::YXZ, 0.6, -0.35, 0.0);
                 }
-            }
+            },
             150 => shot(&mut commands, "overview.png"),
             160 => {
                 for mut t in &mut spectator {
                     t.rotation = Quat::from_euler(EulerRot::YXZ, 0.6, 0.5, 0.0);
                 }
-            }
+            },
             220 => shot(&mut commands, "sky.png"),
             225 => keys.press(KeyCode::F4),
             226 => keys.release(KeyCode::F4),
@@ -365,7 +365,7 @@ impl TourInfo<'_, '_> {
                 if !info.place("crafting_table") {
                     exit.write(AppExit::error());
                 }
-            }
+            },
             234 => info.right_click(&mut commands, ButtonState::Pressed),
             235 => info.right_click(&mut commands, ButtonState::Released),
             // Vanilla wooden pickaxe pattern.
@@ -384,13 +384,13 @@ impl TourInfo<'_, '_> {
                     return;
                 }
                 shot(&mut commands, "crafting.png");
-            }
+            },
             // Replacing the table closes its menu.
             255 => {
                 if !info.place("furnace") {
                     exit.write(AppExit::error());
                 }
-            }
+            },
             260 => info.right_click(&mut commands, ButtonState::Pressed),
             261 => info.right_click(&mut commands, ButtonState::Released),
             265 => {
@@ -403,7 +403,7 @@ impl TourInfo<'_, '_> {
                     return;
                 };
                 commands.insert_resource(StockFurnace(id));
-            }
+            },
             275 => shot(&mut commands, "furnace.png"),
             280 | 281 => {
                 commands.write_message(KeyboardInput {
@@ -418,7 +418,7 @@ impl TourInfo<'_, '_> {
                     repeat: false,
                     window: Entity::PLACEHOLDER,
                 });
-            }
+            },
             295 => shot(&mut commands, "furnace-lit.png"),
             300 => {
                 let fps = info
@@ -427,8 +427,8 @@ impl TourInfo<'_, '_> {
                     .and_then(bevy::diagnostic::Diagnostic::smoothed);
                 tracing::info!("tour finished, smoothed fps {:?}", fps);
                 exit.write(AppExit::Success);
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 }

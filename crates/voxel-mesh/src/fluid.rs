@@ -150,7 +150,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
                         0.5 + 2.0 * (c * dz - s * dx),
                     )
                 });
-            }
+            },
             _ => {
                 for (corner, uv) in corners.iter_mut().zip(&mut uvs) {
                     let top = corner.y > 0.5;
@@ -170,7 +170,7 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
                     };
                     corner.y = height;
                 }
-            }
+            },
         }
         Some((
             SurfaceQuad { corners, uvs },

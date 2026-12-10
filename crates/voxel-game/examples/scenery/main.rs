@@ -240,15 +240,15 @@ impl View {
                         tracing::warn!(
                             "could not pour water at {cell}: {error}"
                         );
-                    }
+                    },
                     None => tracing::warn!("there is no water to pour"),
                 }
                 if let Some(world) = capture.world.as_mut() {
                     Self::dig_cave(world, &terrain);
                 }
-            }
+            },
             2 => keys.release(KeyCode::F4),
-            _ => {}
+            _ => {},
         }
         let Some(local) = frames.checked_sub(10) else {
             return;
@@ -305,14 +305,14 @@ fn main() -> AppExit {
         match name.parse::<ShaderProfile>() {
             Ok(profile) => {
                 app.insert_resource(profile.options());
-            }
+            },
             Err(_) if name == "classic" => {
                 app.insert_resource(ShaderOptions::classic());
-            }
+            },
             Err(error) => {
                 eprintln!("{error}");
                 return AppExit::error();
-            }
+            },
         }
     }
     let ticks = match args.next().map(|ticks| ticks.parse()) {
@@ -321,7 +321,7 @@ fn main() -> AppExit {
         Some(Err(error)) => {
             eprintln!("the time of day must be a tick count: {error}");
             return AppExit::error();
-        }
+        },
     };
     app.add_plugins(GamePlugin)
         .insert_resource(WorldSeed(View::SEED))

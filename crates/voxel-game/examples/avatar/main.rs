@@ -30,7 +30,7 @@ fn main() -> AppExit {
         None => Some(CaptureMode::Strikes),
         Some(flag) if flag == OsStr::new("--frames") => {
             Some(CaptureMode::Frames)
-        }
+        },
         _ => None,
     };
     let (Some(out), Some(mode), None) =
@@ -189,7 +189,7 @@ impl Scene<'_, '_> {
             Err(err) => {
                 tracing::error!("avatar showcase setup failed: {err}");
                 exit.write(AppExit::error());
-            }
+            },
         }
     }
 }
@@ -248,7 +248,7 @@ impl Frame {
                 keys.release(KeyCode::KeyS);
                 keys.press(KeyCode::F5);
                 keys.press(KeyCode::KeyA);
-            }
+            },
             69 => keys.release(KeyCode::F5),
             // The stroke from frame 68 lasts through the rear strike; releasing first clears the
             // crack, which would darken the wall reference sampled beside the reticle.
@@ -256,7 +256,7 @@ impl Frame {
             83 => keys.release(KeyCode::KeyA),
             97 => keys.press(KeyCode::F5),
             98 => keys.release(KeyCode::F5),
-            _ => {}
+            _ => {},
         }
     }
 }
@@ -316,7 +316,7 @@ impl Capture<'_, '_> {
             _ => {
                 out.request(&mut commands, frame.0);
                 return;
-            }
+            },
         };
         let distance = capture.camera.single().map_or(0., |(camera, _)| {
             camera.translation.distance(Vec3::Y * Player::EYE_HEIGHT)

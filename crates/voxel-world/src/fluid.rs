@@ -161,12 +161,12 @@ impl<'a, F: Fn(IVec3) -> Option<BlockId>> FlowTick<'a, F> {
                 None => {
                     self.write(cell, None);
                     return Some(self.writes);
-                }
+                },
                 Some(new) if new != level => {
                     self.write(cell, Some(new));
                     level = new;
-                }
-                Some(_) => {}
+                },
+                Some(_) => {},
             }
         }
         self.spread(cell, level)?;
@@ -501,7 +501,7 @@ mod tests {
                             for (at, id) in writes {
                                 self.set(at, id);
                             }
-                        }
+                        },
                         None => self.ticks.postpone(cell),
                     }
                 }
