@@ -1,5 +1,5 @@
-"""Everything else: water, glass, lamp, torch, loose stones, furnace, mining cracks, moon phases and
-item sprites."""
+"""Everything else: water, glass, lamp, torch, loose stones, furnace, mining cracks, moon phases, the
+sun and item sprites."""
 import math
 import random
 
@@ -270,6 +270,22 @@ def moon_phases():
                     shown = False
                 colour = surface.at(t) if shown else shade(surface.at(t * .3), .25)
                 img.put(ox + x, oy + y, colour)
+    return img
+
+
+def sun():
+    """The classic sky's sun: a square of warm white, brightest at its core, whose outer four
+    texels darken toward the rim. The sky adds it, so black is clear."""
+    glow = Ramp("#3a2a10", "#8a6420", "#d9a845", "#f6d98a", "#fff1c8", "#fffbef")
+    rng = random.Random(30)
+    img = Image()
+    for y in range(N):
+        for x in range(N):
+            # Distance from the rim, in texels, by the nearer of the two axes.
+            rim = min(x, y, N - 1 - x, N - 1 - y)
+            core = 1 - math.hypot(x - N / 2 + .5, y - N / 2 + .5) / N
+            t = clamp01(rim / 4) * .55 + core * .45 + rng.uniform(-.03, .03)
+            img.set(x, y, glow.at(clamp01(t)))
     return img
 
 

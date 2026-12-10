@@ -2,6 +2,7 @@
 
 mod above;
 mod ambient;
+mod classic;
 mod colored;
 mod exposure;
 mod fog;

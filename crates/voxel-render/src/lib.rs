@@ -2,6 +2,7 @@
 //! post-processing and eye adaptation.
 
 mod biome_map;
+mod classic;
 mod environment;
 mod lighting;
 mod material;
@@ -16,6 +17,7 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 pub use biome_map::BiomeMap;
+pub use classic::ClassicView;
 pub use environment::{
     BorderFog, CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer,
     FogSettings, HeightLayer, SkyLight, TerrainFog,
@@ -69,6 +71,7 @@ impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "biome_grid.wesl");
         bevy::shader::load_shader_library!(app, "cell_light.wesl");
+        bevy::shader::load_shader_library!(app, "classic.wesl");
         bevy::shader::load_shader_library!(app, "fog_layers.wesl");
         bevy::shader::load_shader_library!(app, "screen_motion.wesl");
         bevy::shader::load_shader_library!(app, "voxel_biome.wesl");
@@ -77,6 +80,7 @@ impl Plugin for VoxelRenderPlugin {
         bevy::shader::load_shader_library!(app, "water_surface.wesl");
         app.add_plugins((
             MaterialPlugin::<VoxelMaterial>::default(),
+            classic::ClassicPlugin,
             mining::MiningOverlayPlugin,
             water::WaterPlugin,
             environment::SkyProbePlugin,
@@ -100,7 +104,8 @@ impl Plugin for VoxelRenderPlugin {
             (
                 DayTime::light.run_if(
                     resource_changed::<DayTime>
-                        .or_eager(any_match_filter::<Added<DirectionalLight>>),
+                        .or_eager(any_match_filter::<Added<DirectionalLight>>)
+                        .or_eager(resource_exists_and_changed::<ShaderOptions>),
                 ),
                 SkyLight::follow.run_if(
                     resource_exists::<SkyLight>.and_then(

@@ -141,12 +141,13 @@ impl PostOptions {
     /// Bloom intensity at full strength: twice Bevy's natural bloom.
     const FULL_BLOOM: f32 = 0.30;
 
-    /// Moves one camera to these options. Values are written only when they differ and
-    /// components are inserted or removed only when their presence changes, so unchanged
-    /// options never re-specialize pipelines.
+    /// Moves one camera to these options, without tone mapping while it renders `classic`.
+    /// Values are written only when they differ and components are inserted or removed only
+    /// when their presence changes, so unchanged options never re-specialize pipelines.
     pub(crate) fn apply(
         &self,
         view: PostViewItem<'_, '_>,
+        classic: bool,
         commands: &mut Commands<'_, '_>,
     ) {
         let PostViewItem {
@@ -195,7 +196,12 @@ impl PostOptions {
                 self.anti_aliasing
             );
         }
-        tonemapping.set_if_neq(self.tone_mapper.into());
+        // The classic game shows its colors as they are.
+        tonemapping.set_if_neq(if classic {
+            Tonemapping::None
+        } else {
+            self.tone_mapper.into()
+        });
         if (grading.global.post_saturation - self.saturation).abs()
             > f32::EPSILON
         {

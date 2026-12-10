@@ -218,6 +218,8 @@ fn caves_keep_a_dim_blue_floor() {
     // The medium preset, the cheapest with the detailed ambient light that holds cave light.
     let mut options = ShaderProfile::Medium.options();
     options.lighting.cave_brightness = 1.;
+    // Native resolution, so the view renders straight into the readback target.
+    options.post.render_scale = 1.;
     let world = scene.app.world_mut();
     world.insert_resource(State::new(GameState::InGame));
     world.insert_resource(options);

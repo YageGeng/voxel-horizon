@@ -17,7 +17,7 @@ use bevy_hanabi::prelude::{
 };
 use voxel_assets::{BlockTextures, Blocks, GameState};
 use voxel_block::{BlockId, Face, Layer};
-use voxel_render::{BiomeMap, DayTime};
+use voxel_render::{BiomeMap, DayTime, ShaderOptions};
 
 use self::burst::Burst;
 use self::effect::Scatter;
@@ -124,6 +124,8 @@ impl Plugin for WorldParticlePlugin {
 #[derive(Resource)]
 struct FragmentSun {
     clock: Option<DayTime>,
+    /// Whether shaders are off, which lights fragments the classic way.
+    classic: bool,
     value: Vec4,
 }
 
@@ -132,22 +134,34 @@ impl Default for FragmentSun {
     fn default() -> Self {
         Self {
             clock: None,
+            classic: false,
             value: SurfaceModifier::sunlight(None),
         }
     }
 }
 
 impl FragmentSun {
-    /// Recomputes the sky only when its clock or the presence of an atmosphere changes.
+    /// Recomputes the sky only when its clock, the presence of an atmosphere or classic
+    /// rendering changes. Classic rendering follows the clock with or without an atmosphere.
     fn sample(
         day: Option<Res<'_, DayTime>>,
+        options: Option<Res<'_, ShaderOptions>>,
         atmospheres: Query<'_, '_, (), With<Atmosphere>>,
         mut sun: ResMut<'_, Self>,
     ) {
-        let clock = day.as_deref().copied().filter(|_| !atmospheres.is_empty());
-        if sun.clock != clock {
+        let classic = options.is_some_and(|options| options.classic);
+        let clock = day
+            .as_deref()
+            .copied()
+            .filter(|_| classic || !atmospheres.is_empty());
+        if sun.clock != clock || sun.classic != classic {
             sun.clock = clock;
-            sun.value = SurfaceModifier::sunlight(clock.as_ref());
+            sun.classic = classic;
+            sun.value = if classic {
+                SurfaceModifier::classic_sunlight(clock.as_ref())
+            } else {
+                SurfaceModifier::sunlight(clock.as_ref())
+            };
         }
     }
 }
@@ -277,5 +291,38 @@ impl Debris {
         for properties in &mut emitters {
             EffectProperties::set_if_changed(properties, "sunlight", sunlight);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use voxel_render::ShaderProfile;
+
+    use super::*;
+
+    /// While shaders are off the sun sample marks classic rendering, with no sun direction
+    /// and the classic sky factor; with shaders on it is the sun again.
+    #[test]
+    fn fragment_sun_marks_classic_mode() {
+        let mut world = World::new();
+        let night = DayTime {
+            ticks: 18_000,
+            advance: false,
+        };
+        world.insert_resource(night);
+        world.insert_resource(ShaderOptions::classic());
+        world.init_resource::<FragmentSun>();
+        world.spawn(Atmosphere::earth(Handle::default()));
+        let sample = |world: &mut World| {
+            world.run_system_once(FragmentSun::sample).unwrap();
+            world.resource::<FragmentSun>().value
+        };
+        assert_eq!(
+            sample(&mut world),
+            Vec4::new(0., 0., 0., night.sky_factor())
+        );
+        world.insert_resource(ShaderProfile::Low.options());
+        assert_eq!(sample(&mut world), SurfaceModifier::sunlight(Some(&night)));
     }
 }

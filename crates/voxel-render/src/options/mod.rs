@@ -20,7 +20,7 @@ use typed_builder::TypedBuilder;
 
 use crate::material::{FogLayers, ItemSurface, VoxelFeatures, WaterFeatures};
 use crate::{
-    CameraEnvironment, LightShafts, VoxelMaterial, VoxelMaterials,
+    CameraEnvironment, ClassicView, LightShafts, VoxelMaterial, VoxelMaterials,
     WaterCaustics,
 };
 use crate::{EyeAdaptation, RenderSet};
@@ -97,6 +97,12 @@ pub struct ShaderOptions {
     pub post: PostOptions,
     /// Water surface optics, caustics and reflections.
     pub water: WaterOptions,
+    /// Whether the world renders like the classic game, with every effect above off: set by
+    /// [`Self::classic`] while shaders are switched off, never by a preset. Reflection, and
+    /// so the settings file, never sees it: only the shaders switch turns it on.
+    #[builder(default)]
+    #[reflect(ignore)]
+    pub classic: bool,
 }
 
 /// The components of a world camera that shader options set.
@@ -115,6 +121,8 @@ pub(crate) struct CameraOptions {
     shadow_filter: Option<&'static ShadowFilteringMethod>,
     /// Screen-space ambient occlusion, while on.
     occlusion: Option<&'static crate::ScreenSpaceOcclusion>,
+    /// Whether the camera renders classic now.
+    classic: Has<ClassicView>,
 }
 
 impl Default for ShaderOptions {
@@ -155,6 +163,37 @@ impl ShaderOptions {
         repaired
     }
 
+    /// The options while shaders are switched off: the classic game's look, every effect
+    /// off, native resolution and no anti-aliasing.
+    #[must_use]
+    pub fn classic() -> Self {
+        let mut options = ShaderProfile::Low.options();
+        options.classic = true;
+        let lighting = &mut options.lighting;
+        lighting.emission = false;
+        lighting.ambient = false;
+        lighting.held_light = false;
+        lighting.occlusion = Occlusion::Off;
+        lighting.colored_light = ColoredLight::Off;
+        let atmosphere = &mut options.atmosphere;
+        atmosphere.cave_fog = false;
+        atmosphere.morning_mist = false;
+        atmosphere.sun_glow = false;
+        atmosphere.light_shafts = ShaftQuality::Off;
+        let post = &mut options.post;
+        post.anti_aliasing = AntiAliasing::Off;
+        post.bloom = 0.0;
+        post.sharpening = 0.0;
+        post.eye_adaptation = false;
+        post.render_scale = 1.0;
+        options.water = WaterOptions {
+            detail: false,
+            caustics: false,
+            reflections: WaterReflections::Sky,
+        };
+        options
+    }
+
     /// Picks the game's options once, after GPU initialization and before any world view
     /// spawns: an explicitly inserted set wins, otherwise the adapter's preset.
     pub fn configure_game(
@@ -181,6 +220,10 @@ impl ShaderOptions {
     /// screen-space reflections are drawn by the water optics path, so they need its detail.
     #[must_use]
     pub fn features(&self) -> VoxelFeatures {
+        // Classic rendering compiles none of the effects, whatever the other fields hold.
+        if self.classic {
+            return VoxelFeatures::classic();
+        }
         let atmosphere = &self.atmosphere;
         let water = &self.water;
         VoxelFeatures::builder()
@@ -239,9 +282,17 @@ impl ShaderOptions {
         let all = options.is_changed();
         let mut new_sun = false;
         let anti_aliasing = options.post.anti_aliasing;
-        for (light, cascades) in &mut suns {
+        for (mut light, cascades) in &mut suns {
             if all || light.is_added() {
-                options.shadows.apply_sun(cascades, light, anti_aliasing);
+                options.shadows.apply_sun(
+                    cascades,
+                    light.reborrow(),
+                    anti_aliasing,
+                );
+                // The day turns shadows back on with shaders on; see `DayTime::light`.
+                if options.classic {
+                    light.shadow_maps_enabled = false;
+                }
                 new_sun = true;
             }
         }
@@ -253,6 +304,12 @@ impl ShaderOptions {
         for (environment, camera) in &mut cameras {
             if all || environment.is_added() {
                 let entity = camera.view.entity;
+                ClassicView::apply(
+                    options.classic,
+                    entity,
+                    camera.classic,
+                    &mut commands,
+                );
                 options.atmosphere.apply_shafts(
                     entity,
                     camera.shafts,
@@ -273,7 +330,9 @@ impl ShaderOptions {
                 if camera.shadow_filter != Some(&filter) {
                     commands.entity(entity).insert(filter);
                 }
-                options.post.apply(camera.view, &mut commands);
+                options
+                    .post
+                    .apply(camera.view, options.classic, &mut commands);
             }
         }
     }
@@ -304,7 +363,7 @@ mod tests {
     use bevy::core_pipeline::prepass::{
         DepthPrepass, MotionVectorPrepass, NoBackgroundMotionVectors,
     };
-    use bevy::core_pipeline::tonemapping::Tonemapping;
+    use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
     use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
     use bevy::post_process::bloom::Bloom;
     use bevy::render::camera::TemporalJitter;
@@ -813,6 +872,90 @@ mod tests {
             ShaderProfile::Medium.options();
         app.update();
         assert!(features(&app).emission && features(&app).exposure);
+    }
+
+    /// The classic flag stays out of the settings file: only the shaders switch, never a
+    /// hand-edited option, turns classic rendering on.
+    #[test]
+    fn classic_stays_out_of_the_settings_file() {
+        use bevy::reflect::PartialReflect;
+        use bevy::reflect::structs::Struct;
+        let mut options = ShaderOptions::classic();
+        assert!(options.field("classic").is_none());
+        assert!(options.field("post").is_some());
+        // Reflection, which loads settings, cannot turn it on either.
+        options.apply(&ShaderProfile::Low.options());
+        assert!(options.classic);
+    }
+
+    /// Classic options turn every effect off and compile only the classic shader path.
+    #[test]
+    fn classic_options_turn_every_effect_off() {
+        let options = ShaderOptions::classic();
+        assert!(options.classic);
+        let features = options.features();
+        assert!(features.classic);
+        assert!(
+            !features.emission && !features.ambient && !features.held_light
+        );
+        assert!(!features.colored_light && !features.exposure);
+        assert!(
+            !features.fog.cave && !features.fog.mist && !features.fog.sun_glow
+        );
+        assert!(!features.water.caustics && features.water.ssr_steps == 0);
+        assert_eq!(options.post.anti_aliasing, AntiAliasing::Off);
+        assert!((options.post.render_scale - 1.0).abs() < 1e-6);
+        assert!(options.post.bloom == 0.0 && options.post.sharpening == 0.0);
+        assert!(!options.post.eye_adaptation);
+        assert_eq!(options.lighting.occlusion, Occlusion::Off);
+        assert_eq!(options.atmosphere.light_shafts, ShaftQuality::Off);
+        assert!(!options.water.detail && !options.water.caustics);
+        assert!(ShaderProfile::ALL.iter().all(|p| !p.options().classic));
+    }
+
+    /// Classic cameras lose the atmosphere and tone mapping, and get both back with shaders
+    /// on.
+    #[test]
+    fn classic_cameras_drop_the_sky_and_restore_it() {
+        use bevy::light::AtmosphereEnvironmentMapLight;
+        use bevy::pbr::AtmosphereSettings;
+        let mut app = options_app(Some(ShaderOptions::classic()));
+        let camera = spawn_camera(&mut app);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(CameraEnvironment::sky_bundle());
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<ClassicView>());
+        assert!(!entity.contains::<AtmosphereSettings>());
+        assert!(!entity.contains::<AtmosphereEnvironmentMapLight>());
+        assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::None));
+        assert_eq!(entity.get::<DebandDither>(), Some(&DebandDither::Disabled));
+        *app.world_mut().resource_mut::<ShaderOptions>() =
+            ShaderProfile::High.options();
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(!entity.contains::<ClassicView>());
+        assert!(entity.contains::<AtmosphereSettings>());
+        assert!(entity.contains::<AtmosphereEnvironmentMapLight>());
+        assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::AcesFitted));
+        assert_eq!(entity.get::<DebandDither>(), Some(&DebandDither::Enabled));
+    }
+
+    /// The classic sun casts no shadows, whatever the options were before.
+    #[test]
+    fn classic_suns_cast_no_shadows() {
+        let mut app = options_app(Some(ShaderOptions::classic()));
+        let sun = app
+            .world_mut()
+            .spawn(DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            })
+            .id();
+        app.update();
+        let light = app.world().get::<DirectionalLight>(sun).unwrap();
+        assert!(!light.shadow_maps_enabled);
     }
 
     /// Out-of-range values come back inside their domain and NaN takes the default.

@@ -11,6 +11,8 @@ use bevy::render::{
 
 use crate::pipeline::FullscreenPass;
 
+use crate::ClassicView;
+
 use super::{
     CameraEnvironment,
     pipeline::{WaterBindings, WaterPipeline, WaterPixelEstimates},
@@ -19,6 +21,7 @@ use super::{
 /// All views use the same volume geometry; bindings follow the lifetime of the depth target.
 type WaterView<'a> = (
     Option<&'a CameraEnvironment>,
+    Has<ClassicView>,
     Option<&'a WaterBindings>,
     Option<&'a WaterPixelEstimates>,
     &'a ViewTarget,
@@ -36,6 +39,7 @@ impl WaterPipeline {
     ) {
         let (
             Some(env),
+            classic,
             Some(bindings),
             pixel,
             target,
@@ -46,7 +50,8 @@ impl WaterPipeline {
         else {
             return;
         };
-        if !env.underwater {
+        // Classic views fog water in the voxel shader instead.
+        if !env.underwater || classic {
             return;
         }
         let Some(pipeline) =

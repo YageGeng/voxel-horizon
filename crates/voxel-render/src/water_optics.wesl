@@ -20,7 +20,9 @@ struct SkyLight {
     water_ambient: f32,
     cave_brightness: f32,
     daylight: f32,
-    _pad: vec2<f32>,
+    // Vanilla `visual/sky_light_factor`, which scales the sky's light in classic rendering.
+    sky_factor: f32,
+    _pad: f32,
 }
 // Every voxel pipeline binds it at this slot, like the biome map.
 @group(constants::MATERIAL_BIND_GROUP) @binding(111)

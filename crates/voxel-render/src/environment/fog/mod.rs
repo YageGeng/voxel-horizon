@@ -101,16 +101,19 @@ impl FogInputs<'_, '_> {
         };
         // ponytail: one cave factor for all views, from the active world camera; split
         // screens need per-view fog data.
-        let cave = self
+        let eye = self
             .cameras
             .iter()
             .find(|(camera, _)| camera.is_active)
-            .map_or(0., |(_, environment)| environment.cave);
+            .map(|(_, environment)| environment);
+        let cave = eye.map_or(0., |environment| environment.cave);
+        let underwater = eye.is_some_and(|environment| environment.underwater);
         TerrainFog::builder()
             .border(self.settings.border)
             .haze(HeightLayer::HAZE.scaled(density))
             .mist(mist)
             .cave(cave)
+            .underwater(if underwater { 1. } else { 0. })
             .build()
     }
 }
@@ -200,6 +203,22 @@ mod tests {
         modified(&mut app);
         app.update();
         assert_eq!(modified(&mut app), 0);
+    }
+
+    /// The active world camera under water turns on the classic water fog.
+    #[test]
+    fn fog_follows_the_eye_under_water() {
+        let (mut app, handle) = fog_app(Some(FogSettings::default()), 0.);
+        app.update();
+        assert_eq!(written(&app, &handle).last(), Some(&0.0));
+        let world = app.world_mut();
+        world
+            .query::<&mut CameraEnvironment>()
+            .single_mut(world)
+            .expect("one camera")
+            .underwater = true;
+        app.update();
+        assert_eq!(written(&app, &handle).last(), Some(&1.0));
     }
 
     /// A world without a sea level has no mist.

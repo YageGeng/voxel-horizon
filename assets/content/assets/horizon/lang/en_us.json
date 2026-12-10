@@ -122,6 +122,7 @@
   "settings.shader.preset.medium": "Medium",
   "settings.shader.preset.ultra": "Ultra",
   "settings.shader.screen": "Shader settings",
+  "settings.shader.enabled": "Shaders",
   "settings.shader.reset": "Reset to preset",
   "settings.shader.hint": "Hover over an option to see what it does and what it costs.",
   "settings.shader.category.lighting": "Lighting & shadows",

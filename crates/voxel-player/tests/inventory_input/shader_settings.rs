@@ -197,3 +197,58 @@ fn atmosphere_tab_cycles_light_shafts() {
     );
     assert_eq!(shafts(&app), ShaftQuality::Off);
 }
+
+/// The shaders switch renders classic and back; while off, the option rows do not change.
+#[test]
+fn shaders_toggle_switches_to_classic_and_back() {
+    let (mut app, window) = shader_screen();
+    press(&mut app, "Shaders setting");
+    app.update();
+    assert!(!app.world().resource::<GameSettings>().shaders.enabled);
+    let rendered = |app: &App| {
+        app.world()
+            .resource::<GameSettings>()
+            .shaders
+            .rendered(ShaderProfile::High)
+    };
+    assert!(rendered(&app).classic);
+    press(&mut app, "Post tab");
+    click_named(
+        &mut app,
+        window,
+        "AntiAliasing shader option",
+        PointerButton::Primary,
+    );
+    assert_eq!(anti_aliasing(&app), AntiAliasing::Taa);
+    assert!(!app.world().resource::<GameSettings>().shaders.custom);
+    press(&mut app, "Shaders setting");
+    app.update();
+    assert!(app.world().resource::<GameSettings>().shaders.enabled);
+    assert_eq!(rendered(&app), ShaderProfile::High.options());
+}
+
+/// While shaders are off the preset box and the reset button dim like the option values,
+/// and brighten again with shaders on.
+#[test]
+fn preset_and_reset_dim_while_shaders_are_off() {
+    let (mut app, _) = shader_screen();
+    press(&mut app, "Post tab");
+    let text_color = |app: &mut App, name: &str| {
+        let parent = named(app, name).expect("named control");
+        let world = app.world();
+        let children = world.get::<Children>(parent).expect("a text child");
+        *world.get::<TextColor>(children[0]).expect("text color")
+    };
+    let bright = text_color(&mut app, "ShaderPreset setting");
+    press(&mut app, "Shaders setting");
+    app.update();
+    let value = named(&mut app, "AntiAliasing shader value").unwrap();
+    let dim = *app.world().get::<TextColor>(value).unwrap();
+    assert_ne!(dim, bright);
+    assert_eq!(text_color(&mut app, "ShaderPreset setting"), dim);
+    assert_eq!(text_color(&mut app, "Shader reset"), dim);
+    press(&mut app, "Shaders setting");
+    app.update();
+    assert_eq!(text_color(&mut app, "ShaderPreset setting"), bright);
+    assert_eq!(text_color(&mut app, "Shader reset"), bright);
+}

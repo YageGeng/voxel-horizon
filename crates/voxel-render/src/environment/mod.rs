@@ -106,13 +106,22 @@ impl CameraEnvironment {
         tracing::info!("environment spawned: sun and atmosphere");
     }
 
+    /// The atmosphere and the light probe it generates, which classic rendering takes off a
+    /// camera and gives back.
+    #[must_use]
+    pub fn sky_bundle() -> impl Bundle {
+        (
+            AtmosphereSettings::default(),
+            AtmosphereEnvironmentMapLight::default(),
+        )
+    }
+
     /// Camera components for the physically based sky.
     #[must_use]
     pub fn bundle() -> impl Bundle {
         (
             Self::default(),
-            AtmosphereSettings::default(),
-            AtmosphereEnvironmentMapLight::default(),
+            Self::sky_bundle(),
             // RAW_SUNLIGHT is very bright; raise exposure to match.
             Exposure {
                 ev100: EyeAdaptation::BASE_EV,

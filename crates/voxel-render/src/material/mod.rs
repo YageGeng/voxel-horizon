@@ -73,6 +73,34 @@ pub struct VoxelFeatures {
     /// Sky light dims only the ambient light and sunlight follows the shadows; without it,
     /// the cheaper old model dims all of a face's sky and sun light by its sky light.
     pub ambient: bool,
+    /// The classic game's look in place of every effect: light levels, facing and corner
+    /// shading, linear fog and translucent water, with no PBR light.
+    #[builder(default)]
+    pub classic: bool,
+}
+
+impl VoxelFeatures {
+    /// The classic game's look in place of every effect, while shaders are off.
+    #[must_use]
+    pub fn classic() -> Self {
+        Self::builder()
+            .emission(false)
+            .exposure(false)
+            .fog(FogLayers {
+                cave: false,
+                mist: false,
+                sun_glow: false,
+            })
+            .water(WaterFeatures {
+                caustics: false,
+                ssr_steps: 0,
+            })
+            .colored_light(false)
+            .held_light(false)
+            .ambient(false)
+            .classic(true)
+            .build()
+    }
 }
 
 impl Default for VoxelFeatures {
@@ -298,6 +326,7 @@ impl VoxelExt {
             (features.colored_light, "VOXEL_COLORED_LIGHT"),
             (features.held_light, "VOXEL_HELD_LIGHT"),
             (features.ambient, "VOXEL_AMBIENT"),
+            (features.classic, "VOXEL_CLASSIC"),
         ];
         Self::define(
             descriptor,

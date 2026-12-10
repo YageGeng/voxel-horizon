@@ -168,7 +168,8 @@ impl SkyProbeAge {
 
     /// Keeps Bevy from filtering each view's sky probe, extracted again every frame, except
     /// on refresh frames: without its render-world environment map, the view's probe keeps the
-    /// maps it filtered last.
+    /// maps it filtered last. A view whose probe is gone, as while shaders are off, forgets
+    /// its age, so a new probe, whose maps start empty, filters on its first frame.
     fn throttle(
         mut commands: Commands<'_, '_>,
         mut views: Query<
@@ -177,7 +178,16 @@ impl SkyProbeAge {
             (Entity, Option<&mut Self>),
             With<RenderEnvironmentMap>,
         >,
+        gone: Query<
+            '_,
+            '_,
+            Entity,
+            (With<Self>, Without<RenderEnvironmentMap>),
+        >,
     ) {
+        for entity in &gone {
+            commands.entity(entity).remove::<Self>();
+        }
         for (entity, age) in &mut views {
             let refreshes = match age {
                 Some(mut age) => age.refreshes(),
@@ -243,6 +253,17 @@ mod tests {
         let refreshed: Vec<usize> =
             (0..17).filter(|_| age.refreshes()).collect();
         assert_eq!(refreshed, [0, 8, 16]);
+    }
+
+    /// A view whose sky probe went away, as while shaders are off, forgets its age, so the
+    /// probe that comes back filters on its first frame instead of up to eight frames late.
+    #[test]
+    fn views_without_a_probe_forget_their_age() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let view = world.spawn(SkyProbeAge(3)).id();
+        world.run_system_once(SkyProbeAge::throttle).unwrap();
+        assert!(world.get::<SkyProbeAge>(view).is_none());
     }
 
     /// A round trip through the spectator keeps both cameras' generated cubemaps and sky settings.

@@ -13,7 +13,7 @@ use super::options::{Choice, OptionList, OptionLists};
 use super::skin::Skin;
 use super::{GameSettings, LocalizedText, ShaderPreset};
 use crate::menu::{CloseInventory, SettingsPage};
-use crate::theme::{EDGE, GlassScreen, TEXT, TEXT_DIM};
+use crate::theme::{EDGE, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM};
 
 /// What a pressed entity may be: a control or a list entry.
 type Pressable = (Option<&'static SettingControl>, Option<&'static Choice>);
@@ -104,6 +104,7 @@ impl SettingsView<'_> {
             SettingControl::Font => settings.font.clone(),
             SettingControl::ShaderPreset => self.preset(),
             SettingControl::Vsync
+            | SettingControl::Shaders
             | SettingControl::ShaderScreen
             | SettingControl::Done
             | SettingControl::Leave => String::new(),
@@ -242,6 +243,14 @@ impl SettingsPanel {
                 tracing::info!("settings: vsync {}", settings.vsync);
                 lists.close();
             }
+            SettingControl::Shaders => {
+                settings.shaders.enabled = !settings.shaders.enabled;
+                tracing::info!(
+                    "settings: shaders {}",
+                    settings.shaders.enabled
+                );
+                lists.close();
+            }
             SettingControl::Language | SettingControl::Font => {
                 lists.toggle(control, &settings, &translations);
             }
@@ -271,7 +280,10 @@ impl SettingsPanel {
         mut settings: ResMut<'_, GameSettings>,
         auto: Res<'_, AutoProfile>,
     ) {
-        if controls.get(event.entity) != Ok(&SettingControl::ShaderPreset) {
+        // Presets stay as they are while shaders are off.
+        if controls.get(event.entity) != Ok(&SettingControl::ShaderPreset)
+            || !settings.shaders.enabled
+        {
             return;
         }
         let Some(forward) = event.button.cycle_forward() else {
@@ -324,8 +336,14 @@ impl SettingsPanel {
             }
         }
         for (control, mut skin) in &mut switches {
-            if *control == SettingControl::Vsync {
-                skin.set_if_neq(Skin::Switch(settings.vsync));
+            match control {
+                SettingControl::Vsync => {
+                    skin.set_if_neq(Skin::Switch(settings.vsync));
+                }
+                SettingControl::Shaders => {
+                    skin.set_if_neq(Skin::Switch(settings.shaders.enabled));
+                }
+                _ => {}
             }
         }
     }
@@ -333,11 +351,25 @@ impl SettingsPanel {
     /// Shows each value label's current value, on any settings screen.
     pub(super) fn refresh_labels(
         view: SettingsView<'_>,
-        mut labels: Query<'_, '_, (Ref<'_, ValueLabel>, &mut Text)>,
+        mut labels: Query<
+            '_,
+            '_,
+            (Ref<'_, ValueLabel>, &mut Text, &mut TextColor),
+        >,
     ) {
-        for (label, mut text) in &mut labels {
+        for (label, mut text, mut color) in &mut labels {
             if view.changed() || label.is_added() {
                 text.set_if_neq(Text(view.value(label.0)));
+                // The preset rests while shaders are off.
+                if label.0 == SettingControl::ShaderPreset {
+                    color.set_if_neq(TextColor(
+                        if view.settings.shaders.enabled {
+                            TEXT_BRIGHT
+                        } else {
+                            TEXT_DIM
+                        },
+                    ));
+                }
             }
         }
     }

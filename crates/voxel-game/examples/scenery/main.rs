@@ -2,10 +2,11 @@
 //! screenshot at each, so look changes (biome colors, fog, lighting, water) can be compared
 //! from the same poses. A water source poured on a slope near spawn shows flowing water.
 //!
-//! `cargo run -p voxel-game --release --example scenery -- <out-dir> [low|medium|high|ultra] [ticks]`
+//! `cargo run -p voxel-game --release --example scenery -- <out-dir> [preset] [ticks]`, where
+//! the preset is one of `low`, `medium`, `high`, `ultra` and `classic`.
 //!
-//! Without a preset the adapter picks one, as in the game. Each view logs the median frame
-//! time of its last 120 frames before its screenshot.
+//! Without a preset the adapter picks one, as in the game; `classic` renders with shaders off.
+//! Each view logs the median frame time of its last 120 frames before its screenshot.
 
 use std::path::PathBuf;
 
@@ -16,7 +17,7 @@ use voxel_assets::WorldSeed;
 use voxel_block::BlockId;
 use voxel_game::GamePlugin;
 use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
-use voxel_render::{DayTime, ShaderProfile};
+use voxel_render::{DayTime, ShaderOptions, ShaderProfile};
 use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.
@@ -291,7 +292,7 @@ impl View {
 }
 
 /// Runs the game on the reference seed without the player's avatar in view: `scenery
-/// [out] [low|medium|high|ultra] [ticks]`, the clock stopped at `ticks`, by default
+/// [out] [low|medium|high|ultra|classic] [ticks]`, the clock stopped at `ticks`, by default
 /// [`DayTime::TUNED`], when the sun stands where the views were tuned.
 fn main() -> AppExit {
     let mut args = std::env::args().skip(1);
@@ -304,6 +305,9 @@ fn main() -> AppExit {
         match name.parse::<ShaderProfile>() {
             Ok(profile) => {
                 app.insert_resource(profile.options());
+            }
+            Err(_) if name == "classic" => {
+                app.insert_resource(ShaderOptions::classic());
             }
             Err(error) => {
                 eprintln!("{error}");

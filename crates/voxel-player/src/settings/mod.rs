@@ -284,7 +284,11 @@ impl Plugin for SettingsUi {
                 (
                     SettingsPanel::sync
                         .run_if(any_with_component::<SettingsPanel>),
-                    (ShaderPanel::show_tab, ShaderPanel::sync)
+                    (
+                        ShaderPanel::show_tab,
+                        ShaderPanel::sync,
+                        ShaderPanel::dim_reset,
+                    )
                         .run_if(any_with_component::<ShaderPanel>),
                     SettingsPanel::refresh_labels
                         .run_if(any_with_component::<controls::ValueLabel>),

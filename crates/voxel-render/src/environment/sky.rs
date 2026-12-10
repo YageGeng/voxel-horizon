@@ -1,6 +1,7 @@
 //! The stars and the moon the vanilla game draws over its sky, on a dome that follows the camera and
 //! turns with the time of day. Both add their light over the atmosphere's sky and behind
-//! all terrain.
+//! all terrain. While shaders are off the dome also carries the classic sun, which the
+//! atmosphere draws otherwise, and its parts take the classic game's brightness.
 
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 
@@ -14,14 +15,20 @@ use bevy::prelude::*;
 use voxel_assets::GameState;
 
 use super::{CameraEnvironment, DayTime};
+use crate::ShaderOptions;
 
-/// The dome of stars and the moon, with the materials whose color and phase it updates.
-#[derive(Component)]
+/// The dome of stars, the moon and the classic sun, with the materials whose color and phase
+/// it updates and the parts it shows and hides.
+#[derive(Component, typed_builder::TypedBuilder)]
 pub(crate) struct SkyDome {
     /// The stars' material, as bright as vanilla `visual/star_brightness`.
     stars: Handle<StandardMaterial>,
     /// The moon's material, showing one cell of the phases texture.
     moon: Handle<StandardMaterial>,
+    /// The stars and the moon, out while the stars are.
+    night: [Entity; 2],
+    /// The classic sun, shown only while shaders are off and the sun is up.
+    sun: Entity,
 }
 
 impl SkyDome {
@@ -37,6 +44,11 @@ impl SkyDome {
     /// Linear brightness of the moon's texture, so it reads near white after tone mapping
     /// like vanilla.
     const MOON_GAIN: f32 = 2.;
+    /// [`Self::STAR_GAIN`] and [`Self::MOON_GAIN`] while shaders are off: classic rendering
+    /// has no tone mapping, so the parts show at their texture's brightness.
+    const CLASSIC_GAIN: f32 = 1.;
+    /// Half the width of the classic sun: vanilla's 30 at distance 100.
+    const SUN_HALF: f32 = 0.3 * Self::RADIUS;
 
     /// Stars made the way the vanilla game makes them, from a fixed seed so every world shares one sky:
     /// 1500 tries, keeping points inside the unit ball but not at its center, each a square
@@ -91,6 +103,23 @@ impl SkyDome {
         )
     }
 
+    /// The classic sun: a square of half-width [`Self::SUN_HALF`] at the sky frame's +Y,
+    /// toward which [`DayTime::sky_rotation`] turns the real sun, facing the dome's center.
+    fn sun() -> Mesh {
+        let half = Self::SUN_HALF;
+        let corners = [
+            (Vec3::new(-half, Self::RADIUS, -half), [0., 0.]),
+            (Vec3::new(half, Self::RADIUS, -half), [1., 0.]),
+            (Vec3::new(half, Self::RADIUS, half), [1., 1.]),
+            (Vec3::new(-half, Self::RADIUS, half), [0., 1.]),
+        ];
+        Self::quads(
+            corners.map(|(corner, _)| Self::FRAME * corner).to_vec(),
+            vec![Self::FRAME * Vec3::NEG_Y; 4],
+            Some(corners.map(|(_, uv)| uv).to_vec()),
+        )
+    }
+
     /// A mesh of quads from four corners each, in order around the quad.
     fn quads(
         positions: Vec<Vec3>,
@@ -140,17 +169,23 @@ impl SkyDome {
         // A fresh load takes the nearest sampler. On the first world the content pack's
         // load, with the default linear sampler, is still in memory and the settings are
         // ignored, so its sampler is set here instead.
-        let phases = assets
-            .load_builder()
-            .with_settings(|settings: &mut ImageLoaderSettings| {
-                settings.sampler = ImageSampler::nearest();
-            })
-            .load(
-                "content/assets/horizon/textures/environment/moon_phases.png",
-            );
-        if let Some(mut image) = images.get_mut(&phases) {
-            image.sampler = ImageSampler::nearest();
-        }
+        let mut texture = |path: &'static str| {
+            let image = assets
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.sampler = ImageSampler::nearest();
+                })
+                .load(path);
+            if let Some(mut loaded) = images.get_mut(&image) {
+                loaded.sampler = ImageSampler::nearest();
+            }
+            image
+        };
+        let phases = texture(
+            "content/assets/horizon/textures/environment/moon_phases.png",
+        );
+        let sun_texture =
+            texture("content/assets/horizon/textures/environment/sun.png");
         let stars = materials.add(glow(Color::BLACK, None));
         let moon = materials.add(glow(
             Color::linear_rgb(
@@ -160,58 +195,102 @@ impl SkyDome {
             ),
             Some(phases),
         ));
-        let mut part = |mesh: Mesh, material: &Handle<StandardMaterial>| {
-            (
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(Handle::clone(material)),
-                NotShadowCaster,
-                // The dome lies beyond the cameras' far plane, which culling would honor.
-                NoFrustumCulling,
-            )
-        };
-        let star_part = part(Self::stars(), &stars);
-        let moon_part = part(Self::moon(), &moon);
-        commands.spawn((
-            Self { stars, moon },
-            Transform::default(),
-            Visibility::default(),
-            DespawnOnExit(GameState::InGame),
-            children![star_part, moon_part],
+        let sun = materials.add(glow(
+            Color::linear_rgb(
+                Self::CLASSIC_GAIN,
+                Self::CLASSIC_GAIN,
+                Self::CLASSIC_GAIN,
+            ),
+            Some(sun_texture),
         ));
-        tracing::info!("sky dome spawned with stars and the moon");
+        // Hidden until the dome first follows the clock and the options.
+        let mut part = |mesh: Mesh, material: &Handle<StandardMaterial>| {
+            commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(Handle::clone(material)),
+                    NotShadowCaster,
+                    // The dome lies beyond the cameras' far plane, which culling would honor.
+                    NoFrustumCulling,
+                    Visibility::Hidden,
+                ))
+                .id()
+        };
+        let night = [part(Self::stars(), &stars), part(Self::moon(), &moon)];
+        let sun_part = part(Self::sun(), &sun);
+        commands
+            .spawn((
+                Self::builder()
+                    .stars(stars)
+                    .moon(moon)
+                    .night(night)
+                    .sun(sun_part)
+                    .build(),
+                Transform::default(),
+                Visibility::default(),
+                DespawnOnExit(GameState::InGame),
+            ))
+            .add_children(&[night[0], night[1], sun_part]);
+        tracing::info!(
+            "sky dome spawned with stars, the moon and the classic sun"
+        );
     }
 
-    /// Centers the dome on the active world camera every frame. When the clock moved, or
-    /// the dome is new, it also turns the dome to the time of day, hides it by day, and
-    /// updates the stars' brightness and the moon's phase when they change.
+    /// Centers the dome on the active world camera every frame. When the clock or the
+    /// options changed, or the dome is new, it also turns the dome to the time of day, shows
+    /// the stars and the moon only while the stars are out and the classic sun only while
+    /// shaders are off and the sun is up, and updates the stars' brightness and the moon's
+    /// gain and phase when they change.
     pub(crate) fn follow(
         time: Res<'_, DayTime>,
+        options: Option<Res<'_, ShaderOptions>>,
         cameras: Query<
             '_,
             '_,
             (&Camera, &GlobalTransform),
             With<CameraEnvironment>,
         >,
-        dome: Single<'_, '_, (Ref<'_, Self>, &mut Transform, &mut Visibility)>,
+        dome: Single<'_, '_, (Ref<'_, Self>, &mut Transform)>,
+        mut parts: Query<'_, '_, &mut Visibility>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
-        let (dome, mut transform, mut visibility) = dome.into_inner();
+        let (dome, mut transform) = dome.into_inner();
         if let Some((_, camera)) =
             cameras.iter().find(|(camera, _)| camera.is_active)
         {
             transform.translation = camera.translation();
         }
-        if !time.is_changed() && !dome.is_added() {
+        let options_changed = options.as_ref().is_some_and(|o| o.is_changed());
+        if !time.is_changed() && !dome.is_added() && !options_changed {
             return;
         }
-        transform.rotation = time.sky_rotation();
-        let star = time.star_brightness() * Self::STAR_GAIN;
-        // While the stars are out the moon is below the horizon, so by day nothing shows.
-        visibility.set_if_neq(if star > 0. {
-            Visibility::Inherited
+        let classic = options.is_some_and(|options| options.classic);
+        let (star_gain, moon_gain) = if classic {
+            (Self::CLASSIC_GAIN, Self::CLASSIC_GAIN)
         } else {
-            Visibility::Hidden
-        });
+            (Self::STAR_GAIN, Self::MOON_GAIN)
+        };
+        let rotation = time.sky_rotation();
+        transform.rotation = rotation;
+        let star = time.star_brightness() * star_gain;
+        let sun_up = (rotation * Vec3::Y).y > 0.;
+        // While the stars are out the moon is below the horizon, so by day neither shows.
+        let shown = |on: bool| {
+            if on {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            }
+        };
+        for (entity, on) in [
+            (dome.night[0], star > 0.),
+            (dome.night[1], star > 0.),
+            (dome.sun, classic && sun_up),
+        ] {
+            if let Ok(mut visibility) = parts.get_mut(entity) {
+                visibility.set_if_neq(shown(on));
+            }
+        }
         let stars = Color::linear_rgb(star, star, star);
         if materials
             .get(&dome.stars)
@@ -219,6 +298,14 @@ impl SkyDome {
             && let Some(mut material) = materials.get_mut(&dome.stars)
         {
             material.base_color = stars;
+        }
+        let moon = Color::linear_rgb(moon_gain, moon_gain, moon_gain);
+        if materials
+            .get(&dome.moon)
+            .is_some_and(|material| material.base_color != moon)
+            && let Some(mut material) = materials.get_mut(&dome.moon)
+        {
+            material.base_color = moon;
         }
         // Four phases to a row of the texture, two rows.
         let phase = time.moon_phase();
@@ -245,6 +332,32 @@ impl SkyDome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    /// The classic sun sits on the dome at the sky frame's +Y, opposite the moon, facing
+    /// the dome's center.
+    #[test]
+    fn sun_faces_the_dome_center_opposite_the_moon() {
+        let mesh = SkyDome::sun();
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|p| p.as_float3())
+            .expect("positions");
+        let center =
+            positions.iter().map(|p| Vec3::from_array(*p)).sum::<Vec3>()
+                / positions.len() as f32;
+        let expected = SkyDome::FRAME * Vec3::new(0., SkyDome::RADIUS, 0.);
+        assert!(center.distance(expected) < 1e-2, "center {center}");
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("normals");
+        };
+        for normal in normals {
+            let toward_center = -expected.normalize();
+            assert!(Vec3::from_array(*normal).dot(toward_center) > 0.99);
+        }
+    }
 
     /// About the ball's share of the cube, π/6, of the 1500 tries become stars, and every
     /// star lies on the dome.

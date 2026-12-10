@@ -44,29 +44,40 @@ if biome > 0u {
 let sky = 1.0 - f32((particle.u32_0 >> 4u) & 15u) / 15.0;
 let lamp = f32(particle.u32_0 & 15u) / 15.0;
 let sun = particle.f32x4_0;
-var beyond = 1.0;
-@if(VOXEL_PARTICLE_SCENE) {
-    beyond = particle_beyond(surface_position);
-}
-let shares = voxel_render::cell_light::light_shares(sky, beyond, 1.0);
-var directional = 1.0;
-if (paint & 0x01000000u) != 0u {
-    directional = max(dot(normal_world, sun.xyz), 0.0);
-    @if(VOXEL_PARTICLE_SCENE)
-    if directional > 0.0 {
-        directional *= particle_shadow(surface_position, normal_world);
+// Classic rendering marks its sample with no sun direction and carries its sky factor:
+// the classic light of the cell's levels and the face's shade, nothing else.
+var illumination: vec3<f32>;
+if dot(sun.xyz, sun.xyz) == 0.0 {
+    var shade = 1.0;
+    if (paint & 0x01000000u) != 0u {
+        shade = voxel_render::classic::face_shade(normal_world);
     }
+    illumination = voxel_render::classic::classic_light(sky, lamp, sun.w, shade);
+} else {
+    var beyond = 1.0;
+    @if(VOXEL_PARTICLE_SCENE) {
+        beyond = particle_beyond(surface_position);
+    }
+    let shares = voxel_render::cell_light::light_shares(sky, beyond, 1.0);
+    var directional = 1.0;
+    if (paint & 0x01000000u) != 0u {
+        directional = max(dot(normal_world, sun.xyz), 0.0);
+        @if(VOXEL_PARTICLE_SCENE)
+        if directional > 0.0 {
+            directional *= particle_shadow(surface_position, normal_world);
+        }
+    }
+    let day = 0.45 * shares.ambient + 0.55 * directional * shares.direct;
+    let exposure_scale = voxel_render::cell_light::relative_exposure(view.exposure);
+    let block = voxel_render::cell_light::LAMP_COLOR * (lamp * lamp * voxel_render::cell_light::lamp_dim(sky, 1.0 - sun.w));
+    illumination = voxel_render::cell_light::illuminate_cell(
+        surface_skylight(sun, day, shares.ambient, exposure_scale),
+        vec3<f32>(1.0),
+        shares,
+        block,
+        exposure_scale,
+    );
 }
-let day = 0.45 * shares.ambient + 0.55 * directional * shares.direct;
-let exposure_scale = voxel_render::cell_light::relative_exposure(view.exposure);
-let block = voxel_render::cell_light::LAMP_COLOR * (lamp * lamp * voxel_render::cell_light::lamp_dim(sky, 1.0 - sun.w));
-let illumination = voxel_render::cell_light::illuminate_cell(
-    surface_skylight(sun, day, shares.ambient, exposure_scale),
-    vec3<f32>(1.0),
-    shares,
-    block,
-    exposure_scale,
-);
 let base_layer = surface_word(face);
 let frames = max(1u, surface_word(face + 2u));
 let duration = max(1u, surface_word(face + 3u));

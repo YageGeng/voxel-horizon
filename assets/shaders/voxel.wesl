@@ -11,6 +11,10 @@ import super::water_foam::{FOAM, foam_cover};
 import super::water_refraction::{WaterBed, bed_behind};
 import voxel_render::water_optics::{sky_light, water_light};
 import super::voxel_fog::apply_fog;
+@if(VOXEL_CLASSIC)
+import super::voxel_fog::fog;
+@if(VOXEL_CLASSIC)
+import voxel_render::classic::{classic_fog, classic_light, face_shade};
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
@@ -46,6 +50,9 @@ var fluid_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var<storage, read> fluid_animations: array<vec2<u32>>;
 
+// Opacity of water in classic rendering, as the classic game's water texture has.
+const CLASSIC_WATER_ALPHA: f32 = 0.7;
+
 // Brightest-channel range over which emissive texels fade in above their layer's threshold;
 // `EmissionMeta::threshold` documents it for texture authors.
 const EMISSION_FADE: f32 = 0.15;
@@ -53,6 +60,25 @@ const EMISSION_FADE: f32 = 0.15;
 // Current frame of an animated layer from its [frames, frame_ms] entry.
 fn animation_frame(anim: vec2<u32>) -> u32 {
     return (u32(globals.time * 1000.0) / max(anim.y, 1u)) % max(anim.x, 1u);
+}
+
+// A face's `color` in classic rendering: lit by its cell's `sky` and `block` light levels
+// (0..1) and, when `shaded`, the classic shade of `normal`, then fogged at `position`.
+// `water` faces take the classic game's water opacity.
+@if(VOXEL_CLASSIC)
+fn classic_surface(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, sky: f32, block: f32, shaded: bool, water: bool) -> vec4<f32> {
+    var to_sun = vec3(0.0, 1.0, 0.0);
+    if lights.n_directional_lights > 0u {
+        to_sun = lights.directional_lights[0].direction_to_light;
+    }
+    var shade = 1.0;
+    if shaded {
+        shade = face_shade(normal);
+    }
+    let lit = color.rgb * classic_light(sky, block, sky_light.sky_factor, shade);
+    let alpha = select(color.a, CLASSIC_WATER_ALPHA, water);
+    let fogged = classic_fog(lit, position - view.world_position, to_sun, fog);
+    return vec4(fogged, alpha);
 }
 
 // Adapt the centroid-interpolated inputs to Bevy's standard PBR interface locally.
@@ -129,10 +155,11 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     var surface = texel * vec4(modulation, 1.0);
     // The air side of water reads the bed behind it once, for its foam and its optics.
     // Shore foam is mixed in after the biome tint so it stays white, and lit with the texture.
+    // Classic water has neither.
     var foam = 0.0;
     @if(VOXEL_BLEND)
     var below: WaterBed;
-    @if(VOXEL_BLEND) {
+    @if(VOXEL_BLEND && !VOXEL_CLASSIC) {
         if is_front && water {
             below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
             foam = foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
@@ -147,6 +174,12 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
 
     var out: FragmentOutput;
     out.color = pbr_input.material.base_color;
+    // Classic rendering, while shaders are off, lights and fogs the texture its own way;
+    // nothing below runs.
+    @if(VOXEL_CLASSIC) {
+        out.color = classic_surface(out.color, in.world_position.xyz, vertex.world_normal, sky, level / 15.0, shaded, water);
+        return out;
+    }
     // Exactly 1 at EV 13, where the options keep exposure unless eye adaptation or
     // compensation can move it; without VOXEL_EXPOSURE the constant folds away.
     var exposure_scale = 1.0;

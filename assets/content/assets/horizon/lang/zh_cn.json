@@ -122,6 +122,7 @@
   "settings.shader.preset.medium": "中",
   "settings.shader.preset.ultra": "极高",
   "settings.shader.screen": "光影设置",
+  "settings.shader.enabled": "光影",
   "settings.shader.reset": "重置为此档",
   "settings.shader.hint": "把鼠标移到选项上，查看它的作用和开销。",
   "settings.shader.category.lighting": "光照与阴影",

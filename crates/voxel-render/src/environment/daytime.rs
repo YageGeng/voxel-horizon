@@ -195,6 +195,13 @@ impl DayTime {
         (1. - height.clamp(0., 1.)).powi(2) * 0.875 + 0.125
     }
 
+    /// Vanilla `visual/sky_light_factor`: 1 by day down to 0.24 at night, which scales the
+    /// sky's light in classic rendering.
+    #[must_use]
+    pub fn sky_factor(self) -> f32 {
+        Self::SKY_LIGHT.sample(self.ticks)
+    }
+
     /// How far into night the sky's light has dimmed, 0 by day to 1 at night, following
     /// Vanilla `visual/sky_light_factor`.
     #[must_use]
@@ -209,24 +216,26 @@ impl DayTime {
         1.0.lerp(Self::NIGHT_WATER_AMBIENT, self.night())
     }
 
-    /// Turns the sun to the time of day, with shadows only while it is up, and raises the
-    /// night's ambient light as the sky's light dims. Runs only when the clock moved or a
-    /// sun was spawned.
+    /// Turns the sun to the time of day, with shadows only while it is up and shaders are on,
+    /// and raises the night's ambient light as the sky's light dims. Runs only when the clock
+    /// moved, a sun was spawned or the options changed.
     pub(crate) fn light(
         time: Res<'_, Self>,
+        options: Option<Res<'_, crate::ShaderOptions>>,
         mut ambient: ResMut<'_, GlobalAmbientLight>,
         mut suns: Query<'_, '_, (&mut Transform, &mut DirectionalLight)>,
     ) {
         let rotation = time.sky_rotation();
-        let up = (rotation * Vec3::Y).y > 0.;
+        let classic = options.is_some_and(|options| options.classic);
+        let shadows = (rotation * Vec3::Y).y > 0. && !classic;
         for (mut transform, mut light) in &mut suns {
             // The light shines along its -Z, from the sun toward the ground.
             transform.rotation = rotation * Quat::from_rotation_x(-FRAC_PI_2);
-            if light.shadow_maps_enabled != up {
-                light.shadow_maps_enabled = up;
+            if light.shadow_maps_enabled != shadows {
+                light.shadow_maps_enabled = shadows;
                 tracing::debug!(
                     "sun shadows {} at tick {}",
-                    if up { "on" } else { "off" },
+                    if shadows { "on" } else { "off" },
                     time.ticks
                 );
             }
@@ -254,6 +263,29 @@ mod tests {
             ticks,
             advance: true,
         }
+    }
+
+    /// The day turns the sun's shadows on at noon, except while shaders are off.
+    #[test]
+    fn daytime_keeps_classic_sun_unshadowed() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(at(6000));
+        world.init_resource::<GlobalAmbientLight>();
+        world.insert_resource(crate::ShaderOptions::classic());
+        let sun = world
+            .spawn((Transform::default(), DirectionalLight::default()))
+            .id();
+        let shadows = |world: &mut World| {
+            world.run_system_once(DayTime::light).unwrap();
+            world
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        };
+        assert!(!shadows(&mut world));
+        world.insert_resource(crate::ShaderProfile::Low.options());
+        assert!(shadows(&mut world));
     }
 
     /// The sun follows the vanilla eased angle: low in the east at sunrise, overhead at noon,

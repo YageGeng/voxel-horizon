@@ -34,7 +34,8 @@ def main():
                   "water": Image.stack([misc.water(k) for k in range(misc.FRAMES)])},
         "fluid": {"water_flow": Image.stack([misc.flow(k) for k in range(misc.FRAMES)])},
         "item": {**misc.items(), **wood.tool_parts()},
-        "environment": {"moon_phases": misc.moon_phases(), "water_normal": misc.water_normal()},
+        "environment": {"moon_phases": misc.moon_phases(), "sun": misc.sun(),
+                        "water_normal": misc.water_normal()},
     }
     for folder, images in folders.items():
         os.makedirs(os.path.join(ROOT, folder), exist_ok=True)

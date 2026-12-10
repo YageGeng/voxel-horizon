@@ -59,8 +59,9 @@ impl SavedSettings {
     }
 
     /// Renders with the chosen shader preset or custom options, letting the adapter decide
-    /// what automatic means. A fixed preset also stores the options it renders with, so the
-    /// saved file shows real values to anyone who edits it.
+    /// what automatic means, or with the classic options while shaders are off. A fixed
+    /// preset also stores its options, so the saved file shows real values to anyone who
+    /// edits it; switching shaders off never overwrites them.
     fn apply_shaders(
         mut settings: ResMut<'_, GameSettings>,
         auto: Res<'_, AutoProfile>,
@@ -71,7 +72,7 @@ impl SavedSettings {
         if settings.shaders.options != effective {
             settings.shaders.options = effective;
         }
-        options.set_if_neq(effective);
+        options.set_if_neq(settings.shaders.rendered(auto.0));
     }
 
     /// Streams terrain out to the chosen distance; other preference changes leave the
@@ -158,6 +159,26 @@ mod tests {
         let low = ShaderProfile::Low.options();
         assert_eq!(world.resource::<ShaderOptions>(), &low);
         assert_eq!(world.resource::<GameSettings>().shaders.options, low);
+    }
+
+    /// With shaders off, the classic options render while the saved options stay the preset's.
+    #[test]
+    fn classic_mode_keeps_saved_options() {
+        let mut world = World::new();
+        let mut settings = GameSettings::default();
+        settings.shaders.enabled = false;
+        world.insert_resource(settings);
+        world.insert_resource(AutoProfile(ShaderProfile::Low));
+        world.insert_resource(ShaderProfile::High.options());
+        world.run_system_once(SavedSettings::apply_shaders).unwrap();
+        assert_eq!(
+            world.resource::<ShaderOptions>(),
+            &ShaderOptions::classic()
+        );
+        assert_eq!(
+            world.resource::<GameSettings>().shaders.options,
+            ShaderProfile::Low.options()
+        );
     }
 
     /// No cap and late frames never wait; an early frame waits for the rest of its budget.

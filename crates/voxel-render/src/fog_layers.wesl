@@ -17,6 +17,7 @@ struct TerrainFog {
     haze: HeightLayer,
     mist: HeightLayer,
     cave: f32,
+    underwater: f32,
 }
 
 // Extinction per block of `layer` at height `y`, capped at its floor's density.

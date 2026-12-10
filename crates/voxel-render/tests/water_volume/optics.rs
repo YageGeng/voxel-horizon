@@ -29,9 +29,24 @@ pub(super) fn horizontal(
     quads: &[(Vec2, Vec2, f32, PackedVertex)],
     eye: Vec3,
 ) -> Mesh {
+    let upward: Vec<_> = quads
+        .iter()
+        .map(|&(min, max, y, mut vertex)| {
+            vertex.face = PackedVertex::face_code(Vec3::Y);
+            (min, max, y, vertex)
+        })
+        .collect();
+    faced(&upward, eye)
+}
+
+/// Quads laid like [`horizontal`]'s but lit as facing their vertices' own face codes, so a
+/// top-down eye sees how each facing is shaded.
+pub(super) fn faced(
+    quads: &[(Vec2, Vec2, f32, PackedVertex)],
+    eye: Vec3,
+) -> Mesh {
     let mut buffers = MeshBuffers::builder().build();
     for (i, &(min, max, y, mut vertex)) in quads.iter().enumerate() {
-        vertex.face = PackedVertex::face_code(Vec3::Y);
         // The +Z quad of `tiled_rectangle` turned to face +Y, keeping its winding.
         for (corner, uv) in [
             (Vec2::new(max.x, min.y), [1., 0.]),
@@ -112,7 +127,12 @@ pub(super) fn mean(frame: &[Vec3], xs: Range<u32>, ys: Range<u32>) -> Vec3 {
 }
 
 /// Largest change of any channel between two frames inside columns `xs` and rows `ys`.
-fn max_change(a: &[Vec3], b: &[Vec3], xs: Range<u32>, ys: Range<u32>) -> f32 {
+pub(super) fn max_change(
+    a: &[Vec3],
+    b: &[Vec3],
+    xs: Range<u32>,
+    ys: Range<u32>,
+) -> f32 {
     region(a, xs, ys)
         .map(|(i, c)| {
             let other = b.get(i as usize).expect("frames of equal size");

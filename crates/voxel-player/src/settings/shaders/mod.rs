@@ -75,7 +75,7 @@ impl From<ShaderProfile> for ShaderPreset {
 /// The shader preference saved under `[game.shaders]`. Field names are part of the file
 /// format: renaming or removing one resets every player's shader settings, so fields are
 /// only ever added.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Default)]
 pub struct ShaderSettings {
     /// The preset the options derive from; the base that change marks and reset compare to.
@@ -85,6 +85,22 @@ pub struct ShaderSettings {
     /// The options in effect, kept equal to the preset's while not custom so the file shows
     /// real values.
     pub options: ShaderOptions,
+    /// Whether shaders are on; off renders like the classic game and leaves the preset and
+    /// options above untouched for when they come back on.
+    pub enabled: bool,
+}
+
+impl Default for ShaderSettings {
+    /// Shaders on, on the automatic preset; files written before the switch existed keep
+    /// their shaders on.
+    fn default() -> Self {
+        Self {
+            preset: ShaderPreset::default(),
+            custom: false,
+            options: ShaderOptions::default(),
+            enabled: true,
+        }
+    }
 }
 
 impl ShaderSettings {
@@ -101,6 +117,17 @@ impl ShaderSettings {
             self.options
         } else {
             self.base(auto)
+        }
+    }
+
+    /// The options to render with: the effective ones while shaders are on, the classic
+    /// game's while they are off.
+    #[must_use]
+    pub fn rendered(&self, auto: ShaderProfile) -> ShaderOptions {
+        if self.enabled {
+            self.effective(auto)
+        } else {
+            ShaderOptions::classic()
         }
     }
 
@@ -142,7 +169,34 @@ mod tests {
             preset,
             custom: false,
             options: ShaderProfile::High.options(),
+            enabled: true,
         }
+    }
+
+    /// Turning shaders off renders classic and keeps the preset and edits for later.
+    #[test]
+    fn disabling_shaders_renders_classic_and_keeps_edits() {
+        let mut settings = on(ShaderPreset::High);
+        settings.edit(
+            ShaderProfile::High,
+            ShaderOption::Bloom,
+            OptionValue::Number(1.0),
+        );
+        settings.enabled = false;
+        assert_eq!(
+            settings.rendered(ShaderProfile::High),
+            ShaderOptions::classic()
+        );
+        assert!(settings.custom);
+        let bloom = |options: ShaderOptions| options.post.bloom;
+        assert!(
+            (bloom(settings.effective(ShaderProfile::High)) - 1.0).abs() < 1e-6
+        );
+        settings.enabled = true;
+        assert!(
+            (bloom(settings.rendered(ShaderProfile::High)) - 1.0).abs() < 1e-6
+        );
+        assert!(ShaderSettings::default().enabled);
     }
 
     /// Editing an option under automatic and reverting it keeps automatic.

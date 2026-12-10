@@ -72,6 +72,8 @@ fn load_in_private_config() {
     assert_eq!(settings.render_distance, 8);
     assert_eq!(settings.shaders.preset, ShaderPreset::Low);
     assert!(settings.shaders.custom);
+    // Files from before the shaders switch keep shaders on.
+    assert!(settings.shaders.enabled);
     let bloom = settings.shaders.options.post.bloom;
     assert!((0.0..=1.0).contains(&bloom), "bloom {bloom}");
     // Keys the file leaves out take the cheapest values, so options added by later versions

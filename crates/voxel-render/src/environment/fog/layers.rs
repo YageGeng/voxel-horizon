@@ -90,6 +90,10 @@ pub struct TerrainFog {
     /// How deep in an enclosed cave the active world camera is, 0 to 1.
     #[builder(default)]
     pub cave: f32,
+    /// 1 while the active world camera's eye is under water, else 0; classic rendering
+    /// fogs the view blue then.
+    #[builder(default)]
+    pub underwater: f32,
 }
 
 impl Default for TerrainFog {
@@ -107,6 +111,7 @@ impl From<TerrainFog> for Vec<f32> {
             haze,
             mist,
             cave,
+            underwater,
         } = fog;
         vec![
             border.start,
@@ -118,6 +123,7 @@ impl From<TerrainFog> for Vec<f32> {
             mist.floor,
             mist.height,
             cave,
+            underwater,
         ]
     }
 }
@@ -142,8 +148,12 @@ mod tests {
                 height: 8.,
             })
             .cave(9.)
+            .underwater(10.)
             .build();
-        assert_eq!(Vec::<f32>::from(fog), [1., 2., 3., 4., 5., 6., 7., 8., 9.]);
+        assert_eq!(
+            Vec::<f32>::from(fog),
+            [1., 2., 3., 4., 5., 6., 7., 8., 9., 10.]
+        );
     }
 
     /// Scenes that never compose a fog keep today's haze and no mist or cave fog.

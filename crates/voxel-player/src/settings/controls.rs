@@ -15,6 +15,8 @@ pub(super) enum SettingControl {
     RenderDistance,
     Vsync,
     FrameLimit,
+    /// Switches shaders on or off; off renders like the classic game.
+    Shaders,
     /// The shader preset, stepped forward by a left click and back by a right click.
     ShaderPreset,
     /// Opens the shader settings screen.
@@ -34,6 +36,7 @@ impl SettingControl {
             &[
                 Self::Fov,
                 Self::RenderDistance,
+                Self::Shaders,
                 Self::ShaderPreset,
                 Self::ShaderScreen,
                 Self::Vsync,
@@ -50,6 +53,7 @@ impl SettingControl {
             Self::RenderDistance => "settings.render_distance",
             Self::Vsync => "settings.vsync",
             Self::FrameLimit => "settings.frame_limit",
+            Self::Shaders => "settings.shader.enabled",
             Self::ShaderPreset => "settings.shader",
             Self::ShaderScreen => "settings.shader.screen",
             Self::Language => "settings.language",
@@ -116,7 +120,9 @@ impl SettingControl {
                 start..=end,
                 step,
             ),
-            (Self::Vsync, None) => Skin::switch(commands, (self, name)),
+            (Self::Vsync | Self::Shaders, None) => {
+                Skin::switch(commands, (self, name))
+            }
             (Self::ShaderPreset, None) => {
                 Skin::cycle(commands, (self, name), ValueLabel(self))
             }

@@ -99,9 +99,10 @@ impl Daylight {
 /// The light every voxel shader reads at binding 111, in two `vec4`s: the sky's light, as
 /// [`Daylight::sky_light`] gives it, and the ambient share water faces take, as
 /// [`DayTime::water_ambient`] gives it, so water scatters only the light the sky still gives;
-/// then the cave brightness option and the share of the day's light that is up, which dims
-/// block light under the open sky. Holds midday and the default cave brightness until the
-/// world being played first writes it; scenes that never enter a world stay lit as at noon.
+/// then the cave brightness option, the share of the day's light that is up, which dims
+/// block light under the open sky, and [`DayTime::sky_factor`] for classic rendering. Holds
+/// midday and the default cave brightness until the world being played first writes it;
+/// scenes that never enter a world stay lit as at noon.
 #[derive(Clone, Debug, ExtractResource, Resource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct SkyLight(pub Handle<ShaderBuffer>);
@@ -126,13 +127,15 @@ impl SkyLight {
         time: Option<DayTime>,
         cave_brightness: f32,
     ) -> [Vec4; 2] {
-        let (light, day) = time.map_or((Vec4::ONE, 1.), |time| {
-            (
-                daylight.sky_light(time).extend(time.water_ambient()),
-                1. - time.night(),
-            )
-        });
-        [light, Vec4::new(cave_brightness, day, 0., 0.)]
+        let (light, day, sky_factor) =
+            time.map_or((Vec4::ONE, 1., 1.), |time| {
+                (
+                    daylight.sky_light(time).extend(time.water_ambient()),
+                    1. - time.night(),
+                    time.sky_factor(),
+                )
+            });
+        [light, Vec4::new(cave_brightness, day, sky_factor, 0.)]
     }
 
     /// Lights every voxel shader as the sky does at `time`, midday without one, with

@@ -140,8 +140,10 @@ impl ShaderPanel {
         screen.overlay
     }
 
-    /// The preset box, shared with the main settings, and the reset button.
+    /// The shaders switch and the preset box, shared with the main settings, and the reset
+    /// button.
     fn header(commands: &mut Commands<'_, '_>, panel: Entity) {
+        let shaders = SettingControl::Shaders.spawn(commands);
         let preset = SettingControl::ShaderPreset.spawn(commands);
         let reset = Skin::button(commands, "settings.shader.reset")
             .insert((ShaderReset, Name::new("Shader reset")))
@@ -161,7 +163,7 @@ impl ShaderPanel {
                     TextColor(TEXT),
                 )],
             ))
-            .add_children(&[preset, reset]);
+            .add_children(&[shaders, preset, reset]);
     }
 
     /// One option's row: its name and the input its domain calls for.
@@ -256,17 +258,20 @@ impl ShaderPanel {
             return;
         };
         let auto = auto.0;
+        // While shaders are off, the options and the preset stay as they are.
+        let frozen = !settings.shaders.enabled;
         if let Some(&ShaderTab(category)) = tab {
             for mut panel in &mut panels {
                 panel.tab = category;
             }
         } else if let Some(&ShaderControl(option)) = control
+            && !frozen
             && let OptionValue::Flag(on) =
                 option.get(&settings.shaders.effective(auto))
         {
             settings.shaders.edit(auto, option, OptionValue::Flag(!on));
             tracing::info!("settings: shader {:?} {}", option, !on);
-        } else if reset {
+        } else if reset && !frozen {
             settings.shaders.reset(auto);
             tracing::info!("settings: shader options reset to their preset");
         } else if back {
@@ -284,6 +289,9 @@ impl ShaderPanel {
         let Ok(&ShaderControl(option)) = controls.get(event.entity) else {
             return;
         };
+        if !settings.shaders.enabled {
+            return;
+        }
         let auto = auto.0;
         let (
             OptionDomain::Choices(count),
@@ -316,6 +324,9 @@ impl ShaderPanel {
         let Ok(&ShaderControl(option)) = controls.get(event.source) else {
             return;
         };
+        if !settings.shaders.enabled {
+            return;
+        }
         settings
             .shaders
             .edit(auto.0, option, OptionValue::Number(event.value));
@@ -341,7 +352,8 @@ impl ShaderPanel {
         }
     }
 
-    /// Shows the options' values, marking those that differ from the picked preset.
+    /// Shows the options' values, marking those that differ from the picked preset, and dims
+    /// them while shaders are off.
     pub(in crate::settings) fn sync(
         view: SettingsView<'_>,
         panels: Query<'_, '_, Ref<'_, Self>>,
@@ -395,11 +407,36 @@ impl ShaderPanel {
                 shown.push_str(Self::EDITED);
             }
             text.set_if_neq(Text(shown));
-            color.set_if_neq(TextColor(if edited {
+            color.set_if_neq(TextColor(if !shaders.enabled {
+                TEXT_DIM
+            } else if edited {
                 ACCENT
             } else {
                 TEXT_BRIGHT
             }));
+        }
+    }
+
+    /// Dims the reset button's text while shaders are off, as it rests with the options it
+    /// restores.
+    pub(in crate::settings) fn dim_reset(
+        view: SettingsView<'_>,
+        panels: Query<'_, '_, Ref<'_, Self>>,
+        resets: Query<'_, '_, &Children, With<ShaderReset>>,
+        mut colors: Query<'_, '_, &mut TextColor>,
+    ) {
+        if !(view.changed() || panels.iter().any(|panel| panel.is_added())) {
+            return;
+        }
+        let color = TextColor(if view.settings().shaders.enabled {
+            TEXT_BRIGHT
+        } else {
+            TEXT_DIM
+        });
+        for &child in resets.iter().flatten() {
+            if let Ok(mut text) = colors.get_mut(child) {
+                text.set_if_neq(color);
+            }
         }
     }
 

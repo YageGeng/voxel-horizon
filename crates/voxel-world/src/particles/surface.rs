@@ -287,6 +287,12 @@ impl DebrisSurfaces {
 pub(super) struct SurfaceModifier;
 
 impl SurfaceModifier {
+    /// The sample that lights fragments the classic way while shaders are off: no sun
+    /// direction, which a real sun never has, and [`DayTime::sky_factor`], 1 without a clock.
+    pub(super) fn classic_sunlight(time: Option<&DayTime>) -> Vec4 {
+        Vec4::new(0., 0., 0., time.map_or(1., |time| time.sky_factor()))
+    }
+
     /// Sun direction and moonlit ambient strength from the world clock, with neutral noon for standalone scenes.
     pub(super) fn sunlight(time: Option<&DayTime>) -> Vec4 {
         time.map_or(Vec3::Y.extend(0.), |time| {

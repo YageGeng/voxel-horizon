@@ -21,8 +21,8 @@ use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{
     BindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    CommandEncoder, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline,
+    CommandEncoder, RenderPassColorAttachment,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
 };
 use bevy::shader::ShaderDefVal;
 use bevy::sprite_render::Material2dPlugin;
@@ -111,6 +111,9 @@ pub(crate) struct FullscreenPass<'a> {
     /// Records the pass's GPU time under its label while render diagnostics are on.
     #[builder(default)]
     pub(crate) diagnostics: Option<&'a DiagnosticsRecorder>,
+    /// The view's depth, for passes that draw only where its depth test passes.
+    #[builder(default)]
+    pub(crate) depth: Option<RenderPassDepthStencilAttachment<'a>>,
 }
 
 impl FullscreenPass<'_> {
@@ -161,6 +164,7 @@ impl FullscreenPass<'_> {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some(self.label),
             color_attachments: &[Some(target)],
+            depth_stencil_attachment: self.depth.clone(),
             ..default()
         });
         let span = self.diagnostics.pass_span(&mut pass, self.label);

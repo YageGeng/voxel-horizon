@@ -4,8 +4,8 @@
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
 //! Pass `rear` to sample the player-controlled third-person camera at the same spawn.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
-//! Pass `render-scale <x>` after a preset to override its render scale, or `smaa` to switch its
-//! anti-aliasing to SMAA.
+//! Pass `render-scale <x>` after a preset to override its render scale, `smaa` to switch its
+//! anti-aliasing to SMAA, or `classic` to render with shaders off.
 //! Pass `without <effect>` after a preset to turn that effect off and measure its cost against
 //! the preset; run without an effect name to list them.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
@@ -36,8 +36,9 @@ use voxel_render::{
 };
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
-/// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>` or
-/// `without <effect>`, which turns one effect off to measure its cost.
+/// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>`,
+/// `classic`, which renders with shaders off, or `without <effect>`, which turns one effect
+/// off to measure its cost.
 fn edit_preset(
     options: &mut ShaderOptions,
     edit: &str,
@@ -45,6 +46,7 @@ fn edit_preset(
 ) -> Result<(), String> {
     match edit {
         "smaa" => options.post.anti_aliasing = AntiAliasing::Smaa,
+        "classic" => *options = ShaderOptions::classic(),
         "render-scale" => {
             options.post.render_scale =
                 args.next().and_then(|arg| arg.parse().ok()).ok_or(
@@ -143,7 +145,7 @@ fn main() -> AppExit {
             "rear" => {
                 app.insert_resource(voxel_player::PlayerView::Rear);
             }
-            "without" | "smaa" | "render-scale" => {
+            "without" | "smaa" | "render-scale" | "classic" => {
                 let Some(mut options) =
                     app.world_mut().get_resource_mut::<ShaderOptions>()
                 else {
