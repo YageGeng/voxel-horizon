@@ -6011,6 +6011,7 @@ dependencies = [
  "voxel-render",
  "voxel-world",
  "voxel-worldgen",
+ "voxel-ysm",
 ]
 
 [[package]]
@@ -6066,6 +6067,18 @@ dependencies = [
  "typed-builder",
  "voxel-block",
  "voxel-chunk",
+]
+
+[[package]]
+name = "voxel-ysm"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "glam",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "typed-builder",
 ]
 
 [[package]]

@@ -1,29 +1,41 @@
-//! The player avatar: one keyframed rig loaded from `shapes/player.shape.json`. The rear camera
-//! sees it whole and first person sees the same body from its eyes, without the head. It never
-//! takes part in physics.
+//! The player avatar: a Yes Steve Model pack (`assets/ysm/default`) skinned onto a bone
+//! hierarchy and animated by YSM's controllers. The rear camera sees the whole body; first
+//! person sees only the pack's arm model. It never takes part in physics.
 
-mod clip;
+mod assets;
+mod context;
+mod first_person;
 mod held;
 mod motion;
-mod playback;
 mod rig;
-mod shape;
 mod state;
-mod view;
+
+use bevy::prelude::*;
 
 use crate::Player;
-use bevy::prelude::*;
+use assets::{AvatarAssets, YsmLoader, YsmPackAsset};
+use first_person::FirstPersonArms;
 pub use held::HeldModel;
 pub(crate) use motion::Gestures;
 pub use motion::{Gesture, HandGesture, HandSwing};
-use playback::PlaybackInput;
-use rig::{AvatarAssets, AvatarRoot, SkinMesh};
-pub(crate) use state::Action;
+use rig::AvatarRoot;
 
-/// Another system's hold on the arms, such as knapping: an action and phase that take both
-/// arms over every other. It changes every frame of a blow, so held models do not watch it.
+/// The arms' knapping action, which takes both hands over every other action.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum KnapArms {
+    /// Holding the core and the hammerstone ready.
+    Ready,
+    /// A blow (strike or recoil), `phase` from 0 to 1.
+    Blow {
+        /// How far through the blow.
+        phase: f32,
+    },
+}
+
+/// Another system's hold on the arms, such as knapping. It changes every frame of a blow,
+/// so held models do not watch it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
-pub(crate) struct ArmsOverride(pub(crate) Option<Action>);
+pub(crate) struct ArmsOverride(pub(crate) Option<KnapArms>);
 
 /// Whether something else, such as a flake being knapped, takes the off hand's place, so its
 /// item model gives way.
@@ -43,8 +55,8 @@ pub enum Hand {
     Off,
 }
 
-/// A fist's attachment point for a held item: the rig's `ItemAnchor` joint for the main
-/// hand and `ItemAnchorL` for the off hand.
+/// A hand's attachment point for a held item: the model's `RightHandLocator` for the main
+/// hand and `LeftHandLocator` for the off hand.
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 #[require(Transform, Visibility)]
 pub struct HandGrip(pub Hand);
@@ -54,7 +66,7 @@ pub(crate) struct AvatarPlugin;
 
 impl Plugin for AvatarPlugin {
     /// Registers the hand's swing and gesture clocks and the held model even in headless
-    /// gameplay tests; the rig, its animation and its view need a renderer.
+    /// gameplay tests; the model, its animation and its view need a renderer.
     fn build(&self, app: &mut App) {
         app.init_resource::<HandSwing>()
             .init_resource::<ArmsOverride>()
@@ -84,8 +96,8 @@ impl Plugin for AvatarPlugin {
                     ),
             );
         if app.world().contains_resource::<Assets<StandardMaterial>>() {
-            app.init_asset::<shape::PlayerShape>()
-                .register_asset_loader(shape::ShapeLoader)
+            app.init_asset::<YsmPackAsset>()
+                .register_asset_loader(YsmLoader)
                 .add_systems(
                     Startup,
                     AvatarAssets::load
@@ -97,19 +109,10 @@ impl Plugin for AvatarPlugin {
                         // Building stops once the rig exists, freeing the asset stores it borrows.
                         AvatarAssets::build.run_if(AvatarAssets::unbuilt),
                         AvatarAssets::attach.after(Player::spawn),
-                        SkinMesh::follow_view,
-                        PlaybackInput::drive.after(crate::PlayerSet::Interact),
+                        AvatarRoot::animate.after(crate::PlayerSet::Interact),
+                        FirstPersonArms::follow,
                     )
                         .chain()
-                        .run_if(in_state(voxel_assets::GameState::InGame))
-                        .run_if(resource_exists::<AvatarAssets>),
-                )
-                // The view pitch goes on top of the animated pose, before transforms propagate.
-                .add_systems(
-                    PostUpdate,
-                    AvatarRoot::look
-                        .after(bevy::app::AnimationSystems)
-                        .before(bevy::transform::TransformSystems::Propagate)
                         .run_if(in_state(voxel_assets::GameState::InGame))
                         .run_if(resource_exists::<AvatarAssets>),
                 );
@@ -119,81 +122,85 @@ impl Plugin for AvatarPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
     use super::*;
-    use bevy::ecs::system::RunSystemOnce;
+    use assets::AvatarRig;
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use bevy::state::app::StatesPlugin;
-    use rig::AvatarRig;
-    use shape::{
-        AnimationFile, ElementFrameFile, KeyframeFile, PlayerShape, ShapeFile,
-    };
-    use std::collections::BTreeMap;
+    use voxel_ysm::pack::Pack;
 
-    /// The shipped shape file.
-    pub(super) fn shipped() -> ShapeFile {
-        serde_json::from_str(include_str!(
-            "../../../../assets/shapes/player.shape.json"
-        ))
-        .expect("shape")
-    }
+    use crate::{CameraMode, HotbarSelection, Inventory, Look, PlayerView};
 
-    /// A headless app whose rig is built from `shape` by the real build system and attached
-    /// to every player spawned later.
-    pub(super) fn rig_app(shape: ShapeFile) -> App {
+    /// A headless app holding the shipped rig, attaching it to players and animating them.
+    pub(super) fn rig_app() -> App {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/ysm/default");
+        let (pack, _) = Pack::read_dir(&root).expect("shipped pack");
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             AssetPlugin::default(),
-            bevy::animation::AnimationPlugin,
             bevy::transform::TransformPlugin,
         ))
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<StandardMaterial>()
-        .init_asset::<PlayerShape>();
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_resource::<Inventory>()
+        .init_resource::<HotbarSelection>()
+        .init_resource::<HandSwing>()
+        .init_resource::<HandGesture>()
+        .init_resource::<ArmsOverride>()
+        .init_resource::<PlayerView>()
+        .init_resource::<CameraMode>()
+        // Fixed frames, so blends finish in a known number of updates.
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 60.),
+        ));
         let world = app.world_mut();
-        let shape = world
-            .resource_mut::<Assets<PlayerShape>>()
-            .add(PlayerShape(shape));
-        world.insert_resource(AvatarAssets {
-            shape,
-            skin: Handle::default(),
-            rig: None,
+        let rig = world.resource_scope(|world, mut meshes: Mut<'_, Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<'_, Assets<StandardMaterial>>| {
+                let mut bindposes =
+                    world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
+                AvatarRig::new(
+                    Arc::new(pack),
+                    Handle::default(),
+                    &mut meshes,
+                    &mut materials,
+                    &mut bindposes,
+                )
+            })
         });
-        world
-            .run_system_once(AvatarAssets::build)
-            .expect("build runs");
-        app.add_systems(Update, AvatarAssets::attach);
+        world.insert_resource(AvatarAssets {
+            pack: Handle::default(),
+            rig: Some(rig),
+        });
+        app.add_systems(
+            Update,
+            (
+                AvatarAssets::attach,
+                AvatarRoot::animate,
+                FirstPersonArms::follow,
+            )
+                .chain(),
+        );
         app
     }
 
-    /// An animation that turns each of `joints` a little at frame 0.
-    pub(super) fn touching(code: &str, joints: &[&str]) -> AnimationFile {
-        AnimationFile::builder()
-            .code(code.into())
-            .quantity_frames(30)
-            .keyframes(vec![KeyframeFile {
-                frame: 0.,
-                elements: joints
-                    .iter()
-                    .map(|j| {
-                        (
-                            (*j).to_owned(),
-                            ElementFrameFile::builder()
-                                .rotation_x(Some(1.))
-                                .build(),
-                        )
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-            }])
-            .build()
-    }
-
-    /// The rig built in `app`.
-    pub(super) fn rig(app: &App) -> &AvatarRig {
-        app.world()
-            .resource::<AvatarAssets>()
-            .rig
-            .as_ref()
-            .expect("rig built")
+    /// Spawns a player looking `look`, as the game would.
+    pub(super) fn spawn_player(app: &mut App, look: Look) -> Entity {
+        let player = app
+            .world_mut()
+            .spawn((Player, look, Transform::default(), Visibility::default()))
+            .id();
+        app.world_mut().spawn((
+            crate::PlayerCamera,
+            Transform::from_xyz(0., Player::EYE_HEIGHT, 0.),
+            ChildOf(player),
+        ));
+        player
     }
 
     /// Terrain captures hide the avatar; the plugin must then run without its assets.

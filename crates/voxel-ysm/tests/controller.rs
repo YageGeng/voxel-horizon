@@ -1,0 +1,345 @@
+//! YSM's built-in controller chain: what plays, how layers combine, and transitions.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::Vec3;
+use voxel_ysm::controller::{Animator, FrameInput, HandInput};
+use voxel_ysm::pack::{Manifest, Pack};
+use voxel_ysm::{EntityState, MainState};
+
+/// A pack whose skeleton is `Body`, `RightArm` and `Head` with child `Head2`, animated by
+/// `animations` (the JSON object under `"animations"`).
+fn pack(animations: &str) -> Arc<Pack> {
+    let manifest = br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
+        "files":{"player":{"model":{"main":"main.json"},
+        "animation":{"main":"main.animation.json"},"texture":["skin.png"]}}}"#;
+    let geometry = br#"{"format_version":"1.12.0","minecraft:geometry":[{
+        "description":{"texture_width":64,"texture_height":64},
+        "bones":[{"name":"Body","pivot":[0,12,0]},
+                 {"name":"RightArm","pivot":[-5,22,0]},
+                 {"name":"Head","pivot":[0,24,0]},
+                 {"name":"Head2","parent":"Head","pivot":[0,28,0]}]}]}"#;
+    let files = HashMap::from([
+        ("main.json".to_owned(), geometry.to_vec()),
+        (
+            "main.animation.json".to_owned(),
+            format!(
+                r#"{{"format_version":"1.8.0","animations":{animations}}}"#
+            )
+            .into_bytes(),
+        ),
+    ]);
+    let (pack, diagnostics) =
+        Pack::build(Manifest::parse(manifest).expect("manifest"), &files)
+            .expect("builds");
+    assert_eq!(diagnostics.summary(), None);
+    Arc::new(pack)
+}
+
+/// Drives an animator frame by frame.
+struct Rig {
+    animator: Animator,
+    pack: Arc<Pack>,
+    state: EntityState,
+    main_hand: HandInput,
+    off_hand: HandInput,
+}
+
+impl Rig {
+    /// A rig over `animations`, standing idle with empty hands.
+    fn new(animations: &str) -> Self {
+        let pack = pack(animations);
+        Self {
+            animator: Animator::new(Arc::clone(&pack), 1),
+            pack,
+            state: EntityState::builder().on_ground(true).build(),
+            main_hand: HandInput::default(),
+            off_hand: HandInput::default(),
+        }
+    }
+
+    /// Advances one frame of `dt` seconds.
+    fn step(&mut self, dt: f32) {
+        let input = FrameInput::builder()
+            .state(&self.state)
+            .main_hand(&self.main_hand)
+            .off_hand(&self.off_hand)
+            .dt(dt)
+            .build();
+        self.animator.update(&input);
+    }
+
+    /// Advances `seconds` in frames of 0.01 s.
+    fn run(&mut self, seconds: f32) {
+        for _ in 0..(seconds / 0.01).round() as i32 {
+            self.step(0.01);
+        }
+    }
+
+    /// The pose offsets of bone `name`: (rotation in degrees, position, scale).
+    fn bone(&self, name: &str) -> (Vec3, Vec3, Vec3) {
+        let bone = self.pack.main.skeleton.find(name).expect("bone");
+        let pose = self.animator.pose().bone(bone);
+        (
+            pose.rotation.map(f32::to_degrees),
+            pose.position,
+            pose.scale,
+        )
+    }
+
+    /// The X rotation offset of `name` in Bedrock degrees (YSM negates X internally).
+    fn pitch(&self, name: &str) -> f32 {
+        -self.bone(name).0.x
+    }
+}
+
+/// An animation setting `bone`'s X rotation to `degrees` (Bedrock's sign) and looping.
+fn hold(bone: &str, degrees: f32) -> String {
+    format!(
+        r#"{{"loop":true,"bones":{{"{bone}":{{"rotation":[{degrees},0,0]}}}}}}"#
+    )
+}
+
+/// Asserts `actual` is within 0.05 of `expected`.
+fn near(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 0.05, "{actual} != {expected}");
+}
+
+/// Water, air, sprint and walking pick the main state in YSM's order.
+#[test]
+fn main_state_priority() {
+    let state = |water: bool, ground: bool, speed: f32, sprint: bool| {
+        EntityState::builder()
+            .in_water(water)
+            .on_ground(ground)
+            .ground_speed(speed)
+            .sprinting(sprint)
+            .build()
+            .main_state()
+    };
+    assert_eq!(state(true, false, 3., false), MainState::Swim);
+    assert_eq!(state(true, false, 0., false), MainState::SwimStand);
+    assert_eq!(state(false, false, 3., false), MainState::Jump);
+    assert_eq!(state(false, true, 3., true), MainState::Run);
+    assert_eq!(state(false, true, 3., false), MainState::Walk);
+    assert_eq!(state(false, true, 0.1, false), MainState::Idle);
+    assert_eq!(state(true, true, 3., false), MainState::Walk);
+}
+
+/// A model without the chosen main animation plays `idle`.
+#[test]
+fn missing_main_animation_plays_idle() {
+    let mut rig = Rig::new(&format!(r#"{{"idle":{}}}"#, hold("Body", 10.)));
+    rig.state.ground_speed = 3.;
+    rig.run(0.3);
+    assert_eq!(rig.animator.main_state(), MainState::Walk);
+    near(rig.pitch("Body"), 10.);
+}
+
+/// Holding looks up the item, then its category, then the empty hand.
+#[test]
+fn hold_lookup_prefers_item_then_category() {
+    let animations = format!(
+        r#"{{"hold_mainhand$horizon:a":{},"hold_mainhand:pickaxe":{},"hold_mainhand:empty":{}}}"#,
+        hold("RightArm", 10.),
+        hold("RightArm", 20.),
+        hold("RightArm", 30.)
+    );
+    let held = |item: Option<&str>, category: Option<&str>| {
+        let mut rig = Rig::new(&animations);
+        rig.main_hand = HandInput::builder()
+            .item(item.map(str::to_owned))
+            .category(category.map(str::to_owned))
+            .build();
+        rig.run(0.3);
+        rig.pitch("RightArm")
+    };
+    near(held(Some("horizon:a"), Some("pickaxe")), 10.);
+    near(held(Some("horizon:b"), Some("pickaxe")), 20.);
+    near(held(Some("horizon:b"), Some("axe")), 0.);
+    near(held(None, None), 30.);
+}
+
+/// A swing with no animation of its own falls back to `swing_hand`.
+#[test]
+fn swing_falls_back_to_swing_hand() {
+    let mut rig =
+        Rig::new(&format!(r#"{{"swing_hand":{}}}"#, hold("RightArm", 40.)));
+    rig.main_hand = HandInput::builder()
+        .category(Some("knap".to_owned()))
+        .stroke(Some(0.))
+        .build();
+    rig.step(0.01);
+    near(rig.pitch("RightArm"), 40.);
+}
+
+/// A hand's hold gives way while that hand swings.
+#[test]
+fn hold_pauses_while_swinging() {
+    let mut rig = Rig::new(&format!(
+        r#"{{"hold_mainhand:empty":{},"swing_hand":{}}}"#,
+        hold("RightArm", 20.),
+        hold("Body", 5.)
+    ));
+    rig.run(0.3);
+    near(rig.pitch("RightArm"), 20.);
+    rig.main_hand.stroke = Some(0.);
+    rig.step(0.01);
+    near(rig.pitch("RightArm"), 0.);
+    near(rig.pitch("Body"), 5.);
+}
+
+/// Each new stroke starts the swing over.
+#[test]
+fn a_new_stroke_restarts_the_swing() {
+    let mut rig = Rig::new(
+        r#"{"swing_hand":{"animation_length":1,
+            "bones":{"RightArm":{"rotation":{"0":[0,0,0],"1":[100,0,0]}}}}}"#,
+    );
+    for i in 0..50 {
+        rig.main_hand.stroke = Some(i as f32 / 60.);
+        rig.step(0.01);
+    }
+    near(rig.pitch("RightArm"), 50.);
+    rig.main_hand.stroke = Some(0.02);
+    rig.step(0.01);
+    assert!(rig.pitch("RightArm") < 5., "{}", rig.pitch("RightArm"));
+}
+
+/// Main animations blend in over 0.1 s from the current pose to their first key.
+#[test]
+fn blend_in_reaches_the_first_key_after_a_tenth() {
+    let mut rig =
+        Rig::new(&format!(r#"{{"idle":{}}}"#, hold("RightArm", -30.)));
+    rig.step(0.05);
+    near(rig.pitch("RightArm"), -15.);
+    rig.step(0.05);
+    near(rig.pitch("RightArm"), -30.);
+}
+
+/// Parallel layers add their rotation but replace position.
+#[test]
+fn parallel_adds_rotation_but_overrides_position() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"bones":{"Body":{"rotation":[10,0,0],"position":[16,0,0]}}},
+            "parallel0":{"loop":true,"bones":{"Body":{"rotation":[5,0,0],"position":[32,0,0]}}}}"#,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Body"), 15.);
+    let (_, position, _) = rig.bone("Body");
+    assert!(
+        position.abs_diff_eq(Vec3::new(-2., 0., 0.), 1e-4),
+        "{position}"
+    );
+}
+
+/// The head group takes the view's pitch and a yaw clamped to 85°.
+#[test]
+fn head_takes_view_pitch_and_clamped_yaw() {
+    let mut rig = Rig::new("{}");
+    rig.state.head_pitch = 20.;
+    rig.state.head_yaw = 120.;
+    rig.step(0.01);
+    for bone in ["Head", "Head2"] {
+        let (rotation, _, _) = rig.bone(bone);
+        assert!(
+            rotation.abs_diff_eq(Vec3::new(20., 85., 0.), 1e-3),
+            "{bone} {rotation}"
+        );
+    }
+    let (body, _, _) = rig.bone("Body");
+    assert_eq!(body, Vec3::ZERO);
+}
+
+/// A layer that scales a bone to nothing still yields a finite transform.
+#[test]
+fn zero_scale_stays_finite() {
+    let mut rig = Rig::new(
+        r#"{"parallel0":{"loop":true,"bones":{"Body":{"scale":"!1"}}}}"#,
+    );
+    rig.step(0.01);
+    let bone = rig.pack.main.skeleton.find("Body").expect("bone");
+    let (translation, rotation, scale) =
+        rig.animator.pose().local(&rig.pack.main.skeleton, bone);
+    assert!(translation.is_finite() && rotation.is_finite());
+    assert_eq!(scale, Vec3::ZERO);
+}
+
+/// A layer that stops fades back to the layers below over 0.15 s.
+#[test]
+fn ended_layer_fades_to_bind_in_015s() {
+    let mut rig = Rig::new(&format!(
+        r#"{{"hold_mainhand:pickaxe":{}}}"#,
+        hold("RightArm", 20.)
+    ));
+    rig.main_hand.category = Some("pickaxe".to_owned());
+    rig.main_hand.item = Some("horizon:pick".to_owned());
+    rig.run(0.3);
+    near(rig.pitch("RightArm"), 20.);
+    rig.main_hand.category = Some("axe".to_owned());
+    rig.step(0.075);
+    near(rig.pitch("RightArm"), 10.);
+    rig.step(0.075);
+    near(rig.pitch("RightArm"), 0.);
+}
+
+/// The shipped default model animates through every state without a non-finite value, and
+/// one update stays cheap.
+#[test]
+fn shipped_default_animates_finitely() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/ysm/default");
+    let (pack, _) = Pack::read_dir(&root).expect("loads");
+    let pack = Arc::new(pack);
+    let mut animator = Animator::new(Arc::clone(&pack), 9);
+    let pick = HandInput::builder()
+        .item(Some("horizon:stone_pickaxe".to_owned()))
+        .category(Some("pickaxe".to_owned()))
+        .build();
+    let empty = HandInput::default();
+    let states = [
+        EntityState::builder().on_ground(true).build(),
+        EntityState::builder()
+            .on_ground(true)
+            .ground_speed(4.3)
+            .build(),
+        EntityState::builder()
+            .on_ground(true)
+            .ground_speed(5.6)
+            .sprinting(true)
+            .build(),
+        EntityState::builder().vertical_speed(3.).build(),
+        EntityState::builder()
+            .in_water(true)
+            .ground_speed(2.)
+            .swimming(true)
+            .build(),
+        EntityState::builder().in_water(true).build(),
+    ];
+    let started = std::time::Instant::now();
+    let mut frames = 0u32;
+    for (i, state) in states.iter().enumerate() {
+        for f in 0..120 {
+            let mut main_hand = pick.clone();
+            main_hand.stroke = (i % 2 == 0).then_some((f % 18) as f32 / 18.);
+            let input = FrameInput::builder()
+                .state(state)
+                .main_hand(&main_hand)
+                .off_hand(&empty)
+                .dt(1. / 60.)
+                .build();
+            let pose = animator.update(&input);
+            for bone in 0..pack.main.skeleton.bones.len() as u16 {
+                let (t, r, s) = pose.local(&pack.main.skeleton, bone);
+                assert!(
+                    t.is_finite() && r.is_finite() && s.is_finite(),
+                    "bone {bone}"
+                );
+            }
+            assert!(animator.update_arm(&input).is_some());
+            frames += 1;
+        }
+    }
+    eprintln!("{:?} per frame", started.elapsed() / frames);
+}

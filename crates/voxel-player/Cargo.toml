@@ -16,6 +16,7 @@ voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
 voxel-world = { workspace = true }
 voxel-worldgen = { workspace = true }
+voxel-ysm = { workspace = true }
 
 # Engine
 bevy = { workspace = true }

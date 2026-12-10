@@ -1,0 +1,20 @@
+[package]
+name = "voxel-ysm"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Math
+fastrand = { workspace = true }
+glam = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+typed-builder = { workspace = true }

@@ -1,0 +1,79 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "hold_mainhand:knap": {
+      "loop": true,
+      "bones": {
+        "RightArm": {
+          "rotation": [
+            -50,
+            15,
+            0
+          ]
+        },
+        "RightForeArm": {
+          "rotation": [
+            -40,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "hold_offhand:knap": {
+      "loop": true,
+      "bones": {
+        "LeftArm": {
+          "rotation": [
+            -45,
+            -15,
+            0
+          ]
+        },
+        "LeftForeArm": {
+          "rotation": [
+            -35,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "swing:knap": {
+      "animation_length": 0.3,
+      "bones": {
+        "RightArm": {
+          "rotation": {
+            "0.0": [
+              -50,
+              15,
+              0
+            ],
+            "0.1": [
+              -95,
+              15,
+              0
+            ],
+            "0.2": [
+              -35,
+              15,
+              0
+            ],
+            "0.3": [
+              -50,
+              15,
+              0
+            ]
+          }
+        },
+        "RightForeArm": {
+          "rotation": [
+            -40,
+            0,
+            0
+          ]
+        }
+      }
+    }
+  }
+}

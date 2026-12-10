@@ -1,290 +1,262 @@
-//! The avatar skeleton built from the shape file: one entity per element, posed by Bevy's
-//! animation player through a graph with one node per animation and body group.
+//! The avatar's bones: one entity per bone under a root on the player's feet, skinned by one
+//! mesh, posed every frame by the pack's controllers.
 
-use std::collections::HashMap;
+use std::f32::consts::FRAC_1_SQRT_2;
+use std::sync::Arc;
 
-use bevy::animation::{AnimatedBy, graph::AnimationNodeIndex};
-use bevy::image::{ImageLoaderSettings, ImageSampler};
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
-use typed_builder::TypedBuilder;
+use voxel_ysm::controller::{Animator, FrameInput};
+use voxel_ysm::geometry::Skeleton;
+use voxel_ysm::pack::Pack;
+use voxel_ysm::pose::Pose;
 
-use super::clip::JointTable;
-use super::playback::LayerBlend;
-use super::shape::{AnimationEnd, BodyGroup, PlayerShape, ShapeFile, UNITS};
-use super::view::PitchShare;
+use super::assets::{AvatarRig, SkinnedModel};
+use super::context::{AvatarContext, BodyYaw, PlayerParts};
+use super::first_person::FirstPersonArms;
+use super::state::HeldHands;
 use super::{Hand, HandGrip};
 use crate::Player;
 
-/// Session assets of the avatar: the requested shape and skin, and the rig once built.
-#[derive(Resource)]
-pub(super) struct AvatarAssets {
-    /// The shape file, loaded asynchronously.
-    pub shape: Handle<PlayerShape>,
-    /// The skin material shared by every part.
-    pub skin: Handle<StandardMaterial>,
-    /// Meshes, clips and the animation graph, built once the shape has loaded.
-    pub rig: Option<AvatarRig>,
-}
-
-/// One animation: its length, whether it loops, and its graph node in each body group it
-/// drives (indexed by [`BodyGroup::index`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct ClipNodes {
-    /// Length in seconds.
-    pub duration: f32,
-    /// Whether it starts over after the last frame; other clips hold it.
-    pub repeat: bool,
-    /// The node per body group, `None` where the animation does not drive the group.
-    pub groups: [Option<AnimationNodeIndex>; BodyGroup::ALL.len()],
-}
-
-impl ClipNodes {
-    /// The node driving `group`, if the animation drives it.
-    pub(super) fn node(&self, group: BodyGroup) -> Option<AnimationNodeIndex> {
-        self.groups.get(group.index() as usize).copied().flatten()
-    }
-}
-
-/// Everything needed to spawn and animate an avatar.
-#[derive(TypedBuilder)]
-pub(super) struct AvatarRig {
-    /// The elements in depth-first order.
-    pub joints: JointTable,
-    /// Each element's mesh, `None` for bare joints.
-    pub meshes: Vec<Option<Handle<Mesh>>>,
-    /// One clip node per (animation, body group) it drives.
-    pub graph: Handle<AnimationGraph>,
-    /// Animations by code.
-    pub clips: HashMap<String, ClipNodes>,
-    /// The model's eyes, in metres from the feet centre.
-    pub eye: Vec3,
-}
-
-/// An element entity of the rig.
-#[derive(Clone, Copy, Component, Debug, Default)]
-pub(super) struct Joint;
-
-/// The `root` element entity at the feet, which carries the animation player.
-#[derive(Clone, Copy, Component, Debug, Default)]
-pub(super) struct AvatarRoot {
-    /// The model's eyes, in metres from the feet centre; the root keeps them on the camera.
-    pub eye: Vec3,
-}
-
-/// A joint's mesh, on its own child entity so hiding it never hides the joints below.
-#[derive(Clone, Copy, Component, Debug)]
-#[require(Transform, Visibility)]
-pub(super) struct SkinMesh {
-    /// Hidden while the camera looks out through the eyes (the neck, head and hair).
-    pub hidden_in_first_person: bool,
-}
-
-/// Marks a player that already carries an avatar.
+/// Marks a player that wears an avatar.
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub(super) struct HasAvatar;
 
-impl AvatarRig {
-    /// Uploads every element mesh, converts every animation into a clip, and adds one graph
-    /// node per (animation, group) that masks out every other group, so the playback layer can
-    /// weigh each part of the body separately.
-    pub(super) fn build(
-        shape: &ShapeFile,
-        meshes: &mut Assets<Mesh>,
-        clips: &mut Assets<AnimationClip>,
-        graphs: &mut Assets<AnimationGraph>,
-    ) -> Self {
-        let mut joints = JointTable::from(shape);
-        let meshes = joints
-            .0
-            .iter_mut()
-            .map(|entry| entry.mesh.take().map(|mesh| meshes.add(mesh)))
-            .collect();
-        let mut graph = AnimationGraph::new();
-        for entry in &joints.0 {
-            if let Some(group) = entry.group {
-                graph.add_target_to_mask_group(entry.target, group.index());
-            }
-        }
-        let mut by_code = HashMap::new();
-        for animation in &shape.animations {
-            let tracks = joints.tracks(animation);
-            let mut nodes = ClipNodes {
-                duration: tracks.duration,
-                repeat: animation.on_animation_end == AnimationEnd::Repeat,
-                groups: [None; BodyGroup::ALL.len()],
-            };
-            let groups = tracks.groups;
-            let clip = clips.add(AnimationClip::from(tracks));
-            for (slot, group) in nodes.groups.iter_mut().zip(BodyGroup::ALL) {
-                if groups & group.bit() != 0 {
-                    *slot = Some(graph.add_clip_with_mask(
-                        Handle::clone(&clip),
-                        u64::from(!group.bit()),
-                        1.,
-                        graph.root,
-                    ));
-                }
-            }
-            by_code.insert(animation.code.clone(), nodes);
-        }
-        tracing::info!(
-            "built avatar rig with {} joints and {} animations",
-            joints.0.len(),
-            shape.animations.len()
-        );
-        Self::builder()
-            .joints(joints)
-            .meshes(meshes)
-            .graph(graphs.add(graph))
-            .clips(by_code)
-            .eye(Vec3::from_array(shape.eye) / UNITS)
-            .build()
-    }
+/// A bone entity, which [`AvatarRoot::animate`] or the first-person arms pose.
+#[derive(Clone, Copy, Component, Debug, Default)]
+pub(super) struct Bone;
 
-    /// The animation named `code`.
-    pub(super) fn clip(&self, code: &str) -> Option<&ClipNodes> {
-        self.clips.get(code)
-    }
+/// The avatar's root on the player's feet: it turns with the body and scales the model.
+#[derive(Component)]
+pub(super) struct AvatarRoot {
+    /// The pack.
+    pub pack: Arc<Pack>,
+    /// The controllers and poses.
+    pub animator: Animator,
+    /// Bone entities by skeleton index.
+    pub bones: Vec<Entity>,
+}
 
-    /// Spawns the skeleton under `player` and returns the root entity. The root starts out
-    /// playing `idle` in every group it drives.
-    fn spawn(
+/// The bone each hand's grip hangs from, best first.
+const GRIPS: [(Hand, [&str; 3]); 2] = [
+    (Hand::Main, ["RightHandLocator", "RightHand", "RightArm"]),
+    (Hand::Off, ["LeftHandLocator", "LeftHand", "LeftArm"]),
+];
+
+/// Where YSM puts a held item relative to its hand locator: 1/16 down, 0.1 forward, and
+/// turned -90° about X so the item's display pose reads as in a Minecraft hand.
+const LOCATOR_ITEM: Transform = Transform {
+    translation: Vec3::new(0., -1. / 16., -0.1),
+    rotation: Quat::from_xyzw(-FRAC_1_SQRT_2, 0., 0., FRAC_1_SQRT_2),
+    scale: Vec3::ONE,
+};
+
+/// How much the first-person arms shrink toward the eye. Perspective cannot tell a smaller,
+/// nearer arm from Minecraft's, but the nearer one stays inside the player's collision
+/// radius instead of sinking into the wall being mined.
+const FIRST_PERSON_SCALE: f32 = 0.2;
+
+/// The avatar's view of a pack skeleton: Bevy transforms of its pose, and its bones as
+/// entities.
+pub(super) trait SkeletonExt {
+    /// `pose`'s local transform of `bone` as a Bevy transform.
+    fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform;
+
+    /// Spawns the bones under `root` in their rest pose, each hand's grip below its best
+    /// bone, and returns the bone entities by index. Bones without a parent hang from
+    /// `root`.
+    fn spawn_bones(
         &self,
         commands: &mut Commands<'_, '_>,
-        skin: &Handle<StandardMaterial>,
-        player: Entity,
-    ) -> Entity {
-        let mut entities: Vec<Entity> = Vec::with_capacity(self.joints.0.len());
-        for entry in &self.joints.0 {
-            let parent = entry
+        root: Entity,
+    ) -> Vec<Entity>;
+}
+
+impl SkeletonExt for Skeleton {
+    fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform {
+        let (translation, rotation, scale) = pose.local(self, bone);
+        Transform {
+            translation,
+            rotation,
+            scale,
+        }
+    }
+
+    fn spawn_bones(
+        &self,
+        commands: &mut Commands<'_, '_>,
+        root: Entity,
+    ) -> Vec<Entity> {
+        let rest = Pose::rest(self.bones.len());
+        let mut bones: Vec<Entity> = Vec::with_capacity(self.bones.len());
+        for (index, bone) in (0u16..).zip(&self.bones) {
+            let parent = bone
                 .parent
-                .and_then(|p| entities.get(p).copied())
-                .unwrap_or(player);
-            let id = commands
-                .spawn((
-                    Joint,
-                    Name::new(entry.name.clone()),
-                    entry.target,
-                    entry.rest,
-                    Visibility::default(),
-                    ChildOf(parent),
-                ))
-                .id();
-            entities.push(id);
+                .and_then(|parent| bones.get(usize::from(parent)).copied())
+                .unwrap_or(root);
+            bones.push(
+                commands
+                    .spawn((
+                        Bone,
+                        Name::new(bone.name.clone()),
+                        self.bone_transform(&rest, index),
+                        Visibility::default(),
+                        ChildOf(parent),
+                    ))
+                    .id(),
+            );
         }
-        let Some(&root) = entities.first() else {
-            return player;
-        };
-        let mut animation = AnimationPlayer::default();
-        for node in self
-            .clip("idle")
-            .into_iter()
-            .flat_map(|c| c.groups)
-            .flatten()
-        {
-            animation.play(node).repeat();
-        }
-        commands.entity(root).insert((
-            AvatarRoot { eye: self.eye },
-            animation,
-            AnimationGraphHandle(Handle::clone(&self.graph)),
-            LayerBlend::default(),
-        ));
-        for ((entry, &entity), mesh) in
-            self.joints.0.iter().zip(&entities).zip(&self.meshes)
-        {
-            let mut joint = commands.entity(entity);
-            joint.insert(AnimatedBy(root));
-            // Each hand's held item hangs from a named joint of the shape.
-            match entry.name.as_str() {
-                "ItemAnchor" => {
-                    joint.insert(HandGrip(Hand::Main));
-                },
-                "ItemAnchorL" => {
-                    joint.insert(HandGrip(Hand::Off));
-                },
-                _ => {},
-            }
-            if let Some(share) = entry.view_pitch {
-                joint.insert(PitchShare(share));
-            }
-            if let Some(mesh) = mesh {
-                joint.with_child((
-                    SkinMesh {
-                        hidden_in_first_person: entry.hidden_in_first_person,
-                    },
-                    Mesh3d(Handle::clone(mesh)),
-                    MeshMaterial3d(Handle::clone(skin)),
+        for (hand, names) in GRIPS {
+            let locator = names
+                .iter()
+                .find_map(|name| self.find(name))
+                .and_then(|bone| bones.get(usize::from(bone)));
+            if let Some(&locator) = locator {
+                commands.spawn((
+                    HandGrip(hand),
+                    LOCATOR_ITEM,
+                    ChildOf(locator),
                 ));
             }
         }
-        root
+        bones
     }
 }
 
-impl AvatarAssets {
-    /// Requests the shape and the nearest-filtered skin once per session.
-    pub(super) fn load(
-        mut commands: Commands<'_, '_>,
-        server: Res<'_, AssetServer>,
-        mut materials: ResMut<'_, Assets<StandardMaterial>>,
-    ) {
-        let texture = server
-            .load_builder()
-            .with_settings(|settings: &mut ImageLoaderSettings| {
-                settings.sampler = ImageSampler::nearest()
-            })
-            .load("textures/player.png");
-        let skin = materials.add(StandardMaterial {
-            base_color_texture: Some(texture),
-            perceptual_roughness: 1.,
-            // Hair ends and fringes are cut out of the layered boxes.
-            alpha_mode: AlphaMode::Mask(0.5),
-            ..default()
-        });
-        commands.insert_resource(Self {
-            shape: server.load("shapes/player.shape.json"),
-            skin,
-            rig: None,
-        });
+impl SkinnedModel {
+    /// The components that draw this model skinned to `joints` with `skin`.
+    pub(super) fn bundle(
+        &self,
+        skin: &Handle<StandardMaterial>,
+        joints: Vec<Entity>,
+    ) -> impl Bundle {
+        (
+            Mesh3d(Handle::clone(&self.mesh)),
+            MeshMaterial3d(Handle::clone(skin)),
+            SkinnedMesh {
+                inverse_bindposes: Handle::clone(&self.inverse_bindposes),
+                joints,
+            },
+            // Bounds come from the rest pose; animated limbs would be culled too early.
+            NoFrustumCulling,
+        )
     }
+}
 
-    /// Whether the rig still waits for its shape; building stops once it exists.
-    pub(super) fn unbuilt(assets: Option<Res<'_, Self>>) -> bool {
-        assets.is_some_and(|assets| assets.rig.is_none())
-    }
-
-    /// Builds the rig once the shape has loaded.
-    pub(super) fn build(
-        mut assets: ResMut<'_, Self>,
-        shapes: Res<'_, Assets<PlayerShape>>,
-        mut meshes: ResMut<'_, Assets<Mesh>>,
-        mut clips: ResMut<'_, Assets<AnimationClip>>,
-        mut graphs: ResMut<'_, Assets<AnimationGraph>>,
+impl AvatarRig {
+    /// Spawns the avatar under `player`: the root on its feet, its body facing `yaw`, the
+    /// bones, and the skinned body on the root; and, under its `camera`, the first-person
+    /// arms.
+    pub(super) fn spawn(
+        &self,
+        commands: &mut Commands<'_, '_>,
+        player: Entity,
+        camera: Option<Entity>,
+        yaw: f32,
     ) {
-        if let Some(PlayerShape(shape)) = shapes.get(&assets.shape) {
-            assets.rig = Some(AvatarRig::build(
-                shape,
-                &mut meshes,
-                &mut clips,
-                &mut graphs,
-            ));
-        }
-    }
-
-    /// Attaches a rig to every player that has none yet, once the rig is built.
-    pub(super) fn attach(
-        assets: Res<'_, Self>,
-        mut commands: Commands<'_, '_>,
-        players: Query<'_, '_, Entity, (With<Player>, Without<HasAvatar>)>,
-    ) {
-        let Some(rig) = &assets.rig else {
+        let properties = &self.pack.properties;
+        let root = commands
+            .spawn((
+                BodyYaw::facing(yaw),
+                Transform::from_scale(Vec3::new(
+                    properties.width_scale,
+                    properties.height_scale,
+                    properties.width_scale,
+                ))
+                .with_rotation(Quat::from_rotation_y(yaw)),
+                Visibility::default(),
+                ChildOf(player),
+            ))
+            .id();
+        let skeleton = &self.pack.main.skeleton;
+        let bones = skeleton.spawn_bones(commands, root);
+        commands.entity(root).insert((
+            AvatarRoot {
+                pack: Arc::clone(&self.pack),
+                animator: Animator::new(
+                    Arc::clone(&self.pack),
+                    u64::from(player.index_u32()),
+                ),
+                bones: bones.clone(),
+            },
+            self.body.bundle(&self.skin, bones),
+        ));
+        let (Some(camera), Some(arm), Some(model)) =
+            (camera, self.pack.arm.as_ref(), self.arms.as_ref())
+        else {
             return;
         };
-        for player in &players {
-            rig.spawn(&mut commands, &assets.skin, player);
-            commands.entity(player).insert(HasAvatar);
-            tracing::info!("attached avatar rig to player {}", player);
+        let holder = commands
+            .spawn((
+                Transform::from_scale(Vec3::splat(FIRST_PERSON_SCALE)),
+                Visibility::Hidden,
+                ChildOf(camera),
+            ))
+            .id();
+        let bones = arm.skeleton.spawn_bones(commands, holder);
+        commands.entity(holder).insert((
+            FirstPersonArms::builder()
+                .bones(bones.clone())
+                .right(arm.skeleton.find("RightArm"))
+                .left(arm.skeleton.find("LeftArm"))
+                .build(),
+            model.bundle(&self.skin, bones),
+            // The arms are part of the view, not the world.
+            NotShadowCaster,
+        ));
+    }
+}
+
+impl AvatarRoot {
+    /// Runs each avatar's controllers for its player's state, turns the root with the body
+    /// and writes every bone's pose.
+    pub(super) fn animate(
+        context: AvatarContext<'_>,
+        mut held: Local<'_, HeldHands>,
+        players: Query<'_, '_, PlayerParts, With<Player>>,
+        mut roots: Query<
+            '_,
+            '_,
+            (&ChildOf, &mut Self, &mut BodyYaw, &mut Transform),
+        >,
+        mut bones: Query<'_, '_, &mut Transform, (With<Bone>, Without<Self>)>,
+    ) {
+        let dt = context.dt();
+        let classifier = context.classifier();
+        let (main_hand, off_hand) = held.update(
+            &classifier,
+            context.items(),
+            context.strokes(),
+            context.knap().is_some(),
+        );
+        for (parent, mut root, mut body, mut transform) in &mut roots {
+            let Ok(parts) = players.get(parent.parent()) else {
+                continue;
+            };
+            let (_, _, velocity, _, look) = parts;
+            body.follow(look.yaw, velocity.0, dt);
+            transform.rotation = Quat::from_rotation_y(body.yaw);
+            let state = context.state(parts, *body);
+            let input = FrameInput::builder()
+                .state(&state)
+                .main_hand(main_hand)
+                .off_hand(off_hand)
+                .dt(dt)
+                .build();
+            let root = &mut *root;
+            // Only first person shows the arm model.
+            if state.first_person {
+                root.animator.update_arm(&input);
+            }
+            let pose = root.animator.update(&input);
+            let skeleton = &root.pack.main.skeleton;
+            for (index, &entity) in (0u16..).zip(&root.bones) {
+                if let Ok(mut bone) = bones.get_mut(entity) {
+                    bone.set_if_neq(skeleton.bone_transform(pose, index));
+                }
+            }
         }
     }
 }
@@ -292,83 +264,148 @@ impl AvatarAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::avatar::tests::{rig, rig_app, shipped};
+    use crate::Look;
+    use crate::avatar::assets::AvatarAssets;
+    use crate::avatar::tests::{rig_app, spawn_player};
 
-    /// A headless app holding the shipped rig.
-    fn app() -> App {
-        rig_app(shipped())
+    /// The entity of the bone called `name`.
+    fn bone(app: &mut App, name: &str) -> Entity {
+        app.world_mut()
+            .query_filtered::<(Entity, &Name), With<Bone>>()
+            .iter(app.world())
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(entity, _)| entity)
+            .expect("bone exists")
     }
 
-    /// Entities named `name` that carry a [`Joint`].
-    fn joints_named(app: &mut App, name: &str) -> usize {
-        let world = app.world_mut();
-        world
-            .query_filtered::<&Name, With<Joint>>()
-            .iter(world)
-            .filter(|n| n.as_str() == name)
-            .count()
-    }
-
-    /// Every element becomes exactly one joint, and the grip is the `ItemAnchor` joint.
+    /// Every bone of the shipped body and first-person arms gets one entity.
     #[test]
-    fn rig_spawns_every_element_once() {
-        let mut app = app();
-        app.world_mut().spawn(Player);
+    fn rig_spawns_one_entity_per_bone() {
+        let mut app = rig_app();
+        spawn_player(&mut app, Look::default());
         app.update();
-        for entry in JointTable::from(&shipped()).0 {
-            assert_eq!(
-                joints_named(&mut app, &entry.name),
-                1,
-                "{}",
-                entry.name
-            );
-        }
-        let world = app.world_mut();
-        let mut grips: Vec<_> = world
-            .query::<(&Name, &HandGrip)>()
-            .iter(world)
-            .map(|(name, grip)| (name.as_str().to_owned(), grip.0))
-            .collect();
-        grips.sort_by(|a, b| a.0.cmp(&b.0));
+        let count = app
+            .world_mut()
+            .query_filtered::<(), With<Bone>>()
+            .iter(app.world())
+            .count();
+        let assets = app.world().resource::<AvatarAssets>();
+        let rig = assets.rig.as_ref().expect("rig");
+        let arm = rig.pack.arm.as_ref().expect("arm model");
         assert_eq!(
-            grips,
-            [
-                ("ItemAnchor".to_owned(), Hand::Main),
-                ("ItemAnchorL".to_owned(), Hand::Off)
-            ]
+            count,
+            rig.pack.main.skeleton.bones.len() + arm.skeleton.bones.len()
         );
     }
 
-    /// A new player after the old one is gone gets one rig; a frame later it still has one.
+    /// A new player after leaving the world gets exactly one avatar.
     #[test]
     fn reentering_the_world_attaches_once() {
-        let mut app = app();
-        let first = app.world_mut().spawn(Player).id();
+        let mut app = rig_app();
+        let first = spawn_player(&mut app, Look::default());
         app.update();
         app.world_mut().entity_mut(first).despawn();
-        app.world_mut().spawn(Player);
+        spawn_player(&mut app, Look::default());
         app.update();
         app.update();
-        let world = app.world_mut();
-        let roots = world.query::<&AvatarRoot>().iter(world).count();
-        let joints = world.query::<&Joint>().iter(world).count();
+        let roots = app
+            .world_mut()
+            .query::<&AvatarRoot>()
+            .iter(app.world())
+            .count();
         assert_eq!(roots, 1);
-        assert_eq!(joints, JointTable::from(&shipped()).0.len());
     }
 
-    /// The graph has a node for every group an animation drives.
+    /// Each hand's grip is its locator bone.
     #[test]
-    fn graph_has_a_node_per_animation_group() {
-        let app = app();
-        let rig = rig(&app);
-        let idle = rig.clip("idle").expect("idle");
-        assert!(
-            idle.groups.iter().all(Option::is_some),
-            "idle drives every group"
-        );
-        // Carrying a tool poses the arm alone; the legs keep their movement.
-        let ready = rig.clip("helditemready").expect("ready");
-        assert!(ready.node(BodyGroup::ArmR).is_some());
-        assert!(ready.node(BodyGroup::Legs).is_none());
+    fn locators_carry_hand_grips() {
+        let mut app = rig_app();
+        spawn_player(&mut app, Look::default());
+        app.update();
+        for (locator, hand) in [
+            ("RightHandLocator", Hand::Main),
+            ("LeftHandLocator", Hand::Off),
+        ] {
+            let locator = bone(&mut app, locator);
+            let world = app.world_mut();
+            let grips: Vec<HandGrip> = world
+                .query::<(&HandGrip, &ChildOf)>()
+                .iter(world)
+                .filter(|(_, parent)| parent.parent() == locator)
+                .map(|(grip, _)| *grip)
+                .collect();
+            assert_eq!(grips, [HandGrip(hand)]);
+        }
+    }
+
+    /// The head's forward direction after the view pitches by `pitch` and turns `yaw` from
+    /// the standing body.
+    fn head_forward(pitch: f32, yaw: f32) -> Vec3 {
+        let mut app = rig_app();
+        spawn_player(&mut app, Look { yaw, pitch });
+        for _ in 0..30 {
+            app.update();
+        }
+        let head = bone(&mut app, "Head");
+        app.world()
+            .get::<GlobalTransform>(head)
+            .expect("posed")
+            .forward()
+            .into()
+    }
+
+    /// Looking up turns the model's head up.
+    #[test]
+    fn looking_up_raises_the_head() {
+        let level = head_forward(0., 0.);
+        let up = head_forward(0.5, 0.);
+        assert!(up.y > level.y + 0.3, "level {level}, up {up}");
+    }
+
+    /// While knapping, both hands hold the pack's `knap` pose.
+    #[test]
+    fn knapping_sets_the_knap_category() {
+        let mut app = rig_app();
+        app.insert_resource(crate::avatar::ArmsOverride(Some(
+            crate::avatar::KnapArms::Ready,
+        )));
+        spawn_player(&mut app, Look::default());
+        for _ in 0..30 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let root = world
+            .query::<&AvatarRoot>()
+            .single(world)
+            .expect("one avatar");
+        let skeleton = &root.pack.main.skeleton;
+        let pose = root.animator.pose();
+        // `hold_mainhand:knap` turns RightArm [-50, 15, 0]; YSM negates X and Y.
+        let right =
+            pose.bone(skeleton.find("RightArm").expect("bone")).rotation;
+        let expected = Vec3::new(50f32, -15., 0.).map(f32::to_radians);
+        assert!(right.abs_diff_eq(expected, 0.03), "{right}");
+        let left = pose.bone(skeleton.find("LeftArm").expect("bone")).rotation;
+        let expected = Vec3::new(45f32, 15., 0.).map(f32::to_radians);
+        assert!(left.abs_diff_eq(expected, 0.03), "{left}");
+    }
+
+    /// A new avatar's body faces where its player looks.
+    #[test]
+    fn body_starts_facing_the_view() {
+        let mut app = rig_app();
+        spawn_player(&mut app, Look { yaw: 2., pitch: 0. });
+        app.update();
+        let world = app.world_mut();
+        let body = world.query::<&BodyYaw>().single(world).expect("one body");
+        assert!((body.yaw - 2.).abs() < 1e-5, "{}", body.yaw);
+    }
+
+    /// Turning the view left (positive yaw) turns the head toward -X.
+    #[test]
+    fn turning_left_turns_the_head_left() {
+        let ahead = head_forward(0., 0.);
+        let left = head_forward(0., 0.5);
+        assert!(left.x < ahead.x - 0.3, "ahead {ahead}, left {left}");
     }
 }

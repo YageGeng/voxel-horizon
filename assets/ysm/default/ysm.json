@@ -1,0 +1,91 @@
+{
+  "spec": 2,
+  "metadata": {
+    "name": "Default",
+    "tips": "默认模型（Default Model），由 voxel-horizon 修改",
+    "license": {
+      "type": "CC 0"
+    },
+    "authors": [
+      {
+        "name": "哥斯拉",
+        "role": "模型",
+        "contact": {
+          "Afdian": "https://afdian.com/a/6TGESILA",
+          "Bilibili": "https://space.bilibili.com/17798027"
+        },
+        "comment": "一个MC模型/YSM作者，想法很多，时间很少"
+      },
+      {
+        "name": "端木一动不动",
+        "role": "动画",
+        "comment": "永远都在ing"
+      },
+      {
+        "name": "甜粽子",
+        "role": "动画",
+        "comment": "(ᗜˬᗜ)"
+      },
+      {
+        "name": "星屑海螺",
+        "role": "动画",
+        "contact": {
+          "Afdian": "https://afdian.com/a/lucia2048",
+          "Bilibili": "https://space.bilibili.com/14975572"
+        },
+        "comment": "漂泊于群星之中"
+      },
+      {
+        "name": "蓝玫瑰",
+        "role": "材质/模型",
+        "contact": {
+          "Bilibili": "https://space.bilibili.com/11814817"
+        },
+        "comment": "8月24号，传奇永不落幕"
+      },
+      {
+        "name": "艾雷克亚",
+        "role": "铁魔法动画",
+        "contact": {
+          "Bilibili": "https://space.bilibili.com/480946180"
+        },
+        "comment": "发癫"
+      }
+    ],
+    "link": {
+      "home": "https://modrinth.com/mod/yes-steve-model",
+      "donate": "https://afdian.com/a/ysmmod"
+    }
+  },
+  "properties": {
+    "origin_ver": "2.6.5",
+    "height_scale": 0.7,
+    "width_scale": 0.7,
+    "preview_animation": "gui",
+    "disable_preview_rotation": true,
+    "gui_no_lighting": false,
+    "default_texture": "default",
+    "render_layers_first": false,
+    "merge_multiline_expr": true,
+    "free": true
+  },
+  "files": {
+    "player": {
+      "model": {
+        "main": "models/main.json",
+        "arm": "models/arm.json"
+      },
+      "animation": {
+        "main": "animations/main.animation.json",
+        "arm": "animations/arm.animation.json",
+        "fp_arm": "animations/fp.arm.animation.json",
+        "horizon": "animations/horizon.animation.json"
+      },
+      "animation_controllers": [],
+      "texture": [
+        "textures/default.png",
+        "textures/blue.png"
+      ]
+    }
+  }
+}

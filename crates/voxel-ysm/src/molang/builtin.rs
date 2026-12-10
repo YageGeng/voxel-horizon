@@ -1,0 +1,215 @@
+//! The `query.*`, `ysm.*`, `ctrl.*` and `math.*` names this runtime answers.
+
+use super::Env;
+use crate::{EntityState, MainState};
+
+/// A value read from the entity's state or the animation being sampled.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Builtin {
+    /// `q.anim_time`: the sampled animation's local time.
+    AnimTime,
+    /// A field of [`EntityState`].
+    State(fn(&EntityState) -> f32),
+    /// `ctrl.<state>`: 1 while the main state is this one; `None` for states this game never
+    /// enters.
+    Ctrl(Option<MainState>),
+}
+
+impl Builtin {
+    /// The builtin value called `name` (lowercased, `query.` already shortened to `q.`).
+    pub(super) fn resolve(name: &str) -> Option<Self> {
+        if let Some(state) = name.strip_prefix("ctrl.") {
+            return MainState::CONTROLLER_NAMES
+                .contains(&state)
+                .then(|| Self::Ctrl(MainState::from_name(state)));
+        }
+        let read: fn(&EntityState) -> f32 = match name {
+            "q.anim_time" => return Some(Self::AnimTime),
+            "q.life_time" => |s| s.life_time,
+            "q.delta_time" | "ysm.time_delta" => |s| s.delta_time,
+            "q.ground_speed" => |s| s.ground_speed,
+            "q.vertical_speed" => |s| s.vertical_speed,
+            "q.yaw_speed" => |s| s.yaw_speed,
+            "q.time_of_day" => |s| s.time_of_day,
+            // YSM's head_x_rotation reads the yaw and head_y_rotation the pitch.
+            "q.head_x_rotation" | "ysm.head_yaw" => |s| s.head_yaw,
+            "q.head_y_rotation" | "ysm.head_pitch" => |s| s.head_pitch,
+            "q.body_y_rotation" => |s| s.body_yaw,
+            "ysm.swing_time" | "ysm.attack_time" => |s| s.swing_time,
+            "q.is_on_ground" => |s| f32::from(s.on_ground),
+            "q.is_in_water" => |s| f32::from(s.in_water),
+            "q.is_sprinting" => |s| f32::from(s.sprinting),
+            "q.is_swimming" => |s| f32::from(s.swimming),
+            "q.is_jumping" => |s| f32::from(s.jumping),
+            "q.is_first_person" => |s| f32::from(s.first_person),
+            "ysm.has_mainhand" => |s| f32::from(s.has_mainhand),
+            "ysm.has_offhand" => |s| f32::from(s.has_offhand),
+            "ysm.swinging" => |s| f32::from(s.swinging),
+            "ysm.is_player" => |_| 1.,
+            // No elytra in this game.
+            "ysm.elytra_rot_x" | "ysm.elytra_rot_y" | "ysm.elytra_rot_z" => {
+                |_| 0.
+            },
+            _ => return None,
+        };
+        Some(Self::State(read))
+    }
+
+    /// The value in `env`: its entity's state, main state or sampled time.
+    pub(super) fn read(self, env: &Env<'_>) -> f32 {
+        match self {
+            Self::AnimTime => env.anim_time,
+            Self::State(read) => read(env.state),
+            Self::Ctrl(ctrl) => f32::from(ctrl == Some(env.main)),
+        }
+    }
+}
+
+/// A function call this runtime evaluates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Function {
+    /// A `math.*` function.
+    Math(Math),
+    /// `ysm.first_order`/`ysm.second_order`: physics comes in a later sub-project, so the
+    /// filter passes its input (the second argument) through, as YSM does on its first frame.
+    Passthrough,
+    /// A side effect this runtime does not perform (particles, sounds, bone queries): 0.
+    Inert,
+}
+
+/// The `math.*` functions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Math {
+    Abs,
+    Acos,
+    Asin,
+    Atan,
+    Atan2,
+    Ceil,
+    Clamp,
+    Cos,
+    DieRoll,
+    DieRollInteger,
+    Exp,
+    Floor,
+    HermiteBlend,
+    Lerp,
+    LerpRotate,
+    Ln,
+    Max,
+    Min,
+    MinAngle,
+    Mod,
+    Pow,
+    Random,
+    RandomInteger,
+    Round,
+    Sin,
+    Sqrt,
+    Trunc,
+}
+
+impl Function {
+    /// The function called `name`, if this runtime knows it.
+    pub(super) fn resolve(name: &str) -> Option<Self> {
+        if let Some(math) = name.strip_prefix("math.") {
+            return Math::resolve(math).map(Self::Math);
+        }
+        match name {
+            "ysm.first_order" | "ysm.second_order" => Some(Self::Passthrough),
+            "ysm.particle"
+            | "ysm.abs_particle"
+            | "ysm.play_sound"
+            | "ysm.stop_sound"
+            | "ysm.stop_all_sounds"
+            | "ysm.sync"
+            | "ysm.bone_color"
+            | "ysm.bone_glow"
+            | "ysm.bone_transparency"
+            | "ysm.bone_pos"
+            | "ysm.bone_rot"
+            | "ysm.bone_scale"
+            | "ysm.bone_pivot_abs" => Some(Self::Inert),
+            _ => None,
+        }
+    }
+}
+
+impl Math {
+    /// The `math.<name>` function.
+    fn resolve(name: &str) -> Option<Self> {
+        Some(match name {
+            "abs" => Self::Abs,
+            "acos" => Self::Acos,
+            "asin" => Self::Asin,
+            "atan" => Self::Atan,
+            "atan2" => Self::Atan2,
+            "ceil" => Self::Ceil,
+            "clamp" => Self::Clamp,
+            "cos" => Self::Cos,
+            "die_roll" => Self::DieRoll,
+            "die_roll_integer" => Self::DieRollInteger,
+            "exp" => Self::Exp,
+            "floor" => Self::Floor,
+            "hermite_blend" => Self::HermiteBlend,
+            "lerp" => Self::Lerp,
+            "lerprotate" => Self::LerpRotate,
+            "ln" => Self::Ln,
+            "max" => Self::Max,
+            "min" => Self::Min,
+            "min_angle" => Self::MinAngle,
+            "mod" => Self::Mod,
+            "pow" => Self::Pow,
+            "random" => Self::Random,
+            "random_integer" | "randomi" => Self::RandomInteger,
+            "round" => Self::Round,
+            "sin" => Self::Sin,
+            "sqrt" => Self::Sqrt,
+            "trunc" => Self::Trunc,
+            _ => return None,
+        })
+    }
+
+    /// Applies the function to `args` (missing arguments read 0); trigonometry is in degrees.
+    pub(super) fn apply(self, args: &[f32], rng: &mut fastrand::Rng) -> f32 {
+        let arg = |i: usize| args.get(i).copied().unwrap_or(0.);
+        let (a, b, c) = (arg(0), arg(1), arg(2));
+        // An angle wrapped into [-180, 180) degrees.
+        let wrap = |angle: f32| (angle + 180.).rem_euclid(360.) - 180.;
+        // A uniform value in [lo, hi), ordered either way.
+        let mut uniform = |lo: f32, hi: f32| lo + (hi - lo) * rng.f32();
+        match self {
+            Self::Abs => a.abs(),
+            Self::Acos => a.acos().to_degrees(),
+            Self::Asin => a.asin().to_degrees(),
+            Self::Atan => a.atan().to_degrees(),
+            Self::Atan2 => a.atan2(b).to_degrees(),
+            Self::Ceil => a.ceil(),
+            Self::Clamp => a.max(b).min(c),
+            Self::Cos => a.to_radians().cos(),
+            Self::DieRoll => {
+                (0..(a.round() as i32).max(0)).map(|_| uniform(b, c)).sum()
+            },
+            Self::DieRollInteger => (0..(a.round() as i32).max(0))
+                .map(|_| uniform(b, c + 1.).floor())
+                .sum(),
+            Self::Exp => a.exp(),
+            Self::Floor => a.floor(),
+            Self::HermiteBlend => 3. * a * a - 2. * a * a * a,
+            Self::Lerp => a + (b - a) * c,
+            Self::LerpRotate => a + wrap(b - a) * c,
+            Self::Ln => a.ln(),
+            Self::Max => a.max(b),
+            Self::Min => a.min(b),
+            Self::MinAngle => wrap(a),
+            Self::Mod => a % b,
+            Self::Pow => a.powf(b),
+            Self::Random => uniform(a, b),
+            Self::RandomInteger => uniform(a, b + 1.).floor(),
+            Self::Round => a.round(),
+            Self::Sin => a.to_radians().sin(),
+            Self::Sqrt => a.sqrt(),
+            Self::Trunc => a.trunc(),
+        }
+    }
+}

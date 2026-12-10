@@ -1,5 +1,5 @@
-"""Generates Voxel Horizon's textures, player skin and shape, tools, knapping parts, loose
-stones and fallen branches (standard library only).
+"""Generates Voxel Horizon's textures, tools, knapping parts, loose stones and fallen
+branches (standard library only).
 
 Usage: python3 tools/texgen/texgen.py
 
@@ -7,15 +7,12 @@ All textures are 32 texels per block edge; flowing water is 64 like vanilla's do
 texture, and the moon has eight 64-texel phase cells. Output is deterministic: every
 texture draws from its own fixed seed, so rerunning rewrites identical files.
 """
-import json
 import os
 
-import avatar
 import knapping
 import misc
 import models
 import plants
-import poses
 import terrain
 import wood
 from canvas import Image
@@ -42,13 +39,6 @@ def main():
         for name, img in images.items():
             img.write(os.path.join(ROOT, folder, name + ".png"))
         print(f"wrote {len(images)} textures to {folder}/")
-    avatar.player().write(os.path.join(ASSETS, "textures", "player.png"))
-    print("wrote the player skin to textures/player.png")
-    os.makedirs(os.path.join(ASSETS, "shapes"), exist_ok=True)
-    with open(os.path.join(ASSETS, "shapes", "player.shape.json"), "w") as out:
-        json.dump(avatar.shape(poses.animations()), out, indent=1)
-        out.write("\n")
-    print("wrote the player shape to shapes/player.shape.json")
     models.write(os.path.join(PACK, "models", "item"), os.path.join(PACK, "models", "block"))
     data = os.path.join(ASSETS, "content/data/horizon")
     os.makedirs(os.path.join(data, "knapping"), exist_ok=True)

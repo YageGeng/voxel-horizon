@@ -1,0 +1,194 @@
+//! Molang as YSM 2.x models use it: source is compiled once at load into a tree whose names
+//! are already resolved to variable slots and builtins, then evaluated every frame.
+
+mod builtin;
+mod eval;
+mod lexer;
+mod parser;
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use typed_builder::TypedBuilder;
+
+use crate::{EntityState, MainState};
+use parser::{Expr, Parser, Stmt};
+
+/// A Molang value. Missing values (never-set variables, `a ? b` with a false condition) are
+/// [`Value::Unset`], which reads as 0 but lets `??` pick its right side.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Value {
+    /// No value.
+    #[default]
+    Unset,
+    /// A number.
+    Number(f32),
+    /// A single-quoted string.
+    Text(Arc<str>),
+}
+
+impl Value {
+    /// The value as a number: unset and strings read 0.
+    #[must_use]
+    pub fn number(&self) -> f32 {
+        match self {
+            Self::Number(n) => *n,
+            Self::Unset | Self::Text(_) => 0.,
+        }
+    }
+
+    /// The value as a condition: non-zero numbers and non-empty strings are true.
+    #[must_use]
+    pub fn truthy(&self) -> bool {
+        match self {
+            Self::Unset => false,
+            Self::Number(n) => *n != 0.,
+            Self::Text(text) => !text.is_empty(),
+        }
+    }
+}
+
+impl From<f32> for Value {
+    /// A computed number; NaN becomes 0 as in YSM.
+    fn from(n: f32) -> Self {
+        Self::Number(if n.is_nan() { 0. } else { n })
+    }
+}
+
+impl From<bool> for Value {
+    /// A Molang boolean: 1 or 0.
+    fn from(value: bool) -> Self {
+        Self::Number(f32::from(value))
+    }
+}
+
+/// Assigns every entity variable (`v.*`) a slot, shared by all programs of one model.
+#[derive(Clone, Debug, Default)]
+pub struct VariableLayout {
+    /// Slot by lowercased name (`v.foo`, `v.roaming.bar`).
+    slots: HashMap<String, u16>,
+}
+
+impl VariableLayout {
+    /// The slot of `name`, allocating one on first use.
+    pub fn slot(&mut self, name: &str) -> u16 {
+        let next = u16::try_from(self.slots.len()).unwrap_or(u16::MAX);
+        *self.slots.entry(name.to_ascii_lowercase()).or_insert(next)
+    }
+
+    /// How many slots exist.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether no variable has a slot.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+/// One entity's variable values, indexed by [`VariableLayout`] slot.
+#[derive(Clone, Debug, Default)]
+pub struct Variables(Vec<Value>);
+
+impl Variables {
+    /// All of `layout`'s variables, unset.
+    #[must_use]
+    pub fn new(layout: &VariableLayout) -> Self {
+        Self(vec![Value::Unset; layout.len()])
+    }
+
+    /// The value in `slot`.
+    fn get(&self, slot: u16) -> Value {
+        self.0.get(usize::from(slot)).cloned().unwrap_or_default()
+    }
+
+    /// Stores `value` in `slot`, growing for slots allocated after this set was made.
+    fn set(&mut self, slot: u16, value: Value) {
+        let slot = usize::from(slot);
+        if slot >= self.0.len() {
+            self.0.resize(slot + 1, Value::Unset);
+        }
+        if let Some(cell) = self.0.get_mut(slot) {
+            *cell = value;
+        }
+    }
+}
+
+/// Everything a program reads and writes while it runs.
+#[derive(TypedBuilder)]
+pub struct Env<'a> {
+    /// The entity's variables.
+    pub vars: &'a mut Variables,
+    /// The entity's state this frame.
+    pub state: &'a EntityState,
+    /// The main controller's state this frame, for `ctrl.*`.
+    pub main: MainState,
+    /// The local time of the animation being sampled, for `q.anim_time`.
+    pub anim_time: f32,
+    /// The entity's random source.
+    pub rng: &'a mut fastrand::Rng,
+    /// YSM 2.x division: `x / 0` is 0 (models whose `origin_ver` is below 3).
+    pub legacy_division: bool,
+}
+
+/// Source that does not compile.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum MolangError {
+    /// A character that starts no token, or an unterminated string.
+    #[error("unexpected character at byte {at}")]
+    Lex {
+        /// Byte offset in the source.
+        at: usize,
+    },
+    /// Tokens that form no expression.
+    #[error("expected {expected} at byte {at}")]
+    Parse {
+        /// Byte offset in the source.
+        at: usize,
+        /// What the parser wanted there.
+        expected: &'static str,
+    },
+}
+
+/// A compiled Molang program.
+#[derive(Clone, Debug)]
+pub struct Program {
+    /// The statements in order.
+    body: Vec<Stmt>,
+    /// How many `t.*` slots it uses.
+    temps: u16,
+}
+
+impl Program {
+    /// Compiles `src`, giving its `v.*` names slots in `layout`. Builtin names this runtime
+    /// does not know compile to 0 and are added to `unknown`.
+    pub fn compile(
+        src: &str,
+        layout: &mut VariableLayout,
+        unknown: &mut BTreeSet<String>,
+    ) -> Result<Self, MolangError> {
+        let tokens = lexer::Token::tokenize(src)?;
+        let (body, temps) = Parser::new(tokens, layout, unknown).program()?;
+        Ok(Self { body, temps })
+    }
+
+    /// The program's value: what `return` gives, else its last expression statement's. The
+    /// result is always finite; unset values and strings read 0.
+    pub fn eval(&self, env: &mut Env<'_>) -> f32 {
+        let value = eval::Machine::new(env, self.temps).program(&self.body);
+        let number = value.number();
+        if number.is_finite() { number } else { 0. }
+    }
+
+    /// The number this program always gives, when it is a bare literal.
+    #[must_use]
+    pub fn constant(&self) -> Option<f32> {
+        match self.body.as_slice() {
+            [Stmt::Expr(Expr::Const(Value::Number(n)))] => Some(*n),
+            _ => None,
+        }
+    }
+}

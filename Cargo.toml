@@ -12,6 +12,7 @@ members = [
     "crates/voxel-render",
     "crates/voxel-world",
     "crates/voxel-worldgen",
+    "crates/voxel-ysm",
 ]
 
 [workspace.package]
@@ -69,6 +70,7 @@ voxel-player = { path = "crates/voxel-player" }
 voxel-render = { path = "crates/voxel-render" }
 voxel-world = { path = "crates/voxel-world" }
 voxel-worldgen = { path = "crates/voxel-worldgen" }
+voxel-ysm = { path = "crates/voxel-ysm" }
 
 # Engine
 # UI widgets, the settings file and system fonts back the in-game settings menu and CJK text.

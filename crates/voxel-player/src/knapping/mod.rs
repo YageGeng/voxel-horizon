@@ -23,7 +23,7 @@ use voxel_inventory::{
 };
 use voxel_world::DroppedItem;
 
-use crate::avatar::{ArmsOverride, OffHandTaken};
+use crate::avatar::{ArmsOverride, KnapArms, OffHandTaken};
 use crate::menu::{InventoryMenu, MenuControls};
 use crate::{
     GameSettings, HotbarSelection, Inventory, Look, PhysicsPos, Player,
@@ -356,21 +356,23 @@ impl Knapping {
         state.set_if_neq(Self::Striking(session, work));
     }
 
-    /// The arms' knapping action at `now`: a blow and its phase, the recoil and its phase,
-    /// or the flake held ready; nothing outside striking.
-    fn pose(&self, now: Duration) -> Option<(&'static str, Option<f32>)> {
+    /// The arms' knapping action at `now`: a blow (strike or recoil) and its phase, or the
+    /// flake held ready; nothing outside striking.
+    fn pose(&self, now: Duration) -> Option<KnapArms> {
         let Self::Striking(_, work) = self else {
             return None;
         };
         let phase = |start: Duration, length: Duration| {
-            Some(now.saturating_sub(start).div_duration_f32(length).min(1.))
+            now.saturating_sub(start).div_duration_f32(length).min(1.)
         };
         Some(match work.blow {
-            Some((start, Blow::Strike(_) | Blow::Follow)) => {
-                ("knapstrike", phase(start, STRIKE))
+            Some((start, Blow::Strike(_) | Blow::Follow)) => KnapArms::Blow {
+                phase: phase(start, STRIKE),
             },
-            Some((start, Blow::Bounce)) => ("knapbounce", phase(start, BOUNCE)),
-            None => ("knapready", None),
+            Some((start, Blow::Bounce)) => KnapArms::Blow {
+                phase: phase(start, BOUNCE),
+            },
+            None => KnapArms::Ready,
         })
     }
 

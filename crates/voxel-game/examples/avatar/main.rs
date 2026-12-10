@@ -1,4 +1,5 @@
-//! Capture a real first-person strike and third-person walking strike on a fixed-seed test platform.
+//! Capture first person looking down, the rear view standing still, a real first-person strike
+//! and a third-person walking strike on a fixed-seed test platform.
 //! Run with an existing output directory. Add `--frames` for 23 more PNGs at 20 Hz.
 //! Success requires all expected PNGs from this run. The showcase times out after 120 seconds.
 mod output;
@@ -52,7 +53,9 @@ fn main() -> AppExit {
                 Scene::prepare
                     .run_if(in_state(voxel_assets::GameState::InGame))
                     .run_if(not(resource_exists::<Frame>)),
-                Frame::advance.run_if(resource_exists::<Frame>),
+                (Frame::advance, Frame::aim)
+                    .chain()
+                    .run_if(resource_exists::<Frame>),
             )
                 .chain()
                 .before(PlayerSet::Input),
@@ -198,6 +201,32 @@ impl Frame {
 
     const REAR_STRIKE: u16 = 76;
 
+    /// First person looking at the feet, standing still: only the arms may show.
+    const LOOK_DOWN: u16 = 47;
+
+    /// The rear view of the avatar standing idle.
+    const REAR_IDLE: u16 = 40;
+
+    /// Turns the view 49° the other way from the standing body, which trails the stage's
+    /// 180° turn by 50°, for a three-quarter rear capture; then looks down for the first-person capture, then
+    /// back at the wall for the strikes.
+    fn aim(
+        frame: Res<'_, Frame>,
+        mut looks: Query<'_, '_, &mut Look, With<Player>>,
+    ) {
+        let (yaw, pitch) = match frame.0 {
+            34 => (std::f32::consts::PI - 49f32.to_radians(), -0.22),
+            42 => (std::f32::consts::PI, -0.22),
+            46 => (std::f32::consts::PI, -1.3),
+            49 => (std::f32::consts::PI, -0.22),
+            _ => return,
+        };
+        for mut look in &mut looks {
+            look.yaw = yaw;
+            look.pitch = pitch;
+        }
+    }
+
     /// The fixed rear pose must put the avatar's head over the reticle, against the wall behind.
     fn validate(&self, image: &Image) -> io::Result<()> {
         if self.0 != Self::REAR_STRIKE {
@@ -242,6 +271,8 @@ impl Frame {
         // Hold the last frame while late GPU readbacks arrive.
         frame.0 = (frame.0 + 1).min(Self::END);
         match frame.0 {
+            30 | 44 => keys.press(KeyCode::F5),
+            31 | 45 => keys.release(KeyCode::F5),
             50 => mouse.press(MouseButton::Left),
             56 => keys.press(KeyCode::KeyS),
             68 => {
@@ -307,6 +338,25 @@ impl Capture<'_, '_> {
                 );
                 exit.write(AppExit::error());
             }
+            return;
+        }
+        let still = match frame.0 {
+            Frame::LOOK_DOWN => Some(PlayerView::First),
+            Frame::REAR_IDLE => Some(PlayerView::Rear),
+            _ => None,
+        };
+        if let Some(view) = still {
+            if *capture.view != view {
+                tracing::error!(
+                    "invalid showcase frame {}: {:?}",
+                    frame.0,
+                    *capture.view
+                );
+                exit.write(AppExit::error());
+                return;
+            }
+            tracing::info!("capturing {:?} standing still", view);
+            out.request(&mut commands, frame.0);
             return;
         }
         // Keyframes fall between sequence samples so the window has at most one readback per frame.

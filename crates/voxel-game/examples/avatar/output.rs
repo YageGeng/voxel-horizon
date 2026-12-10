@@ -35,6 +35,8 @@ impl Output {
     /// Names every framebuffer required by the selected input script.
     pub(super) fn new(dir: &Path, mode: CaptureMode) -> Self {
         let mut files = BTreeMap::from([
+            (Frame::LOOK_DOWN, dir.join("first-down.png")),
+            (Frame::REAR_IDLE, dir.join("rear-idle.png")),
             (55, dir.join("first-strike.png")),
             (Frame::REAR_STRIKE, dir.join("walking-strike.png")),
         ]);
@@ -253,7 +255,12 @@ mod tests {
     #[test]
     fn stale_files_do_not_finish_the_scenario() {
         let mut probe = Probe::new("stale", 104, false);
-        for file in ["first-strike.png", "walking-strike.png"] {
+        for file in [
+            "first-down.png",
+            "rear-idle.png",
+            "first-strike.png",
+            "walking-strike.png",
+        ] {
             fs::write(probe.directory.join(file), b"old capture").unwrap();
         }
         probe.app.update();
@@ -291,6 +298,8 @@ mod tests {
     #[test]
     fn waits_for_late_pose_and_writes_all_pngs() {
         let mut probe = Probe::new("late", 104, true);
+        probe.deliver(Frame::LOOK_DOWN);
+        probe.deliver(Frame::REAR_IDLE);
         probe.deliver(55);
         probe.deliver(76);
         for frame in (24..90).step_by(3) {
@@ -305,7 +314,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(paths.len(), 25);
+        assert_eq!(paths.len(), 27);
         for path in paths {
             assert!(
                 fs::read(path.path())
@@ -319,6 +328,8 @@ mod tests {
     #[test]
     fn missing_written_keyframe_fails_final_check() {
         let mut probe = Probe::new("missing", 104, false);
+        probe.deliver(Frame::LOOK_DOWN);
+        probe.deliver(Frame::REAR_IDLE);
         probe.deliver(55);
         probe.deliver(76);
         fs::remove_file(probe.directory.join("first-strike.png")).unwrap();
