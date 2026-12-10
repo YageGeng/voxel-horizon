@@ -38,9 +38,9 @@ def hand_grip(scale):
     return {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * scale)], "scale": [scale] * 3}
 
 
-# Degrees the first-person grip turns about the fist's Y axis, which faces down the view: as in
-# MC's first person, where a sword's diagonal sprite leans about 30 degrees out of the view's edge,
-# tools lean out to the right in the main hand and, mirrored, to the left in the off hand.
+# Degrees the first-person grip turns about the fist's Y axis, which faces down the view. On screen
+# this leans tools about 22 degrees out from upright, as MC's diagonal sword sprite leans in first
+# person: out to the right in the main hand and, mirrored, to the left in the off hand.
 FIRST_PERSON_TILT = -45.0
 
 
@@ -65,7 +65,7 @@ def angles(m):
         x, z = math.atan2(m[2][1], m[1][1]), 0.0
     else:
         x, z = math.atan2(-m[1][2], m[2][2]), math.atan2(-m[0][1], m[0][0])
-    return [r(round(math.degrees(a), 1)) for a in (x, y, z)]
+    return [round(math.degrees(a), 1) + 0.0 for a in (x, y, z)]
 
 
 def first_person(grip):
@@ -312,8 +312,25 @@ def fallen_branch():
             "elements": elements}
 
 
+# Flat sprites held like tools (a stick): the tool grip, shifted for a sprite's shorter butt.
+SPRITE_GRIP = {"rotation": [-125, -90, 10], "translation": [0, 0, -2.2], "scale": [.42] * 3}
+
+
+def handheld():
+    """The `item/handheld` parent of held sprites, its first-person grip derived like the tools'."""
+    c = functools.partial(json.dumps, separators=(", ", ": "))
+    return "\n".join([
+        "{", '  "parent": "horizon:item/generated",', '  "display": {',
+        f'    "thirdperson_righthand": {c(SPRITE_GRIP)},',
+        f'    "firstperson_righthand": {c(first_person(SPRITE_GRIP))}',
+        "  }", "}"]) + "\n"
+
+
 def write(items, blocks):
-    """Writes the tool templates, hafted tools, loose stones and fallen branches."""
+    """Writes the held-sprite parent, tool templates, hafted tools, loose stones and fallen
+    branches."""
+    with open(os.path.join(items, "handheld.json"), "w") as out:
+        out.write(handheld())
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
         with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())

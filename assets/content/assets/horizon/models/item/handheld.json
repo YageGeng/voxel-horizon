@@ -1,15 +1,7 @@
 {
   "parent": "horizon:item/generated",
   "display": {
-    "thirdperson_righthand": {
-      "rotation": [-125, -90, 10],
-      "translation": [0, 0, -2.2],
-      "scale": [0.42, 0.42, 0.42]
-    },
-    "firstperson_righthand": {
-      "rotation": [-180, -45, -45],
-      "translation": [1.556, 0, -1.556],
-      "scale": [0.42, 0.42, 0.42]
-    }
+    "thirdperson_righthand": {"rotation": [-125, -90, 10], "translation": [0, 0, -2.2], "scale": [0.42, 0.42, 0.42]},
+    "firstperson_righthand": {"rotation": [-180.0, -45.0, -45.0], "translation": [1.556, 0.0, -1.556], "scale": [0.42, 0.42, 0.42]}
   }
 }

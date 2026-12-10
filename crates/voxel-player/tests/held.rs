@@ -95,7 +95,7 @@ fn grip_follows_the_selected_hotbar_item() {
     assert!(held(&mut app, grip).is_empty());
 }
 
-/// First person looks at the same hand, so every view and camera shows the one hand pose.
+/// A grip's pose depends only on which arms it belongs to, never on the view or camera.
 #[test]
 fn grip_pose_ignores_the_view() {
     let (mut app, grip) = scene();

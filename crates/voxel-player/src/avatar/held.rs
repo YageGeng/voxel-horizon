@@ -54,15 +54,15 @@ impl HeldModel {
             let Some(visual) = renderer.visual(item) else {
                 continue;
             };
-            let display = visual.display;
             let right = if first_person {
-                display.first_person
+                visual.display.first_person
             } else {
-                display.third_person
+                visual.display.third_person
             };
-            let pose = match hand {
-                Hand::Main => right,
-                Hand::Off => right.mirrored(),
+            let pose = if hand == Hand::Off {
+                right.mirrored()
+            } else {
+                right
             };
             let mut model = commands.spawn((
                 Self(item),
