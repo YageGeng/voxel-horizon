@@ -70,8 +70,9 @@ impl Builtin {
 pub(super) enum Function {
     /// A `math.*` function.
     Math(Math),
-    /// `ysm.first_order`/`ysm.second_order`: physics comes in a later sub-project, so the
-    /// filter passes its input (the second argument) through, as YSM does on its first frame.
+    /// `ysm.first_order`/`ysm.second_order` whose name is not a string literal: no system
+    /// can be told apart, so the input (the second argument) passes through, as on a
+    /// system's first frame.
     Passthrough,
     /// A side effect this runtime does not perform (particles, sounds, bone queries): 0.
     Inert,

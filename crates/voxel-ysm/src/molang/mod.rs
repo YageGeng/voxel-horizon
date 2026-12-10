@@ -5,6 +5,7 @@ mod builtin;
 mod eval;
 mod lexer;
 mod parser;
+mod system;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{EntityState, MainState};
 use parser::{Expr, Parser, Stmt};
+use system::Systems;
 
 /// A Molang value. Missing values (never-set variables, `a ? b` with a false condition) are
 /// [`Value::Unset`], which reads as 0 but lets `??` pick its right side.
@@ -62,11 +64,14 @@ impl From<bool> for Value {
     }
 }
 
-/// Assigns every entity variable (`v.*`) a slot, shared by all programs of one model.
+/// Assigns every entity variable (`v.*`) and every named physics system a slot, shared by
+/// all programs of one model.
 #[derive(Clone, Debug, Default)]
 pub struct VariableLayout {
     /// Slot by lowercased name (`v.foo`, `v.roaming.bar`).
     slots: HashMap<String, u16>,
+    /// Slot by system key: kind, name and arguments, exactly as written.
+    systems: HashMap<String, u16>,
 }
 
 impl VariableLayout {
@@ -76,7 +81,15 @@ impl VariableLayout {
         *self.slots.entry(name.to_ascii_lowercase()).or_insert(next)
     }
 
-    /// How many slots exist.
+    /// The slot of the `ysm.first_order`/`ysm.second_order` system identified by `key` (its
+    /// kind, name and arguments), allocating one on first use. Keys are compared exactly,
+    /// unlike variable names.
+    pub(crate) fn system(&mut self, key: &str) -> u16 {
+        let next = u16::try_from(self.systems.len()).unwrap_or(u16::MAX);
+        *self.systems.entry(key.to_owned()).or_insert(next)
+    }
+
+    /// How many variable slots exist.
     #[must_use]
     pub fn len(&self) -> usize {
         self.slots.len()
@@ -89,29 +102,45 @@ impl VariableLayout {
     }
 }
 
-/// One entity's variable values, indexed by [`VariableLayout`] slot.
+/// One entity's variable values and physics systems, indexed by [`VariableLayout`] slot.
 #[derive(Clone, Debug, Default)]
-pub struct Variables(Vec<Value>);
+pub struct Variables {
+    /// Each variable's value.
+    values: Vec<Value>,
+    /// The named physics systems.
+    systems: Systems,
+}
 
 impl Variables {
-    /// All of `layout`'s variables, unset.
+    /// All of `layout`'s variables, unset, and no system sampled yet.
     #[must_use]
     pub fn new(layout: &VariableLayout) -> Self {
-        Self(vec![Value::Unset; layout.len()])
+        Self {
+            values: vec![Value::Unset; layout.len()],
+            systems: Systems::new(layout.systems.len()),
+        }
+    }
+
+    /// Starts a frame `dt` seconds after the last, so each physics system advances once.
+    pub fn begin(&mut self, dt: f32) {
+        self.systems.begin(dt);
     }
 
     /// The value in `slot`.
     fn get(&self, slot: u16) -> Value {
-        self.0.get(usize::from(slot)).cloned().unwrap_or_default()
+        self.values
+            .get(usize::from(slot))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Stores `value` in `slot`, growing for slots allocated after this set was made.
     fn set(&mut self, slot: u16, value: Value) {
         let slot = usize::from(slot);
-        if slot >= self.0.len() {
-            self.0.resize(slot + 1, Value::Unset);
+        if slot >= self.values.len() {
+            self.values.resize(slot + 1, Value::Unset);
         }
-        if let Some(cell) = self.0.get_mut(slot) {
+        if let Some(cell) = self.values.get_mut(slot) {
             *cell = value;
         }
     }

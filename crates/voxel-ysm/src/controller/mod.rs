@@ -210,6 +210,7 @@ impl Animator {
         let (main_restart, off_restart) =
             (starts(main_before, main_now), starts(off_before, off_now));
         self.strokes = strokes;
+        self.vars.begin(input.dt);
         let mut env = Env::builder()
             .vars(&mut self.vars)
             .state(input.state)
@@ -282,6 +283,7 @@ impl Animator {
     /// model.
     pub fn update_arm(&mut self, input: &FrameInput<'_>) -> Option<&Pose> {
         let bones = self.pack.arm.as_ref()?.skeleton.bones.len();
+        self.arm_vars.begin(input.dt);
         let mut env = Env::builder()
             .vars(&mut self.arm_vars)
             .state(input.state)

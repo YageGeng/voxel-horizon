@@ -6,6 +6,7 @@ use typed_builder::TypedBuilder;
 
 use super::builtin::{Builtin, Function};
 use super::lexer::{Kind, Token};
+use super::system::SystemKind;
 use super::{MolangError, Value, VariableLayout};
 
 /// A statement.
@@ -69,6 +70,8 @@ pub(super) enum Expr {
     Block(Vec<Stmt>),
     /// `loop(count, body)`.
     Loop(Box<Expr>, Box<Expr>),
+    /// A physics system by slot, with its arguments after the name.
+    System(SystemKind, u16, Vec<Expr>),
 }
 
 /// Binding power of prefix operators.
@@ -400,6 +403,24 @@ impl<'a> Parser<'a> {
         // Context queries and user functions come with later sub-projects.
         if name.starts_with("c.") || name.starts_with("fn.") {
             return unset;
+        }
+        let kind = match name.as_str() {
+            "ysm.first_order" => Some(SystemKind::First),
+            "ysm.second_order" => Some(SystemKind::Second),
+            _ => None,
+        };
+        // A system named by a string literal gets its own state, shared by every call alike
+        // in kind, name and arguments: a repeated expression advances once per frame, while
+        // calls that reuse a name for another input (mirrored hair) follow their own. Any
+        // other name passes its input through.
+        if let (
+            Some(kind),
+            Some([Expr::Const(Value::Text(system)), rest @ ..]),
+        ) = (kind, args.as_deref())
+        {
+            let slot =
+                self.layout.system(&format!("{kind:?} {system} {rest:?}"));
+            return Ok(Expr::System(kind, slot, rest.to_vec()));
         }
         if let Some(args) = args
             && let Some(function) = Function::resolve(&name)

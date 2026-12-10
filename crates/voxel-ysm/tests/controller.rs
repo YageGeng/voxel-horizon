@@ -11,25 +11,48 @@ use voxel_ysm::{EntityState, MainState};
 /// A pack whose skeleton is `Body`, `RightArm` and `Head` with child `Head2`, animated by
 /// `animations` (the JSON object under `"animations"`).
 fn pack(animations: &str) -> Arc<Pack> {
-    let manifest = br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
+    pack_with_arm(animations, None)
+}
+
+/// [`pack`], plus first-person arms (a `RightArm` bone) animated by `arm_animations` when
+/// given.
+fn pack_with_arm(animations: &str, arm_animations: Option<&str>) -> Arc<Pack> {
+    let manifest = if arm_animations.is_some() {
+        br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
+        "files":{"player":{"model":{"main":"main.json","arm":"arm.json"},
+        "animation":{"main":"main.animation.json","fp_arm":"arm.animation.json"},
+        "texture":["skin.png"]}}}"#
+            .as_slice()
+    } else {
+        br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
         "files":{"player":{"model":{"main":"main.json"},
-        "animation":{"main":"main.animation.json"},"texture":["skin.png"]}}}"#;
+        "animation":{"main":"main.animation.json"},"texture":["skin.png"]}}}"#
+            .as_slice()
+    };
     let geometry = br#"{"format_version":"1.12.0","minecraft:geometry":[{
         "description":{"texture_width":64,"texture_height":64},
         "bones":[{"name":"Body","pivot":[0,12,0]},
                  {"name":"RightArm","pivot":[-5,22,0]},
                  {"name":"Head","pivot":[0,24,0]},
                  {"name":"Head2","parent":"Head","pivot":[0,28,0]}]}]}"#;
-    let files = HashMap::from([
+    let animation_file = |animations: &str| {
+        format!(r#"{{"format_version":"1.8.0","animations":{animations}}}"#)
+            .into_bytes()
+    };
+    let mut files = HashMap::from([
         ("main.json".to_owned(), geometry.to_vec()),
-        (
-            "main.animation.json".to_owned(),
-            format!(
-                r#"{{"format_version":"1.8.0","animations":{animations}}}"#
-            )
-            .into_bytes(),
-        ),
+        ("main.animation.json".to_owned(), animation_file(animations)),
     ]);
+    if let Some(arm_animations) = arm_animations {
+        let arm = br#"{"format_version":"1.12.0","minecraft:geometry":[{
+            "description":{"texture_width":64,"texture_height":64},
+            "bones":[{"name":"RightArm","pivot":[-5,22,0]}]}]}"#;
+        files.insert("arm.json".to_owned(), arm.to_vec());
+        files.insert(
+            "arm.animation.json".to_owned(),
+            animation_file(arm_animations),
+        );
+    }
     let (pack, diagnostics) =
         Pack::build(Manifest::parse(manifest).expect("manifest"), &files)
             .expect("builds");
@@ -342,4 +365,60 @@ fn shipped_default_animates_finitely() {
         }
     }
     eprintln!("{:?} per frame", started.elapsed() / frames);
+}
+
+/// Idle animation swinging `Head2` by a second-order system following the turning speed.
+const SWAY: &str = r#"{"idle":{"loop":true,"bones":{"Head2":{"rotation":
+    ["ysm.second_order('hair', q.yaw_speed, 2, 0.3, 0)",0,0]}}}}"#;
+
+/// A model's physics lags a change, swings past it and settles once the change stops.
+#[test]
+fn second_order_sways_and_settles() {
+    let mut rig = Rig::new(SWAY);
+    rig.run(0.5);
+    near(rig.pitch("Head2"), 0.);
+    rig.state.yaw_speed = 20.;
+    rig.run(0.05);
+    assert!(rig.pitch("Head2").abs() < 20., "{}", rig.pitch("Head2"));
+    let mut swing = 0f32;
+    for _ in 0..100 {
+        rig.step(0.01);
+        swing = swing.max(rig.pitch("Head2").abs());
+    }
+    assert!(swing > 20.5, "{swing}");
+    rig.state.yaw_speed = 0.;
+    rig.run(4.);
+    near(rig.pitch("Head2"), 0.);
+}
+
+/// Running the first-person arms, whose animation samples the same system, between body
+/// frames does not speed up the body's physics.
+#[test]
+fn arm_and_body_advance_separately() {
+    let arm = r#"{"parallel0":{"loop":true,"bones":{"RightArm":{"rotation":
+        ["ysm.second_order('hair', q.yaw_speed, 2, 0.3, 0)",0,0]}}}}"#;
+    let mut body = Rig::new(SWAY);
+    let pack = pack_with_arm(SWAY, Some(arm));
+    let mut both = Rig {
+        animator: Animator::new(Arc::clone(&pack), 1),
+        pack,
+        ..Rig::new(SWAY)
+    };
+    // Rest first, then turn, so the systems have something to follow.
+    for i in 0..30 {
+        if i == 5 {
+            body.state.yaw_speed = 20.;
+            both.state.yaw_speed = 20.;
+        }
+        body.step(0.01);
+        both.step(0.01);
+        let input = FrameInput::builder()
+            .state(&both.state)
+            .main_hand(&both.main_hand)
+            .off_hand(&both.off_hand)
+            .dt(0.01)
+            .build();
+        assert!(both.animator.update_arm(&input).is_some());
+    }
+    assert_eq!(body.bone("Head2"), both.bone("Head2"));
 }

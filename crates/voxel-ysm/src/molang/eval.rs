@@ -74,6 +74,12 @@ impl<'e, 'a> Machine<'e, 'a> {
                 .unwrap_or_default(),
             Expr::Builtin(builtin) => Value::Number(builtin.read(self.env)),
             Expr::Call(function, args) => self.call(*function, args)?,
+            Expr::System(kind, slot, args) => {
+                let [input, params @ ..] = self.args::<4>(args)?;
+                Value::from(
+                    self.env.vars.systems.sample(*slot, *kind, input, params),
+                )
+            },
             Expr::Neg(operand) => Value::from(-self.eval(operand)?.number()),
             Expr::Not(operand) => Value::from(!self.eval(operand)?.truthy()),
             Expr::Binary(op, lhs, rhs) => {
@@ -129,20 +135,29 @@ impl<'e, 'a> Machine<'e, 'a> {
         })
     }
 
-    /// Calls `function` with `args` evaluated in order. Every argument runs for its side
-    /// effects; no function reads past the third, so only those are kept.
-    fn call(
+    /// `args` evaluated in order as numbers. Every argument runs for its side effects; only
+    /// the first `N` are kept, and missing ones read 0.
+    fn args<const N: usize>(
         &mut self,
-        function: Function,
         args: &[Expr],
-    ) -> Result<Value, Escape> {
-        let mut values = [0.; MAX_ARGS];
+    ) -> Result<[f32; N], Escape> {
+        let mut values = [0.; N];
         for (i, arg) in args.iter().enumerate() {
             let value = self.eval(arg)?.number();
             if let Some(slot) = values.get_mut(i) {
                 *slot = value;
             }
         }
+        Ok(values)
+    }
+
+    /// Calls `function` with `args` evaluated in order; no function reads past the third.
+    fn call(
+        &mut self,
+        function: Function,
+        args: &[Expr],
+    ) -> Result<Value, Escape> {
+        let values = self.args::<MAX_ARGS>(args)?;
         Ok(match function {
             Function::Math(math) => {
                 Value::from(math.apply(&values, self.env.rng))

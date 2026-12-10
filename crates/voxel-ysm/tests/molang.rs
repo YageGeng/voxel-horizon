@@ -165,3 +165,141 @@ fn literals_fold_to_constants() {
         Program::compile("q.anim_time", &mut layout, &mut unknown).expect("ok");
     assert_eq!(expr.constant(), None);
 }
+
+/// Programs sharing one model's layout, evaluated frame by frame for one entity.
+struct Frames {
+    /// The programs, in evaluation order.
+    programs: Vec<Program>,
+    /// The entity's variables and systems.
+    vars: Variables,
+    /// The entity's random source.
+    rng: fastrand::Rng,
+}
+
+impl Frames {
+    /// Compiles `sources` against `layout`.
+    fn new(layout: &mut VariableLayout, sources: &[&str]) -> Self {
+        let mut unknown = BTreeSet::new();
+        let programs = sources
+            .iter()
+            .map(|src| {
+                Program::compile(src, layout, &mut unknown).expect("compiles")
+            })
+            .collect();
+        Self {
+            programs,
+            vars: Variables::new(layout),
+            rng: fastrand::Rng::with_seed(3),
+        }
+    }
+
+    /// Runs one frame `dt` seconds long at `ground_speed`, giving each program's value.
+    fn frame(&mut self, ground_speed: f32, dt: f32) -> Vec<f32> {
+        self.vars.begin(dt);
+        let state = EntityState::builder().ground_speed(ground_speed).build();
+        let mut env = Env::builder()
+            .vars(&mut self.vars)
+            .state(&state)
+            .main(MainState::Idle)
+            .anim_time(0.)
+            .rng(&mut self.rng)
+            .legacy_division(false)
+            .build();
+        self.programs.iter().map(|p| p.eval(&mut env)).collect()
+    }
+}
+
+/// A second-order system trails a jump in its input, then settles on it.
+#[test]
+fn second_order_lags_its_input() {
+    let mut layout = VariableLayout::default();
+    let mut frames = Frames::new(
+        &mut layout,
+        &["ysm.second_order('hair', q.ground_speed, 2, 0.5, 0)"],
+    );
+    assert_eq!(frames.frame(0., 0.05), [0.]);
+    // The step's first frame only gathers speed; the second has moved.
+    frames.frame(10., 0.05);
+    let lagging = frames.frame(10., 0.05)[0];
+    assert!(lagging > 0. && lagging < 10., "{lagging}");
+    let mut last = lagging;
+    for _ in 0..200 {
+        last = frames.frame(10., 0.05)[0];
+    }
+    assert!((last - 10.).abs() < 0.01, "{last}");
+}
+
+/// The same call in two programs is one system, advanced once per frame.
+#[test]
+fn same_name_shares_state() {
+    let mut layout = VariableLayout::default();
+    let mut frames = Frames::new(
+        &mut layout,
+        &[
+            "ysm.second_order('胸部', q.ground_speed, 2, 0.5, 0)",
+            "2 * ysm.second_order('胸部', q.ground_speed, 2, 0.5, 0)",
+        ],
+    );
+    frames.frame(0., 0.05);
+    let mut one = 0.;
+    for _ in 0..10 {
+        let [first, second] = frames.frame(10., 0.05)[..] else {
+            panic!("two programs");
+        };
+        assert_eq!(second, 2. * first);
+        one = first;
+    }
+    assert!(one > 0. && one < 10., "{one}");
+}
+
+/// A system named by anything but a string literal passes its input through.
+#[test]
+fn non_literal_name_passes_input() {
+    let mut layout = VariableLayout::default();
+    let mut frames =
+        Frames::new(&mut layout, &["ysm.second_order(v.n, 7, 2, 0.5, 0)"]);
+    for _ in 0..5 {
+        assert_eq!(frames.frame(0., 0.05), [7.]);
+    }
+}
+
+/// A name used by both orders gives two systems, each finite.
+#[test]
+fn mixed_kinds_stay_apart() {
+    let mut layout = VariableLayout::default();
+    let mut frames = Frames::new(
+        &mut layout,
+        &[
+            "ysm.second_order('x', q.ground_speed, 2, 0.5, 0)",
+            "ysm.first_order('x', q.ground_speed, 3)",
+        ],
+    );
+    frames.frame(0., 0.05);
+    for _ in 0..10 {
+        let [second, first] = frames.frame(1., 0.05)[..] else {
+            panic!("two programs");
+        };
+        assert!(second.is_finite() && first.is_finite());
+    }
+}
+
+/// Calls sharing a name but not an input follow their own inputs, as the default model's
+/// mirrored hair expects; calls alike in every argument still share one system.
+#[test]
+fn same_name_with_other_inputs_stays_apart() {
+    let mut layout = VariableLayout::default();
+    let mut frames = Frames::new(
+        &mut layout,
+        &[
+            "ysm.second_order('hair', -q.ground_speed, 2, 0.5, 0)",
+            "ysm.second_order('hair', q.ground_speed, 2, 0.5, 0)",
+        ],
+    );
+    frames.frame(0., 0.05);
+    for _ in 0..10 {
+        let [mirrored, plain] = frames.frame(10., 0.05)[..] else {
+            panic!("two programs");
+        };
+        assert_eq!(mirrored, -plain);
+    }
+}
