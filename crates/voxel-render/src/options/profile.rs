@@ -6,9 +6,9 @@ use bevy::prelude::*;
 use wgpu_types::DeviceType;
 
 use super::{
-    AntiAliasing, AtmosphereOptions, LightingOptions, PostOptions,
-    ShaderOptions, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
-    ToneMapper, WaterOptions, WaterReflections,
+    AntiAliasing, AtmosphereOptions, ColoredLight, LightingOptions, Occlusion,
+    PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize, ShadowOptions,
+    ShaftQuality, SoftShadows, ToneMapper, WaterOptions, WaterReflections,
 };
 
 /// A complete set of shader options, from integrated GPUs to the most capable cards.
@@ -80,9 +80,36 @@ impl ShaderProfile {
             Self::High => WaterReflections::Low,
             Self::Ultra => WaterReflections::High,
         };
+        // Occlusion from medium; soft shadows need TAA, which starts at high; colored light,
+        // which floods a volume every frame, from high.
+        let (occlusion, soft_shadows, colored_light) = match self {
+            Self::Low => (Occlusion::Off, SoftShadows::Off, ColoredLight::Off),
+            Self::Medium => {
+                (Occlusion::Low, SoftShadows::Off, ColoredLight::Off)
+            }
+            Self::High => {
+                (Occlusion::Low, SoftShadows::Medium, ColoredLight::Near)
+            }
+            Self::Ultra => {
+                (Occlusion::High, SoftShadows::Large, ColoredLight::Far)
+            }
+        };
         ShaderOptions::builder()
-            .shadows(ShadowOptions { map_size, cascades })
-            .lighting(LightingOptions { emission: rich })
+            .shadows(ShadowOptions {
+                map_size,
+                cascades,
+                soft_shadows,
+            })
+            .lighting(
+                LightingOptions::builder()
+                    .emission(rich)
+                    .ambient(rich)
+                    .occlusion(occlusion)
+                    .colored_light(colored_light)
+                    .held_light(rich)
+                    .cave_brightness(1.0)
+                    .build(),
+            )
             .atmosphere(
                 AtmosphereOptions::builder()
                     .cave_fog(rich)
@@ -253,6 +280,48 @@ mod tests {
             assert_eq!(post.tone_mapper, ToneMapper::Aces, "{profile:?}");
             assert!((post.saturation - 1.0).abs() < 1e-6, "{profile:?}");
             assert_eq!(options.water, water, "{profile:?}");
+        }
+        // Lighting added in the diffuse and ambient step: soft shadows need TAA, so medium,
+        // which runs MSAA, keeps them off.
+        for (profile, occlusion, soft, colored) in [
+            (
+                ShaderProfile::Low,
+                Occlusion::Off,
+                SoftShadows::Off,
+                ColoredLight::Off,
+            ),
+            (
+                ShaderProfile::Medium,
+                Occlusion::Low,
+                SoftShadows::Off,
+                ColoredLight::Off,
+            ),
+            (
+                ShaderProfile::High,
+                Occlusion::Low,
+                SoftShadows::Medium,
+                ColoredLight::Near,
+            ),
+            (
+                ShaderProfile::Ultra,
+                Occlusion::High,
+                SoftShadows::Large,
+                ColoredLight::Far,
+            ),
+        ] {
+            let options = profile.options();
+            let lighting = options.lighting;
+            assert_eq!(lighting.occlusion, occlusion, "{profile:?}");
+            assert_eq!(options.shadows.soft_shadows, soft, "{profile:?}");
+            assert_eq!(lighting.colored_light, colored, "{profile:?}");
+            // Integrated GPUs keep the cheaper old cell light and no held light.
+            let rich = profile != ShaderProfile::Low;
+            assert_eq!(lighting.ambient, rich, "{profile:?}");
+            assert_eq!(lighting.held_light, rich, "{profile:?}");
+            assert!(
+                (lighting.cave_brightness - 1.0).abs() < 1e-6,
+                "{profile:?}"
+            );
         }
     }
 

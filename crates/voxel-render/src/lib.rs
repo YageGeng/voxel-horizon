@@ -3,6 +3,7 @@
 
 mod biome_map;
 mod environment;
+mod lighting;
 mod material;
 mod mesh;
 mod mining;
@@ -19,6 +20,10 @@ pub use environment::{
     BorderFog, CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer,
     FogSettings, HeightLayer, SkyLight, TerrainFog,
 };
+pub use lighting::{
+    ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
+    ScreenSpaceOcclusion, StateLight,
+};
 pub use material::{
     DebugView, FogLayers, ItemMaterial, ItemMaterials, ItemSurface,
     LayerMaterials, VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
@@ -30,10 +35,11 @@ pub use mesh::{
 };
 pub use mining::{CrackTarget, MiningCracks};
 pub use options::{
-    AntiAliasing, AtmosphereOptions, AutoProfile, Choices, LightingOptions,
-    OptionDomain, OptionValue, PostOptions, ShaderOption, ShaderOptions,
-    ShaderProfile, ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality,
-    ToneMapper, UnknownProfile, WaterOptions, WaterReflections,
+    AntiAliasing, AtmosphereOptions, AutoProfile, Choices, ColoredLight,
+    LightingOptions, Occlusion, OptionDomain, OptionValue, PostOptions,
+    ShaderOption, ShaderOptions, ShaderProfile, ShadowCascades, ShadowMapSize,
+    ShadowOptions, ShaftQuality, SoftShadows, ToneMapper, UnknownProfile,
+    WaterOptions, WaterReflections,
 };
 pub use pipeline::{LightShafts, ScaledFrame};
 pub use water::{
@@ -78,6 +84,7 @@ impl Plugin for VoxelRenderPlugin {
             environment::SkyProbePlugin,
             pipeline::ShaderPipelinePlugin,
             options::ShaderOptionsPlugin,
+            lighting::LightingPlugin,
         ))
         .init_resource::<DayTime>()
         .add_systems(
@@ -99,7 +106,10 @@ impl Plugin for VoxelRenderPlugin {
                 ),
                 SkyLight::follow.run_if(
                     resource_exists::<SkyLight>.and_then(
-                        resource_changed::<DayTime>
+                        resource_exists_and_changed::<DayTime>
+                            .or_eager(
+                                resource_exists_and_changed::<ShaderOptions>,
+                            )
                             .or_eager(resource_added::<SkyLight>),
                     ),
                 ),

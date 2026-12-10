@@ -172,6 +172,9 @@ mod tests {
             (ShaderOption::LightShafts, OptionValue::Index(3)),
             (ShaderOption::RenderScale, OptionValue::Number(0.75)),
             (ShaderOption::WaterReflections, OptionValue::Index(2)),
+            (ShaderOption::Occlusion, OptionValue::Index(2)),
+            (ShaderOption::SoftShadows, OptionValue::Index(3)),
+            (ShaderOption::ColoredLight, OptionValue::Index(2)),
         ] {
             settings.edit(ShaderProfile::High, option, value);
         }

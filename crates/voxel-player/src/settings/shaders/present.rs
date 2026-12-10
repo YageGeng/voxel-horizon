@@ -69,13 +69,19 @@ pub(crate) trait ShaderPresentation {
 }
 
 impl ShaderPresentation for ShaderOption {
-    /// Lighting for shadow and emission options, atmosphere for fog and light shafts, water
-    /// for the water surface, post-processing for the rest.
+    /// Lighting for shadow, emission, occlusion and block light options, atmosphere for fog
+    /// and light shafts, water for the water surface, post-processing for the rest.
     fn category(self) -> ShaderCategory {
         match self {
             Self::ShadowMapSize
             | Self::ShadowCascades
-            | Self::TextureEmission => ShaderCategory::Lighting,
+            | Self::SoftShadows
+            | Self::TextureEmission
+            | Self::AmbientModel
+            | Self::Occlusion
+            | Self::ColoredLight
+            | Self::HeldLight
+            | Self::CaveBrightness => ShaderCategory::Lighting,
             Self::CaveFog
             | Self::MorningMist
             | Self::SunGlow
@@ -101,6 +107,12 @@ impl ShaderPresentation for ShaderOption {
             Self::ShadowMapSize => "settings.shader.shadow_map_size",
             Self::ShadowCascades => "settings.shader.shadow_cascades",
             Self::TextureEmission => "settings.shader.texture_emission",
+            Self::SoftShadows => "settings.shader.soft_shadows",
+            Self::Occlusion => "settings.shader.occlusion",
+            Self::ColoredLight => "settings.shader.colored_light",
+            Self::HeldLight => "settings.shader.held_light",
+            Self::AmbientModel => "settings.shader.ambient_model",
+            Self::CaveBrightness => "settings.shader.cave_brightness",
             Self::AntiAliasing => "settings.shader.anti_aliasing",
             Self::Sharpening => "settings.shader.sharpening",
             Self::Bloom => "settings.shader.bloom",
@@ -128,6 +140,12 @@ impl ShaderPresentation for ShaderOption {
             Self::ShadowMapSize => "settings.shader.shadow_map_size.desc",
             Self::ShadowCascades => "settings.shader.shadow_cascades.desc",
             Self::TextureEmission => "settings.shader.texture_emission.desc",
+            Self::SoftShadows => "settings.shader.soft_shadows.desc",
+            Self::Occlusion => "settings.shader.occlusion.desc",
+            Self::ColoredLight => "settings.shader.colored_light.desc",
+            Self::HeldLight => "settings.shader.held_light.desc",
+            Self::AmbientModel => "settings.shader.ambient_model.desc",
+            Self::CaveBrightness => "settings.shader.cave_brightness.desc",
             Self::AntiAliasing => "settings.shader.anti_aliasing.desc",
             Self::Sharpening => "settings.shader.sharpening.desc",
             Self::Bloom => "settings.shader.bloom.desc",
@@ -178,6 +196,22 @@ impl ShaderPresentation for ShaderOption {
                 "settings.shader.light_shafts.medium",
                 "settings.shader.light_shafts.high",
             ],
+            Self::SoftShadows => &[
+                "settings.shader.soft_shadows.off",
+                "settings.shader.soft_shadows.small",
+                "settings.shader.soft_shadows.medium",
+                "settings.shader.soft_shadows.large",
+            ],
+            Self::Occlusion => &[
+                "settings.shader.occlusion.off",
+                "settings.shader.occlusion.low",
+                "settings.shader.occlusion.high",
+            ],
+            Self::ColoredLight => &[
+                "settings.shader.colored_light.off",
+                "settings.shader.colored_light.near",
+                "settings.shader.colored_light.far",
+            ],
             Self::WaterReflections => &[
                 "settings.shader.water_reflections.sky",
                 "settings.shader.water_reflections.low",
@@ -186,6 +220,9 @@ impl ShaderPresentation for ShaderOption {
             Self::Sharpening
             | Self::Bloom
             | Self::TextureEmission
+            | Self::AmbientModel
+            | Self::HeldLight
+            | Self::CaveBrightness
             | Self::EyeAdaptation
             | Self::ExposureCompensation
             | Self::Saturation

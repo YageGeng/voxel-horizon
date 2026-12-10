@@ -45,6 +45,10 @@ pub struct BlockDef {
     /// Flowing-surface texture of a fluid, a layer of the fluid texture array.
     #[builder(default)]
     pub flow_texture: Option<crate::TextureRef>,
+    /// Linear RGB of the light the block emits; `None` takes
+    /// [`BlockRegistry::DEFAULT_LIGHT_COLOR`].
+    #[builder(default)]
+    pub light_color: Option<Vec3>,
     /// Optional interactions compiled once all block tags are available.
     #[builder(default, setter(skip))]
     pub(crate) behavior: Option<Box<crate::behavior::BlockBehavior>>,
@@ -149,6 +153,18 @@ pub struct BlockRegistry {
 }
 
 impl BlockRegistry {
+    /// Warm color of block light from sources that author none; the voxel shaders'
+    /// `LAMP_COLOR` holds the same value.
+    pub const DEFAULT_LIGHT_COLOR: Vec3 = Vec3::new(1.0, 0.73, 0.40);
+
+    /// Linear RGB of the light a state's block emits.
+    #[must_use]
+    pub fn light_color(&self, id: BlockId) -> Vec3 {
+        self.block_of(id)
+            .light_color
+            .unwrap_or(Self::DEFAULT_LIGHT_COLOR)
+    }
+
     /// Maximum propagation radius supported by the loaded content.
     #[must_use]
     pub fn max_light_emission(&self) -> u8 {
@@ -412,5 +428,6 @@ static AIR_DEF: BlockDef = BlockDef {
     exposed_height: 1.0,
     view_medium: ViewMedium::Air,
     flow_texture: None,
+    light_color: None,
     behavior: None,
 };

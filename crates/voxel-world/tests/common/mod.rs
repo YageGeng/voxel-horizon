@@ -254,6 +254,10 @@ pub fn item(app: &App, name: &str) -> Item {
 }
 
 /// Moves the anchor to `pos`.
+#[allow(
+    dead_code,
+    reason = "shared fixture; only the streaming test crates move the anchor"
+)]
 pub fn move_anchor(app: &mut App, pos: Vec3) {
     let world = app.world_mut();
     let mut q = world.query_filtered::<(&mut Transform, &mut GlobalTransform), With<StreamingAnchor>>();

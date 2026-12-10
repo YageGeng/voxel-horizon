@@ -6,8 +6,9 @@
 use std::ops::RangeInclusive;
 
 use super::{
-    AntiAliasing, AtmosphereOptions, PostOptions, ShaderOptions,
-    ShadowCascades, ShadowMapSize, ShaftQuality, ToneMapper, WaterReflections,
+    AntiAliasing, AtmosphereOptions, ColoredLight, LightingOptions, Occlusion,
+    PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize, ShaftQuality,
+    SoftShadows, ToneMapper, WaterReflections,
 };
 
 /// One option's value, as the settings screen passes it around.
@@ -44,8 +45,20 @@ pub enum ShaderOption {
     ShadowMapSize,
     /// [`ShadowOptions::cascades`](super::ShadowOptions::cascades).
     ShadowCascades,
-    /// [`LightingOptions::emission`](super::LightingOptions::emission).
+    /// [`ShadowOptions::soft_shadows`](super::ShadowOptions::soft_shadows).
+    SoftShadows,
+    /// [`LightingOptions::emission`].
     TextureEmission,
+    /// [`LightingOptions::ambient`].
+    AmbientModel,
+    /// [`LightingOptions::occlusion`].
+    Occlusion,
+    /// [`LightingOptions::colored_light`].
+    ColoredLight,
+    /// [`LightingOptions::held_light`].
+    HeldLight,
+    /// [`LightingOptions::cave_brightness`].
+    CaveBrightness,
     /// [`AtmosphereOptions::cave_fog`].
     CaveFog,
     /// [`AtmosphereOptions::morning_mist`].
@@ -111,10 +124,16 @@ pub trait Choices: Copy + Default + PartialEq + 'static {
 
 impl ShaderOption {
     /// All options in menu order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 25] = [
         Self::ShadowMapSize,
         Self::ShadowCascades,
+        Self::SoftShadows,
         Self::TextureEmission,
+        Self::AmbientModel,
+        Self::Occlusion,
+        Self::ColoredLight,
+        Self::HeldLight,
+        Self::CaveBrightness,
         Self::CaveFog,
         Self::MorningMist,
         Self::SunGlow,
@@ -148,6 +167,12 @@ impl ShaderOption {
                 OptionDomain::Choices(AntiAliasing::ALL.len())
             }
             Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
+            Self::SoftShadows => OptionDomain::Choices(SoftShadows::ALL.len()),
+            Self::Occlusion => OptionDomain::Choices(Occlusion::ALL.len()),
+            Self::ColoredLight => {
+                OptionDomain::Choices(ColoredLight::ALL.len())
+            }
+            Self::CaveBrightness => percent(LightingOptions::CAVE_BRIGHTNESS),
             Self::LightShafts => OptionDomain::Choices(ShaftQuality::ALL.len()),
             Self::WaterReflections => {
                 OptionDomain::Choices(WaterReflections::ALL.len())
@@ -163,6 +188,8 @@ impl ShaderOption {
             },
             Self::EyeAdaptation
             | Self::TextureEmission
+            | Self::HeldLight
+            | Self::AmbientModel
             | Self::CaveFog
             | Self::MorningMist
             | Self::SunGlow
@@ -196,6 +223,20 @@ impl ShaderOption {
             Self::EyeAdaptation => OptionValue::Flag(post.eye_adaptation),
             Self::TextureEmission => {
                 OptionValue::Flag(options.lighting.emission)
+            }
+            Self::SoftShadows => {
+                OptionValue::Index(options.shadows.soft_shadows.index())
+            }
+            Self::Occlusion => {
+                OptionValue::Index(options.lighting.occlusion.index())
+            }
+            Self::ColoredLight => {
+                OptionValue::Index(options.lighting.colored_light.index())
+            }
+            Self::HeldLight => OptionValue::Flag(options.lighting.held_light),
+            Self::AmbientModel => OptionValue::Flag(options.lighting.ambient),
+            Self::CaveBrightness => {
+                OptionValue::Number(options.lighting.cave_brightness)
             }
             Self::CaveFog => OptionValue::Flag(atmosphere.cave_fog),
             Self::MorningMist => OptionValue::Flag(atmosphere.morning_mist),
@@ -248,6 +289,24 @@ impl ShaderOption {
             }
             (Self::TextureEmission, OptionValue::Flag(on)) => {
                 options.lighting.emission = on;
+            }
+            (Self::SoftShadows, OptionValue::Index(i)) => {
+                options.shadows.soft_shadows = SoftShadows::at(i);
+            }
+            (Self::Occlusion, OptionValue::Index(i)) => {
+                options.lighting.occlusion = Occlusion::at(i);
+            }
+            (Self::ColoredLight, OptionValue::Index(i)) => {
+                options.lighting.colored_light = ColoredLight::at(i);
+            }
+            (Self::HeldLight, OptionValue::Flag(on)) => {
+                options.lighting.held_light = on;
+            }
+            (Self::AmbientModel, OptionValue::Flag(on)) => {
+                options.lighting.ambient = on;
+            }
+            (Self::CaveBrightness, OptionValue::Number(v)) => {
+                options.lighting.cave_brightness = domain.snap(v);
             }
             (Self::RenderScale, OptionValue::Number(v)) => {
                 post.render_scale = domain.snap(v);
@@ -346,5 +405,20 @@ mod tests {
         assert_eq!(options.atmosphere.light_shafts, ShaftQuality::Low);
         ShaderOption::WaterReflections.set(&mut options, OptionValue::Index(4));
         assert_eq!(options.water.reflections, WaterReflections::Low);
+        let cave = ShaderOption::CaveBrightness;
+        cave.set(&mut options, OptionValue::Number(3.0));
+        assert_eq!(cave.get(&options), OptionValue::Number(2.0));
+        cave.set(&mut options, OptionValue::Number(0.33));
+        assert_eq!(cave.get(&options), OptionValue::Number(0.35));
+        ShaderOption::Occlusion.set(&mut options, OptionValue::Index(4));
+        assert_eq!(options.lighting.occlusion, crate::Occlusion::Low);
+        ShaderOption::SoftShadows.set(&mut options, OptionValue::Index(3));
+        assert_eq!(options.shadows.soft_shadows, crate::SoftShadows::Large);
+        ShaderOption::ColoredLight.set(&mut options, OptionValue::Index(2));
+        assert_eq!(options.lighting.colored_light, crate::ColoredLight::Far);
+        ShaderOption::HeldLight.set(&mut options, OptionValue::Flag(false));
+        assert!(!options.lighting.held_light);
+        ShaderOption::AmbientModel.set(&mut options, OptionValue::Flag(true));
+        assert!(options.lighting.ambient);
     }
 }

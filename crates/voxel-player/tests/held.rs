@@ -12,9 +12,9 @@ use voxel_assets::{Blocks, Items};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_player::{
     CameraMode, Hand, HandGrip, HeldModel, HotbarSelection, Inventory, Item,
-    ItemStack, PlayerView, TransferAmount,
+    ItemStack, Player, PlayerView, TransferAmount,
 };
-use voxel_render::{VoxelMaterial, VoxelMaterials};
+use voxel_render::{HandLight, HeldLight, VoxelMaterial, VoxelMaterials};
 use voxel_world::ItemPose;
 
 /// The hand's pose, recognisable by its translation.
@@ -272,4 +272,55 @@ fn finished_core_leaves_the_hand() {
     assert!(!app.world().resource::<voxel_player::Knapping>().is_active());
     assert_eq!(cores(&mut app, off), 0);
     assert!(held(&mut app, off).is_empty());
+}
+
+/// Puts a torch in the main hand: it lands in slot 2 and moves into the selected slot 0.
+fn hold_torch(app: &mut App) {
+    let torch = common::item(app, "torch");
+    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    assert!(bag.collect_one(torch));
+    common::swap_slots(&mut bag, 0, 2);
+    app.update();
+}
+
+/// A torch in the main hand lights with the torch block's level and color; a pickaxe and
+/// an empty off hand give no light, and hands without light publish no light at all.
+#[test]
+fn held_light_comes_from_placeable_light_blocks() {
+    let (mut app, _) = scene();
+    assert_eq!(
+        *app.world().resource::<HeldLight>(),
+        HeldLight::default(),
+        "pickaxe"
+    );
+    hold_torch(&mut app);
+    let light = *app.world().resource::<HeldLight>();
+    assert_eq!(light.main.level, 14.);
+    assert_eq!(light.main.color, Vec3::new(1.0, 0.55, 0.25));
+    assert_eq!(light.off, HandLight::default());
+}
+
+/// Held light shines from the player's chest height in first and third person alike,
+/// never from the camera behind the player.
+#[test]
+fn held_light_origin_follows_the_player_not_the_camera() {
+    let (mut app, _) = scene();
+    hold_torch(&mut app);
+    for view in [PlayerView::First, PlayerView::Rear] {
+        app.insert_resource(view);
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<&GlobalTransform, With<Player>>()
+            .single(world)
+            .expect("one player")
+            .translation();
+        let origin = world.resource::<HeldLight>().origin;
+        let expected = player + Vec3::Y * (Player::EYE_HEIGHT - 0.7);
+        assert!(
+            origin.abs_diff_eq(expected, 1e-4),
+            "{view:?}: origin {origin}, expected {expected}"
+        );
+    }
 }

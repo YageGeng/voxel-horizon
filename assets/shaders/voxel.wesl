@@ -9,15 +9,18 @@ import super::water_above::water_above;
 import super::water_foam::{FOAM, foam_cover};
 @if(VOXEL_BLEND)
 import super::water_refraction::{WaterBed, bed_behind};
-@if(VOXEL_BLEND)
-import voxel_render::water_optics::sky_light;
+import voxel_render::water_optics::{sky_light, water_light};
 import super::voxel_fog::apply_fog;
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
 import super::voxel_normal::surface_normal;
-import super::voxel_sun::daylight;
-import voxel_render::cell_light::{illuminate_cell, relative_exposure};
+import super::voxel_sun::{beyond_shadows, daylight, sun_visible};
+import voxel_render::cell_light::{LAMP_COLOR, LightShares, illuminate_cell, lamp_dim, light_shares, relative_exposure};
+@if(VOXEL_HELD_LIGHT)
+import super::voxel_lamp::held_lamp;
+@if(VOXEL_COLORED_LIGHT)
+import super::voxel_lamp::block_light_color;
 import bevy_pbr::render::mesh_view_bindings::{lights, view};
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
@@ -113,7 +116,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     }
     let levels = floor(packed_light * 0.5);
     let sky_deficit = floor(levels / 16.0);
-    let sky_light = 1.0 - sky_deficit / 15.0;
+    let sky = 1.0 - sky_deficit / 15.0;
     let level = levels - 16.0 * sky_deficit;
     var modulation = vec3<f32>(packed_light - 2.0 * levels);
     var shaded = true;
@@ -132,7 +135,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     @if(VOXEL_BLEND) {
         if is_front && water {
             below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
-            foam = foam_cover(in.world_position.xyz, vertex.world_normal, below, sky_light);
+            foam = foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
             surface = vec4(mix(surface.rgb, FOAM, foam), mix(surface.a, 1.0, foam));
         }
     }
@@ -150,28 +153,81 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     @if(VOXEL_EXPOSURE) {
         exposure_scale = relative_exposure(view.exposure);
     }
+    let block_light = level / 15.0;
+    // Whether this face takes the detailed ambient light. Water keeps the model it was tuned
+    // under, and without VOXEL_AMBIENT, as on integrated GPUs, every face takes the cheaper
+    // old model, which dims all of a face's sky and sun light by the squared sky light.
+    var detailed = false;
+    @if(VOXEL_AMBIENT) {
+        detailed = !water;
+    }
+    // How the cell's sky light shares out ambient light, sunlight and cave light.
+    var shares: LightShares;
+    if detailed {
+        let view_z = (view.view_from_world * vec4(in.world_position.xyz, 1.0)).z;
+        shares = light_shares(sky, beyond_shadows(view_z), sky_light.cave_brightness);
+        // Bevy's PBR light comes back as sunlight plus ambient light, and only the sum can be
+        // scaled by the sun's share below; the ambient light is divided by it beforehand, so
+        // it ends up with its own share. Sky light dims only the ambient light; the sun
+        // follows the shadow map instead.
+        let ambient = shares.ambient / max(shares.direct, 1e-4);
+        pbr_input.diffuse_occlusion *= ambient;
+        pbr_input.specular_occlusion *= ambient;
+    }
+    var lit: vec3<f32>;
     if shaded {
         out.color = apply_pbr_lighting(pbr_input);
+        lit = out.color.rgb;
         @if(VOXEL_FOLIAGE) {
-            let backlight = foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
-            out.color = vec4(out.color.rgb + backlight, out.color.a);
+            lit += foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
+        }
+        if detailed {
+            lit *= shares.direct;
         }
     } else {
         // Faces without directional shading, like vanilla unshaded plants, take the daylight
         // that reaches them and the night's ambient light, at the 0.45 share Bevy's ambient
-        // term gives the rough faces around them.
-        // The daylight share is relative to EV 13; the ambient term is already exposed.
-        out.color = vec4(
-                out.color.rgb * (daylight(in.world_position.xyz) * exposure_scale + 0.45 * lights.ambient_color.rgb * view.exposure),
-                out.color.a,
-            );
+        // term gives the rough faces around them. The daylight share is relative to EV 13;
+        // the ambient term is already exposed.
+        let night = 0.45 * lights.ambient_color.rgb * view.exposure;
+        let day = daylight(in.world_position.xyz) * exposure_scale;
+        if !detailed {
+            lit = out.color.rgb * (day + night);
+        } else {
+            // The rest of the daylight is the sun's, which the shadow map lets through; the
+            // sky's share stays, as it does for PBR faces in the shade.
+            var sun = 0.0;
+            if shares.direct > 0.0 {
+                sun = sun_visible(in.world_position.xyz, vertex.world_normal) * shares.direct;
+            }
+            lit = out.color.rgb * (day * (0.45 * shares.ambient + 0.55 * sun) + night * shares.ambient);
+        }
     }
-    // Warm diffuse block light remains visible in shadow and passes through the usual fog and water optics.
-    let block_light = level / 15.0;
-    out.color = vec4(
-            illuminate_cell(out.color.rgb, pbr_input.material.base_color.rgb, sky_light, block_light, exposure_scale),
-            out.color.a,
-        );
+    // Warm diffuse block light remains visible in shadow and passes through the usual fog and
+    // water optics. Water faces keep the model water was tuned under; see `water_light`.
+    let albedo = pbr_input.material.base_color.rgb;
+    if water {
+        out.color = vec4(water_light(lit, albedo, sky, block_light, exposure_scale), out.color.a);
+    } else {
+        var lamp = vec3(0.0);
+        // Most daylit faces have no block light, and skip its color.
+        if block_light > 0.0 {
+            var lamp_color = LAMP_COLOR;
+            @if(VOXEL_COLORED_LIGHT) {
+                lamp_color = block_light_color(in.world_position.xyz, vertex.world_normal);
+            }
+            lamp = lamp_color * (block_light * block_light);
+        }
+        @if(VOXEL_HELD_LIGHT) {
+            lamp += held_lamp(in.world_position.xyz);
+        }
+        if detailed {
+            lamp *= lamp_dim(sky, sky_light.daylight);
+            out.color = vec4(illuminate_cell(lit, albedo, shares, lamp, exposure_scale), out.color.a);
+        } else {
+            out.color = vec4(lit * (sky * sky) + albedo * lamp * exposure_scale, out.color.a);
+        }
+    }
     // Bright texels of an emissive layer add their own light, fading in above the threshold so
     // darker parts of the same texture stay unlit.
     @if(VOXEL_EMISSION) {
@@ -191,14 +247,14 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         out.color = surface_color(view, in.world_position.xyz, out.color);
         // The front side of a water face faces the air.
         if is_front && water {
-            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky_light, block_light, exposure_scale, foam, below);
+            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky, block_light, exposure_scale, foam, below);
             out.color = shade.surface;
             water_bed = shade.bed;
             opaque_water = shade.opaque;
         }
     }
     // Last, so water seen through the air fades with the terrain around it.
-    out.color = apply_fog(out.color, in.world_position.xyz, sky_light, block_light, exposure_scale);
+    out.color = apply_fog(out.color, in.world_position.xyz, sky, block_light, exposure_scale);
     // The scene copy's bed was fogged when the opaque pass drew it, so it joins after the
     // surface's fog, exactly as blending would add the fogged bed behind the surface.
     if opaque_water {

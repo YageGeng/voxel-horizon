@@ -30,8 +30,11 @@ fn bed_depth_contrast(optics: bool) {
     let world = scene.app.world_mut();
     // The depth comparison measures transmitted bed light. A head-on solar glint clips the
     // readback's normalized color range before its two samples can be subtracted.
+    // The reference lights the bed with full daylight, so the water face, which the sun
+    // shining along the view sees in front of the bed, must not shade it.
     for mut sun in world.query::<&mut DirectionalLight>().iter_mut(world) {
         sun.illuminance = 0.;
+        sun.shadow_maps_enabled = false;
     }
     // Only the bed and the water face below are in view.
     let fixture: Vec<_> = world

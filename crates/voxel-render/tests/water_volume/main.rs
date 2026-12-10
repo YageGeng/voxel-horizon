@@ -1,16 +1,21 @@
 //! Offscreen readback of opaque walls and production voxel glass through streamed water.
 
 mod above;
+mod ambient;
+mod colored;
 mod exposure;
 mod fog;
 mod geometry;
+mod held;
 mod mining;
 mod motion;
+mod occlusion;
 mod optics;
 mod sampling;
 mod scale;
 mod shafts;
 mod sky_light;
+mod soft_shadows;
 mod throughput;
 
 use std::sync::mpsc;
@@ -36,9 +41,9 @@ use voxel_assets::{BlockTextures, GameState, TextureArrayBuilder};
 use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
-    CameraEnvironment, FogBuffer, MeshBuffersExt, TerrainFog, VoxelFeatures,
-    VoxelMaterial, VoxelMaterials, VoxelRenderPlugin, WaterFeatures,
-    WaterOptions, WaterRegion,
+    CameraEnvironment, Daylight, FogBuffer, MeshBuffersExt, SkyLight,
+    TerrainFog, VoxelFeatures, VoxelMaterial, VoxelMaterials,
+    VoxelRenderPlugin, WaterFeatures, WaterOptions, WaterRegion,
 };
 
 /// Palette index of the fixture's unshaded white paint; index zero is shaded white.
@@ -431,6 +436,14 @@ impl Scene {
                 .build(),
         );
         world.run_schedule(OnEnter(GameState::InGame));
+        // Nor do caves keep their dim floor light, which tests of it turn on.
+        let sky = world.resource::<SkyLight>().clone();
+        sky.set(
+            &mut world.resource_mut::<Assets<ShaderBuffer>>(),
+            &Daylight::default(),
+            None,
+            0.,
+        );
         let glass = world.resource::<VoxelMaterials>().translucent.clone();
         // The offset rear pane overlaps the front pane only on the right sample in both projections.
         let mut panes = Vec::new();
@@ -579,6 +592,14 @@ impl Scene {
         }
     }
 
+    /// Turns every sun's shadow map on or off.
+    fn cast_shadows(&mut self, on: bool) {
+        let world = self.app.world_mut();
+        for mut sun in world.query::<&mut DirectionalLight>().iter_mut(world) {
+            sun.shadow_maps_enabled = on;
+        }
+    }
+
     /// Points every sun so its light travels along `travel`, with `up` as its up axis.
     fn aim_sun(&mut self, travel: Vec3, up: Vec3) {
         let world = self.app.world_mut();
@@ -654,6 +675,16 @@ impl Scene {
                 );
             },
         );
+    }
+
+    /// Recompiles the terrain material with `edit` applied to its features.
+    fn compile(&mut self, edit: impl FnOnce(&mut VoxelFeatures)) {
+        let world = self.app.world_mut();
+        let solid = world.resource::<VoxelMaterials>().solid.clone();
+        let mut assets = world.resource_mut::<Assets<VoxelMaterial>>();
+        if let Some(mut material) = assets.get_mut(&solid) {
+            edit(&mut material.extension.features);
+        }
     }
 
     /// Changes camera immersion independently of mesh and texture lifetimes.
@@ -775,6 +806,9 @@ fn blends_only_water(optics: bool) {
         UVec2::splat(View::SIZE),
     );
     scene.water_optics(optics, WaterFeatures::default());
+    // The references light the panes with full daylight: without a shadow map the front
+    // pane does not shade the one behind it, as the sun shining along the view would.
+    scene.cast_shadows(false);
     let [near, far] = scene.regions;
     let daylight = [Vec3::X, Vec3::Z];
     // The expected path lengths end at the front pane (1), rear pane (4), and wall (7).
@@ -827,11 +861,15 @@ fn blends_only_water(optics: bool) {
     );
     // Red receives sky 9 and lamp 6, while blue sees only a level-15 lamp.
     // The same material must apply these channels before the camera's water attenuation.
+    // Red, unshaded at sky s = 0.6 without a shadow map: daylight 1 takes the ambient share
+    // 0.45 · smoothstep(s) = 0.2916 and the sun's 0.55 · s⁸ = 0.0092; its lamp 0.4² = 0.16
+    // dims by 1 − 0.5 · s² under the noon sky to 0.1312, 0.4320 in all. Blue, at sky 0, keeps
+    // the warm lamp's blue 0.40 undimmed, and the fixture has no cave light.
     scene.relight(|layer| if layer == 0 { 0x66 } else { 0xFF });
     scene.capture(
         "independent sky and lamp light",
         [0.5, 1.5, 3.5],
-        [Vec3::X * 0.52, Vec3::Z * 0.40],
+        [Vec3::X * 0.4320, Vec3::Z * 0.40],
         PoolLight::Daylight,
     );
     // Remove all incident light, then illuminate just the far half with a lamp.

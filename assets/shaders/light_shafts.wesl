@@ -79,7 +79,6 @@ fn underwater_beams(
     reach: f32,
     to_sun: vec3<f32>,
     jitter: f32,
-    pixel: vec2<f32>,
 ) -> vec3<f32> {
     // Blocks of slanted sun path per block of depth; a low sun crosses more water.
     let slant = 1.0 / max(to_sun.y, 0.1);
@@ -94,7 +93,7 @@ fn underwater_beams(
         let ripples = value_noise(crossing + drift) * value_noise(crossing * 2.3 - drift.yx);
         let beam = smoothstep(0.15, 0.45, ripples);
         through *= transmission(span.y);
-        scattered += through * WATER_EXTINCTION * span.y * sun_visible(point, vec3(0.0), pixel)
+        scattered += through * WATER_EXTINCTION * span.y * sun_visible(point, vec3(0.0))
             * transmission(below * slant) * beam;
     }
     let phase = hg(dot(dir, to_sun), PHASE_G);
@@ -132,7 +131,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if dir.y > 0.0 {
             water_reach = min(water_reach, max(shafts.water_surface - eye.y, 0.0) / dir.y);
         }
-        let beams = underwater_beams(eye, dir, water_reach, (*light).direction_to_light, jitter, full.xy);
+        let beams = underwater_beams(eye, dir, water_reach, (*light).direction_to_light, jitter);
         return vec4(beams, stored_depth);
     }
     var scattered = 0.0;
@@ -141,7 +140,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let span = step_span(i, jitter, reach);
         let point = eye + dir * span.x;
         let density = layer_density(fog.haze, point.y) + layer_density(fog.mist, point.y);
-        scattered += through * density * span.y * sun_visible(point, vec3(0.0), full.xy);
+        scattered += through * density * span.y * sun_visible(point, vec3(0.0));
         through *= exp(-density * span.y);
     }
     // Weaker toward noon and stronger near the horizon, like Complementary's shafts.

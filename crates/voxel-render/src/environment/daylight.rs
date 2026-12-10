@@ -10,6 +10,7 @@ use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
 
 use super::{CameraEnvironment, DayTime};
+use crate::ShaderOptions;
 
 /// Share of the midday sun's light that crosses the game's atmosphere, by solar elevation:
 /// the ground row of Bevy's transmittance LUT divided by its overhead value, as
@@ -95,51 +96,75 @@ impl Daylight {
     }
 }
 
-/// The sky's light, as [`Daylight::sky_light`] gives it, and the ambient share water faces
-/// take, as [`DayTime::water_ambient`] gives it, in one buffer every water shader binds at
-/// 111, so water scatters only the light the sky still gives. Holds midday until the clock
-/// first moves, which keeps scenes without a [`DayTime`] lit as at noon.
+/// The light every voxel shader reads at binding 111, in two `vec4`s: the sky's light, as
+/// [`Daylight::sky_light`] gives it, and the ambient share water faces take, as
+/// [`DayTime::water_ambient`] gives it, so water scatters only the light the sky still gives;
+/// then the cave brightness option and the share of the day's light that is up, which dims
+/// block light under the open sky. Holds midday and the default cave brightness until the
+/// world being played first writes it; scenes that never enter a world stay lit as at noon.
 #[derive(Clone, Debug, ExtractResource, Resource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct SkyLight(pub Handle<ShaderBuffer>);
 
 impl SkyLight {
-    /// A buffer holding midday: white light and the full ambient on water.
+    /// A buffer holding midday at the default cave brightness: white light, the full ambient
+    /// on water, cave brightness 1 and all of the day's light. It has the full size from the
+    /// start, so later writes keep the bind groups holding it valid.
     #[must_use]
     pub fn new(buffers: &mut Assets<ShaderBuffer>) -> Self {
-        let mut buffer =
-            ShaderBuffer::new(vec![Vec4::ONE], RenderAssetUsages::all());
+        let mut buffer = ShaderBuffer::new(
+            Self::contents(&Daylight::default(), None, 1.).to_vec(),
+            RenderAssetUsages::all(),
+        );
         buffer.label = "voxel sky light".into();
         Self(buffers.add(buffer))
     }
 
-    /// Lights every water shader as the sky does at `time`. Same-sized contents are written
-    /// into the existing GPU buffer, so bind groups holding it stay valid.
+    /// The buffer's two `vec4`s at `time`, midday without one, and `cave_brightness`.
+    fn contents(
+        daylight: &Daylight,
+        time: Option<DayTime>,
+        cave_brightness: f32,
+    ) -> [Vec4; 2] {
+        let (light, day) = time.map_or((Vec4::ONE, 1.), |time| {
+            (
+                daylight.sky_light(time).extend(time.water_ambient()),
+                1. - time.night(),
+            )
+        });
+        [light, Vec4::new(cave_brightness, day, 0., 0.)]
+    }
+
+    /// Lights every voxel shader as the sky does at `time`, midday without one, with
+    /// `cave_brightness`. Same-sized contents are written into the existing GPU buffer, so
+    /// bind groups holding it stay valid.
     pub fn set(
         &self,
         buffers: &mut Assets<ShaderBuffer>,
         daylight: &Daylight,
-        time: DayTime,
+        time: Option<DayTime>,
+        cave_brightness: f32,
     ) {
         if let Some(mut buffer) = buffers.get_mut(&self.0) {
             buffer.clear();
-            buffer.extend(
-                daylight
-                    .sky_light(time)
-                    .extend(time.water_ambient())
-                    .to_array(),
-            );
+            for part in Self::contents(daylight, time, cave_brightness) {
+                buffer.extend(part.to_array());
+            }
         }
     }
 
-    /// Follows the time of day; runs only when the clock moved or the buffer was created.
+    /// Follows the time of day and the cave brightness option; runs only when the clock or
+    /// the options changed, or the buffer was created.
     pub(crate) fn follow(
         time: Res<'_, DayTime>,
+        options: Option<Res<'_, ShaderOptions>>,
         sky: Res<'_, Self>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         daylight: Local<'_, Daylight>,
     ) {
-        sky.set(&mut buffers, &daylight, *time);
+        let cave =
+            options.map_or(1., |options| options.lighting.cave_brightness);
+        sky.set(&mut buffers, &daylight, Some(*time), cave);
     }
 }
 

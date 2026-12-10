@@ -153,6 +153,11 @@ pub enum RegistryError {
     /// Light must fit the four-bit propagation range.
     #[error("block `{block}`: light_emission {level} must be in 0..=15")]
     BadLightEmission { block: String, level: u8 },
+    /// A light color needs a block that emits light, and finite non-negative channels.
+    #[error(
+        "block `{block}`: light_color needs light_emission and finite, non-negative channels"
+    )]
+    BadLightColor { block: String },
     /// A lowered surface needs a positive remaining height and a translucent model.
     #[error(
         "block `{block}`: surface_drop {drop} must be in 0..=15 and nonzero values require the translucent render layer"

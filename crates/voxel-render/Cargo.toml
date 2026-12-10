@@ -10,6 +10,7 @@ workspace = true
 # Internal crates
 voxel-assets = { workspace = true }
 voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
 voxel-mesh = { workspace = true }
 
 # Engine
@@ -24,7 +25,3 @@ indexmap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
-
-[dev-dependencies]
-# Internal crates
-voxel-chunk = { workspace = true }

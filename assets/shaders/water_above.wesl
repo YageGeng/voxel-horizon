@@ -61,7 +61,7 @@ fn wave_normal(position: vec3<f32>, normal: vec3<f32>, footprint: f32) -> vec3<f
 
 // Exposed sunlight the rippled surface with normal `rippled` mirrors toward the eye along
 // `eye`, unless something shades the water at `position`, whose face normal is `normal`.
-fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: vec3<f32>, frag_coord: vec4<f32>) -> vec3<f32> {
+fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     if lights.n_directional_lights == 0u {
         return vec3(0.0);
     }
@@ -78,7 +78,7 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
         / (4.0 * max(l_dot_h * l_dot_h, 1e-4));
     // Shadows are only worth sampling where the glint shows.
     if glint > 1e-3 {
-        glint *= sun_visible(position, normal, frag_coord.xy);
+        glint *= sun_visible(position, normal);
     }
     return sunlight(position) * glint * view.exposure;
 }
@@ -131,7 +131,7 @@ fn water_above(
             bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, refracted.uv, 0.0).rgb;
             // Sunlight this surface focuses onto the bed below it.
             @if(VOXEL_WATER_CAUSTICS) {
-                bed *= 1.0 + caustic_light(water_normal, water_normal_sampler, refracted.bed.point, position.y, frag_coord.xy);
+                bed *= 1.0 + caustic_light(water_normal, water_normal_sampler, refracted.bed.point, position.y);
             }
         }
     }
@@ -147,7 +147,7 @@ fn water_above(
         reflection = water_reflection(position, rippled, direction, frag_coord, distance, reflection);
     }
     let shine = reflection * (fresnel * (1.0 - foam))
-        + sun_glint(position, normal, rippled, eye, frag_coord);
+        + sun_glint(position, normal, rippled, eye);
     // Light entering the surface past the reflection and the texture.
     let entering = (1.0 - fresnel) * (1.0 - color.a);
     let alpha = 1.0 - entering * through;

@@ -1,5 +1,5 @@
 import bevy_render::view::View;
-import super::cell_light::illuminate_cell;
+import super::cell_light::LAMP_COLOR;
 import super::voxel_biome::biome_color;
 
 // Linear-light equivalents of the water color sRGB(0.10, 0.42, 0.51), the scattering of water
@@ -12,13 +12,17 @@ const WATER_COLOR = vec3(0.01002, 0.14732, 0.22341);
 const WATER_TINT = vec3(0.04970, 0.18116, 0.77584);
 
 // `SkyLight`: the sky's light on open ground relative to the midday sun, white by day,
-// reddening at dusk and a dark blue at night, and the share of Bevy's ambient light water
-// faces take (`DayTime::water_ambient`), which dims their texture with the scattering.
+// reddening at dusk and a dark blue at night; the share of Bevy's ambient light water faces
+// take (`DayTime::water_ambient`), which dims their texture with the scattering; the cave
+// brightness option; and the share of the day's light that is up, 1 at noon and 0 at night.
 struct SkyLight {
     light: vec3<f32>,
     water_ambient: f32,
+    cave_brightness: f32,
+    daylight: f32,
+    _pad: vec2<f32>,
 }
-// Every pipeline that scatters water binds it at this slot, like the biome map.
+// Every voxel pipeline binds it at this slot, like the biome map.
 @group(constants::MATERIAL_BIND_GROUP) @binding(111)
 var<storage, read> sky_light: SkyLight;
 
@@ -42,7 +46,15 @@ fn water_tint(xz: vec2<f32>) -> vec3<f32> {
 // light at the time of day, so water darkens at night with the ground around it. Callers
 // scale the result by `relative_exposure` of their view.
 fn water_scatter(tint: vec3<f32>, sky: f32, lamp: f32) -> vec3<f32> {
-    return WATER_COLOR / WATER_TINT * illuminate_cell(tint * sky_light.light, tint, sky, lamp, 1.0);
+    // Water keeps the squared sky light of the old cell model; see `water_light`.
+    return WATER_COLOR / WATER_TINT * water_light(tint * sky_light.light, tint, sky, lamp, 1.0);
+}
+
+// Light of a water cell, which keeps the model water was tuned under: the sky's light `lit`
+// dimmed by the squared sky level, plus the warm squared block light, scaled by
+// `exposure_scale`.
+fn water_light(lit: vec3<f32>, albedo: vec3<f32>, sky: f32, lamp: f32, exposure_scale: f32) -> vec3<f32> {
+    return lit * (sky * sky) + albedo * LAMP_COLOR * (lamp * lamp * exposure_scale);
 }
 
 // Extinction of water per block, which `transmission` attenuates light by.

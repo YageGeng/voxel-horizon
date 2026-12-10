@@ -58,9 +58,9 @@ impl WaterPassOrder {
             Core3d,
             (
                 // Caustics brighten the scene the attenuation then dims, after the bed
-                // depth copy they read.
+                // depth copy they read and the occlusion that darkens the bed.
                 ViewCaustics::draw
-                    .after(ShaderStage::DeferredDepth)
+                    .after(ShaderStage::Occlusion)
                     .before(main_transmissive_pass_3d),
                 attenuation
                     .after(ViewCaustics::draw)

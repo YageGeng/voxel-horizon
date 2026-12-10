@@ -1,7 +1,7 @@
 //! Water scatters the sky's light of the time of day, so it darkens at night with the ground
 //! around it instead of glowing as at midday.
 
-use voxel_render::{DayTime, Daylight, SkyLight};
+use voxel_render::DayTime;
 
 use super::*;
 
@@ -50,7 +50,8 @@ fn night_sky_light_dims_water_scatter() {
     sky.set(
         &mut world.resource_mut::<Assets<ShaderBuffer>>(),
         &daylight,
-        midnight_time,
+        Some(midnight_time),
+        0.,
     );
     let midnight = center(&mut scene, "midnight sky light");
     let expected = midday * night;

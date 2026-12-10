@@ -45,6 +45,10 @@ pub(crate) enum ShaderStage {
     /// prepass depth with the whole opaque scene for blended surfaces to read, such as the
     /// water bed depth copy.
     DeferredDepth,
+    /// After [`Self::DeferredDepth`], whose copy completes the prepass depth with the whole
+    /// opaque scene, and before underwater caustics and blended surfaces: passes that darken
+    /// the opaque scene from its depth, such as screen-space ambient occlusion.
+    Occlusion,
     /// After the scene, multisampling resolved, and before temporal anti-aliasing: passes
     /// that add light over the finished scene, such as light shafts.
     Composite,
@@ -78,7 +82,11 @@ impl Plugin for ShaderPipelinePlugin {
         };
         render.configure_sets(
             Core3d,
-            (ShaderStage::Deferred, ShaderStage::DeferredDepth)
+            (
+                ShaderStage::Deferred,
+                ShaderStage::DeferredDepth,
+                ShaderStage::Occlusion,
+            )
                 .chain()
                 .after(main_opaque_pass_3d)
                 .before(main_transmissive_pass_3d)

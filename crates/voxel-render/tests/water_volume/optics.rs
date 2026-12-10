@@ -12,20 +12,23 @@ use super::*;
 
 /// Side of the square readback targets. Refraction moves the bed by a fraction of a pixel
 /// at this size, which still changes pixels along high-contrast edges.
-const EXTENT: u32 = 256;
+pub(super) const EXTENT: u32 = 256;
 /// Height of the top-down eye above the water surface at y = 0.
 const EYE: f32 = 6.;
 /// The top-down eye.
-const ABOVE: Vec3 = Vec3::new(0., EYE, 0.);
+pub(super) const ABOVE: Vec3 = Vec3::new(0., EYE, 0.);
 /// Pure red, for walls the water mirrors.
 const RED: Color = Color::linear_rgb(1., 0., 0.);
 
 /// Every view's frame in linear RGB, labeled by view, in a fixed view order.
-type Frames = Vec<(String, Vec<Vec3>)>;
+pub(super) type Frames = Vec<(String, Vec<Vec3>)>;
 
 /// Upward-facing quads in the XZ plane, each `(min corner, max corner, height, vertex)`,
 /// sorted back to front for `eye` as the mesher sorts translucent quads.
-fn horizontal(quads: &[(Vec2, Vec2, f32, PackedVertex)], eye: Vec3) -> Mesh {
+pub(super) fn horizontal(
+    quads: &[(Vec2, Vec2, f32, PackedVertex)],
+    eye: Vec3,
+) -> Mesh {
     let mut buffers = MeshBuffers::builder().build();
     for (i, &(min, max, y, mut vertex)) in quads.iter().enumerate() {
         vertex.face = PackedVertex::face_code(Vec3::Y);
@@ -102,7 +105,7 @@ fn region(
 }
 
 /// Mean color of a frame inside columns `xs` and rows `ys`.
-fn mean(frame: &[Vec3], xs: Range<u32>, ys: Range<u32>) -> Vec3 {
+pub(super) fn mean(frame: &[Vec3], xs: Range<u32>, ys: Range<u32>) -> Vec3 {
     let (sum, count) = region(frame, xs, ys)
         .fold((Vec3::ZERO, 0.), |(sum, n), (_, c)| (sum + c, n + 1.));
     sum / count
@@ -146,7 +149,7 @@ impl Scene {
     /// A single-sample and a multisampled dry view looking straight down from `EYE` blocks
     /// above the water, without the fixture's meshes, water volumes or sunlight, and with
     /// time frozen so successive readbacks see the same ripples.
-    fn optics() -> Self {
+    pub(super) fn optics() -> Self {
         let mut scene = Self::new(
             &[View::Dry, View::Perspective(Msaa::Sample4, 0.1)],
             UVec2::splat(EXTENT),
@@ -173,7 +176,7 @@ impl Scene {
 
     /// Moves every view to `transform`. Looking down -Y with screen up toward -Z puts +X on
     /// the screen's right.
-    fn place_views(&mut self, transform: Transform) {
+    pub(super) fn place_views(&mut self, transform: Transform) {
         for (_, camera, _) in &self.views {
             self.app.world_mut().entity_mut(*camera).insert(transform);
         }
@@ -190,7 +193,11 @@ impl Scene {
 
     /// Spawns `mesh` with the solid voxel material, or the translucent one when
     /// `translucent`.
-    fn spawn_voxels(&mut self, mesh: Mesh, translucent: bool) -> Entity {
+    pub(super) fn spawn_voxels(
+        &mut self,
+        mesh: Mesh,
+        translucent: bool,
+    ) -> Entity {
         let world = self.app.world_mut();
         let materials = world.resource::<VoxelMaterials>();
         let material = if translucent {
@@ -203,7 +210,7 @@ impl Scene {
     }
 
     /// Spawns an unlit box of `color` and `size` centered at `center`.
-    fn spawn_unlit(
+    pub(super) fn spawn_unlit(
         &mut self,
         color: Color,
         size: Vec3,
@@ -230,7 +237,7 @@ impl Scene {
     }
 
     /// Every view's frame in linear RGB, in a fixed view order, once the frame settles.
-    fn frames(&mut self, label: &str) -> Frames {
+    pub(super) fn frames(&mut self, label: &str) -> Frames {
         let mut frames = Vec::new();
         self.readback(label, |view, image| {
             let pixels = (0..EXTENT * EXTENT)
@@ -261,7 +268,7 @@ impl Scene {
 
     /// Pixel of world `point` in the first view, as `(column, row)`, which every view shares
     /// as they stand at the same pose. Needs a rendered frame, which sizes the viewport.
-    fn screen(&mut self, point: Vec3) -> UVec2 {
+    pub(super) fn screen(&mut self, point: Vec3) -> UVec2 {
         let camera = self.views.first().expect("a view").1;
         let world = self.app.world_mut();
         let (camera, transform) = world
@@ -275,7 +282,7 @@ impl Scene {
     }
 
     /// Index into a frame of the pixel of world `point`; see [`Self::screen`].
-    fn screen_index(&mut self, point: Vec3) -> usize {
+    pub(super) fn screen_index(&mut self, point: Vec3) -> usize {
         let pixel = self.screen(point);
         (pixel.y * EXTENT + pixel.x) as usize
     }

@@ -12,7 +12,7 @@ import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
 @if(ENVIRONMENT_MAP && !MULTIPLE_LIGHT_PROBES_IN_ARRAY)
 import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 import bevy_render::maths::quat_rotate;
-import voxel_render::fog_layers::{TerrainFog, height_optical_depth};
+import voxel_render::fog_layers::{TerrainFog, border_fade, height_optical_depth};
 @if(VOXEL_CAVE_FOG)
 import voxel_render::cell_light::LAMP_COLOR;
 @if(VOXEL_SUN_GLOW)
@@ -121,11 +121,8 @@ fn apply_fog(
     }
     // Haze in caves and under canopies scatters little skylight, like the surface itself.
     rgb = mix(rgb, scattered * sky_light * sky_light, 1.0 - exp(-depth));
-    let reach = saturate(
-            (horizontal - fog.border_start) / max(fog.border_end - fog.border_start, 1.0),
-        );
     // The border fades into the same air: the sky above the horizon, and under it the void
     // skirt beyond the terrain, which this fade covers entirely.
-    rgb = mix(rgb, air.rgb, reach * reach * (3.0 - 2.0 * reach));
+    rgb = mix(rgb, air.rgb, border_fade(fog, horizontal));
     return vec4(rgb, color.a);
 }

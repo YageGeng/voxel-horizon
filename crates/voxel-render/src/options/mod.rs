@@ -10,7 +10,9 @@ mod shadows;
 mod water;
 
 use bevy::ecs::query::QueryData;
-use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
+use bevy::light::{
+    CascadeShadowConfig, DirectionalLightShadowMap, ShadowFilteringMethod,
+};
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
@@ -26,10 +28,10 @@ use post::{ActiveCameras, PostView};
 
 pub use atmosphere::{AtmosphereOptions, ShaftQuality};
 pub use catalog::{Choices, OptionDomain, OptionValue, ShaderOption};
-pub use lighting::LightingOptions;
+pub use lighting::{ColoredLight, LightingOptions, Occlusion};
 pub use post::{AntiAliasing, PostOptions, ToneMapper};
 pub use profile::{AutoProfile, ShaderProfile, UnknownProfile};
-pub use shadows::{ShadowCascades, ShadowMapSize, ShadowOptions};
+pub use shadows::{ShadowCascades, ShadowMapSize, ShadowOptions, SoftShadows};
 pub use water::{WaterOptions, WaterReflections};
 
 /// Applies shader options to world cameras, suns, the shadow atlas, camera exposure, the
@@ -112,6 +114,10 @@ pub(crate) struct CameraOptions {
     transmission: Option<&'static ScreenSpaceTransmission>,
     /// Underwater caustics, while on.
     caustics: Option<&'static WaterCaustics>,
+    /// Shadow filtering, temporal while the sun casts soft shadows.
+    shadow_filter: Option<&'static ShadowFilteringMethod>,
+    /// Screen-space ambient occlusion, while on.
+    occlusion: Option<&'static crate::ScreenSpaceOcclusion>,
 }
 
 impl Default for ShaderOptions {
@@ -182,6 +188,9 @@ impl ShaderOptions {
         let water = &self.water;
         VoxelFeatures::builder()
             .emission(self.lighting.emission)
+            .colored_light(self.lighting.colored_light != ColoredLight::Off)
+            .held_light(self.lighting.held_light)
+            .ambient(self.lighting.ambient)
             .exposure(
                 self.post.eye_adaptation
                     || self.post.exposure_compensation.abs() > f32::EPSILON,
@@ -231,16 +240,17 @@ impl ShaderOptions {
         mut suns: Query<
             '_,
             '_,
-            (Ref<'_, DirectionalLight>, &mut CascadeShadowConfig),
+            (&mut DirectionalLight, &mut CascadeShadowConfig),
         >,
         mut cameras: Query<'_, '_, (Ref<'_, CameraEnvironment>, CameraOptions)>,
         mut commands: Commands<'_, '_>,
     ) {
         let all = options.is_changed();
         let mut new_sun = false;
+        let anti_aliasing = options.post.anti_aliasing;
         for (light, cascades) in &mut suns {
             if all || light.is_added() {
-                options.shadows.apply_sun(cascades);
+                options.shadows.apply_sun(cascades, light, anti_aliasing);
                 new_sun = true;
             }
         }
@@ -263,6 +273,15 @@ impl ShaderOptions {
                     camera.caustics,
                     &mut commands,
                 );
+                options.lighting.apply_camera(
+                    entity,
+                    camera.occlusion,
+                    &mut commands,
+                );
+                let filter = options.shadows.filtering(anti_aliasing);
+                if camera.shadow_filter != Some(&filter) {
+                    commands.entity(entity).insert(filter);
+                }
                 options.post.apply(camera.view, &mut commands);
             }
         }
@@ -349,6 +368,26 @@ mod tests {
         assert!(medium.cave && medium.mist && medium.sun_glow);
         let high = layers(ShaderProfile::High);
         assert!(high.cave && high.mist && !high.sun_glow);
+    }
+
+    /// Colored and held light compile in only where the options turn them on.
+    #[test]
+    fn lighting_features_follow_the_options() {
+        let mut options = ShaderProfile::Ultra.options();
+        let features = options.features();
+        assert!(
+            features.colored_light && features.held_light && features.ambient
+        );
+        options.lighting.colored_light = ColoredLight::Off;
+        options.lighting.held_light = false;
+        options.lighting.ambient = false;
+        let features = options.features();
+        assert!(
+            !features.colored_light
+                && !features.held_light
+                && !features.ambient
+        );
+        assert!(!ShaderProfile::Low.options().features().colored_light);
     }
 
     /// A world camera rendering below native resolution leaves sharpening to the camera that
@@ -580,6 +619,60 @@ mod tests {
             1024
         );
         assert_eq!(cascades(&app), 2);
+    }
+
+    /// Screen-space occlusion follows the option onto the cameras and off them again.
+    #[test]
+    fn occlusion_follows_the_option() {
+        use crate::ScreenSpaceOcclusion;
+        let mut app = options_app(Some(ShaderProfile::Ultra.options()));
+        let camera = spawn_camera(&mut app);
+        app.update();
+        let occlusion = |app: &App| {
+            app.world().get::<ScreenSpaceOcclusion>(camera).copied()
+        };
+        assert_eq!(
+            occlusion(&app),
+            Some(ScreenSpaceOcclusion(Occlusion::High))
+        );
+        *app.world_mut().resource_mut::<ShaderOptions>() =
+            ShaderProfile::Low.options();
+        app.update();
+        assert_eq!(occlusion(&app), None);
+    }
+
+    /// Soft shadows take Bevy's PCSS path, chosen per light for every view, only while every
+    /// world camera runs TAA, whose temporal filter hides its noise; otherwise, and with
+    /// soft shadows off, the sun keeps hard shadows and the cameras Gaussian filtering.
+    #[test]
+    fn soft_shadows_need_taa() {
+        use bevy::light::ShadowFilteringMethod;
+        let mut app = options_app(Some(ShaderProfile::Ultra.options()));
+        let camera = spawn_camera(&mut app);
+        let sun = app.world_mut().spawn(DirectionalLight::default()).id();
+        app.update();
+        let state = |app: &App| {
+            (
+                app.world()
+                    .get::<DirectionalLight>(sun)
+                    .unwrap()
+                    .soft_shadow_size,
+                app.world().get::<ShadowFilteringMethod>(camera).copied(),
+            )
+        };
+        assert_eq!(
+            state(&app),
+            (Some(20.0), Some(ShadowFilteringMethod::Temporal))
+        );
+        switch(&mut app, AntiAliasing::Msaa4);
+        assert_eq!(state(&app), (None, Some(ShadowFilteringMethod::Gaussian)));
+        switch(&mut app, AntiAliasing::Taa);
+        app.world_mut()
+            .resource_mut::<ShaderOptions>()
+            .shadows
+            .soft_shadows = SoftShadows::Off;
+        app.update();
+        assert_eq!(state(&app), (None, Some(ShadowFilteringMethod::Gaussian)));
     }
 
     /// Cameras and suns spawned after the options settle take them in the frame they spawn,

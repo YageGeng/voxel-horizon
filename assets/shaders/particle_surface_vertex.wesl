@@ -37,22 +37,34 @@ if biome > 0u {
     tint = mix(tint, local_tint.rgb, local_tint.a);
 }
 
-// Use the same squared sky and warm block-light terms as the terrain fragment pipeline.
+// Light like terrain: sky light shares out the ambient light and the sunlight the shadow
+// map lets through, caves keep their dim floor at the default brightness, and block light
+// dims under the daytime sky. Without the scene's shadow cascades nothing shadows the sun,
+// so sky light alone keeps it out, as for terrain without shadows.
 let sky = 1.0 - f32((particle.u32_0 >> 4u) & 15u) / 15.0;
 let lamp = f32(particle.u32_0 & 15u) / 15.0;
 let sun = particle.f32x4_0;
-var directional = max(dot(normal_world, sun.xyz), 0.0);
-@if(VOXEL_PARTICLE_SCENE)
-if directional > 0.0 && (paint & 0x01000000u) != 0u {
-    directional *= particle_shadow(surface_position, normal_world);
+var beyond = 1.0;
+@if(VOXEL_PARTICLE_SCENE) {
+    beyond = particle_beyond(surface_position);
 }
-let shade = select(1.0, 0.45 + 0.55 * directional, (paint & 0x01000000u) != 0u);
+let shares = voxel_render::cell_light::light_shares(sky, beyond, 1.0);
+var directional = 1.0;
+if (paint & 0x01000000u) != 0u {
+    directional = max(dot(normal_world, sun.xyz), 0.0);
+    @if(VOXEL_PARTICLE_SCENE)
+    if directional > 0.0 {
+        directional *= particle_shadow(surface_position, normal_world);
+    }
+}
+let day = 0.45 * shares.ambient + 0.55 * directional * shares.direct;
 let exposure_scale = voxel_render::cell_light::relative_exposure(view.exposure);
+let block = voxel_render::cell_light::LAMP_COLOR * (lamp * lamp * voxel_render::cell_light::lamp_dim(sky, 1.0 - sun.w));
 let illumination = voxel_render::cell_light::illuminate_cell(
-    surface_skylight(sun, shade, exposure_scale),
+    surface_skylight(sun, day, shares.ambient, exposure_scale),
     vec3<f32>(1.0),
-    sky,
-    lamp,
+    shares,
+    block,
     exposure_scale,
 );
 let base_layer = surface_word(face);

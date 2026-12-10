@@ -156,6 +156,7 @@ impl RegistryBuilder<'_> {
                 .view_medium(data.view_medium)
                 .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
                 .flow_texture(baker.flow_texture()?)
+                .light_color(baker.light_color()?)
                 .build();
             states.extend(baker.bake_states(&def, &mut light_shapes)?);
             emissions.extend(baker.emissions(&def)?);
@@ -321,6 +322,22 @@ impl BlockBaker<'_> {
                 value,
             }
         })
+    }
+
+    /// The block's authored light color, checked to belong to a light source and to hold
+    /// finite, non-negative channels.
+    fn light_color(&self) -> Result<Option<Vec3>, RegistryError> {
+        let Some(color) = self.data.light_color else {
+            return Ok(None);
+        };
+        let valid = self.data.light_emission.any()
+            && color.iter().all(|c| c.is_finite() && *c >= 0.0);
+        if !valid {
+            return Err(RegistryError::BadLightColor {
+                block: self.id.to_string(),
+            });
+        }
+        Ok(Some(Vec3::from_array(color)))
     }
 
     /// Fluid texture array location of the block's flowing-surface texture, if it names one.
@@ -2008,6 +2025,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A light source's authored color reaches the registry; blocks without one take the
+    /// warm default, and a color on a block that emits no light is an authoring error.
+    #[test]
+    fn light_color_parses_and_defaults() {
+        let registry = Fixture::new()
+            .simple(
+                "test_torch",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"solid":true,"render_layer":"opaque","light_emission":14,"light_color":[1.0,0.55,0.25]}"#,
+            )
+            .simple(
+                "test_lamp",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"solid":true,"render_layer":"opaque","light_emission":15}"#,
+            )
+            .build()
+            .unwrap();
+        let state = |name: &str| {
+            registry.default_state(registry.block_by_name(name).unwrap())
+        };
+        assert_eq!(
+            registry.light_color(state("test_torch")),
+            Vec3::new(1.0, 0.55, 0.25)
+        );
+        assert_eq!(
+            registry.light_color(state("test_lamp")),
+            BlockRegistry::DEFAULT_LIGHT_COLOR
+        );
+        let message = Fixture::new()
+            .simple(
+                "test_dark",
+                "block/cube_all",
+                r#"{"all":"block/stone"}"#,
+                r#"{"solid":true,"render_layer":"opaque","light_color":[1.0,0.0,0.0]}"#,
+            )
+            .build()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("horizon:test_dark")
+                && message.contains("light_color"),
+            "{message}"
+        );
     }
 
     /// A furnace lights up only in its lit states, and its lit property switches by name.

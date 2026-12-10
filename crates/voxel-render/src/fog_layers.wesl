@@ -36,6 +36,13 @@ fn height_optical_depth(layer: HeightLayer, eye: vec3<f32>, ray: vec3<f32>) -> f
     return layer.density * length(ray) * min(mean, 1.0);
 }
 
+// Share (0..1) of terrain at `horizontal` blocks from the eye that the border fog has faded
+// out, easing in from the border's start to its end.
+fn border_fade(fog: TerrainFog, horizontal: f32) -> f32 {
+    let reach = saturate((horizontal - fog.border_start) / max(fog.border_end - fog.border_start, 1.0));
+    return reach * reach * (3.0 - 2.0 * reach);
+}
+
 // Henyey-Greenstein phase function: the share of light scattered by `cos_theta` away from
 // its direction, forward-peaked for positive `g`.
 fn hg(cos_theta: f32, g: f32) -> f32 {

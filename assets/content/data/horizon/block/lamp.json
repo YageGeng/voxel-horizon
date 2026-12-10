@@ -2,5 +2,10 @@
   "hardness": 0.3,
   "solid": true,
   "render_layer": "opaque",
-  "light_emission": 15
+  "light_emission": 15,
+  "light_color": [
+    1.0,
+    0.85,
+    0.6
+  ]
 }

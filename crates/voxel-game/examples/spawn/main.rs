@@ -4,6 +4,8 @@
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
 //! Pass `rear` to sample the player-controlled third-person camera at the same spawn.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
+//! Pass `without soft-shadows`, `without occlusion` or `without colored-light` after a preset to
+//! turn that effect off and measure its cost against the preset.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
@@ -26,7 +28,9 @@ use bevy::{
 use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
-use voxel_render::{ShaderOptions, ShaderProfile};
+use voxel_render::{
+    ColoredLight, Occlusion, ShaderOptions, ShaderProfile, SoftShadows,
+};
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
 /// Runs the normal game with an optional shader preset override and a bounded frame sample.
@@ -87,6 +91,32 @@ fn main() -> AppExit {
             "rear" => {
                 app.insert_resource(voxel_player::PlayerView::Rear);
             }
+            "without" => {
+                let feature = args.next().unwrap_or_default();
+                let Some(mut options) =
+                    app.world_mut().get_resource_mut::<ShaderOptions>()
+                else {
+                    eprintln!(
+                        "without follows a preset, like `ultra without occlusion`"
+                    );
+                    return AppExit::error();
+                };
+                match feature.as_str() {
+                    "soft-shadows" => {
+                        options.shadows.soft_shadows = SoftShadows::Off;
+                    }
+                    "occlusion" => options.lighting.occlusion = Occlusion::Off,
+                    "colored-light" => {
+                        options.lighting.colored_light = ColoredLight::Off;
+                    }
+                    _ => {
+                        eprintln!(
+                            "without expects soft-shadows, occlusion or colored-light"
+                        );
+                        return AppExit::error();
+                    }
+                }
+            }
             "passes" => {
                 app.add_plugins(RenderDiagnosticsPlugin);
             }
@@ -98,7 +128,7 @@ fn main() -> AppExit {
             }
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [rear] [passes] [travel] [shot <png>]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [without <effect>] [rear] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
             }

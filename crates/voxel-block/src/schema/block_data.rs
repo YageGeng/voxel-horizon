@@ -65,6 +65,17 @@ pub enum LightEmission {
     ByState(BTreeMap<String, u8>),
 }
 
+impl LightEmission {
+    /// Whether some state emits light.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        match self {
+            Self::Uniform(level) => *level > 0,
+            Self::ByState(levels) => levels.values().any(|level| *level > 0),
+        }
+    }
+}
+
 impl Default for LightEmission {
     /// Most blocks emit no light.
     fn default() -> Self {
@@ -131,6 +142,11 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub light_emission: LightEmission,
+    /// Linear RGB of the light the block emits, for colored block light; blocks without one
+    /// light with the warm default. Only light-emitting blocks may set it.
+    #[serde(default)]
+    #[builder(default)]
+    pub light_color: Option<[f32; 3]>,
     /// Visual drop of an air-exposed translucent cube in sixteenths of a cell (0..=15).
     /// A nonzero value requires each drawn state to have one complete quad per cell side,
     /// with the matching outward cullface on each quad.

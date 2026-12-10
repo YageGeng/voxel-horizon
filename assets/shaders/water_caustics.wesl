@@ -13,17 +13,15 @@ const CAUSTICS: f32 = 1.2;
 // Smallest sine of the sun's height the slant of its path through the water allows.
 const MIN_SUN_HEIGHT: f32 = 0.1;
 
-// Relative brightening (about -0.07 to 1.1 per channel) of the light at world `point` under water whose
-// surface lies at height `surface_y`, drawn at screen pixel `pixel`: the caustic pattern
-// where the sunlight reaching `point` entered the water, weakened by the water it then
-// crossed, zero in the sun's shadow, and following the daylight, which reddens at dusk and
-// vanishes at night.
+// Relative brightening (about -0.07 to 1.1 per channel) of the light at world `point` under
+// water whose surface lies at height `surface_y`: the caustic pattern where the sunlight
+// reaching `point` entered the water, weakened by the water it then crossed, zero in the
+// sun's shadow, and following the daylight, which reddens at dusk and vanishes at night.
 fn caustic_light(
     normals: texture_2d<f32>,
     normals_sampler: sampler,
     point: vec3<f32>,
     surface_y: f32,
-    pixel: vec2<f32>,
 ) -> vec3<f32> {
     let depth = surface_y - point.y;
     if lights.n_directional_lights == 0u || depth <= 0.0 {
@@ -42,7 +40,7 @@ fn caustic_light(
     // Where the sunlight reaching the point crossed the surface.
     let entry = point + to_sun * (depth * slant);
     // Points inside the water have no face; bias the shadow lookup toward the sun.
-    let visible = sun_visible(point, to_sun, pixel);
+    let visible = sun_visible(point, to_sun);
     let focus = caustic_pattern(normals, normals_sampler, entry.xz, globals.time);
     return daylight(point) * (CAUSTICS * focus * visible * crossing);
 }

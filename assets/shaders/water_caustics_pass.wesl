@@ -26,5 +26,5 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if point.y >= settings.water_surface {
         return vec4(0.0);
     }
-    return vec4(caustic_light(water_normal, water_normal_sampler, point, settings.water_surface, in.position.xy), 0.0);
+    return vec4(caustic_light(water_normal, water_normal_sampler, point, settings.water_surface), 0.0);
 }

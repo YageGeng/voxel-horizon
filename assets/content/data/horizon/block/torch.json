@@ -12,6 +12,11 @@
   "solid": false,
   "render_layer": "cutout",
   "light_emission": 14,
+  "light_color": [
+    1.0,
+    0.55,
+    0.25
+  ],
   "behaviors": {
     "attach": "facing"
   }

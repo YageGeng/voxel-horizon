@@ -18,6 +18,11 @@
   "light_emission": {
     "lit=true": 13
   },
+  "light_color": [
+    1.0,
+    0.5,
+    0.2
+  ],
   "behaviors": {
     "furnace": "lit"
   }

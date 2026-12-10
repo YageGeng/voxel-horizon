@@ -75,6 +75,8 @@ voxel-worldgen = { path = "crates/voxel-worldgen" }
 bevy = { version = "0.20.1", features = [
     "bevy_settings",
     "bevy_ui_widgets",
+    # Percentage-closer soft shadows for the sun, under TAA.
+    "experimental_pbr_pcss",
     "free_camera",
     "system_font_discovery",
 ] }

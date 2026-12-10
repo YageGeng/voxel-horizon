@@ -4,6 +4,7 @@ mod avatar;
 mod camera;
 mod components;
 mod debug_hud;
+mod held_light;
 mod hud;
 mod input;
 mod interaction;
@@ -90,6 +91,16 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<CursorCapture>()
             .add_observer(InventorySlot::enter)
             .add_observer(InventorySlot::leave)
+            .init_resource::<voxel_render::HeldLight>()
+            .add_systems(
+                PostUpdate,
+                Inventory::publish_held_light
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(in_game.clone())
+                    .run_if(resource_exists::<voxel_assets::Items>)
+                    .run_if(resource_exists::<voxel_assets::Blocks>)
+                    .run_if(any_with_component::<Player>),
+            )
             .add_systems(
                 PostUpdate,
                 InventoryPointer::record_layout_scale

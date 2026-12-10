@@ -11,6 +11,7 @@ mod eye;
 mod fluid;
 mod furnace;
 mod generate;
+mod light_volume;
 mod lighting;
 mod map;
 mod mesh;
@@ -179,6 +180,11 @@ impl Plugin for VoxelWorldPlugin {
                     )
                         .chain()
                         .in_set(StreamingSet::Collect),
+                    ChunkMap::feed_light_volume
+                        .after(StreamingSet::Apply)
+                        .run_if(
+                            resource_exists::<voxel_render::ColoredLightVolume>,
+                        ),
                     (
                         MeshTask::apply,
                         MeshTask::dispatch,

@@ -12,8 +12,9 @@ fn surface_uv(address: u32) -> vec2<f32> {
 
 // The material table starts with the full-night ambient RGB, sun disk width and relative
 // transmittance samples from the horizon to the zenith, at the offsets `SurfaceTable`
-// prepends as SURFACE_* constants. Daylight fades with the visible disk.
-fn surface_skylight(sun: vec4<f32>, shade: f32, exposure_scale: f32) -> vec3<f32> {
+// prepends as SURFACE_* constants. Daylight fades with the visible disk; `day` and `night`
+// are the shares of daylight and of the night's ambient light the surface takes.
+fn surface_skylight(sun: vec4<f32>, day: f32, night: f32, exposure_scale: f32) -> vec3<f32> {
     let full_night = bitcast<vec3<f32>>(vec3<u32>(
         surface_word(SURFACE_NIGHT), surface_word(SURFACE_NIGHT + 1u), surface_word(SURFACE_NIGHT + 2u)));
     let disk = bitcast<f32>(surface_word(SURFACE_DISK));
@@ -26,8 +27,8 @@ fn surface_skylight(sun: vec4<f32>, shade: f32, exposure_scale: f32) -> vec3<f32
     // Ambient light reaches surfaces from all directions, as in the terrain's unshaded light term.
     // The daylight table holds shares at EV 13, so `exposure_scale` (relative_exposure of the
     // view) brings it to the view's exposure like terrain.
-    return mix(lower, upper, fract(index)) * (shade * visible_disk * exposure_scale)
-        + full_night * (sun.w * 0.45 * view.exposure);
+    return mix(lower, upper, fract(index)) * (day * visible_disk * exposure_scale)
+        + full_night * (sun.w * 0.45 * night * view.exposure);
 }
 
 // Hanabi's fourth group binds the same cascade texture and per-camera light uniform as terrain.
@@ -71,4 +72,17 @@ fn particle_shadow(point: vec3<f32>, normal: vec3<f32>) -> f32 {
         }
     }
     return 1.0;
+}
+
+// How far (0..1) `point` lies past the scene's sun shadow cascades, as terrain's
+// `beyond_shadows` measures it: 0 inside, 1 past the last cascade or without sun shadows.
+@if(VOXEL_PARTICLE_SCENE)
+fn particle_beyond(point: vec3<f32>) -> f32 {
+    if scene_lights.n_directional_lights == 0u { return 0.0; }
+    let l = &scene_lights.directional_lights[0];
+    if ((*l).flags & bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u || (*l).num_cascades == 0u {
+        return 1.0;
+    }
+    let depth = -(view.view_from_world * vec4<f32>(point, 1.0)).z;
+    return voxel_render::cell_light::past_cascades(depth, (*l).cascades[(*l).num_cascades - 1u].far_bound);
 }

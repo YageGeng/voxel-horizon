@@ -129,13 +129,36 @@ fn hovering_a_row_shows_its_description() {
 fn tabs_switch_the_visible_rows() {
     let (mut app, _) = shader_screen();
     app.update();
-    assert_eq!(shown_rows(&mut app), 3);
+    assert_eq!(shown_rows(&mut app), 9);
     press(&mut app, "Post tab");
     assert_eq!(shown_rows(&mut app), 8);
     press(&mut app, "Atmosphere tab");
     assert_eq!(shown_rows(&mut app), 5);
     press(&mut app, "Lighting tab");
-    assert_eq!(shown_rows(&mut app), 3);
+    assert_eq!(shown_rows(&mut app), 9);
+}
+
+/// The lighting tab holds the shadow options and the light the voxel shaders add.
+#[test]
+fn lighting_tab_shows_nine_rows() {
+    let (mut app, _) = shader_screen();
+    app.update();
+    for option in [
+        "ShadowMapSize",
+        "ShadowCascades",
+        "SoftShadows",
+        "TextureEmission",
+        "AmbientModel",
+        "Occlusion",
+        "ColoredLight",
+        "HeldLight",
+        "CaveBrightness",
+    ] {
+        assert!(
+            named(&mut app, &format!("{option} shader row")).is_some(),
+            "{option}"
+        );
+    }
 }
 
 /// The water tab holds the water optics, caustics and reflections.

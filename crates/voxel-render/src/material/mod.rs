@@ -22,6 +22,7 @@ use typed_builder::TypedBuilder;
 use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
+use crate::lighting::{ColoredLightImage, HeldLightBuffer};
 use crate::water::WaterNormals;
 use crate::water::scene::WaterScene;
 use crate::{BiomeMap, FogBuffer, PACKED_VERTEX, SkyLight};
@@ -66,6 +67,13 @@ pub struct VoxelFeatures {
     pub fog: FogLayers,
     /// Effects of the water optics path, which runs only in views with a scene color copy.
     pub water: WaterFeatures,
+    /// Block light takes its color from the flooded light volume around the eye.
+    pub colored_light: bool,
+    /// Light sources in the player's hands light their surroundings.
+    pub held_light: bool,
+    /// Sky light dims only the ambient light and sunlight follows the shadows; without it,
+    /// the cheaper old model dims all of a face's sky and sun light by its sky light.
+    pub ambient: bool,
 }
 
 impl Default for VoxelFeatures {
@@ -76,6 +84,9 @@ impl Default for VoxelFeatures {
             .exposure(true)
             .fog(FogLayers::default())
             .water(WaterFeatures::default())
+            .colored_light(true)
+            .held_light(true)
+            .ambient(true)
             .build()
     }
 }
@@ -199,6 +210,24 @@ pub struct VoxelExt<const PREPASS: bool = false> {
     #[sampler(113)]
     #[builder(default)]
     pub water_normal: Handle<Image>,
+    /// Light sources in the player's hands: the shared [`HeldLightBuffer`].
+    ///
+    /// [`HeldLightBuffer`]: crate::lighting::HeldLightBuffer
+    #[storage(114, read_only)]
+    #[builder(default)]
+    pub held_light: Handle<ShaderBuffer>,
+    /// Colored block light flooded around the eye, in texture axes world x, z, y; `None`
+    /// binds Bevy's 3D fallback, which colored light ignores while the volume is off.
+    #[texture(115, dimension = "3d")]
+    #[sampler(116)]
+    #[builder(default)]
+    pub light_volume: Option<Handle<Image>>,
+    /// Where the colored light volume lies: the shared [`ColoredLightImage`] parameters.
+    ///
+    /// [`ColoredLightImage`]: crate::lighting::ColoredLightImage
+    #[storage(117, read_only)]
+    #[builder(default)]
+    pub light_volume_params: Handle<ShaderBuffer>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -268,6 +297,9 @@ impl<const PREPASS: bool> VoxelExt<PREPASS> {
             (features.fog.mist, "VOXEL_MIST"),
             (features.fog.sun_glow, "VOXEL_SUN_GLOW"),
             (features.water.caustics, "VOXEL_WATER_CAUSTICS"),
+            (features.colored_light, "VOXEL_COLORED_LIGHT"),
+            (features.held_light, "VOXEL_HELD_LIGHT"),
+            (features.ambient, "VOXEL_AMBIENT"),
         ];
         Self::define(
             descriptor,
@@ -481,6 +513,21 @@ impl<const PREPASS: bool> LayerMaterials<BlockMaterial<PREPASS>> {
     }
 }
 
+impl<const PREPASS: bool> LayerMaterials<BlockMaterial<PREPASS>> {
+    /// Binds the colored light `image` to all three materials, or the fallback while none.
+    pub(crate) fn set_light_volume(
+        &self,
+        assets: &mut Assets<BlockMaterial<PREPASS>>,
+        image: Option<Handle<Image>>,
+    ) {
+        for handle in self.all() {
+            if let Some(mut material) = assets.get_mut(handle) {
+                material.extension.light_volume = image.clone();
+            }
+        }
+    }
+}
+
 /// The bindings every voxel material of a content pack shares.
 #[derive(typed_builder::TypedBuilder)]
 struct VoxelBindings<'a> {
@@ -490,6 +537,8 @@ struct VoxelBindings<'a> {
     fog: &'a FogBuffer,
     sky: &'a SkyLight,
     normals: &'a WaterNormals,
+    held: &'a HeldLightBuffer,
+    light_volume: &'a ColoredLightImage,
 }
 
 impl VoxelBindings<'_> {
@@ -528,6 +577,9 @@ impl VoxelBindings<'_> {
                 .water(self.water.0.clone())
                 .fog(self.fog.0.clone())
                 .sky_light(self.sky.0.clone())
+                .held_light(self.held.0.clone())
+                .light_volume(self.light_volume.image.clone())
+                .light_volume_params(self.light_volume.params.clone())
                 .water_normal(self.normals.0.clone())
                 .paints(textures.paints.clone())
                 .biome(self.biome.image.clone())
@@ -553,8 +605,8 @@ impl VoxelBindings<'_> {
 /// The two asset stores the voxel materials live in: terrain and held or dropped items.
 #[derive(SystemParam)]
 pub(crate) struct VoxelMaterialStores<'w> {
-    terrain: ResMut<'w, Assets<VoxelMaterial>>,
-    items: ResMut<'w, Assets<ItemMaterial>>,
+    pub(crate) terrain: ResMut<'w, Assets<VoxelMaterial>>,
+    pub(crate) items: ResMut<'w, Assets<ItemMaterial>>,
 }
 
 impl VoxelMaterials {
@@ -572,6 +624,8 @@ impl VoxelMaterials {
         let fog = FogBuffer::new(&mut buffers);
         let sky = SkyLight::new(&mut buffers);
         let normals = WaterNormals(assets.load(WaterNormals::PATH));
+        let held = HeldLightBuffer::new(&mut buffers);
+        let light_volume = ColoredLightImage::new(&mut buffers);
         let bindings = VoxelBindings::builder()
             .textures(&textures)
             .water(&water)
@@ -579,6 +633,8 @@ impl VoxelMaterials {
             .fog(&fog)
             .sky(&sky)
             .normals(&normals)
+            .held(&held)
+            .light_volume(&light_volume)
             .build();
         commands.insert_resource(bindings.layers(&mut stores.terrain));
         commands.insert_resource(bindings.layers(&mut stores.items));
@@ -587,6 +643,8 @@ impl VoxelMaterials {
         commands.insert_resource(fog);
         commands.insert_resource(sky);
         commands.insert_resource(normals);
+        commands.insert_resource(held);
+        commands.insert_resource(light_volume);
     }
 
     /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.
