@@ -432,11 +432,13 @@ impl ViewShafts {
         ) else {
             return;
         };
+        let recorder = ctx.diagnostic_recorder();
         let pass = |label| {
             FullscreenPass::builder()
                 .label(label)
                 .group(&mesh_view.main)
                 .offsets(&mesh_view.main_offsets)
+                .diagnostics(recorder.as_deref())
                 .build()
         };
         let encoder = ctx.command_encoder();

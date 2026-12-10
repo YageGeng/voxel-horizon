@@ -16,6 +16,7 @@ use bevy::pbr::MeshPipelineViewLayoutKey;
 use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
+use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{
@@ -27,7 +28,7 @@ use bevy::shader::ShaderDefVal;
 use bevy::sprite_render::Material2dPlugin;
 use bevy::ui::UiSystems;
 
-pub(crate) use motion::TerrainMotion;
+pub(crate) use motion::CameraMotion;
 pub use scale::ScaledFrame;
 pub use shafts::LightShafts;
 use shafts::ShaftsPipeline;
@@ -37,13 +38,12 @@ use shafts::ShaftsPipeline;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub(crate) enum ShaderStage {
     /// After the opaque scene: passes that read the prepass's own depth, which holds only
-    /// what the prepass drew, such as the terrain motion vectors.
+    /// what the prepass drew, such as the camera motion vectors of the sky.
     Deferred,
     /// After [`Self::Deferred`] and before blended surfaces, which draw in the transmissive
     /// pass in views with a scene color copy and in the transparent pass otherwise: passes
-    /// that overwrite the
-    /// prepass depth with the whole opaque scene for blended surfaces to read, such as the
-    /// water bed depth copy.
+    /// that overwrite the prepass depth with the whole opaque scene for blended surfaces to
+    /// read, such as the water bed depth copy.
     DeferredDepth,
     /// After [`Self::DeferredDepth`], whose copy completes the prepass depth with the whole
     /// opaque scene, and before underwater caustics and blended surfaces: passes that darken
@@ -98,7 +98,7 @@ impl Plugin for ShaderPipelinePlugin {
                 .in_set(Core3dSystems::EarlyPostProcess)
                 .before(bevy::anti_alias::taa::temporal_anti_alias),
         );
-        TerrainMotion::register(render);
+        CameraMotion::register(render);
         ShaftsPipeline::register(render);
     }
 }
@@ -116,6 +116,9 @@ pub(crate) struct FullscreenPass<'a> {
     /// The view's viewport, if it does not cover the whole target.
     #[builder(default)]
     pub(crate) viewport: Option<&'a Viewport>,
+    /// Records the pass's GPU time under its label while render diagnostics are on.
+    #[builder(default)]
+    pub(crate) diagnostics: Option<&'a DiagnosticsRecorder>,
 }
 
 impl FullscreenPass<'_> {
@@ -168,6 +171,7 @@ impl FullscreenPass<'_> {
             color_attachments: &[Some(target)],
             ..default()
         });
+        let span = self.diagnostics.pass_span(&mut pass, self.label);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, self.group, self.offsets);
         if let Some(group) = overlay {
@@ -184,5 +188,6 @@ impl FullscreenPass<'_> {
             );
         }
         pass.draw(0..3, 0..1);
+        span.end(&mut pass);
     }
 }

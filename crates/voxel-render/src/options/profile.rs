@@ -60,7 +60,7 @@ impl ShaderProfile {
                 0.5,
             ),
             Self::Ultra => (
-                ShadowMapSize::S4096,
+                ShadowMapSize::S2048,
                 ShadowCascades::Four,
                 AntiAliasing::Taa,
                 0.3,
@@ -227,7 +227,7 @@ mod tests {
             ),
             (
                 ShaderProfile::Ultra,
-                ShadowMapSize::S4096,
+                ShadowMapSize::S2048,
                 ShadowCascades::Four,
                 AntiAliasing::Taa,
                 0.3,

@@ -1,5 +1,5 @@
-//! Motion vectors under temporal anti-aliasing: terrain, which never enters the prepass, is
-//! reprojected from depth, while items draw their own motion in the prepass.
+//! Motion vectors under temporal anti-aliasing: terrain and items draw their own motion in the
+//! prepass, and the sky is reprojected from depth.
 
 use std::sync::mpsc;
 
@@ -21,7 +21,6 @@ use bevy::render::render_resource::{
     TextureView, TextureViewDescriptor, binding_types::texture_2d,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use voxel_render::ItemMaterials;
 
 use super::*;
 
@@ -236,11 +235,11 @@ fn at(motion: &[Vec2], x: u32) -> Vec2 {
         .expect("pixel inside the view")
 }
 
-/// A moving TAA camera: the terrain wall at its center reprojects from depth, an item carried
+/// A moving TAA camera: the terrain wall at its center moves with the camera, an item carried
 /// with the camera stays still, and the sky moves with the camera's turn alone.
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
-fn terrain_motion_matches_reprojection() {
+fn motion_vectors_match_reprojection() {
     let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
     let camera = scene.views.first().expect("dry camera").1;
     let world = scene.app.world_mut();
@@ -257,7 +256,7 @@ fn terrain_motion_matches_reprojection() {
         TemporalAntiAliasing::default(),
         NoBackgroundMotionVectors,
     ));
-    // A terrain wall six blocks ahead, drawn with the terrain material outside the prepass.
+    // A terrain wall six blocks ahead.
     let terrain = world.resource::<VoxelMaterials>().solid.clone();
     let wall = world.resource_mut::<Assets<Mesh>>().add(packed_rectangle(
         2.0,
@@ -270,7 +269,7 @@ fn terrain_motion_matches_reprojection() {
         Transform::from_xyz(0., 0., -5.),
     ));
     // An item held in front of the camera, left of center, moving with it.
-    let item = world.resource::<ItemMaterials>().solid.clone();
+    let item = world.resource::<VoxelMaterials>().solid.clone();
     let held = world.resource_mut::<Assets<Mesh>>().add(packed_rectangle(
         0.1,
         0.1,

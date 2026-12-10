@@ -26,8 +26,8 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
-    // Only meshes drawn into the prepass, which are items, reach the motion vector branch;
-    // terrain never enters it.
+    // Prepass meshes write their own motion; static terrain's previous transform is its
+    // current one, so it moves with the camera alone.
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
         out.world_position = world_position;
         let previous = mesh_functions::get_previous_world_from_local(vertex.instance_index);

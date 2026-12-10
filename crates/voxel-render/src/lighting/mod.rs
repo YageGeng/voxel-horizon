@@ -53,8 +53,7 @@ impl Plugin for LightingPlugin {
                 // and before the drain, which waits for the image.
                 ColoredLightImage::follow.run_if(
                     resource_exists::<ColoredLightImage>
-                        .and_then(resource_exists::<crate::VoxelMaterials>)
-                        .and_then(resource_exists::<crate::ItemMaterials>),
+                        .and_then(resource_exists::<crate::VoxelMaterials>),
                 ),
                 ColoredLightVolume::drain,
             )

@@ -167,7 +167,8 @@ fn editable_attributes_reach_the_voxel_material() {
     });
 }
 
-/// Single-sample PBR reads the normal attachment when enabled, which terrain never draws into.
+/// Single-sample PBR reads the normal attachment when enabled, which the voxel prepass never
+/// writes.
 /// A camera with a normal prepass must still light the slope from the terrain's own normal.
 #[test]
 #[ignore = "requires a GPU adapter for offscreen readback"]

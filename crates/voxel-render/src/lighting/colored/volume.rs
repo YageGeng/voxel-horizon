@@ -14,8 +14,7 @@ use bevy::render::storage::ShaderBuffer;
 use voxel_chunk::Chunk;
 
 use super::ColoredLightVolume;
-use crate::material::VoxelMaterialStores;
-use crate::{ItemMaterials, VoxelMaterials};
+use crate::{VoxelMaterial, VoxelMaterials};
 
 /// The flooded light image the voxel materials bind while colored light is on, and the
 /// buffer telling them where the volume lies.
@@ -82,8 +81,8 @@ impl ColoredLightImage {
         volume: Option<Res<'_, ColoredLightVolume>>,
         mut images: ResMut<'_, Assets<Image>>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
-        materials: (Res<'_, VoxelMaterials>, Res<'_, ItemMaterials>),
-        mut stores: VoxelMaterialStores<'_>,
+        materials: Res<'_, VoxelMaterials>,
+        mut assets: ResMut<'_, Assets<VoxelMaterial>>,
     ) {
         let extent = volume.as_ref().map(|volume| volume.extent());
         let bound = this
@@ -98,9 +97,7 @@ impl ColoredLightImage {
         });
         if bound != wanted {
             this.image = extent.map(|extent| images.add(Self::image(extent)));
-            let (terrain, items) = &materials;
-            terrain.set_light_volume(&mut stores.terrain, this.image.clone());
-            items.set_light_volume(&mut stores.items, this.image.clone());
+            materials.set_light_volume(&mut assets, this.image.clone());
             tracing::info!("colored light image now {:?}", extent);
         }
         let placed = volume.as_ref().and_then(|volume| {

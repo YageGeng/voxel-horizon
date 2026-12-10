@@ -58,7 +58,7 @@ fn underwater_interval_throughput() {
                     .find(|d| {
                         d.path()
                             .as_str()
-                            .ends_with("underwater_attenuation/elapsed_gpu")
+                            .ends_with("underwater attenuation/elapsed_gpu")
                     })
                     .and_then(|d| d.measurement());
                 if let Some(m) = measurement

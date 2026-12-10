@@ -4,8 +4,8 @@
 //! Combine `travel` with `native`, `faces-off` or `faces-on` for an uncapped flight on a fixed backend.
 //! Pass `rear` to sample the player-controlled third-person camera at the same spawn.
 //! Pass `passes` to print per-pass GPU and CPU render timings after the frame sample.
-//! Pass `without soft-shadows`, `without occlusion` or `without colored-light` after a preset to
-//! turn that effect off and measure its cost against the preset.
+//! Pass `without <effect>` after a preset to turn that effect off and measure its cost against
+//! the preset; run without an effect name to list them.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
@@ -29,7 +29,8 @@ use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
 use voxel_render::{
-    ColoredLight, Occlusion, ShaderOptions, ShaderProfile, SoftShadows,
+    AntiAliasing, ColoredLight, Occlusion, ShaderOptions, ShaderProfile,
+    ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, WaterReflections,
 };
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
@@ -109,9 +110,32 @@ fn main() -> AppExit {
                     "colored-light" => {
                         options.lighting.colored_light = ColoredLight::Off;
                     }
+                    "light-shafts" => {
+                        options.atmosphere.light_shafts = ShaftQuality::Off;
+                    }
+                    "taa" => options.post.anti_aliasing = AntiAliasing::Off,
+                    "bloom" => options.post.bloom = 0.0,
+                    "sharpening" => options.post.sharpening = 0.0,
+                    "upscaling" => options.post.render_scale = 1.0,
+                    "ambient" => options.lighting.ambient = false,
+                    "held-light" => options.lighting.held_light = false,
+                    "shadow-detail" => {
+                        options.shadows.map_size = ShadowMapSize::S2048;
+                    }
+                    "cascades" => {
+                        options.shadows.cascades = ShadowCascades::Two;
+                    }
+                    "reflections" => {
+                        options.water.reflections = WaterReflections::Sky;
+                    }
+                    "fog-layers" => {
+                        options.atmosphere.cave_fog = false;
+                        options.atmosphere.morning_mist = false;
+                        options.atmosphere.sun_glow = false;
+                    }
                     _ => {
                         eprintln!(
-                            "without expects soft-shadows, occlusion or colored-light"
+                            "without expects soft-shadows, occlusion, colored-light, light-shafts, taa, bloom, sharpening, upscaling, ambient, held-light, shadow-detail, cascades, reflections or fog-layers"
                         );
                         return AppExit::error();
                     }

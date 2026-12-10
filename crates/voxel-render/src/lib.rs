@@ -1,5 +1,5 @@
 //! Voxel rendering: block and item materials, mesh conversion, the sky, shader options with
-//! post-processing and eye adaptation, and terrain motion vectors.
+//! post-processing and eye adaptation.
 
 mod biome_map;
 mod environment;
@@ -25,9 +25,8 @@ pub use lighting::{
     ScreenSpaceOcclusion, StateLight,
 };
 pub use material::{
-    DebugView, FogLayers, ItemMaterial, ItemMaterials, ItemSurface,
-    LayerMaterials, VoxelExt, VoxelFeatures, VoxelMaterial, VoxelMaterials,
-    WaterFeatures,
+    DebugView, FogLayers, ItemSurface, VoxelExt, VoxelFeatures, VoxelMaterial,
+    VoxelMaterials, WaterFeatures,
 };
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
@@ -50,7 +49,7 @@ pub use water::{
 /// Systems that prepare render resources when the world starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub enum RenderSet {
-    /// Creates [`VoxelMaterials`], [`ItemMaterials`] and the environment.
+    /// Creates [`VoxelMaterials`] and the environment.
     Materials,
     /// Adapts world cameras' exposure to the light around their eye; systems that report
     /// that light run before it.
@@ -78,7 +77,6 @@ impl Plugin for VoxelRenderPlugin {
         bevy::shader::load_shader_library!(app, "water_surface.wesl");
         app.add_plugins((
             MaterialPlugin::<VoxelMaterial>::default(),
-            MaterialPlugin::<ItemMaterial>::default(),
             mining::MiningOverlayPlugin,
             water::WaterPlugin,
             environment::SkyProbePlugin,

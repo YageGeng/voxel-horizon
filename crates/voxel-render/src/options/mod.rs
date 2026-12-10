@@ -20,8 +20,8 @@ use typed_builder::TypedBuilder;
 
 use crate::material::{FogLayers, ItemSurface, VoxelFeatures, WaterFeatures};
 use crate::{
-    CameraEnvironment, ItemMaterial, ItemMaterials, LightShafts, VoxelMaterial,
-    VoxelMaterials, WaterCaustics,
+    CameraEnvironment, LightShafts, VoxelMaterial, VoxelMaterials,
+    WaterCaustics,
 };
 use crate::{EyeAdaptation, RenderSet};
 use post::{ActiveCameras, PostView};
@@ -70,13 +70,10 @@ impl Plugin for ShaderOptionsPlugin {
             .add_systems(
                 Update,
                 (
-                    ItemSurface::follow_options
-                        .run_if(resource_exists_and_changed::<ShaderOptions>),
                     ShaderOptions::apply_to_materials.run_if(
                         resource_exists::<ShaderOptions>.and_then(
                             resource_changed::<ShaderOptions>
-                                .or_eager(resource_added::<VoxelMaterials>)
-                                .or_eager(resource_added::<ItemMaterials>),
+                                .or_eager(resource_added::<VoxelMaterials>),
                         ),
                     ),
                 ),
@@ -212,22 +209,16 @@ impl ShaderOptions {
             .build()
     }
 
-    /// Compiles the voxel and item materials with only the features the options use; runs
-    /// after the options change or the materials are created. Changing them re-specializes
-    /// the voxel pipelines once.
+    /// Compiles the voxel materials with only the features the options use; runs after the
+    /// options change or the materials are created. Changing them re-specializes the voxel
+    /// pipelines once.
     pub(crate) fn apply_to_materials(
         options: Res<'_, Self>,
-        terrain: Option<Res<'_, VoxelMaterials>>,
-        items: Option<Res<'_, ItemMaterials>>,
-        mut terrain_assets: ResMut<'_, Assets<VoxelMaterial>>,
-        mut item_assets: ResMut<'_, Assets<ItemMaterial>>,
+        materials: Option<Res<'_, VoxelMaterials>>,
+        mut assets: ResMut<'_, Assets<VoxelMaterial>>,
     ) {
-        let features = options.features();
-        if let Some(terrain) = terrain {
-            terrain.set_features(&mut terrain_assets, features);
-        }
-        if let Some(items) = items {
-            items.set_features(&mut item_assets, features);
+        if let Some(materials) = materials {
+            materials.set_features(&mut assets, options.features());
         }
     }
 
@@ -329,7 +320,6 @@ mod tests {
         app.insert_resource(DirectionalLightShadowMap { size: 512 })
             .init_resource::<Time>()
             .init_resource::<Assets<crate::VoxelMaterial>>()
-            .init_resource::<Assets<crate::ItemMaterial>>()
             .add_plugins(ShaderOptionsPlugin);
         if let Some(options) = options {
             app.insert_resource(options);
@@ -608,7 +598,7 @@ mod tests {
         };
         assert_eq!(
             app.world().resource::<DirectionalLightShadowMap>().size,
-            4096
+            2048
         );
         assert_eq!(cascades(&app), 4);
         *app.world_mut().resource_mut::<ShaderOptions>() =
@@ -769,7 +759,6 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<VoxelMaterial>>()
-            .init_resource::<Assets<ItemMaterial>>()
             .insert_resource(ShaderProfile::Low.options())
             .add_plugins(ShaderOptionsPlugin);
         let material = |extension: VoxelExt| VoxelMaterial {
@@ -777,7 +766,7 @@ mod tests {
             extension,
         };
         let ext = || {
-            VoxelExt::<false>::builder()
+            VoxelExt::builder()
                 .array(Handle::default())
                 .animations(Handle::default())
                 .water(Handle::default())
@@ -817,47 +806,6 @@ mod tests {
             ShaderProfile::Medium.options();
         app.update();
         assert!(features(&app).emission && features(&app).exposure);
-    }
-
-    /// Items draw through the prepass material only while TAA needs their motion, and with
-    /// the terrain material otherwise, switching as the anti-aliasing does.
-    #[test]
-    fn items_take_the_prepass_material_only_under_taa() {
-        use crate::{
-            ItemMaterial, ItemMaterials, ItemSurface, VoxelMaterial,
-            VoxelMaterials,
-        };
-        use voxel_block::Layer;
-        let mut app = options_app(Some(ShaderProfile::Low.options()));
-        app.init_resource::<VoxelMaterials>()
-            .init_resource::<ItemMaterials>();
-        let item = app.world_mut().spawn(ItemSurface(Layer::Cutout)).id();
-        let family = |app: &App| {
-            let entity = app.world().entity(item);
-            (
-                entity.contains::<MeshMaterial3d<VoxelMaterial>>(),
-                entity.contains::<MeshMaterial3d<ItemMaterial>>(),
-            )
-        };
-        assert_eq!(family(&app), (true, false), "spawned without TAA");
-        switch(&mut app, AntiAliasing::Taa);
-        assert_eq!(family(&app), (false, true), "switched to TAA");
-        switch(&mut app, AntiAliasing::Msaa4);
-        assert_eq!(family(&app), (true, false), "switched away from TAA");
-        // Scenes without options keep items ready for any anti-aliasing.
-        let mut bare = App::new();
-        bare.init_resource::<Time>()
-            .init_resource::<VoxelMaterials>()
-            .init_resource::<ItemMaterials>()
-            .init_resource::<Assets<VoxelMaterial>>()
-            .init_resource::<Assets<ItemMaterial>>()
-            .add_plugins(ShaderOptionsPlugin);
-        let item = bare.world_mut().spawn(ItemSurface(Layer::Opaque)).id();
-        assert!(
-            bare.world()
-                .entity(item)
-                .contains::<MeshMaterial3d<ItemMaterial>>()
-        );
     }
 
     /// Out-of-range values come back inside their domain and NaN takes the default.

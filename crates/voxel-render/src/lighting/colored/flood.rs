@@ -1,12 +1,14 @@
 //! The render world's half of colored light: uploads the occupancy of the chunks entering
 //! the volume, and floods the light of its sources two steps further every frame, once for
-//! all cameras, before any of them draws, until nothing changed for long enough that the
-//! light has settled.
+//! all cameras, before any of them draws. Only chunks near a recent upload flood, until their
+//! light has settled; the rest of the volume keeps the light it has.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::app::SubApp;
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     storage_buffer_read_only_sized, texture_3d, texture_storage_3d,
@@ -14,13 +16,13 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntries, Buffer, BufferInitDescriptor, BufferUsages,
-    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor,
-    Extent3d, Origin3d, PipelineCache, ShaderStages, ShaderType,
-    StorageTextureAccess, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewId, UniformBuffer,
+    BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferInitDescriptor,
+    BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
+    ComputePipelineDescriptor, Extent3d, Origin3d, PipelineCache, ShaderStages,
+    ShaderType, StorageTextureAccess, TexelCopyBufferLayout,
+    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -38,7 +40,7 @@ use super::{ColoredLightImage, ColoredLightUploads, ColoredLightVolume};
 const WORKGROUP: u32 = 8;
 /// Cells per chunk edge.
 const CHUNK: u32 = Chunk::SIZE as u32;
-/// Frames the flood keeps running after the last change: light that lost its source falls
+/// Frames a chunk keeps flooding after a change near it: light that lost its source falls
 /// below the faintest color within about 60, and new light has spread as far as it shows.
 const SETTLE_FRAMES: u32 = 90;
 
@@ -87,6 +89,9 @@ pub(crate) struct ColoredLightGpu {
     /// Parameters of the first and the second step of a frame.
     #[builder(default)]
     params: [UniformBuffer<FloodParams>; 2],
+    /// The lowest cells of this frame's flooding chunks, relative to the window, in texture
+    /// axes.
+    chunks: Buffer,
     /// Bind groups of the two steps, once the material image is on the GPU.
     #[builder(default)]
     groups: Option<[BindGroup; 2]>,
@@ -95,9 +100,59 @@ pub(crate) struct ColoredLightGpu {
     bound_image: Option<TextureViewId>,
     /// Whether the next frame's first step forgets the old light.
     clear: bool,
-    /// Frames flooded since the occupancy, the window or the palette last changed.
+    /// The chunks that still flood.
     #[builder(default)]
-    settled: u32,
+    active: FloodingChunks,
+    /// How many chunks `chunks` lists this frame.
+    #[builder(default)]
+    dispatched: u32,
+}
+
+/// Chunks still flooding, by world chunk position, with the frames each has left.
+///
+/// Light fades by more than half per cell, so a change reaches about 30 cells, less than a
+/// chunk: the chunks around a change are the only ones whose light it alters. Light past the
+/// window's other chunks stays as it was, which is the light they settled to.
+#[derive(Debug, Default)]
+pub(crate) struct FloodingChunks(HashMap<IVec3, u32>);
+
+impl FloodingChunks {
+    /// Wakes `chunk` and its 26 neighbors for [`SETTLE_FRAMES`].
+    fn wake(&mut self, chunk: IVec3) {
+        for z in -1..=1 {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    let frames =
+                        self.0.entry(chunk + IVec3::new(x, y, z)).or_default();
+                    *frames = SETTLE_FRAMES;
+                }
+            }
+        }
+    }
+
+    /// Stops the chunks outside the window `(min, size)` (texture axes) and returns the
+    /// lowest cells of the rest, relative to the window.
+    fn within(&mut self, (min, size): (IVec3, UVec3)) -> Vec<IVec4> {
+        let max = min + size.as_ivec3();
+        let mut cells = Vec::with_capacity(self.0.len());
+        self.0.retain(|chunk, _| {
+            let lowest = (*chunk * Chunk::SIZE).xzy();
+            let inside = lowest.cmpge(min).all() && lowest.cmplt(max).all();
+            if inside {
+                cells.push((lowest - min).extend(0));
+            }
+            inside
+        });
+        cells
+    }
+
+    /// Counts a flooded frame against every chunk; those out of frames stop.
+    fn tick(&mut self) {
+        self.0.retain(|_, frames| {
+            *frames -= 1;
+            *frames > 0
+        });
+    }
 }
 
 /// The flood's compute pipeline and its bind group layout.
@@ -153,6 +208,7 @@ impl ColoredLightFlood {
                     ),
                     storage_buffer_read_only_sized(false, None),
                     uniform_buffer::<FloodParams>(false),
+                    storage_buffer_read_only_sized(false, None),
                 ),
             ),
         );
@@ -230,6 +286,14 @@ impl ColoredLightGpu {
             ColoredLightImage::FORMAT,
             TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
         );
+        // One entry per chunk of the volume, the most a window can flood.
+        let capacity = (extent / CHUNK).element_product();
+        let chunks = device.create_buffer(&BufferDescriptor {
+            label: Some("colored light flooding chunks"),
+            size: u64::from(capacity) * size_of::<IVec4>() as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         tracing::info!("colored light flood allocated for {} cells", extent);
         Self::builder()
             .extent(extent)
@@ -238,6 +302,7 @@ impl ColoredLightGpu {
             .between_view(between_view)
             .palette(Self::palette_buffer(device, palette))
             .palette_source(Arc::clone(palette))
+            .chunks(chunks)
             // Both light textures start zeroed, but the image may come from an earlier volume.
             .clear(true)
             .build()
@@ -264,7 +329,8 @@ impl ColoredLightGpu {
     }
 
     /// Follows the extracted volume: makes or drops the textures, uploads the chunks this
-    /// frame brings, and writes both steps' parameters. Any change wakes a settled flood.
+    /// frame brings, writes both steps' parameters and lists the chunks that flood. An upload
+    /// wakes the chunks around it; a new palette wakes the whole window.
     fn prepare(
         mut commands: Commands<'_, '_>,
         extracted: Option<Res<'_, ExtractedLightVolume>>,
@@ -290,19 +356,18 @@ impl ColoredLightGpu {
                 &extracted.palette,
             )),
         };
-        // New textures start with `settled` at zero.
-        let mut changed = uploads.reset || !uploads.chunks.is_empty();
+        let (window_min, window_size) = extracted.window;
         if !Arc::ptr_eq(&gpu.palette_source, &extracted.palette) {
             gpu.palette = Self::palette_buffer(&device, &extracted.palette);
             gpu.palette_source = Arc::clone(&extracted.palette);
             gpu.groups = None;
-            changed = true;
+            gpu.wake_window(extracted.window);
         }
         gpu.clear |= uploads.reset;
         for (chunk, cells) in &uploads.chunks {
             gpu.upload(&queue, *chunk, cells);
+            gpu.active.wake(*chunk);
         }
-        let (window_min, window_size) = extracted.window;
         let clear = gpu.clear;
         for (step, params) in gpu.params.iter_mut().enumerate() {
             let wanted = FloodParams::builder()
@@ -315,14 +380,33 @@ impl ColoredLightGpu {
             if *params.get() != wanted || params.buffer().is_none() {
                 params.set(wanted);
                 params.write_buffer(&device, &queue);
-                changed = true;
             }
         }
-        if changed {
-            gpu.settled = 0;
+        let chunks = gpu.active.within(extracted.window);
+        gpu.dispatched = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
+        if !chunks.is_empty() {
+            let bytes: Vec<u8> = chunks
+                .iter()
+                .flat_map(|cell| cell.to_array())
+                .flat_map(i32::to_le_bytes)
+                .collect();
+            queue.write_buffer(&gpu.chunks, 0, &bytes);
         }
         if let Some(gpu) = created {
             commands.insert_resource(gpu);
+        }
+    }
+
+    /// Wakes every chunk of the window `(min, size)` (texture axes).
+    fn wake_window(&mut self, (min, size): (IVec3, UVec3)) {
+        let lowest = min.xzy() / Chunk::SIZE;
+        let count = size.xzy().as_ivec3() / Chunk::SIZE;
+        for y in 0..count.y {
+            for z in 0..count.z {
+                for x in 0..count.x {
+                    self.active.wake(lowest + IVec3::new(x, y, z));
+                }
+            }
         }
     }
 
@@ -395,6 +479,7 @@ impl ColoredLightGpu {
                     write,
                     gpu.palette.as_entire_binding(),
                     params,
+                    gpu.chunks.as_entire_binding(),
                 )),
             )
         };
@@ -406,20 +491,19 @@ impl ColoredLightGpu {
         gpu.bound_image = Some(view);
     }
 
-    /// Floods the light two steps, from the image into the in-between texture and back, so
-    /// the image holds the result; the first step forgets the old light after a reset. A
-    /// flood that settled rests until something changes.
+    /// Floods the listed chunks' light two steps, from the image into the in-between texture
+    /// and back, so the image holds the result; the first step forgets the old light after a
+    /// reset, which wakes the whole window. Nothing runs while every chunk has settled.
     fn flood(
         gpu: Option<ResMut<'_, Self>>,
-        extracted: Option<Res<'_, ExtractedLightVolume>>,
         flood: Res<'_, ColoredLightFlood>,
         cache: Res<'_, PipelineCache>,
         mut ctx: RenderContext<'_, '_>,
     ) {
-        let (Some(mut gpu), Some(extracted)) = (gpu, extracted) else {
+        let Some(mut gpu) = gpu else {
             return;
         };
-        if gpu.settled >= SETTLE_FRAMES {
+        if gpu.dispatched == 0 {
             return;
         }
         let (Some(groups), Some(pipeline)) = (
@@ -428,25 +512,77 @@ impl ColoredLightGpu {
         ) else {
             return;
         };
-        let workgroups = (extracted.window.1 + (WORKGROUP - 1)) / WORKGROUP;
-        {
-            let mut pass = ctx.command_encoder().begin_compute_pass(
-                &ComputePassDescriptor {
+        // Each chunk is a stack of workgroups along z.
+        let per_chunk = CHUNK / WORKGROUP;
+        let recorder = ctx.diagnostic_recorder();
+        let diagnostics = recorder.as_deref();
+        let mut pass =
+            ctx.command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
                     label: Some("colored light flood"),
                     timestamp_writes: None,
-                },
+                });
+        let span = diagnostics.pass_span(&mut pass, "colored light flood");
+        pass.set_pipeline(pipeline);
+        for group in groups {
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(
+                per_chunk,
+                per_chunk,
+                per_chunk * gpu.dispatched,
             );
-            pass.set_pipeline(pipeline);
-            for group in groups {
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(
-                    workgroups.x,
-                    workgroups.y,
-                    workgroups.z,
-                );
-            }
         }
+        span.end(&mut pass);
         gpu.clear = false;
-        gpu.settled += 1;
+        // Only a frame that flooded counts, so chunks woken while the pipeline still compiles
+        // keep their frames.
+        gpu.active.tick();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window of 4 × 2 × 4 chunks (world x, y, z) from chunk (-2, 0, -2), in texture axes.
+    const WINDOW: (IVec3, UVec3) =
+        (IVec3::new(-64, -64, 0), UVec3::new(128, 128, 64));
+
+    /// An upload wakes its chunk and the neighbors inside the window, for exactly
+    /// [`SETTLE_FRAMES`] frames, each listed by its lowest cell relative to the window.
+    #[test]
+    fn uploads_wake_their_neighborhood_until_settled() {
+        let mut chunks = FloodingChunks::default();
+        chunks.wake(IVec3::new(-2, 0, -2));
+        let first = chunks.within(WINDOW);
+        // Only the 2 × 2 × 2 corner of the 3³ neighborhood lies inside the window.
+        assert_eq!(first.len(), 8);
+        assert!(first.contains(&IVec4::ZERO));
+        assert!(first.contains(&IVec4::new(32, 32, 32, 0)));
+        for _ in 0..SETTLE_FRAMES {
+            assert_eq!(chunks.within(WINDOW).len(), 8);
+            chunks.tick();
+        }
+        assert!(chunks.within(WINDOW).is_empty());
+    }
+
+    /// Waking a chunk again restarts its frames, and frames that did not flood do not count.
+    #[test]
+    fn only_flooded_frames_count() {
+        let mut chunks = FloodingChunks::default();
+        chunks.wake(IVec3::ZERO);
+        // Frames before the pipeline is ready list the chunks without ticking.
+        for _ in 0..2 * SETTLE_FRAMES {
+            assert!(!chunks.within(WINDOW).is_empty());
+        }
+        for _ in 0..SETTLE_FRAMES - 1 {
+            chunks.tick();
+        }
+        chunks.wake(IVec3::ZERO);
+        for _ in 0..SETTLE_FRAMES {
+            assert!(!chunks.within(WINDOW).is_empty());
+            chunks.tick();
+        }
+        assert!(chunks.within(WINDOW).is_empty());
     }
 }

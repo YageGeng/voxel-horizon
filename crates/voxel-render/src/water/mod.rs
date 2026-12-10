@@ -12,6 +12,7 @@ use std::sync::Arc;
 use bevy::core_pipeline::{prepass::ViewPrepassTextures, schedule::Core3d};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::TextureUsages;
@@ -84,8 +85,8 @@ impl WaterPlugin {
     }
 
     /// Copies the opaque scene's depth into the view's depth prepass texture, where water
-    /// surfaces, drawn in the transmissive or transparent pass, find the bed behind them. Terrain stays out of
-    /// the prepass itself, so this is the copy Bevy makes after it, moved past the terrain.
+    /// surfaces, drawn in the transmissive or transparent pass, find the bed behind them,
+    /// including opaque meshes that stay out of the prepass.
     fn copy_bed_depth(
         view: ViewQuery<
             '_,
@@ -98,11 +99,16 @@ impl WaterPlugin {
         let Some(bed) = &prepass.depth else {
             return;
         };
-        ctx.command_encoder().copy_texture_to_texture(
+        let recorder = ctx.diagnostic_recorder();
+        let encoder = ctx.command_encoder();
+        let diagnostics = recorder.as_deref();
+        let span = diagnostics.time_span(encoder, "bed_depth_copy");
+        encoder.copy_texture_to_texture(
             depth.texture().as_image_copy(),
             bed.texture.texture.as_image_copy(),
             prepass.size,
         );
+        span.end(encoder);
     }
 }
 

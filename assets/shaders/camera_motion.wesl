@@ -1,7 +1,7 @@
-// Motion vectors of terrain, which never draws into the prepass. Runs after the opaque pass,
-// before the scene depth is copied over the prepass depth: wherever the prepass already drew
-// the nearest surface (an item or another prepass mesh) its own motion stays; elsewhere the
-// nearest surface is static terrain or sky and moves only with the camera.
+// Camera motion vectors where the prepass drew nothing. Runs after the opaque pass, before the
+// scene depth is copied over the prepass depth: wherever the prepass already drew the nearest
+// surface (terrain, an item or another prepass mesh) its own motion stays; elsewhere the
+// nearest surface, such as the sky, moves only with the camera.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import voxel_render::screen_motion::screen_motion;
 

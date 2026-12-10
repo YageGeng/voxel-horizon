@@ -4,7 +4,6 @@ use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::prelude::*;
 use bevy::render::{
     camera::ExtractedCamera,
-    diagnostic::RecordDiagnostics,
     render_resource::*,
     renderer::{RenderContext, ViewQuery},
     view::{ViewTarget, ViewUniformOffset},
@@ -73,8 +72,6 @@ impl WaterPipeline {
         );
         let recorder = ctx.diagnostic_recorder();
         let encoder = ctx.command_encoder();
-        let diagnostics = recorder.as_deref();
-        let span = diagnostics.time_span(encoder, "underwater_attenuation");
         // Both stages share the camera's viewport and dynamic view uniform.
         let offsets = [offset.offset];
         let pass = FullscreenPass::builder()
@@ -82,6 +79,7 @@ impl WaterPipeline {
             .group(&bindings.group)
             .offsets(&offsets)
             .viewport(viewport.as_ref())
+            .diagnostics(recorder.as_deref())
             .build();
         if let Some((pipeline, pixel)) = estimate {
             pass.encode(
@@ -105,6 +103,5 @@ impl WaterPipeline {
             target.get_color_attachment(),
             estimate.map(|(_, pixel)| &pixel.group),
         );
-        span.end(encoder);
     }
 }

@@ -351,11 +351,13 @@ impl ViewCaustics {
             camera.viewport.as_ref(),
             resolution,
         );
+        let recorder = ctx.diagnostic_recorder();
         FullscreenPass::builder()
             .label("water caustics")
             .group(&mesh_view.main)
             .offsets(&mesh_view.main_offsets)
             .viewport(viewport.as_ref())
+            .diagnostics(recorder.as_deref())
             .build()
             .encode(
                 ctx.command_encoder(),

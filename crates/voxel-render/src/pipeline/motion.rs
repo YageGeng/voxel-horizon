@@ -1,7 +1,9 @@
-//! Motion vectors of terrain for temporal anti-aliasing. Terrain never draws into the camera
-//! prepass, since drawing it twice costs too much on integrated GPUs, so a full-screen pass
-//! reprojects its depth with last frame's camera instead. Both reprojections are folded into
-//! one matrix each per view on the CPU, so a pixel costs two matrix products, not three.
+//! Camera motion vectors for temporal anti-aliasing wherever the camera prepass drew nothing,
+//! such as the sky and opaque meshes outside the prepass: a full-screen pass reprojects the
+//! scene depth with last frame's unjittered camera. Bevy's own background pass reprojects the
+//! sky from the jittered pixel instead, which misses by part of the motion. Both reprojections
+//! are folded into one matrix each per view on the CPU, so a pixel costs two matrix products,
+//! not three.
 
 use bevy::app::SubApp;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
@@ -29,14 +31,14 @@ use super::{FullscreenPass, ShaderStage};
 
 /// The pass's pipeline, shared by every view that uses temporal anti-aliasing.
 #[derive(Resource)]
-pub(crate) struct TerrainMotion {
+pub(crate) struct CameraMotion {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedRenderPipelineId,
 }
 
 /// A view's bind group, rebuilt only when one of its sources changes.
 #[derive(Component)]
-pub(crate) struct TerrainMotionBindings {
+pub(crate) struct CameraMotionBindings {
     sources: (TextureViewId, TextureViewId, BufferId),
     group: BindGroup,
 }
@@ -69,7 +71,7 @@ type ReprojectionSources<'a> = (
 
 /// What the pass reads of a view while encoding.
 type MotionDraw<'a> = (
-    Option<&'a TerrainMotionBindings>,
+    Option<&'a CameraMotionBindings>,
     &'a ViewPrepassTextures,
     Option<&'a ReprojectionOffset>,
     &'a ExtractedCamera,
@@ -79,24 +81,24 @@ type MotionDraw<'a> = (
 /// GPU resources the per-view bind groups are built from.
 #[derive(SystemParam)]
 struct MotionResources<'w> {
-    motion: Option<Res<'w, TerrainMotion>>,
+    motion: Option<Res<'w, CameraMotion>>,
     device: Res<'w, RenderDevice>,
     cache: Res<'w, PipelineCache>,
     reprojections: Res<'w, Reprojections>,
 }
 
-/// Views that need terrain motion: single-sampled views with a motion vector prepass.
+/// Views that need camera motion: single-sampled views with a motion vector prepass.
 type MotionViews<'a> = (
     Entity,
     &'a ViewDepthStencilTexture,
     &'a ViewPrepassTextures,
     &'a Msaa,
-    Option<&'a TerrainMotionBindings>,
+    Option<&'a CameraMotionBindings>,
 );
 
-impl TerrainMotion {
+impl CameraMotion {
     /// Entry shader of the pass.
-    const SHADER: &str = "shaders/terrain_motion.wesl";
+    const SHADER: &str = "shaders/camera_motion.wesl";
 
     /// Registers the pipeline, per-view bindings and the pass before the bed depth copy
     /// overwrites the prepass depth it compares against.
@@ -110,8 +112,8 @@ impl TerrainMotion {
                     Reprojections::prepare
                         .in_set(RenderSystems::PrepareResources),
                     (
-                        TerrainMotionBindings::release,
-                        TerrainMotionBindings::prepare,
+                        CameraMotionBindings::release,
+                        CameraMotionBindings::prepare,
                     )
                         .chain()
                         .in_set(RenderSystems::PrepareBindGroups),
@@ -128,7 +130,7 @@ impl TerrainMotion {
         fullscreen: Res<'_, FullscreenShader>,
     ) {
         let layout = BindGroupLayoutDescriptor::new(
-            "terrain motion",
+            "camera motion",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
@@ -140,7 +142,7 @@ impl TerrainMotion {
         );
         let shader = assets.load(Self::SHADER);
         let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some("terrain motion".into()),
+            label: Some("camera motion".into()),
             layout: vec![layout.clone()],
             vertex: fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
@@ -178,11 +180,13 @@ impl TerrainMotion {
             resolution,
         );
         let offsets = [offset.0];
+        let recorder = ctx.diagnostic_recorder();
         FullscreenPass::builder()
-            .label("terrain motion")
+            .label("camera motion")
             .group(&bindings.group)
             .offsets(&offsets)
             .viewport(viewport.as_ref())
+            .diagnostics(recorder.as_deref())
             .build()
             .encode(
                 ctx.command_encoder(),
@@ -195,7 +199,7 @@ impl TerrainMotion {
     }
 }
 
-impl TerrainMotionBindings {
+impl CameraMotionBindings {
     /// Drops the bindings of views that stopped using motion vectors.
     fn release(
         mut commands: Commands<'_, '_>,
@@ -212,7 +216,7 @@ impl TerrainMotionBindings {
     }
 
     /// Binds the scene depth, the prepass depth and the reprojection buffer for each view that
-    /// needs terrain motion; rebuilds only when one of them changes.
+    /// needs camera motion; rebuilds only when one of them changes.
     fn prepare(
         mut commands: Commands<'_, '_>,
         gpu: MotionResources<'_>,
@@ -244,7 +248,7 @@ impl TerrainMotionBindings {
                 continue;
             }
             let group = device.create_bind_group(
-                "terrain motion",
+                "camera motion",
                 &cache.get_bind_group_layout(&motion.layout),
                 &BindGroupEntries::sequential((
                     &reprojections.0,

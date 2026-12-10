@@ -444,12 +444,14 @@ impl ViewOcclusion {
             camera.viewport.as_ref(),
             resolution,
         );
+        let recorder = ctx.diagnostic_recorder();
         let pass = |label, viewport| {
             FullscreenPass::builder()
                 .label(label)
                 .group(&mesh_view.main)
                 .offsets(&mesh_view.main_offsets)
                 .viewport(viewport)
+                .diagnostics(recorder.as_deref())
                 .build()
         };
         let encoder = ctx.command_encoder();

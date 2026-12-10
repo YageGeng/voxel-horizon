@@ -168,7 +168,6 @@ mod tests {
         let mut settings = on(ShaderPreset::High);
         // Everything that separates high from ultra.
         for (option, value) in [
-            (ShaderOption::ShadowMapSize, OptionValue::Index(2)),
             (ShaderOption::LightShafts, OptionValue::Index(3)),
             (ShaderOption::RenderScale, OptionValue::Number(0.75)),
             (ShaderOption::WaterReflections, OptionValue::Index(2)),
@@ -181,7 +180,7 @@ mod tests {
         assert!(settings.custom);
         assert_eq!(settings.preset, ShaderPreset::High);
         assert_eq!(settings.options, ShaderProfile::Ultra.options());
-        assert_eq!(settings.options.shadows.map_size, ShadowMapSize::S4096);
+        assert_eq!(settings.options.shadows.map_size, ShadowMapSize::S2048);
     }
 
     /// Presets wrap in both directions and cycling drops custom edits.
