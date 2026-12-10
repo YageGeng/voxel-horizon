@@ -5,6 +5,11 @@
       "rotation": [-125, -90, 10],
       "translation": [0, 0, -2.2],
       "scale": [0.42, 0.42, 0.42]
+    },
+    "firstperson_righthand": {
+      "rotation": [-145, -90, 10],
+      "translation": [0, -0.752, -2.067],
+      "scale": [0.42, 0.42, 0.42]
     }
   }
 }

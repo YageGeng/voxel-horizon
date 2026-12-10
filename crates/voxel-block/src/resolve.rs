@@ -551,6 +551,11 @@ mod tests {
                 "item/pick",
                 r#"{"parent":"item/handheld","textures":{"layer0":"item/pick"}}"#,
             ),
+            (
+                "item/knife",
+                r#"{"parent":"item/handheld","display":{"firstperson_righthand":
+                    {"translation":[0,16,0]}}}"#,
+            ),
             ("block/cube", CUBE),
         ])
     }
@@ -562,12 +567,17 @@ mod tests {
         let resolver = ModelResolver { models: &table };
         let d = resolver.display(&"item/pick".parse().unwrap()).unwrap();
         assert_eq!(d.ground.scale, Vec3::splat(2.));
-        assert_eq!(d.hand.translation, Vec3::X);
-        assert!(d.hand.rotation.abs_diff_eq(
+        assert_eq!(d.third_person.translation, Vec3::X);
+        assert!(d.third_person.rotation.abs_diff_eq(
             glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
             1e-6
         ));
         assert_eq!(d.gui, crate::DisplayTransform::default());
+        // Without a first-person pose the hand holds it as seen from outside.
+        assert_eq!(d.first_person, d.third_person);
+        let knife = resolver.display(&"item/knife".parse().unwrap()).unwrap();
+        assert_eq!(knife.first_person.translation, Vec3::Y);
+        assert_eq!(knife.third_person, d.third_person);
     }
 
     /// The builtin parent ends a chain without a model file and names the sprite layer.

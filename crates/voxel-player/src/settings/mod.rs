@@ -283,7 +283,7 @@ impl Plugin for SettingsUi {
                 PostUpdate,
                 (
                     SettingsPanel::sync
-                        .run_if(any_with_component::<SettingsPanel>),
+                        .run_if(any_with_component::<controls::SettingControl>),
                     (
                         ShaderPanel::show_tab,
                         ShaderPanel::sync,

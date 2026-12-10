@@ -11,17 +11,21 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, Items};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_player::{
-    CameraMode, Hand, HandGrip, HeldModel, HotbarSelection, Inventory, Item,
-    ItemStack, Player, PlayerView, TransferAmount,
+    CameraMode, FirstPersonGrip, Hand, HandGrip, HeldModel, HotbarSelection,
+    Inventory, Item, ItemStack, Player, PlayerView, TransferAmount,
 };
 use voxel_render::{HandLight, HeldLight, VoxelMaterial, VoxelMaterials};
 use voxel_world::ItemPose;
 
-/// The hand's pose, recognisable by its translation.
+/// The hands' poses, each recognisable by its translation.
 fn display() -> ItemDisplay {
     ItemDisplay {
-        hand: DisplayTransform {
+        third_person: DisplayTransform {
             translation: Vec3::X,
+            ..default()
+        },
+        first_person: DisplayTransform {
+            translation: Vec3::Y,
             ..default()
         },
         ..default()
@@ -81,7 +85,10 @@ fn grip_follows_the_selected_hotbar_item() {
         common::item(&app, "stone_pickaxe"),
         common::item(&app, "stone"),
     );
-    assert_eq!(held(&mut app, grip), [(pick, display().hand.pose())]);
+    assert_eq!(
+        held(&mut app, grip),
+        [(pick, display().third_person.pose())]
+    );
     select(&mut app, 1);
     assert_eq!(held(&mut app, grip).first().map(|h| h.0), Some(stone));
     select(&mut app, 2);
@@ -93,7 +100,7 @@ fn grip_follows_the_selected_hotbar_item() {
 fn grip_pose_ignores_the_view() {
     let (mut app, grip) = scene();
     let pick = common::item(&app, "stone_pickaxe");
-    let pose = display().hand.pose();
+    let pose = display().third_person.pose();
     for target in [PlayerView::Rear, PlayerView::First] {
         view(&mut app, target);
         assert_eq!(held(&mut app, grip), [(pick, pose)], "{target:?}");
@@ -157,10 +164,43 @@ fn each_hand_shows_its_item() {
         0
     );
     app.update();
-    assert_eq!(held(&mut app, main), [(pick, display().hand.pose())]);
+    assert_eq!(
+        held(&mut app, main),
+        [(pick, display().third_person.pose())]
+    );
     assert_eq!(
         held(&mut app, off),
-        [(stick, display().hand.mirrored().pose())]
+        [(stick, display().third_person.mirrored().pose())]
+    );
+}
+
+/// The first-person arms' grips hold items in the first-person pose, mirrored in the left.
+#[test]
+fn first_person_grips_take_the_first_person_pose() {
+    let (mut app, _) = scene();
+    let (pick, stick) = (
+        common::item(&app, "stone_pickaxe"),
+        common::item(&app, "stick"),
+    );
+    let [main, off] = [Hand::Main, Hand::Off].map(|hand| {
+        app.world_mut()
+            .spawn((HandGrip(hand), FirstPersonGrip))
+            .id()
+    });
+    let offhand = Inventory::OFFHAND..Inventory::SLOTS;
+    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    assert_eq!(
+        bag.slots.insert_within(offhand, ItemStack::new(stick, 3)),
+        0
+    );
+    app.update();
+    assert_eq!(
+        held(&mut app, main),
+        [(pick, display().first_person.pose())]
+    );
+    assert_eq!(
+        held(&mut app, off),
+        [(stick, display().first_person.mirrored().pose())]
     );
 }
 

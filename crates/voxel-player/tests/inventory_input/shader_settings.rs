@@ -198,6 +198,22 @@ fn atmosphere_tab_cycles_light_shafts() {
     assert_eq!(shafts(&app), ShaftQuality::Off);
 }
 
+/// The shaders switch opens showing the state the settings screen showed, and follows it.
+#[test]
+fn shaders_switch_opens_in_its_current_state() {
+    let (mut app, _) = shader_screen();
+    let knob = |app: &mut App| {
+        let switch = named(app, "Shaders setting").expect("shaders switch");
+        let world = app.world();
+        let children = world.get::<Children>(switch).expect("a knob");
+        world.get::<Node>(children[0]).expect("knob node").left
+    };
+    assert_eq!(knob(&mut app), Val::Px(24.), "shaders are on");
+    press(&mut app, "Shaders setting");
+    app.update();
+    assert_eq!(knob(&mut app), Val::Px(2.), "shaders are off");
+}
+
 /// The shaders switch renders classic and back; while off, the option rows do not change.
 #[test]
 fn shaders_toggle_switches_to_classic_and_back() {

@@ -24,8 +24,8 @@ use voxel_assets::GameState;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use avatar::{
-    Gesture, Hand, HandGesture, HandGrip, HandSwing, HeldModel,
-    HidePlayerAvatar,
+    FirstPersonGrip, Gesture, Hand, HandGesture, HandGrip, HandSwing,
+    HeldModel, HidePlayerAvatar,
 };
 pub use components::{
     CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,

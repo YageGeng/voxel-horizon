@@ -61,6 +61,10 @@ pub enum Hand {
 #[require(Transform, Visibility)]
 pub struct HandGrip(pub Hand);
 
+/// Marks a [`HandGrip`] of the first-person arms, whose items take their first-person pose.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct FirstPersonGrip;
+
 /// Installs presentation only for render-capable apps; gameplay can run headlessly.
 pub(crate) struct AvatarPlugin;
 

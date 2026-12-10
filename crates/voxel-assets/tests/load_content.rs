@@ -591,7 +591,7 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
             "{name}"
         );
         assert_ne!(
-            def.model.display.hand,
+            def.model.display.third_person,
             DisplayTransform::default(),
             "{name}"
         );
@@ -717,7 +717,7 @@ fn loose_ground_finds_load() {
         assert_eq!(def.block, (name == pickup).then_some(block), "{pickup}");
         if def.block.is_some() {
             assert_eq!(
-                def.model.display.hand.scale,
+                def.model.display.third_person.scale,
                 Vec3::splat(0.35),
                 "{name}"
             );

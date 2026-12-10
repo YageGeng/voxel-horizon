@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use voxel_inventory::Item;
 use voxel_world::{ItemPose, ItemRenderer, LightFrom};
 
-use super::{Hand, HandGrip, OffHandTaken};
+use super::{FirstPersonGrip, Hand, HandGrip, OffHandTaken};
 use crate::{HotbarSelection, Inventory, Player};
 
 /// The model of an item held under a [`HandGrip`].
@@ -13,9 +13,9 @@ pub struct HeldModel(pub Item);
 
 impl HeldModel {
     /// Keeps exactly one model of each hand's item under its grip, posed for that hand: the
-    /// main hand's display pose, mirrored for the off hand, the same in every view since
-    /// first person looks at the same hands from the avatar's eyes. A changed item is
-    /// replaced. Runs only when the inventory, the selection or the grips change.
+    /// first-person arms' grips take the item's first-person pose and the body's its
+    /// third-person one, mirrored for the off hand. A changed item is replaced. Runs only
+    /// when the inventory, the selection or the grips change.
     #[expect(
         clippy::too_many_arguments,
         reason = "both hands' stacks, their grips and the player lighting them"
@@ -25,12 +25,16 @@ impl HeldModel {
         inventory: Res<'_, Inventory>,
         selection: Res<'_, HotbarSelection>,
         mut renderer: ItemRenderer<'_>,
-        grips: Query<'_, '_, (Entity, &HandGrip, Option<&Children>)>,
+        grips: Query<
+            '_,
+            '_,
+            (Entity, &HandGrip, Has<FirstPersonGrip>, Option<&Children>),
+        >,
         held: Query<'_, '_, &Self>,
         player: Option<Single<'_, '_, Entity, With<Player>>>,
         taken: Res<'_, OffHandTaken>,
     ) {
-        for (grip, &HandGrip(hand), children) in &grips {
+        for (grip, &HandGrip(hand), first_person, children) in &grips {
             // Something else, such as a flake being knapped, may take the off hand.
             let wanted = inventory
                 .held(hand, &selection)
@@ -50,9 +54,15 @@ impl HeldModel {
             let Some(visual) = renderer.visual(item) else {
                 continue;
             };
+            let display = visual.display;
+            let right = if first_person {
+                display.first_person
+            } else {
+                display.third_person
+            };
             let pose = match hand {
-                Hand::Main => visual.display.hand,
-                Hand::Off => visual.display.hand.mirrored(),
+                Hand::Main => right,
+                Hand::Off => right.mirrored(),
             };
             let mut model = commands.spawn((
                 Self(item),

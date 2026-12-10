@@ -715,7 +715,7 @@ mod tests {
                 .unwrap();
         let hand = |name: &str| {
             let item = items.by_name(&id(name)).unwrap();
-            items.get(item).unwrap().model.display.hand.scale
+            items.get(item).unwrap().model.display.third_person.scale
         };
         assert_eq!(hand("stone"), bevy::math::Vec3::splat(0.5));
         assert_eq!(hand("dirt"), bevy::math::Vec3::ONE);

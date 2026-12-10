@@ -317,15 +317,16 @@ impl SettingsPanel {
         );
     }
 
-    /// Shows current values: slider values and the vertical sync switch.
+    /// Shows current values on the sliders and switches, on whichever screen they appear:
+    /// the shader screen shares the shaders switch.
     pub(super) fn sync(
         view: SettingsView<'_>,
-        panels: Query<'_, '_, Ref<'_, Self>>,
+        added: Query<'_, '_, (), Added<SettingControl>>,
         sliders: Query<'_, '_, (Entity, &SettingControl, &SliderValue)>,
         mut switches: Query<'_, '_, (&SettingControl, &mut Skin)>,
         mut commands: Commands<'_, '_>,
     ) {
-        if !(view.changed() || panels.iter().any(|panel| panel.is_added())) {
+        if !view.changed() && added.is_empty() {
             return;
         }
         let settings = &*view.settings;

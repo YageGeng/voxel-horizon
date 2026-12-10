@@ -38,12 +38,30 @@ def hand_grip(scale):
     return {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * scale)], "scale": [scale] * 3}
 
 
+# Degrees the first-person grip turns about the fist's X axis, so tools lean away from the
+# middle of the view as in MC instead of standing straight up.
+FIRST_PERSON_TILT = -20.0
+
+
+def first_person(grip):
+    """The `grip` turned about the fist by FIRST_PERSON_TILT: turning about X first adds to the X
+    angle of the X-Y-Z rotation, and the offset turns with it so the butt stays in the fist."""
+    tilt = math.radians(FIRST_PERSON_TILT)
+    x, y, z = grip.get("translation", [0, 0, 0])
+    rx, ry, rz = grip["rotation"]
+    return {"rotation": [r(rx + FIRST_PERSON_TILT), ry, rz],
+            "translation": [r(x), r(y * math.cos(tilt) - z * math.sin(tilt)),
+                            r(y * math.sin(tilt) + z * math.cos(tilt))],
+            "scale": grip["scale"]}
+
+
 DISPLAY = {
     "gui": {"rotation": [-20, 35, 0]},
     # Gripped in the avatar's fist near the butt: the haft leaves the fist on the thumb side
     # (the forearm's -Z) and the head's edge faces the fingers (-Y), so a stroke leads with it.
-    # First person looks at the same hand from the avatar's eyes, so this is the only grip.
     "thirdperson_righthand": hand_grip(.42),
+    # The first-person arms hold it the same way, leaning outward.
+    "firstperson_righthand": first_person(hand_grip(.42)),
     # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
     # the engine already lifts the box by half the scale change, the rest drops it to the floor.
     "ground": {"rotation": [90, 0, 0], "translation": [r(-_SHIFT * GROUND_SCALE), -5.4, r(-_SHIFT * GROUND_SCALE)],
@@ -279,7 +297,7 @@ def write(items, blocks):
     for part in FLINT_MOUNTS:
         tool = part.partition("_")[0]
         grip = FLINT_GRIPS.get(part, DISPLAY["thirdperson_righthand"])
-        display = {**DISPLAY, "thirdperson_righthand": grip}
+        display = {**DISPLAY, "thirdperson_righthand": grip, "firstperson_righthand": first_person(grip)}
         with open(os.path.join(items, f"flint_{tool}.json"), "w") as out:
             out.write(hafted(part).to_json("horizon:block/flint", display))
     models = {name: loose(name) for name in LOOSE}

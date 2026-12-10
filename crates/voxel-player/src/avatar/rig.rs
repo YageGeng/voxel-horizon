@@ -17,7 +17,7 @@ use super::assets::{AvatarRig, SkinnedModel};
 use super::context::{AvatarContext, BodyYaw, PlayerParts};
 use super::first_person::{FIRST_PERSON_SCALE, FirstPersonArms, Limb};
 use super::state::HeldHands;
-use super::{Hand, HandGrip};
+use super::{FirstPersonGrip, Hand, HandGrip};
 use crate::Player;
 
 /// Marks a player that wears an avatar.
@@ -60,12 +60,13 @@ pub(super) trait SkeletonExt {
     fn reach(&self, root: Option<u16>, hand: Hand) -> Vec3;
 
     /// Spawns the bones under `root` in their rest pose, each hand's grip below its best
-    /// bone, and returns the bone entities by index. Bones without a parent hang from
-    /// `root`.
+    /// bone with `grip` on it, and returns the bone entities by index. Bones without a
+    /// parent hang from `root`.
     fn spawn_bones(
         &self,
         commands: &mut Commands<'_, '_>,
         root: Entity,
+        grip: impl Bundle + Clone,
     ) -> Vec<Entity>;
 }
 
@@ -99,6 +100,7 @@ impl SkeletonExt for Skeleton {
         &self,
         commands: &mut Commands<'_, '_>,
         root: Entity,
+        grip: impl Bundle + Clone,
     ) -> Vec<Entity> {
         let rest = Pose::rest(self.bones.len());
         let mut bones: Vec<Entity> = Vec::with_capacity(self.bones.len());
@@ -126,6 +128,7 @@ impl SkeletonExt for Skeleton {
             if let Some(&locator) = locator {
                 commands.spawn((
                     HandGrip(hand),
+                    grip.clone(),
                     LOCATOR_ITEM,
                     ChildOf(locator),
                 ));
@@ -181,7 +184,7 @@ impl AvatarRig {
             ))
             .id();
         let skeleton = &self.pack.main.skeleton;
-        let bones = skeleton.spawn_bones(commands, root);
+        let bones = skeleton.spawn_bones(commands, root, ());
         commands.entity(root).insert((
             AvatarRoot {
                 pack: Arc::clone(&self.pack),
@@ -205,7 +208,7 @@ impl AvatarRig {
                 ChildOf(camera),
             ))
             .id();
-        let bones = arm.skeleton.spawn_bones(commands, holder);
+        let bones = arm.skeleton.spawn_bones(commands, holder, FirstPersonGrip);
         let limbs = [("RightArm", Hand::Main), ("LeftArm", Hand::Off)].map(
             |(name, hand)| {
                 let root = arm.skeleton.find(name);

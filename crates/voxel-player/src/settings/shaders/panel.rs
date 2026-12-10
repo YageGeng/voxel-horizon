@@ -161,6 +161,8 @@ impl ShaderPanel {
                     LocalizedText("settings.shader"),
                     TextFont::from_font_size(15.),
                     TextColor(TEXT),
+                    // The wide inputs beside it must not squeeze the name into a column.
+                    TextLayout::no_wrap(),
                 )],
             ))
             .add_children(&[shaders, preset, reset]);
