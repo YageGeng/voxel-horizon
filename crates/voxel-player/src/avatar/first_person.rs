@@ -5,12 +5,12 @@
 use std::f32::consts::PI;
 
 use bevy::prelude::*;
-use typed_builder::TypedBuilder;
 use voxel_inventory::Item;
 
 use super::context::AvatarContext;
 use super::rig::{AvatarRoot, Bone, SkeletonExt};
 use super::{Hand, KnapArms};
+use crate::KnapCore;
 
 /// Seconds a newly held item takes to rise into view.
 const EQUIP: f32 = 0.15;
@@ -19,26 +19,43 @@ const EQUIP: f32 = 0.15;
 /// under the item it holds.
 const ARM_LIFT: f32 = 0.12;
 
-/// How far a knapping hand moves toward the middle of the view, in blocks.
-const KNAP_INWARD: f32 = 0.18;
+/// How much the first-person arms shrink toward the eye. Perspective cannot tell a smaller,
+/// nearer arm from Minecraft's, but the nearer one stays inside the player's collision
+/// radius instead of sinking into the wall being mined.
+pub(super) const FIRST_PERSON_SCALE: f32 = 0.2;
 
-/// How far the knapping hammer hand lifts at the top of a blow, in blocks.
-const KNAP_LIFT: f32 = 0.12;
+/// Where the left hand holds the flake: under its lower-left edge, from the flake's centre
+/// in camera space (metres).
+const KNAP_HOLD: Vec3 = Vec3::new(-0.05, -0.06, 0.01);
+
+/// Where the hammer hand waits, up and to the right of the flake's centre.
+const KNAP_RAISED: Vec3 = Vec3::new(0.11, 0.06, 0.03);
+
+/// How much higher the hammer hand draws back before a blow.
+const KNAP_DRAW: f32 = 0.05;
+
+/// Where the hammer hand lands, just in front of the flake's face.
+const KNAP_LANDED: Vec3 = Vec3::new(0.04, 0.01, 0.03);
 
 /// The pack's first-person arms under the player camera.
-#[derive(Component, TypedBuilder)]
+#[derive(Component)]
 pub(super) struct FirstPersonArms {
     /// Arm bone entities by skeleton index.
     pub bones: Vec<Entity>,
-    /// The right arm's root bone.
-    #[builder(default)]
-    pub right: Option<u16>,
-    /// The left arm's root bone.
-    #[builder(default)]
-    pub left: Option<u16>,
-    /// Each hand's equip motion (main, off).
-    #[builder(default)]
-    pub equip: [Equip; 2],
+    /// Each hand's arm (main, off).
+    pub limbs: [Limb; 2],
+}
+
+/// One hand's arm in the first-person model.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Limb {
+    /// The arm's root bone.
+    pub root: Option<u16>,
+    /// The hand's locator relative to the root at rest, which knapping places on its
+    /// target.
+    pub reach: Vec3,
+    /// The hand's equip motion.
+    pub equip: Equip,
 }
 
 /// A hand lowering and rising again when what it holds changes, as in Minecraft.
@@ -51,15 +68,13 @@ pub(super) struct Equip {
 }
 
 impl Equip {
-    /// Advances by `dt` seconds with the hand now holding `item`; returns how far it is
-    /// lowered.
-    fn update(&mut self, item: Option<Item>, dt: f32) -> f32 {
+    /// Advances by `dt` seconds with the hand now holding `item`.
+    fn update(&mut self, item: Option<Item>, dt: f32) {
         if self.held != item {
             self.held = item;
             self.lowered = 1.;
         }
         self.lowered = (self.lowered - dt / EQUIP).max(0.);
-        self.lowered
     }
 }
 
@@ -95,9 +110,7 @@ impl Hand {
             * Mat4::from_translation(Vec3::new(-f * 0.25, 1.8, 0.))
             * Mat4::from_rotation_z(PI)
     }
-}
 
-impl Hand {
     /// The transform of this hand's arm root under the first-person holder: its view
     /// placement (`arm_in_view` moved by `offset`) followed by the bone's own pose `local`.
     /// The placement has unit scale, so it decomposes safely; composing `local` afterwards
@@ -117,23 +130,45 @@ impl Hand {
 }
 
 impl KnapArms {
-    /// The view-space offset of `hand` while knapping: both hands toward the middle, the
-    /// hammer hand lifting and coming down through a blow.
-    fn offset(self, hand: Hand) -> Vec3 {
-        let inward = Vec3::X * -hand.side() * KNAP_INWARD;
-        let lift = match (self, hand) {
-            (Self::Blow { phase }, Hand::Main) => {
-                // Up through the first 40%, then down onto the stone.
-                let up = if phase < 0.4 {
-                    phase / 0.4
-                } else {
-                    (1. - phase) / 0.6
-                };
-                Vec3::Y * KNAP_LIFT * up
-            },
-            _ => Vec3::ZERO,
+    /// Where `hand` belongs in camera space while knapping: the left hand under the flake,
+    /// the hammer hand waiting up and to its right. Through a blow the hammer hand draws
+    /// back, comes down onto the flake at 70% and returns.
+    pub(super) fn hand_target(self, hand: Hand) -> Vec3 {
+        let flake = KnapCore::VIEW.translation;
+        if hand == Hand::Off {
+            return flake + KNAP_HOLD;
+        }
+        let raised = flake + KNAP_RAISED;
+        let Self::Blow { phase } = self else {
+            return raised;
         };
-        inward + lift
+        let drawn = raised + Vec3::Y * KNAP_DRAW;
+        let landed = flake + KNAP_LANDED;
+        if phase < 0.4 {
+            raised.lerp(drawn, phase / 0.4)
+        } else if phase < 0.7 {
+            drawn.lerp(landed, (phase - 0.4) / 0.3)
+        } else {
+            landed.lerp(raised, (phase - 0.7) / 0.3)
+        }
+    }
+
+    /// `arm` (an arm root under the first-person holder) turned about its shoulder until
+    /// the grip `reach` from it points at `hand`'s target, then shifted the rest of the way,
+    /// so the arm still comes in from the edge of the view.
+    fn place(self, hand: Hand, mut arm: Transform, reach: Vec3) -> Transform {
+        // The holder sits at the eye, only scaled, so camera space divides into it.
+        let target = self.hand_target(hand) / FIRST_PERSON_SCALE;
+        let shoulder = arm.translation;
+        let grip = arm.transform_point(reach) - shoulder;
+        if let (Some(from), Some(to)) =
+            (grip.try_normalize(), (target - shoulder).try_normalize())
+        {
+            // The shoulder is the arm's origin, so turning about it turns in place.
+            arm.rotate(Quat::from_rotation_arc(from, to));
+        }
+        arm.translation += target - arm.transform_point(reach);
+        arm
     }
 }
 
@@ -186,36 +221,45 @@ impl FirstPersonArms {
         };
         let dt = context.dt();
         let knap = context.knap();
-        let [main_item, off_item] = context.items();
-        let [main_equip, off_equip] = &mut self.equip;
-        let main_lowered = main_equip.update(main_item, dt);
-        let off_lowered = off_equip.update(off_item, dt);
+        let items = context.items();
+        for (limb, item) in self.limbs.iter_mut().zip(items) {
+            limb.equip.update(item, dt);
+        }
+        let [_, off_item] = items;
         let left_shown = off_item.is_some() || knap.is_some();
         for (index, &entity) in (0u16..).zip(&self.bones) {
             let Ok(mut transform) = bones.get_mut(entity) else {
                 continue;
             };
             let local = arm.skeleton.bone_transform(pose, index);
-            let (hand, lowered) = if Some(index) == self.right {
-                (Hand::Main, main_lowered)
-            } else if Some(index) == self.left {
-                (Hand::Off, off_lowered)
-            } else {
+            let Some((hand, limb)) = [Hand::Main, Hand::Off]
+                .into_iter()
+                .zip(&self.limbs)
+                .find(|(_, limb)| limb.root == Some(index))
+            else {
                 transform.set_if_neq(local);
                 continue;
             };
+            let lowered = limb.equip.lowered;
             if hand == Hand::Off && !left_shown {
                 transform.set_if_neq(local.with_scale(Vec3::ZERO));
                 continue;
             }
-            let offset = Vec3::Y * ARM_LIFT
-                + knap.map_or(Vec3::ZERO, |knap| knap.offset(hand));
-            transform.set_if_neq(hand.arm_transform(
-                context.stroke(hand),
-                lowered,
-                offset,
-                local,
-            ));
+            let placed = match knap {
+                // Knapping moves the arm so its hand lands on its place by the flake.
+                Some(knap) => knap.place(
+                    hand,
+                    hand.arm_transform(None, lowered, Vec3::ZERO, local),
+                    limb.reach,
+                ),
+                None => hand.arm_transform(
+                    context.stroke(hand),
+                    lowered,
+                    Vec3::Y * ARM_LIFT,
+                    local,
+                ),
+            };
+            transform.set_if_neq(placed);
         }
     }
 }
@@ -253,6 +297,61 @@ mod tests {
             "{arm:?}"
         );
         assert_eq!(arm.scale, Vec3::ZERO);
+    }
+
+    /// The camera-space position of the first-person arm bone called `name`.
+    fn arm_bone_in_view(app: &mut App, name: &str) -> Vec3 {
+        let world = app.world_mut();
+        let camera = *world
+            .query_filtered::<&GlobalTransform, With<crate::PlayerCamera>>()
+            .single(world)
+            .expect("camera");
+        let arms = world
+            .query::<&FirstPersonArms>()
+            .single(world)
+            .expect("arms")
+            .bones
+            .clone();
+        let bone = arms
+            .into_iter()
+            .find(|&e| world.get::<Name>(e).is_some_and(|n| n.as_str() == name))
+            .expect("arm bone");
+        let at = world
+            .get::<GlobalTransform>(bone)
+            .expect("posed")
+            .translation();
+        camera.affine().inverse().transform_point3(at)
+    }
+
+    /// While knapping each hand reaches its place by the flake, and the hammer hand rises
+    /// and falls with a blow.
+    #[test]
+    fn knapping_hands_meet_the_flake() {
+        let mut app = rig_app();
+        app.insert_resource(PlayerView::First).insert_resource(
+            crate::avatar::ArmsOverride(Some(KnapArms::Ready)),
+        );
+        spawn_player(&mut app, Look::default());
+        for _ in 0..3 {
+            app.update();
+        }
+        for (name, hand) in [
+            ("LeftHandLocator", Hand::Off),
+            ("RightHandLocator", Hand::Main),
+        ] {
+            let at = arm_bone_in_view(&mut app, name);
+            let target = KnapArms::Ready.hand_target(hand);
+            assert!(
+                at.abs_diff_eq(target, 2e-3),
+                "{name} at {at}, wants {target}"
+            );
+        }
+        let raised = KnapArms::Blow { phase: 0.4 }.hand_target(Hand::Main);
+        let landed = KnapArms::Blow { phase: 0.7 }.hand_target(Hand::Main);
+        assert!(
+            raised.y > landed.y + 0.03,
+            "the blow comes down: {raised} → {landed}"
+        );
     }
 
     /// The left arm is the right arm mirrored across the view's middle.
@@ -337,8 +436,9 @@ mod tests {
                 .query::<(&FirstPersonArms,)>()
                 .single(world)
                 .expect("arms");
-            let entity = arms
-                .left
+            let [_, off] = arms.limbs;
+            let entity = off
+                .root
                 .and_then(|left| arms.bones.get(usize::from(left)).copied())
                 .expect("left arm");
             world.get::<Transform>(entity).expect("posed").scale

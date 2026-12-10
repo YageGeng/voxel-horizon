@@ -197,16 +197,38 @@ fn finishing_gives_the_result() {
     assert!((pitch(&mut app) - 1.2).abs() < 1e-6);
 }
 
-/// Stages an off-hand grip and the materials used by the ordinary voxel item renderer.
+/// Stages the materials used by the ordinary voxel item renderer.
 fn rendered_scene() -> App {
     let mut app = scene();
     app.init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<voxel_render::VoxelMaterial>()
         .init_resource::<voxel_render::VoxelMaterials>();
+    app
+}
+
+/// The flake hangs in front of the eyes, wherever the player model's hands are, so every
+/// cell can be seen and clicked whatever model the player wears.
+#[test]
+fn flake_hangs_in_front_of_the_eyes() {
+    let mut app = rendered_scene();
+    // A model's off hand, which the flake must not follow.
     app.world_mut()
         .spawn(voxel_player::HandGrip(voxel_player::Hand::Off));
-    app
+    knap(&mut app, 0);
+    let world = app.world_mut();
+    let (parent, transform) = world
+        .query_filtered::<(&ChildOf, &Transform), With<voxel_player::KnapCore>>(
+        )
+        .single(world)
+        .expect("one flake");
+    let (parent, transform) = (parent.parent(), *transform);
+    let camera = world
+        .query_filtered::<Entity, With<voxel_player::PlayerCamera>>()
+        .single(world)
+        .expect("one player camera");
+    assert_eq!(parent, camera);
+    assert_eq!(transform, voxel_player::KnapCore::VIEW);
 }
 
 /// The final removed cell still sheds fresh chips after finishing closed the session.

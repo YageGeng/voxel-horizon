@@ -15,7 +15,7 @@ use voxel_ysm::pose::Pose;
 
 use super::assets::{AvatarRig, SkinnedModel};
 use super::context::{AvatarContext, BodyYaw, PlayerParts};
-use super::first_person::FirstPersonArms;
+use super::first_person::{FIRST_PERSON_SCALE, FirstPersonArms, Limb};
 use super::state::HeldHands;
 use super::{Hand, HandGrip};
 use crate::Player;
@@ -39,12 +39,6 @@ pub(super) struct AvatarRoot {
     pub bones: Vec<Entity>,
 }
 
-/// The bone each hand's grip hangs from, best first.
-const GRIPS: [(Hand, [&str; 3]); 2] = [
-    (Hand::Main, ["RightHandLocator", "RightHand", "RightArm"]),
-    (Hand::Off, ["LeftHandLocator", "LeftHand", "LeftArm"]),
-];
-
 /// Where YSM puts a held item relative to its hand locator: 1/16 down, 0.1 forward, and
 /// turned -90° about X so the item's display pose reads as in a Minecraft hand.
 const LOCATOR_ITEM: Transform = Transform {
@@ -53,16 +47,17 @@ const LOCATOR_ITEM: Transform = Transform {
     scale: Vec3::ONE,
 };
 
-/// How much the first-person arms shrink toward the eye. Perspective cannot tell a smaller,
-/// nearer arm from Minecraft's, but the nearer one stays inside the player's collision
-/// radius instead of sinking into the wall being mined.
-const FIRST_PERSON_SCALE: f32 = 0.2;
-
 /// The avatar's view of a pack skeleton: Bevy transforms of its pose, and its bones as
 /// entities.
 pub(super) trait SkeletonExt {
     /// `pose`'s local transform of `bone` as a Bevy transform.
     fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform;
+
+    /// The bone `hand`'s grip hangs from: its locator, else the hand, else the arm.
+    fn grip(&self, hand: Hand) -> Option<u16>;
+
+    /// Where `hand`'s grip bone sits from the arm bone `root` at rest; zero without either.
+    fn reach(&self, root: Option<u16>, hand: Hand) -> Vec3;
 
     /// Spawns the bones under `root` in their rest pose, each hand's grip below its best
     /// bone, and returns the bone entities by index. Bones without a parent hang from
@@ -75,6 +70,22 @@ pub(super) trait SkeletonExt {
 }
 
 impl SkeletonExt for Skeleton {
+    fn grip(&self, hand: Hand) -> Option<u16> {
+        let names = match hand {
+            Hand::Main => ["RightHandLocator", "RightHand", "RightArm"],
+            Hand::Off => ["LeftHandLocator", "LeftHand", "LeftArm"],
+        };
+        names.into_iter().find_map(|name| self.find(name))
+    }
+
+    fn reach(&self, root: Option<u16>, hand: Hand) -> Vec3 {
+        let pivot =
+            |bone: u16| self.bones.get(usize::from(bone)).map(|b| b.pivot);
+        root.and_then(pivot)
+            .zip(self.grip(hand).and_then(pivot))
+            .map_or(Vec3::ZERO, |(root, grip)| grip - root)
+    }
+
     fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform {
         let (translation, rotation, scale) = pose.local(self, bone);
         Transform {
@@ -108,10 +119,9 @@ impl SkeletonExt for Skeleton {
                     .id(),
             );
         }
-        for (hand, names) in GRIPS {
-            let locator = names
-                .iter()
-                .find_map(|name| self.find(name))
+        for hand in [Hand::Main, Hand::Off] {
+            let locator = self
+                .grip(hand)
                 .and_then(|bone| bones.get(usize::from(bone)));
             if let Some(&locator) = locator {
                 commands.spawn((
@@ -196,12 +206,21 @@ impl AvatarRig {
             ))
             .id();
         let bones = arm.skeleton.spawn_bones(commands, holder);
+        let limbs = [("RightArm", Hand::Main), ("LeftArm", Hand::Off)].map(
+            |(name, hand)| {
+                let root = arm.skeleton.find(name);
+                Limb {
+                    root,
+                    reach: arm.skeleton.reach(root, hand),
+                    ..default()
+                }
+            },
+        );
         commands.entity(holder).insert((
-            FirstPersonArms::builder()
-                .bones(bones.clone())
-                .right(arm.skeleton.find("RightArm"))
-                .left(arm.skeleton.find("LeftArm"))
-                .build(),
+            FirstPersonArms {
+                bones: bones.clone(),
+                limbs,
+            },
             model.bundle(&self.skin, bones),
             // The arms are part of the view, not the world.
             NotShadowCaster,

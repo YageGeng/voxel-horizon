@@ -240,37 +240,34 @@ fn knapping(off: u8, recipe: usize) -> (App, Entity) {
     (app, off_grip)
 }
 
-/// Knapping cores under `grip`.
-fn cores(app: &mut App, grip: Entity) -> usize {
+/// Knapping cores, which hang in front of the eyes.
+fn cores(app: &mut App) -> usize {
     let world = app.world_mut();
     world
-        .query::<(&Name, &ChildOf)>()
+        .query_filtered::<(), With<voxel_player::KnapCore>>()
         .iter(world)
-        .filter(|(name, parent)| {
-            name.as_str() == "Knapping core" && parent.parent() == grip
-        })
         .count()
 }
 
-/// While striking, the off hand holds the flake instead of its flint model.
+/// While striking, the off hand's flint model gives way to the flake being worked.
 #[test]
 fn striking_swaps_the_off_hand_for_the_core() {
     let (mut app, off) = knapping(3, 0);
     assert!(held(&mut app, off).is_empty(), "the flint model gives way");
-    assert_eq!(cores(&mut app, off), 1);
+    assert_eq!(cores(&mut app), 1);
 }
 
 /// Spending the last flint on a finished flake leaves the hand empty, with no flake left.
 #[test]
 fn finished_core_leaves_the_hand() {
     let (mut app, off) = knapping(1, 1);
-    assert_eq!(cores(&mut app, off), 1);
+    assert_eq!(cores(&mut app), 1);
     app.world_mut().trigger(voxel_player::KnapCell(99));
     for _ in 0..20 {
         app.update();
     }
     assert!(!app.world().resource::<voxel_player::Knapping>().is_active());
-    assert_eq!(cores(&mut app, off), 0);
+    assert_eq!(cores(&mut app), 0);
     assert!(held(&mut app, off).is_empty());
 }
 

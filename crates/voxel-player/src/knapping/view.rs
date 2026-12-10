@@ -1,6 +1,6 @@
-//! The flake held in the off hand while striking: a slab of small flint cubes, one per cell
-//! still on it, under a pale outline of the cells the recipe keeps. Cells that come off
-//! shed flint chips from where they were.
+//! The flake worked while striking: a slab of small flint cubes, one per cell still on it,
+//! under a pale outline of the cells the recipe keeps, held in front of the eyes. Cells that
+//! come off shed flint chips from where they were.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
@@ -13,10 +13,9 @@ use voxel_render::ItemSurface;
 use voxel_world::{LightFrom, MiningDebris};
 
 use super::{CellRemoved, Knapping};
-use crate::Player;
-use crate::avatar::{Hand, HandGrip};
+use crate::{Player, PlayerCamera};
 
-/// The flake in the off hand while striking.
+/// The flake being worked while striking, held in front of the eyes.
 #[derive(Component)]
 pub struct KnapCore {
     /// The cells off it when its mesh was last built.
@@ -57,13 +56,12 @@ impl KnapCore {
     /// Half the flake's width.
     pub(crate) const HALF: f32 = Self::CELL * KnappingPattern::SIZE as f32 / 2.;
 
-    /// The left fist supports the lower-left edge in the ready pose. Orient the face
-    /// toward the eyes and above the fingers so the whole grid can be targeted.
-    pub(crate) const LOCAL: Transform = Transform {
-        translation: Vec3::new(0.033_338, -0.100_170, -0.113_048),
-        rotation: Quat::from_xyzw(
-            0.926_374, -0.334_304, -0.097_770, -0.143_221,
-        ),
+    /// Where the flake hangs from the player camera: a hand's breadth ahead and a little
+    /// below the eyes, its face tilted 6° toward them so every cell can be seen and
+    /// clicked. It is fixed in view, not to a hand, because player models' hands differ.
+    pub const VIEW: Transform = Transform {
+        translation: Vec3::new(-0.018, -0.051, -0.363),
+        rotation: Quat::from_xyzw(-0.051_869, 0., 0., 0.998_654),
         scale: Vec3::ONE,
     };
 
@@ -171,17 +169,18 @@ impl KnapCore {
         }
     }
 
-    /// Keeps the flake in the off hand while striking and rebuilds it as cells come off.
+    /// Keeps the flake in front of the eyes while striking and rebuilds it as cells come
+    /// off.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the flake reads the session, the pack, the grips and its assets"
+        reason = "the flake reads the session, the pack, the camera and its assets"
     )]
     pub(super) fn follow(
         state: Res<'_, Knapping>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         items: Option<Res<'_, Items>>,
         blocks: Option<Res<'_, Blocks>>,
-        grips: Query<'_, '_, (Entity, &HandGrip)>,
+        cameras: Query<'_, '_, Entity, With<PlayerCamera>>,
         players: Query<'_, '_, Entity, With<Player>>,
         mut cores: Query<'_, '_, (Entity, &mut Self, &Mesh3d)>,
         mut assets: CoreAssets<'_, '_>,
@@ -203,9 +202,7 @@ impl KnapCore {
             }
             return;
         }
-        let Some((grip, _)) =
-            grips.iter().find(|(_, grip)| grip.0 == Hand::Off)
-        else {
+        let Ok(camera) = cameras.single() else {
             return;
         };
         let (Ok(player), Some(item)) = (
@@ -232,13 +229,13 @@ impl KnapCore {
                 chips,
             },
             Name::new("Knapping core"),
-            Self::LOCAL,
+            Self::VIEW,
             // The light sampler reveals the stone once the player's chunk has a light field.
             Visibility::Hidden,
             LightFrom(player),
             Mesh3d(flake),
             ItemSurface(item.model.layer),
-            ChildOf(grip),
+            ChildOf(camera),
             children![(Mesh3d(keep), MeshMaterial3d(outline))],
         ));
     }
