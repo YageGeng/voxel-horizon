@@ -38,20 +38,43 @@ def hand_grip(scale):
     return {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * scale)], "scale": [scale] * 3}
 
 
-# Degrees the first-person grip turns about the fist's X axis, so tools lean away from the
-# middle of the view as in MC instead of standing straight up.
-FIRST_PERSON_TILT = -20.0
+# Degrees the first-person grip turns about the fist's Y axis, which faces down the view: as in
+# MC's first person, where a sword's diagonal sprite leans about 30 degrees out of the view's edge,
+# tools lean out to the right in the main hand and, mirrored, to the left in the off hand.
+FIRST_PERSON_TILT = -45.0
+
+
+def turns(x, y, z):
+    """The matrix of a display rotation in degrees, turning about X, then Y, then Z as MC does."""
+    (cx, sx), (cy, sy), (cz, sz) = ((math.cos(a), math.sin(a)) for a in map(math.radians, (x, y, z)))
+    rx = [[1, 0, 0], [0, cx, -sx], [0, sx, cx]]
+    ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]]
+    rz = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]
+    return matmul(matmul(rx, ry), rz)
+
+
+def matmul(a, b):
+    """The product of two 3x3 matrices, or of a matrix and a column given as a 3x1 matrix."""
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(len(b[0]))] for i in range(3)]
+
+
+def angles(m):
+    """The X, Y and Z degrees of rotation matrix `m`; at Y = 90 degrees the Z turn folds into X."""
+    y = math.asin(max(-1.0, min(1.0, m[0][2])))
+    if abs(m[0][2]) > 0.99999:
+        x, z = math.atan2(m[2][1], m[1][1]), 0.0
+    else:
+        x, z = math.atan2(-m[1][2], m[2][2]), math.atan2(-m[0][1], m[0][0])
+    return [r(round(math.degrees(a), 1)) for a in (x, y, z)]
 
 
 def first_person(grip):
-    """The `grip` turned about the fist by FIRST_PERSON_TILT: turning about X first adds to the X
-    angle of the X-Y-Z rotation, and the offset turns with it so the butt stays in the fist."""
-    tilt = math.radians(FIRST_PERSON_TILT)
-    x, y, z = grip.get("translation", [0, 0, 0])
-    rx, ry, rz = grip["rotation"]
-    return {"rotation": [r(rx + FIRST_PERSON_TILT), ry, rz],
-            "translation": [r(x), r(y * math.cos(tilt) - z * math.sin(tilt)),
-                            r(y * math.sin(tilt) + z * math.cos(tilt))],
+    """The `grip` turned about the fist by FIRST_PERSON_TILT; the offset turns with it, so the butt
+    stays in the fist."""
+    tilt = turns(0, FIRST_PERSON_TILT, 0)
+    offset = matmul(tilt, [[v] for v in grip.get("translation", [0, 0, 0])])
+    return {"rotation": angles(matmul(tilt, turns(*grip["rotation"]))),
+            "translation": [r(v) for (v,) in offset],
             "scale": grip["scale"]}
 
 
@@ -60,7 +83,7 @@ DISPLAY = {
     # Gripped in the avatar's fist near the butt: the haft leaves the fist on the thumb side
     # (the forearm's -Z) and the head's edge faces the fingers (-Y), so a stroke leads with it.
     "thirdperson_righthand": hand_grip(.42),
-    # The first-person arms hold it the same way, leaning outward.
+    # The first-person arms hold it the same way, leaning out toward the edge of the view.
     "firstperson_righthand": first_person(hand_grip(.42)),
     # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
     # the engine already lifts the box by half the scale change, the rest drops it to the floor.
