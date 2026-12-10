@@ -1,5 +1,6 @@
 //! Striking with the cursor: the ray through the cursor finds the cell of the flake under
-//! it, which is outlined, and a left click asks to knock it off.
+//! it, which is outlined; a left click asks to knock it off, and so does sweeping over cells
+//! with the button held.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -22,14 +23,21 @@ pub(super) struct KnapPointer<'w, 's> {
     events: MessageReader<'w, 's, WindowEvent>,
     /// The position at the end of the previous batch for this window.
     last: Local<'s, Option<(Entity, Option<Vec2>)>>,
+    /// Whether the left button is held down since a press this pointer delivered.
+    held: Local<'s, bool>,
 }
 
 impl KnapPointer<'_, '_> {
-    /// Delivers each primary-window left press at its original position and returns the final hover.
-    fn read(&mut self, mut press: impl FnMut(Vec2)) -> Option<Vec2> {
+    /// Delivers each primary-window left press at its original position as a click, then
+    /// each move while the button stays held as a sweep, and returns the final hover.
+    fn read(
+        &mut self,
+        mut press: impl FnMut(Vec2, fn(usize) -> KnapCell),
+    ) -> Option<Vec2> {
         let Ok((primary, window)) = self.window.single() else {
             self.events.clear();
             *self.last = None;
+            *self.held = false;
             return None;
         };
         // Winit's window already contains this frame's final position. Start from the last
@@ -42,17 +50,20 @@ impl KnapPointer<'_, '_> {
             match event {
                 WindowEvent::CursorMoved(moved) if moved.window == primary => {
                     cursor = Some(moved.position);
+                    if *self.held {
+                        press(moved.position, KnapCell::Sweep);
+                    }
                 },
                 WindowEvent::CursorLeft(left) if left.window == primary => {
                     cursor = None;
                 },
                 WindowEvent::MouseButtonInput(input)
                     if input.window == primary
-                        && input.button == MouseButton::Left
-                        && input.state.is_pressed() =>
+                        && input.button == MouseButton::Left =>
                 {
-                    if let Some(at) = cursor {
-                        press(at);
+                    *self.held = input.state.is_pressed();
+                    if let (true, Some(at)) = (*self.held, cursor) {
+                        press(at, KnapCell::Click);
                     }
                 },
                 _ => {},
@@ -106,12 +117,15 @@ impl KnapCore {
                 .single()
                 .ok()
                 .map(|(id, window)| (id, window.cursor_position()));
+            *pointer.held = false;
             hover.set_if_neq(KnapHover(None));
             return;
         }
         if matches!(*state, Knapping::Choosing(_)) {
-            // The first striking frame can receive a press before its first move.
-            pointer.read(|_| {});
+            // The first striking frame can receive a press before its first move. The press
+            // that picks a recipe does not go on to sweep the flake.
+            pointer.read(|_, _| {});
+            *pointer.held = false;
             hover.set_if_neq(KnapHover(None));
             return;
         }
@@ -123,9 +137,9 @@ impl KnapCore {
             let ((camera, eye), core) = scene?;
             Self::cell_at(core, camera.viewport_to_world(eye, position).ok()?)
         };
-        let cursor = pointer.read(|at| {
+        let cursor = pointer.read(|at, ask| {
             if let Some(cell) = cell_at(at) {
-                commands.trigger(KnapCell(cell));
+                commands.trigger(ask(cell));
             }
         });
         hover.set_if_neq(KnapHover(cursor.and_then(cell_at)));
@@ -194,7 +208,7 @@ mod tests {
         let cursor =
             world.register_system(|mut pointer: KnapPointer<'_, '_>| {
                 let mut presses = Vec::new();
-                let hover = pointer.read(|at| presses.push(at));
+                let hover = pointer.read(|at, _| presses.push(at));
                 (hover, presses)
             });
         assert_eq!(

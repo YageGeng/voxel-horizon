@@ -82,6 +82,35 @@ impl KnappingPattern {
     pub const fn remaining(self, removed: u128) -> u32 {
         (self.waste() & !removed).count_ones()
     }
+
+    /// The cells of column `col`.
+    const fn column(col: usize) -> u128 {
+        let mut cells = 0;
+        let mut row = 0;
+        while row < Self::SIZE {
+            cells |= 1 << (row * Self::SIZE + col);
+            row += 1;
+        }
+        cells
+    }
+
+    /// The first column's cells.
+    const WEST_EDGE: u128 = Self::column(0);
+
+    /// The last column's cells.
+    const EAST_EDGE: u128 = Self::column(Self::SIZE - 1);
+
+    /// Whether the kept cells no longer share an edge with any waste still on the flake once
+    /// those in `removed` are gone: the rest falls away and the shape is done.
+    #[must_use]
+    pub const fn is_cut_free(self, removed: u128) -> bool {
+        let keep = self.0;
+        // Each kept cell's four neighbours; shifting along a row must not wrap to the next.
+        let east = (keep & !Self::EAST_EDGE) << 1;
+        let west = (keep & !Self::WEST_EDGE) >> 1;
+        let around = east | west | keep << Self::SIZE | keep >> Self::SIZE;
+        around & self.waste() & !removed == 0
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +150,23 @@ mod tests {
         let pattern = KnappingPattern::parse(&rows(&[0])).unwrap();
         assert_eq!(pattern.remaining(0b1110), 96);
         assert_eq!(pattern.remaining(pattern.waste()), 0);
+    }
+
+    /// The shape is done once no waste left touches it along an edge; corners do not count.
+    #[test]
+    fn cut_free_once_no_waste_touches_an_edge() {
+        let pattern = KnappingPattern::parse(&rows(&[44, 45])).unwrap();
+        let edges: u128 = [34, 35, 43, 46, 54, 55].iter().map(|c| 1 << c).sum();
+        assert!(!pattern.is_cut_free(0));
+        assert!(
+            !pattern.is_cut_free(edges & !(1 << 46)),
+            "46 still touches 45"
+        );
+        assert!(pattern.is_cut_free(edges), "only corners remain");
+        assert!(pattern.is_cut_free(pattern.waste()));
+        // A row's last cell does not neighbour the next row's first.
+        let wrap = KnappingPattern::parse(&rows(&[9])).unwrap();
+        assert!(wrap.is_cut_free((1 << 8) | (1 << 19)));
     }
 
     /// Only ten rows of ten `#` or `_`, with something kept and something to knock off.

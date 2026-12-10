@@ -101,7 +101,7 @@ fn knap(app: &mut App, n: usize) {
 
 /// Starts a blow at `cell` and lets `n` frames run.
 fn strike(app: &mut App, cell: usize, n: usize) {
-    app.world_mut().trigger(KnapCell(cell));
+    app.world_mut().trigger(KnapCell::Click(cell));
     frames(app, n);
 }
 
@@ -152,7 +152,7 @@ fn picking_does_not_strike() {
     let recipe = common::named(&mut app, "Knapping recipe 0").unwrap();
     app.world_mut()
         .trigger(bevy::ui_widgets::Activate { entity: recipe });
-    app.world_mut().trigger(KnapCell(5));
+    app.world_mut().trigger(KnapCell::Click(5));
     frames(&mut app, 20);
     assert_eq!(removed(&app), 0);
 }
@@ -166,6 +166,59 @@ fn strikes_land_at_the_hit() {
     assert_eq!(removed(&app), 0, "still swinging");
     frames(&mut app, 8);
     assert_eq!(removed(&app), 1 << 5);
+}
+
+/// Sweeping strikes the first cell; cells swept while the hand is busy fall at once, and kept,
+/// fallen or aimed-at cells are passed over.
+#[test]
+fn sweeping_drops_cells_while_the_hand_is_busy() {
+    let mut app = scene();
+    knap(&mut app, 0);
+    for cell in [5, 6, 0, 5, 6] {
+        app.world_mut().trigger(KnapCell::Sweep(cell));
+    }
+    assert!(
+        matches!(*state(&app), Knapping::Striking(_, work) if matches!(work.blow, Some((_, voxel_player::Blow::Strike(5))))),
+        "{:?}",
+        state(&app)
+    );
+    assert_eq!(removed(&app), 1 << 6);
+    frames(&mut app, 20);
+    assert_eq!(removed(&app), (1 << 5) | (1 << 6));
+}
+
+/// Once no waste touches the kept shape along an edge, the flake is done and the result goes
+/// to the bag; the loose waste goes with the flake, without a burst of chips per cell.
+#[test]
+fn cutting_the_shape_free_finishes() {
+    let mut app = rendered_scene();
+    #[derive(Resource, Default)]
+    struct Flakes(u32);
+    app.init_resource::<Flakes>().add_observer(
+        |event: On<'_, '_, voxel_world::MiningDebris>,
+         mut flakes: ResMut<'_, Flakes>| {
+            if matches!(*event, voxel_world::MiningDebris::Chips { .. }) {
+                flakes.0 += 1;
+            }
+        },
+    );
+    // Recipe 0 keeps only the corner cell 0, whose edges touch cells 1 and 10.
+    knap(&mut app, 0);
+    strike(&mut app, 1, 20);
+    assert!(state(&app).is_active(), "10 still touches the corner");
+    strike(&mut app, 10, 20);
+    assert!(!state(&app).is_active());
+    let blade = common::item(&app, "flint_knife_blade");
+    let bag = app.world().resource::<Inventory>();
+    assert!(
+        (0..Inventory::STORAGE.end)
+            .any(|slot| bag.stack(slot) == Some(ItemStack::new(blade, 1)))
+    );
+    assert_eq!(
+        app.world().resource::<Flakes>().0,
+        2,
+        "only the blows shed chips"
+    );
 }
 
 /// Cells the recipe keeps cannot be knocked off.
@@ -337,7 +390,7 @@ fn escape_on_the_hit_frame_costs_once() {
     let mut app = scene();
     knap(&mut app, 0);
     // The blow lands on its ninth frame at 1/64 s; Escape arrives on that frame.
-    app.world_mut().trigger(KnapCell(5));
+    app.world_mut().trigger(KnapCell::Click(5));
     frames(&mut app, 8);
     common::key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     app.update();
@@ -453,7 +506,8 @@ fn spectator_does_not_offer_knapping() {
     assert!(!hint_shown(&mut app));
 }
 
-/// A same-frame move or leave updates the hover without redirecting or dropping the press.
+/// A same-frame move or leave updates the hover without redirecting or dropping the press;
+/// moving on with the button held sweeps, and a released button sweeps nothing.
 #[test]
 fn a_blow_uses_the_cell_under_the_press() {
     use bevy::camera::{CameraProjection, RenderTargetInfo};
@@ -496,6 +550,7 @@ fn a_blow_uses_the_cell_under_the_press() {
         } else {
             moved(6)
         };
+        let after = moved(7);
         world.entity_mut(core_entity).insert(core);
         let press = MouseButtonInput {
             window,
@@ -516,6 +571,20 @@ fn a_blow_uses_the_cell_under_the_press() {
             "{:?}",
             state(&app)
         );
+        assert_eq!(
+            removed(&app),
+            if leave { 0 } else { 1 << 6 },
+            "sweeping 6 while 5 is struck drops it at once"
+        );
+        let release = MouseButtonInput {
+            state: ButtonState::Released,
+            ..press
+        };
+        app.world_mut()
+            .write_message(WindowEvent::MouseButtonInput(release));
+        app.world_mut().write_message(after);
+        app.update();
+        assert_eq!(removed(&app) & 1 << 7, 0, "released, nothing is swept");
     }
 }
 

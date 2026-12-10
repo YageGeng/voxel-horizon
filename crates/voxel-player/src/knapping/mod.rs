@@ -2,8 +2,10 @@
 //! before the eyes, cell by cell, down to the recipe's outline.
 //!
 //! The screen is a menu screen without slots, so the cursor, movement and Escape follow the
-//! menu rules. Input only asks for a cell ([`KnapCell`]); [`KnapContext::update`] settles
-//! cancelling, the blow in progress and finishing, in that order, through one exit.
+//! menu rules. Input only asks for a cell, clicked or swept over with the button held
+//! ([`KnapCell`]); [`KnapContext::update`] settles cancelling, the blow in
+//! progress and finishing, in that order, through one exit. A flake is finished once no
+//! waste left on it touches the kept shape along an edge.
 
 mod hud;
 mod input;
@@ -109,7 +111,12 @@ pub(crate) struct StartKnapping;
 
 /// Asks to knock off cell `row * KnappingPattern::SIZE + col` of the flake being knapped.
 #[derive(Clone, Copy, Debug, Event)]
-pub struct KnapCell(pub usize);
+pub enum KnapCell {
+    /// Clicked: a blow, or a recoil from a kept cell.
+    Click(usize),
+    /// Swept over with the button held: a blow, or a fall while the hand is busy.
+    Sweep(usize),
+}
 
 /// A blow has landed and removed this cell; the view may shed chips even if the session ends.
 #[derive(Event)]
@@ -175,6 +182,35 @@ impl Work {
             self.blow = Some((now, Blow::Bounce));
         } else if !self.is_removed(cell) {
             self.blow = Some((now, Blow::Strike(cell)));
+        }
+    }
+
+    /// Knocks `cell` off as the held button sweeps over it: a free hand strikes it, and a
+    /// busy one lets it fall at once without a blow of its own, so a quick sweep need not
+    /// wait for the swing. Kept and fallen cells are passed over. Returns a cell that fell.
+    fn sweep(
+        &mut self,
+        cell: usize,
+        pattern: KnappingPattern,
+        now: Duration,
+    ) -> Option<usize> {
+        if now <= self.since
+            || cell >= KnappingPattern::SIZE * KnappingPattern::SIZE
+            || pattern.keeps(cell)
+            || self.is_removed(cell)
+        {
+            return None;
+        }
+        match self.blow {
+            None => {
+                self.blow = Some((now, Blow::Strike(cell)));
+                None
+            },
+            Some((_, Blow::Strike(aimed))) if aimed == cell => None,
+            Some(_) => {
+                self.removed |= 1 << cell;
+                Some(cell)
+            },
         }
     }
 
@@ -341,18 +377,30 @@ impl Knapping {
         tracing::info!("knapping: striking recipe {}", recipe);
     }
 
-    /// Requests a blow at the asked cell.
+    /// Answers the asked cell: a click with a blow, a sweep with a blow or a cell that falls
+    /// at once, shedding its chips.
     fn request(
         event: On<'_, '_, KnapCell>,
         mut state: ResMut<'_, Self>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         time: Res<'_, Time<Virtual>>,
+        mut commands: Commands<'_, '_>,
     ) {
         let Some((session, mut work, recipe)) = state.work(recipes.as_deref())
         else {
             return;
         };
-        work.strike(event.0, recipe.pattern, time.elapsed());
+        let now = time.elapsed();
+        let fell = match *event {
+            KnapCell::Click(cell) => {
+                work.strike(cell, recipe.pattern, now);
+                None
+            },
+            KnapCell::Sweep(cell) => work.sweep(cell, recipe.pattern, now),
+        };
+        if let Some(cell) = fell {
+            commands.trigger(CellRemoved(cell));
+        }
         state.set_if_neq(Self::Striking(session, work));
     }
 
@@ -413,8 +461,9 @@ struct KnapContext<'w, 's> {
 
 impl KnapContext<'_, '_> {
     /// Settles the session each frame: a closed screen or changed hands cancel it first, then
-    /// a landing blow knocks its cell off, then a flake with nothing left to remove finishes.
-    /// The state is written only when the flake or its blow changes.
+    /// a landing blow knocks its cell off, then a flake whose kept shape is cut free finishes
+    /// (the waste still on it goes with the flake). The state is written only when the flake
+    /// or its blow changes.
     fn update(mut ctx: KnapContext<'_, '_>) {
         let Some(session) = ctx.state.session() else {
             return;
@@ -434,7 +483,9 @@ impl KnapContext<'_, '_> {
         if let Some(cell) = work.advance(ctx.time.elapsed()) {
             ctx.commands.trigger(CellRemoved(cell));
         }
-        let finished = (recipe.pattern.remaining(work.removed) == 0)
+        let finished = recipe
+            .pattern
+            .is_cut_free(work.removed)
             .then_some(recipe.result);
         ctx.state.set_if_neq(Knapping::Striking(session, work));
         if let Some(result) = finished {

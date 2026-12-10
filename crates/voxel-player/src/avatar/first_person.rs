@@ -24,9 +24,10 @@ const ARM_LIFT: f32 = 0.12;
 /// radius instead of sinking into the wall being mined.
 pub(super) const FIRST_PERSON_SCALE: f32 = 0.2;
 
-/// Where the left hand holds the flake: under its lower-left edge, from the flake's centre
-/// in camera space (metres).
-const KNAP_HOLD: Vec3 = Vec3::new(-0.05, -0.06, 0.01);
+/// Where the left hand holds the flake, from its centre in camera space (metres): below the
+/// lower-left edge and behind the face, so the fist props the flake up without covering a
+/// cell.
+const KNAP_HOLD: Vec3 = Vec3::new(-0.04, -0.085, -0.03);
 
 /// Where the hammer hand waits, up and to the right of the flake's centre.
 const KNAP_RAISED: Vec3 = Vec3::new(0.11, 0.06, 0.03);
@@ -346,6 +347,12 @@ mod tests {
                 "{name} at {at}, wants {target}"
             );
         }
+        // The holding fist sits behind the flake's face, where the flake hides it.
+        let behind = KnapCore::VIEW
+            .compute_affine()
+            .inverse()
+            .transform_point3(KnapArms::Ready.hand_target(Hand::Off));
+        assert!(behind.z < -0.02, "the fist is behind the flake: {behind}");
         let raised = KnapArms::Blow { phase: 0.4 }.hand_target(Hand::Main);
         let landed = KnapArms::Blow { phase: 0.7 }.hand_target(Hand::Main);
         assert!(

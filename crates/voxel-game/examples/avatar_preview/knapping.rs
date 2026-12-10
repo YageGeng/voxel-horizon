@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
 use voxel_assets::KnappingRecipes;
-use voxel_inventory::{Item, ItemStack};
+use voxel_inventory::{Item, ItemStack, KnappingPattern};
 use voxel_player::{
     Blow, Inventory, KnapCore, KnapHover, Knapping, PlayerCamera, PlayerView,
 };
@@ -102,24 +102,32 @@ pub(super) struct KnapDriver<'w, 's> {
     orbit: Query<'w, 's, &'static Camera, With<PreviewCamera>>,
 }
 
-/// When a knapping shot strikes: the shot, the first recipe's waste cells and how many of
-/// them it knocks off.
+/// When a knapping shot strikes: the shot, the first recipe's waste cells struck in order
+/// until its shape is cut free, and how many of them it knocks off.
 struct Blows {
     act: Act,
-    waste: u128,
+    struck: u128,
     count: u32,
 }
 
 impl Blows {
-    /// Schedules `act`'s blows at the flake whose removable cells are `waste`.
-    fn new(act: Act, waste: u128) -> Self {
-        let total = waste.count_ones();
+    /// Schedules `act`'s blows at a flake shaped by `pattern`.
+    fn new(act: Act, pattern: KnappingPattern) -> Self {
+        let mut struck = 0;
+        let mut left = pattern.waste();
+        while !pattern.is_cut_free(struck) {
+            // Strike the lowest waste cell next.
+            let next = left.isolate_lowest_one();
+            struck |= next;
+            left ^= next;
+        }
+        let total = struck.count_ones();
         let count = match act {
             Act::KnapDone => total,
             Act::KnapStrike => total / 2 + 1,
             _ => total / 2,
         };
-        Self { act, waste, count }
+        Self { act, struck, count }
     }
 
     /// The frame the last blow ends on.
@@ -246,7 +254,7 @@ impl KnapDriver<'_, '_> {
             .as_deref()
             .and_then(|recipes| recipes.0.first())
             .ok_or("pack has no knapping recipes")?;
-        let blows = Blows::new(act, recipe.pattern.waste());
+        let blows = Blows::new(act, recipe.pattern);
         self.strike(frame, &blows, view)?;
         if frame == blows.capture() {
             self.check_view(act, view)?;
@@ -326,13 +334,13 @@ impl KnapDriver<'_, '_> {
         if (Self::FIRST..blows.finished()).contains(&frame) {
             let turn = (frame - Self::FIRST) / Self::FRAMES_PER_BLOW;
             let phase = (frame - Self::FIRST) % Self::FRAMES_PER_BLOW;
-            let mut remaining = blows.waste;
+            let mut remaining = blows.struck;
             for _ in 0..turn {
                 remaining &= remaining - 1;
             }
             let cell = remaining.trailing_zeros() as usize;
-            let last = turn + 1 == blows.waste.count_ones();
-            self.chip(cell, phase, blows.waste ^ remaining, last)?;
+            let last = turn + 1 == blows.struck.count_ones();
+            self.chip(cell, phase, blows.struck ^ remaining, last)?;
             if frame + 2 == blows.finished()
                 && matches!(blows.act, Act::KnapStrike)
             {
@@ -351,7 +359,7 @@ impl KnapDriver<'_, '_> {
             let Knapping::Striking(_, work) = *self.state else {
                 return Err("half-finished flake was lost".into());
             };
-            let next = (blows.waste & !work.removed).trailing_zeros() as usize;
+            let next = (blows.struck & !work.removed).trailing_zeros() as usize;
             self.aim(next)?;
             if frame == blows.capture() && self.hover.0 != Some(next) {
                 return Err(format!(

@@ -140,7 +140,7 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     common::press(&mut app, &format!("Knapping recipe {recipe}"));
     app.update();
     for cell in (0..100).filter(|&cell| !pattern.keeps(cell)) {
-        app.world_mut().trigger(KnapCell(cell));
+        app.world_mut().trigger(KnapCell::Click(cell));
         for _ in 0..4 {
             app.update();
         }

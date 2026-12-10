@@ -262,7 +262,7 @@ fn striking_swaps_the_off_hand_for_the_core() {
 fn finished_core_leaves_the_hand() {
     let (mut app, off) = knapping(1, 1);
     assert_eq!(cores(&mut app), 1);
-    app.world_mut().trigger(voxel_player::KnapCell(99));
+    app.world_mut().trigger(voxel_player::KnapCell::Click(99));
     for _ in 0..20 {
         app.update();
     }
