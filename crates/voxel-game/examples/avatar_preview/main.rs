@@ -1,8 +1,8 @@
 //! Captures preview screenshots of the player avatar: third-person front, side and back views,
-//! walking, sprinting, tool swings and swimming, the same body seen from its eyes, a torch
-//! held, placed and stored in the off hand, loose stones picked up and held, the player model
-//! screen, the animation roulette with its config panel, an extra animation and the bow
-//! switch.
+//! walking forward and backward, sprinting, tool swings and swimming, the same body seen
+//! from its eyes, a torch held, placed and stored in the off hand, loose stones picked up
+//! and held, the player model screen, the animation roulette with its config panel, an
+//! extra animation and the bow switch.
 //!
 //! `cargo run -p voxel-game --release --example avatar_preview -- <out-dir> [--fov=60]
 //! [--models=<dir> --wear=<id>] [shots...]`
@@ -52,6 +52,8 @@ enum Act {
     Stand(usize),
     /// Walks forward holding slot `n`.
     Walk(usize),
+    /// Walks backward holding slot `n`.
+    WalkBack(usize),
     /// Sprints forward holding slot `n`.
     Sprint(usize),
     /// Swings at the wall holding slot `n`; captured mid-stroke.
@@ -200,6 +202,11 @@ const SHOTS: &[Shot] = &[
         name: "tp-walk",
         lens: Lens::Orbit(60.),
         act: Act::Walk(STONE),
+    },
+    Shot {
+        name: "tp-walk-back",
+        lens: Lens::Orbit(60.),
+        act: Act::WalkBack(STONE),
     },
     Shot {
         name: "tp-sprint",
@@ -633,6 +640,8 @@ impl Stage {
         match act {
             Act::Swim => base + Vec3::new(4., -1.6, 1.),
             Act::Walk(_) | Act::Sprint(_) => base + Vec3::new(-3., 0., 5.),
+            // Leave room to walk toward the platform's +Z edge through readback.
+            Act::WalkBack(_) => base + Vec3::new(-3., 0., 0.),
             Act::Swing(_)
             | Act::Place
             | Act::SwingOffhand(_)
@@ -720,6 +729,7 @@ impl Progress {
                 Act::Stand(n)
                 | Act::LookDown(n)
                 | Act::Walk(n)
+                | Act::WalkBack(n)
                 | Act::Sprint(n)
                 | Act::Swing(n)
                 | Act::Offhand(n)
@@ -830,6 +840,7 @@ impl Progress {
         }
         match shot.act {
             Act::Walk(_) | Act::Swim if frame == 1 => keys.press(KeyCode::KeyW),
+            Act::WalkBack(_) if frame == 1 => keys.press(KeyCode::KeyS),
             Act::Sprint(_) if frame == 1 => {
                 keys.press(KeyCode::KeyW);
                 keys.press(KeyCode::ControlLeft);
