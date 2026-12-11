@@ -7,11 +7,12 @@ mod common;
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use std::{sync::Arc, time::Duration};
-use voxel_assets::{Blocks, GameState, Items};
+use voxel_assets::{Blocks, Items};
 use voxel_block::{BlockId, Face, ItemDisplay};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{Container, ItemStack};
 use voxel_render::{ItemSurface, VoxelMaterial, VoxelMaterials};
+use voxel_state::GameState;
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkMap, DroppedItem, DroppedItemPlugin,
 };

@@ -1,6 +1,6 @@
 //! Routes ordered input to the captured hotbar or to the visible inventory grid.
 use super::{
-    BlockStores, CloseInventory, MenuStorage,
+    BlockStores, MenuStorage,
     device::{DeviceInput, InventoryEvent, Modifiers},
     player::InventoryPlayer,
     pointer::InventoryPanel,
@@ -9,7 +9,9 @@ use crate::{CameraMode, Inventory, hud::HotbarControls, input::CursorCapture};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
-use voxel_assets::{GameState, Recipes};
+use voxel_assets::Recipes;
+use voxel_state::GameState;
+use voxel_ui::CloseScreen;
 
 /// Ordered input and the primary window to which its events belong.
 #[derive(SystemParam)]
@@ -59,7 +61,7 @@ impl InputWindow<'_, '_> {
             *input.modifiers = Modifiers::from(&*device.keys);
             self.events.clear();
             device.wheel.clear();
-            input.commands.trigger(CloseInventory);
+            input.commands.trigger(CloseScreen);
             return;
         }
         let mut storage = MenuStorage {

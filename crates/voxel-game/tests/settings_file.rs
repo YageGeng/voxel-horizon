@@ -9,8 +9,8 @@ use std::process::Command;
 
 use bevy::prelude::*;
 use voxel_game::SavedSettings;
-use voxel_player::{GameSettings, ShaderPreset};
 use voxel_render::{AntiAliasing, ShadowMapSize};
+use voxel_ui::{GameSettings, ShaderPreset};
 
 /// Marks the re-run child process and names its config directory.
 const CHILD: &str = "VOXEL_SETTINGS_FILE_CHILD";

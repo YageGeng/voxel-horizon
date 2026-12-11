@@ -1,7 +1,7 @@
 //! Water scatters the sky's light of the time of day, so it darkens at night with the ground
 //! around it instead of glowing as at midday.
 
-use voxel_render::DayTime;
+use voxel_state::DayTime;
 
 use super::*;
 

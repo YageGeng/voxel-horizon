@@ -2,10 +2,10 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use voxel_assets::GameState;
+use voxel_state::GameState;
+use voxel_ui::LocalizedText;
+use voxel_ui::theme::popup;
 
-use crate::settings::LocalizedText;
-use crate::theme::popup;
 use crate::{CameraMode, PlayerSet, PlayerView, menu::InventoryMenu};
 
 /// Shows which camera took over after the gameplay camera is resolved.

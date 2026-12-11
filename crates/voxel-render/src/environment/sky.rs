@@ -12,9 +12,9 @@ use bevy::light::NotShadowCaster;
 use bevy::math::Affine2;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use voxel_assets::GameState;
+use voxel_state::{DayTime, GameState};
 
-use super::{CameraEnvironment, DayTime};
+use super::{CameraEnvironment, DayTimeVisuals};
 use crate::ShaderOptions;
 
 /// The dome of stars, the moon and the classic sun, with the materials whose color and phase

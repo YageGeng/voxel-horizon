@@ -7,7 +7,7 @@ use std::time::Duration;
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
-use voxel_assets::{Blocks, GameState, Generator, ItemRegistry, Items};
+use voxel_assets::{Blocks, ItemRegistry, Items};
 use voxel_block::{
     BlockDataFile, BlockRegistry, BlockStateFile, FromJson, ItemDataFile,
     ItemDisplay, ItemModel, ModelFile, RegistryBuilder, ResourceLocation,
@@ -15,7 +15,10 @@ use voxel_block::{
 };
 use voxel_inventory::Item;
 use voxel_render::{VoxelMaterial, VoxelMaterials};
-use voxel_world::{StreamingAnchor, StreamingConfig, VoxelWorldPlugin};
+use voxel_state::GameState;
+use voxel_world::{
+    Generator, StreamingAnchor, StreamingConfig, VoxelWorldPlugin,
+};
 
 /// The same non-solid, self-culling water used by the terrain generator.
 pub const WATER_DATA: &str =

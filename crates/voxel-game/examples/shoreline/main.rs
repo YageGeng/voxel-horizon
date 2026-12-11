@@ -23,8 +23,9 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
-use voxel_assets::{GameState, VoxelAssetsPlugin, WorldSeed};
+use voxel_assets::VoxelAssetsPlugin;
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
+use voxel_state::{GameState, WorldSeed};
 use voxel_world::{
     ChunkMeshes, StreamingAnchor, StreamingConfig, VoxelWorldPlugin,
 };
@@ -74,7 +75,9 @@ fn main() -> AppExit {
         .insert_resource(StreamingConfig::builder().radius(6).build())
         .add_systems(
             OnEnter(GameState::InGame),
-            Scene::spawn.with_input(output),
+            Scene::spawn
+                .with_input(output)
+                .run_if(resource_exists::<voxel_world::Generator>),
         )
         .add_systems(Last, Samples::collect.run_if(in_state(GameState::InGame)))
         .run()

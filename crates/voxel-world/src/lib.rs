@@ -15,7 +15,6 @@ mod light_volume;
 mod lighting;
 mod map;
 mod mesh;
-mod particles;
 mod planner;
 mod save;
 mod sky;
@@ -30,10 +29,10 @@ mod visibility;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-pub use voxel_assets::Generator;
-use voxel_assets::{Blocks, GameState};
+use voxel_assets::{Blocks, WorldgenSettings};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
+use voxel_state::GameState;
 
 use fluid::FluidTicks;
 
@@ -52,9 +51,10 @@ pub use drops::{
 pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
 };
+pub use generate::Generator;
+pub use lighting::{ChunkIllumination, LightDemand};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
-pub use particles::{Debris, MiningDebris};
 pub use planner::ChunkPlanner;
 pub use save::{
     ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedComponents,
@@ -66,6 +66,7 @@ pub use translucent::{SortTask, TranslucentQuads};
 pub use visibility::{
     FaceCulling, SectionCensus, SectionCulling, TerrainOrder,
 };
+pub use voxel_worldgen::{WaterBody, WorldgenConfig};
 
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -84,9 +85,9 @@ pub enum StreamingSet {
 pub struct VoxelWorldPlugin;
 
 impl Plugin for VoxelWorldPlugin {
+    /// Installs terrain compilation, world lifecycle systems and chunk streaming.
     fn build(&self, app: &mut App) {
-        // Dropped items bring the chunk lighting that the world's fragments also sample.
-        app.add_plugins((DroppedItemPlugin, particles::WorldParticlePlugin))
+        app.add_plugins(DroppedItemPlugin)
             .init_resource::<StreamingConfig>()
             .init_resource::<voxel_render::FogSettings>()
             .init_resource::<ChunkMap>()
@@ -112,12 +113,22 @@ impl Plugin for VoxelWorldPlugin {
                     .run_if(resource_exists::<Generator>),
             )
             .add_systems(
+                OnExit(GameState::Loading),
+                // Publish the generator before the title or world-entry systems read it.
+                Generator::compile.run_if(
+                    resource_exists::<WorldgenSettings>
+                        .and_then(resource_exists::<Blocks>)
+                        .and_then(not(resource_exists::<Generator>)),
+                ),
+            )
+            .add_systems(
                 OnEnter(GameState::InGame),
                 (
                     WorldFloor::create,
                     (save::WorldEntities::restore, WorldSave::resume)
                         .run_if(resource_exists::<WorldSave>),
-                ),
+                )
+                    .run_if(resource_exists::<Generator>),
             )
             .add_systems(
                 OnExit(GameState::InGame),
@@ -215,7 +226,7 @@ impl WorldFloor {
             .unwrap_or(BlockId::AIR);
         commands.insert_resource(Self(Arc::new(Chunk::Uniform(floor))));
         commands.insert_resource(StreamingStats::default());
-        let worldgen = generator.0.config();
+        let worldgen = generator.config();
         tracing::info!(
             "world created: seed {}, radius {} chunks, sea level {:?}",
             worldgen.seed,

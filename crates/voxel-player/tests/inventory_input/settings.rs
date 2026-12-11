@@ -11,9 +11,9 @@ use super::{
 };
 use common::press;
 use voxel_player::{
-    GameSettings, Inventory, Item, MoveIntent, PlayerCamera, ShaderPreset,
-    SpectatorCamera,
+    Inventory, Item, MoveIntent, PlayerCamera, SpectatorCamera,
 };
+use voxel_ui::{GameSettings, ShaderPreset};
 
 /// Escape opens settings that block play and free the cursor; Escape again gives both back.
 /// With the inventory open, Escape only closes the inventory.

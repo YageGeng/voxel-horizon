@@ -16,7 +16,6 @@ use voxel_block::{
     ItemDataFile, KnappingFile, McMeta, ModelFile, ModelResolver, RecipeFile,
     RegistryBuilder, ResourceLocation, TagFile,
 };
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
@@ -25,9 +24,9 @@ use crate::path::ContentKind;
 use crate::recipes::RecipeResolver;
 use crate::sound::{SoundBank, SoundClip, SoundFile};
 use crate::{
-    BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
+    BlockTextures, Blocks, ContentError, Hotbar, ItemIcons, Items,
     KnappingRecipes, OpaqueTexels, Recipes, TextAsset, TextureArrayBuilder,
-    Translations, WorldSeed,
+    Translations, WorldgenSettings,
 };
 
 /// Progress of the content load.
@@ -75,7 +74,7 @@ struct ContentFiles {
     #[builder(default)]
     composites: BTreeMap<ResourceLocation, CompositeTextureFile>,
     #[builder(default)]
-    worldgen: Option<WorldgenConfig>,
+    worldgen: Option<String>,
     #[builder(default)]
     hotbar: Option<Vec<ResourceLocation>>,
     #[builder(default)]
@@ -141,7 +140,8 @@ impl ContentFiles {
                 self.sound_files.insert(id, serde_json::from_str(text)?);
             },
             ContentKind::Worldgen if default_ns => {
-                self.worldgen = Some(serde_json::from_str(text)?);
+                // The world compiles these settings against the assembled block registry.
+                self.worldgen = Some(text.to_owned());
             },
             ContentKind::Hotbar if default_ns => {
                 self.hotbar = Some(serde_json::from_str(text)?);
@@ -175,7 +175,6 @@ impl ContentFiles {
 /// Asset storages needed to assemble content.
 #[derive(SystemParam)]
 pub(crate) struct ContentAssets<'w> {
-    seed: Option<Res<'w, WorldSeed>>,
     server: Res<'w, AssetServer>,
     folders: Res<'w, Assets<LoadedFolder>>,
     texts: Res<'w, Assets<TextAsset>>,
@@ -337,7 +336,7 @@ impl ContentAssets<'_> {
             .build()
             .build()?;
 
-        let mut worldgen =
+        let worldgen =
             files.worldgen.take().ok_or_else(|| ContentError::Load {
                 path: format!(
                     "{}/data/{}/worldgen/settings.json",
@@ -346,11 +345,6 @@ impl ContentAssets<'_> {
                 ),
                 reason: "missing".to_owned(),
             })?;
-        if let Some(seed) = &self.seed {
-            worldgen.seed = seed.0;
-        }
-        // All seed-dependent noise and watersheds derive from this one configuration.
-        let generator = TerrainGenerator::new(worldgen, &registry)?;
         let hotbar = Hotbar::resolve(
             files.hotbar.take().unwrap_or_default(),
             &registry,
@@ -436,7 +430,7 @@ impl ContentAssets<'_> {
                     ))
                     .build(),
             )
-            .worldgen(Generator(Arc::new(generator)))
+            .worldgen(WorldgenSettings(worldgen))
             .hotbar(hotbar)
             .translations(translations)
             .sounds(sounds)

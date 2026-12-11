@@ -1,9 +1,9 @@
 //! Places the initial empty chest once, through the normal block editing transaction.
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
-use voxel_assets::{Blocks, Generator};
+use voxel_assets::Blocks;
 use voxel_block::{BlockId, Face, TagId};
-use voxel_world::{ReadVoxels, VoxelWorld};
+use voxel_world::{Generator, ReadVoxels, VoxelWorld};
 
 use super::SpawnSite;
 use crate::{PhysicsPos, Player};

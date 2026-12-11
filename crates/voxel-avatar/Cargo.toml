@@ -1,0 +1,34 @@
+[package]
+name = "voxel-avatar"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-audio = { workspace = true }
+voxel-block = { workspace = true }
+voxel-inventory = { workspace = true }
+voxel-player = { workspace = true }
+voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-ui = { workspace = true }
+voxel-world = { workspace = true }
+voxel-ysm = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-chunk = { workspace = true }
+
+# Serialization
+serde_json = { workspace = true }

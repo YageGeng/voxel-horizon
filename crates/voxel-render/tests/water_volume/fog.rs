@@ -6,11 +6,11 @@ use bevy::light::EnvironmentMapLight;
 use bevy::render::render_resource::{
     TextureViewDescriptor, TextureViewDimension,
 };
-use voxel_assets::GameState;
 use voxel_render::{
     BorderFog, EyeAdaptation, FogLayers, FogSettings, HeightLayer,
     VoxelMaterial,
 };
+use voxel_state::GameState;
 
 use super::*;
 

@@ -8,13 +8,13 @@ mod slot;
 use crate::Inventory;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, MenuLayout, Slot};
-use crate::settings::LocalizedText;
-use crate::theme::{
+use bevy::prelude::*;
+use voxel_inventory::{MenuSlot, Section, SectionKind};
+use voxel_state::GameState;
+use voxel_ui::LocalizedText;
+use voxel_ui::theme::{
     DIVIDER, GlassScreen, TEXT_DIM, TEXT_ON_DARK, TEXT_SHADOW, hud_bar, popup,
 };
-use bevy::prelude::*;
-use voxel_assets::GameState;
-use voxel_inventory::{MenuSlot, Section, SectionKind};
 
 pub(crate) use furnace::FurnaceGauge;
 pub(crate) use hotbar::HotbarControls;

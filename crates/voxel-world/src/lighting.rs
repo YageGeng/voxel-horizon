@@ -5,9 +5,9 @@ use std::time::Duration;
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use voxel_assets::GameState;
 use voxel_chunk::ChunkPos;
 use voxel_mesh::{CellLights, LightLevels};
+use voxel_state::GameState;
 
 use crate::{ChunkMap, NeedsMesh};
 
@@ -26,7 +26,7 @@ impl Plugin for ChunkLightingPlugin {
 
 /// A pending request or the field from the most recent accepted mesh generation.
 #[derive(Component, Default, Debug)]
-pub(crate) struct ChunkIllumination(pub Option<CellLights>);
+pub struct ChunkIllumination(pub Option<CellLights>);
 
 /// Reads the light of world cells from the shared fields, leasing the field of every chunk it
 /// is asked about so the field stays computed while someone keeps reading it.
@@ -64,7 +64,7 @@ impl LightReader<'_, '_> {
 
 /// Producers submit occupied chunks; one shared lease outlives brief gaps between requests.
 #[derive(Resource, Default)]
-pub(crate) struct LightDemand {
+pub struct LightDemand {
     requested: HashSet<ChunkPos>,
     last_seen: HashMap<Entity, Duration>,
 }
@@ -78,7 +78,7 @@ impl Extend<ChunkPos> for LightDemand {
 
 impl LightDemand {
     /// Requests missing fields and releases them after five seconds without any consumers.
-    pub(crate) fn maintain(
+    pub fn maintain(
         mut commands: Commands<'_, '_>,
         time: Res<'_, Time>,
         map: Res<'_, ChunkMap>,

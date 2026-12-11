@@ -14,13 +14,13 @@ mod water;
 
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
-use voxel_assets::GameState;
+use voxel_state::{DayTime, GameState};
 
 pub use biome_map::BiomeMap;
 pub use classic::ClassicView;
 pub use environment::{
-    BorderFog, CameraEnvironment, DayTime, Daylight, EyeAdaptation, FogBuffer,
-    FogSettings, HeightLayer, SkyLight, TerrainFog,
+    BorderFog, CameraEnvironment, DayTimeVisuals, Daylight, EyeAdaptation,
+    FogBuffer, FogSettings, HeightLayer, SkyLight, TerrainFog,
 };
 pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
@@ -102,7 +102,7 @@ impl Plugin for VoxelRenderPlugin {
             PostUpdate,
             // After the cameras move and before transforms propagate, so the sky keeps up.
             (
-                DayTime::light.run_if(
+                Daylight::light.run_if(
                     resource_changed::<DayTime>
                         .or_eager(any_match_filter::<Added<DirectionalLight>>)
                         .or_eager(resource_exists_and_changed::<ShaderOptions>),

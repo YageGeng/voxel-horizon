@@ -8,13 +8,13 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
-    BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    ItemIcons, ItemRegistry, Items, Recipes, SoundBank, Translations,
-    VoxelAssetsPlugin, WorldSeed,
+    BlockTextures, Blocks, ContentFailure, Hotbar, ItemIcons, ItemRegistry,
+    Items, Recipes, SoundBank, Translations, VoxelAssetsPlugin,
+    WorldgenSettings,
 };
 use voxel_block::{BiomeTint, DisplayTransform, Face, Layer, SupportType};
 use voxel_inventory::{Item, ItemStack};
-use voxel_worldgen::WorldgenConfig;
+use voxel_state::GameState;
 
 const PACK_SETTINGS: &str =
     include_str!("../../../assets/content/data/horizon/worldgen/settings.json");
@@ -119,12 +119,7 @@ fn real_content_reaches_in_game() {
             .default_state(blocks.0.block_by_name(name).unwrap());
         assert!(blocks.0.has_tag(state, replaceable), "{name}");
     }
-    assert_eq!(
-        app.world().resource::<Generator>().0.config().seed,
-        serde_json::from_str::<WorldgenConfig>(PACK_SETTINGS)
-            .unwrap()
-            .seed
-    );
+    assert_eq!(app.world().resource::<WorldgenSettings>().0, PACK_SETTINGS);
     let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
         .world()
@@ -215,8 +210,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
 }
 
 /// Grass, its plants, leaves and water take biome colors on their tinted faces, birch
-/// leaves keep the vanilla fixed birch color, reeds keep their painted colors, and the shipped worldgen gives every biome its
-/// colors.
+/// leaves keep the vanilla fixed birch color, and reeds keep their painted colors.
 #[test]
 fn shipped_vegetation_and_water_follow_biome_colors() {
     let mut app = app_for("../../assets");
@@ -256,16 +250,6 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
             }));
         });
     assert_eq!(paints, [([128, 167, 85], None)].into());
-    let palette = app
-        .world()
-        .resource::<Generator>()
-        .0
-        .config()
-        .biome_colors
-        .clone();
-    assert!(
-        palette.is_some_and(|p| p.plains != p.desert && p.forest != p.snowy)
-    );
 }
 
 /// The shipped stone pickaxe, axe and shovel cover vanilla blocks of their kind at stone
@@ -440,18 +424,6 @@ fn paint_palette_buffer_matches_registry() {
     assert_eq!(entries.len(), count);
     assert_eq!(entries[0], 0x01FF_FFFF);
     assert!(entries.contains(&0x01BE_D3E0), "fence tint missing");
-}
-
-/// A launch seed replaces only the seed when compiling the pack's generator.
-#[test]
-fn loads_worldgen_with_the_requested_seed() {
-    let mut app = app_for("../../assets");
-    app.insert_resource(WorldSeed(-42));
-    run_until_settled(&mut app);
-    let mut expected: WorldgenConfig =
-        serde_json::from_str(PACK_SETTINGS).unwrap();
-    expected.seed = -42;
-    assert_eq!(app.world().resource::<Generator>().0.config(), &expected);
 }
 
 /// All four placements show the latch on a single front quad and collide only with the inset box.
@@ -962,112 +934,6 @@ fn shipped_languages_name_every_item_in_english_and_chinese() {
         lang.languages().collect::<Vec<_>>(),
         [("en_us", "English"), ("zh_cn", "简体中文")]
     );
-}
-
-/// Pins the shipped world's block names and property values independently of registry IDs.
-#[test]
-fn watershed_generation_reproduces_the_reference_chunks() {
-    use std::fmt::Write;
-    use voxel_block::BlockId;
-    use voxel_chunk::{Chunk, ChunkPos, LocalPos};
-    use voxel_worldgen::{GeneratorVersion, TerrainGenerator};
-
-    let mut app = app_for("../../assets");
-    app.insert_resource(WorldSeed(20_261_128));
-    run_until_settled(&mut app);
-    let registry = &app.world().resource::<Blocks>().0;
-    let serial = &app.world().resource::<Generator>().0;
-    assert_eq!(serial.config().generator_version, GeneratorVersion::V2);
-    let keys: Vec<_> = (0..registry.state_count())
-        .map(|i| {
-            let id = BlockId(u16::try_from(i).unwrap());
-            let def = registry.block_of(id);
-            let mut key = def.name.to_string();
-            for (name, _) in &def.properties {
-                write!(
-                    key,
-                    "[{name}={}]",
-                    registry.property(id, name).unwrap()
-                )
-                .unwrap();
-            }
-            key.push('\0');
-            key
-        })
-        .collect();
-    let ground_cover = registry
-        .tag(&"horizon:ground_cover".parse().unwrap())
-        .unwrap();
-    // Hash semantic keys so adding a block to the registry cannot change the fingerprints by itself.
-    let digest = |chunk: &Chunk, include_plants: bool| {
-        (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
-            let id = chunk.get(LocalPos::from_index(i).unwrap());
-            // Loose stones and branches decorate the surface like plants.
-            let decoration =
-                registry.has_tag(id, ground_cover) || registry.is_loose(id);
-            let id = if !include_plants && decoration {
-                BlockId::AIR
-            } else {
-                id
-            };
-            keys[usize::from(id.0)].bytes().fold(hash, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-            })
-        })
-    };
-    let positions = [
-        IVec3::new(0, -1, 0),
-        IVec3::new(-1, 1, -1),
-        IVec3::new(1, 1, -1),
-        IVec3::new(0, 2, 0),
-    ]
-    .map(ChunkPos);
-    let chunks = positions.map(|pos| serial.generate(pos));
-    // Preserve the original watershed fingerprints beneath the ground cover.
-    assert_eq!(
-        chunks.each_ref().map(|chunk| digest(chunk, false)),
-        [
-            0xa36d_6362_57d1_6bbc,
-            0x1042_59ad_88c0_3e90,
-            0x5306_e4d7_f5c4_e59a,
-            0x692f_2dd0_dfd9_2325
-        ]
-    );
-    let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
-    assert_eq!(
-        fingerprints,
-        [
-            0xa36d_6362_57d1_6bbc,
-            0x6b96_23b9_3642_597f,
-            0xf93c_12ed_1d2e_f011,
-            0x692f_2dd0_dfd9_2325
-        ]
-    );
-    // Packs that omit the optional meadow still generate their original plants and pickups.
-    let mut previous = serial.config().clone();
-    previous.habitats.as_mut().expect("shipped habitats").meadow = None;
-    let previous = TerrainGenerator::new(previous, registry).unwrap();
-    assert_eq!(
-        positions.map(|pos| digest(&previous.generate(pos), true)),
-        [
-            0xa36d_6362_57d1_6bbc,
-            0x603b_cb15_ec4d_b6f0,
-            0x345c_1a4f_3aa7_ab90,
-            0x692f_2dd0_dfd9_2325
-        ]
-    );
-    let parallel =
-        &TerrainGenerator::new(serial.config().clone(), registry).unwrap();
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = positions
-            .iter()
-            .rev()
-            .map(|&pos| scope.spawn(move || parallel.generate(pos)))
-            .collect();
-        for (job, expected) in jobs.into_iter().zip(fingerprints.iter().rev()) {
-            assert_eq!(digest(&job.join().unwrap(), true), *expected);
-        }
-    });
 }
 
 /// Low and flowering clover and yarrow still present a silhouette to the far cutout pass.

@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use bevy::ecs::system::RunSystemOnce;
 use bevy::state::app::StatesPlugin;
-use voxel_assets::{GameState, SoundClip};
+use voxel_assets::SoundClip;
+use voxel_state::GameState;
 
 use super::*;
 use crate::{

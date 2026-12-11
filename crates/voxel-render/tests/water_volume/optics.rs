@@ -5,7 +5,8 @@
 use std::ops::Range;
 
 use bevy::time::TimeUpdateStrategy;
-use voxel_render::{DayTime, HeightLayer, WaterCaustics, WaterReflections};
+use voxel_render::{HeightLayer, WaterCaustics, WaterReflections};
+use voxel_state::DayTime;
 
 use super::fog::solid_environment;
 use super::*;

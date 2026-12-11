@@ -24,14 +24,17 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::{GameState, Items, WorldSeed};
+use voxel_assets::Items;
+use voxel_avatar::{AvatarLibrary, AvatarRoot};
 use voxel_block::BlockId;
 use voxel_game::GamePlugin;
 use voxel_player::{
-    AvatarLibrary, AvatarRoot, GameSettings, HotbarSelection, Inventory, Item,
-    Look, PhysicsPos, Player, PlayerCamera, PlayerSet, PlayerView,
+    HotbarSelection, Inventory, Item, Look, PhysicsPos, Player, PlayerCamera,
+    PlayerSet, PlayerView,
 };
 use voxel_render::CameraEnvironment;
+use voxel_state::{GameState, WorldSeed};
+use voxel_ui::GameSettings;
 use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Where a shot looks from.
@@ -463,8 +466,8 @@ fn main() -> AppExit {
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_secs_f64(1. / 60.),
         ))
-        .insert_resource(voxel_render::DayTime {
-            ticks: voxel_render::DayTime::TUNED,
+        .insert_resource(voxel_state::DayTime {
+            ticks: voxel_state::DayTime::TUNED,
             advance: false,
         })
         .insert_resource(Plan { out, shots })

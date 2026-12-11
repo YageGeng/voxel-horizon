@@ -7,7 +7,9 @@ use bevy::prelude::*;
 
 use crate::assemble::{ContentAssets, LoadStatus};
 use crate::path::ContentKind;
-use crate::{AfterLoading, ContentFailure, GameState};
+use voxel_state::{AfterLoading, GameState};
+
+use crate::ContentFailure;
 
 /// The content folder handle, kept alive while it loads, plus the load
 /// start time.

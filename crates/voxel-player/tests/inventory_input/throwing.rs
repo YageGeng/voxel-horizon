@@ -34,8 +34,8 @@ fn scene() -> App {
 /// player and puts them back on the scene's spot.
 fn reenter(app: &mut App) {
     app.world_mut()
-        .resource_mut::<NextState<voxel_assets::GameState>>()
-        .set(voxel_assets::GameState::InGame);
+        .resource_mut::<NextState<voxel_state::GameState>>()
+        .set(voxel_state::GameState::InGame);
     let spawned = (0..10).any(|_| {
         app.update();
         let world = app.world_mut();
@@ -334,7 +334,7 @@ fn unavailable_world_throws_do_not_charge_the_slot() {
 /// Releasing Ctrl between sessions cannot turn the next world's first Q press into a stack throw.
 #[test]
 fn throw_modifiers_do_not_survive_the_world() {
-    use voxel_assets::GameState;
+    use voxel_state::GameState;
 
     let mut app = scene();
     key(&mut app, KeyCode::ControlLeft, Pressed);
@@ -468,7 +468,7 @@ fn throws_follow_cursor_capture_order() {
 /// A physical modifier held through loading is already down at the next world's first throw.
 #[test]
 fn ctrl_held_during_loading_applies_to_the_first_throw() {
-    use voxel_assets::GameState;
+    use voxel_state::GameState;
     for ctrl in [KeyCode::ControlLeft, KeyCode::ControlRight] {
         let mut app = scene();
         app.world_mut()

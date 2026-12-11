@@ -8,7 +8,6 @@ mod pointer;
 mod storage;
 
 use crate::hud::InventoryHud;
-use crate::settings::{SettingsPanel, ShaderPanel};
 use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -21,11 +20,12 @@ pub(crate) use pointer::{InventoryPanel, InventoryPointer};
 pub(crate) use storage::{BlockStores, MenuStorage, Slot, SlotStores};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_inventory::{SpreadPlan, TransferAmount};
+use voxel_ui::{CloseScreen, SettingsPage, SettingsPanel, ShaderPanel};
 use voxel_world::{BlockEntityId, WorldSave};
 
 /// The block a menu was opened from, which must stay in place and within reach.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum MenuBlock {
+pub enum MenuBlock {
     /// A chest, by the identity of its storage.
     Chest(BlockEntityId),
     /// A furnace, by the identity of its storage.
@@ -66,22 +66,9 @@ impl MenuBlock {
 #[derive(Event)]
 pub(crate) struct OpenBlockMenu(pub(crate) MenuBlock);
 
-/// Closes a session that lost its world block, instance identity or player.
-#[derive(Event)]
-pub(crate) struct CloseInventory;
-
-/// A page of the settings screen; triggered as an event, it turns the open settings screen
-/// to that page, keeping the pointer.
-#[derive(Clone, Copy, Debug, Eq, Event, PartialEq)]
-pub(crate) enum SettingsPage {
-    /// The main settings.
-    Main,
-    /// The shader settings.
-    Shaders,
-}
-
+/// Commands and player input needed to open or close a menu.
 #[derive(SystemParam)]
-pub(crate) struct MenuControls<'w, 's> {
+pub struct MenuControls<'w, 's> {
     commands: Commands<'w, 's>,
     cursor: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
     players: Query<'w, 's, &'static mut MoveIntent>,
@@ -91,17 +78,15 @@ pub(crate) struct MenuControls<'w, 's> {
 
 /// A screen that takes the pointer away from the world.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Screen {
+pub enum Screen {
     /// The player inventory, beside the menu of the block it was opened from.
     Inventory(Option<MenuBlock>),
     /// Player preferences, on one of their pages.
     Settings(SettingsPage),
     /// Knapping flint held in both hands.
     Knapping,
-    /// Choosing the player model, previewed in the front view.
-    Avatar,
-    /// The extra-animation roulette.
-    Roulette,
+    /// A named modal supplied by another plugin, without inventory slots.
+    Modal(&'static str),
 }
 
 impl Screen {
@@ -118,10 +103,7 @@ impl Screen {
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
             },
-            Self::Settings(_)
-            | Self::Knapping
-            | Self::Avatar
-            | Self::Roulette => None,
+            Self::Settings(_) | Self::Knapping | Self::Modal(_) => None,
         }
     }
 }
@@ -139,24 +121,24 @@ struct OpenInventory {
 
 /// Separates UI input from world input, including the frame on which focus changes.
 #[derive(Resource, Default)]
-pub(crate) struct InventoryMenu {
+pub struct InventoryMenu {
     open: Option<OpenInventory>,
     switched: bool,
 }
 
 impl InventoryMenu {
     /// Reports whether the panel owns the pointer.
-    pub(crate) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
     /// Allows gameplay only after the transition back into the world has finished.
-    pub(crate) fn accepts_game_input(&self) -> bool {
+    pub fn accepts_game_input(&self) -> bool {
         self.open.is_none() && !self.switched
     }
 
     /// Supplies a Bevy run condition shared by world mouse and movement systems.
-    pub(crate) fn gameplay(menu: Res<'_, Self>) -> bool {
+    pub fn gameplay(menu: Res<'_, Self>) -> bool {
         menu.accepts_game_input()
     }
 
@@ -174,10 +156,7 @@ impl InventoryMenu {
     pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
-            Screen::Settings(_)
-            | Screen::Knapping
-            | Screen::Avatar
-            | Screen::Roulette => None,
+            Screen::Settings(_) | Screen::Knapping | Screen::Modal(_) => None,
         }
     }
 
@@ -192,7 +171,7 @@ impl InventoryMenu {
     }
 
     /// The screen open, if any.
-    pub(crate) fn screen(&self) -> Option<Screen> {
+    pub fn screen(&self) -> Option<Screen> {
         self.open.as_ref().map(|open| open.screen)
     }
 
@@ -260,7 +239,7 @@ impl InventoryMenu {
 
     /// Shows `screen` built as `panel` and takes the pointer from the world; a screen
     /// already open keeps it, and `panel` is dropped.
-    pub(crate) fn open_with(
+    pub fn open_with(
         &mut self,
         controls: &mut MenuControls<'_, '_>,
         screen: Screen,
@@ -291,8 +270,8 @@ impl InventoryMenu {
     }
 
     /// Releases the pointer and discards the unfinished gesture with its panel; the carried
-    /// stack and the crafting grid go back to the bag in [`Self::return_loose`].
-    pub(crate) fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
+    /// stack and the crafting grid go back to the bag in `Self::return_loose`.
+    pub fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
         if let Some(open) = self.open.take() {
             open.restore(&mut controls.cursor);
             controls.commands.entity(open.panel).despawn();
@@ -310,9 +289,9 @@ impl InventoryMenu {
         menu.open(&mut controls, Screen::Inventory(Some(event.0)));
     }
 
-    /// Invalidated world sessions consume the rest of the frame just like an explicit close.
-    pub(crate) fn invalidated(
-        _: On<'_, '_, CloseInventory>,
+    /// Handles close requests from the open panel or an invalidated world session.
+    pub(crate) fn close_screen(
+        _: On<'_, '_, CloseScreen>,
         mut menu: ResMut<'_, Self>,
         mut controls: MenuControls<'_, '_>,
     ) {
@@ -343,8 +322,7 @@ impl InventoryMenu {
             Some(
                 Screen::Settings(SettingsPage::Main)
                 | Screen::Knapping
-                | Screen::Avatar
-                | Screen::Roulette,
+                | Screen::Modal(_),
             ) if escape => {
                 menu.close(&mut controls);
             },

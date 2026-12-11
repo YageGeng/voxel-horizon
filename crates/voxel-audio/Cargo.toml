@@ -9,7 +9,8 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-assets = { workspace = true }
-voxel-block = { workspace = true }
+voxel-core = { workspace = true }
+voxel-state = { workspace = true }
 
 # Engine
 bevy = { workspace = true }

@@ -15,11 +15,11 @@ voxel-inventory = { workspace = true }
 voxel-mesh = { workspace = true }
 voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
+voxel-state = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
-bevy_hanabi = { workspace = true }
 
 # Serialization
 flate2 = { workspace = true }

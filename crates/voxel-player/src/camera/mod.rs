@@ -6,6 +6,7 @@ pub(crate) use follow::FollowCamera;
 
 use bevy::camera_controller::free_camera::FreeCameraState;
 use bevy::prelude::*;
+use voxel_ui::GameSettings;
 use voxel_world::StreamingAnchor;
 
 use crate::{
@@ -28,6 +29,26 @@ type AnyCamera = Or<(With<PlayerCamera>, With<SpectatorCamera>)>;
 
 /// Selects a player lens independently from the transform at the player’s feet.
 type PlayerLens = (With<PlayerCamera>, Without<Player>);
+
+impl PlayerCamera {
+    /// Points the player and spectator lenses at the chosen field of view.
+    pub(crate) fn apply_fov(
+        settings: Res<'_, GameSettings>,
+        mut lenses: Query<'_, '_, &mut Projection, AnyCamera>,
+    ) {
+        let fov = settings.fov.to_radians();
+        for mut projection in &mut lenses {
+            // Preserve Bevy change detection when the lens already matches.
+            if let Projection::Perspective(lens) =
+                projection.bypass_change_detection()
+                && (lens.fov - fov).abs() > f32::EPSILON
+            {
+                lens.fov = fov;
+                projection.set_changed();
+            }
+        }
+    }
+}
 
 impl PhysicsPos {
     /// Places the player between the last two fixed steps and orients the player camera:

@@ -1,8 +1,8 @@
 //! Streaming settings.
 
+use crate::Generator;
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
-use voxel_assets::Generator;
 use voxel_chunk::Chunk;
 use voxel_render::{BorderFog, FogSettings};
 
@@ -76,7 +76,7 @@ impl StreamingConfig {
         if !config.is_changed() && !new_world {
             return;
         }
-        let sea_level = generator.and_then(|g| g.0.config().sea_level);
+        let sea_level = generator.and_then(|g| g.config().sea_level);
         let fog = config.fog_settings(sea_level);
         if settings.set_if_neq(fog) {
             tracing::info!(

@@ -1,13 +1,15 @@
 //! A fresh survival session with the shipped pack, from gathering a fallen branch to harvesting a log.
 use std::sync::Arc;
 
-use voxel_assets::{Blocks, Generator, KnappingRecipes, WorldSeed};
+use voxel_assets::{Blocks, KnappingRecipes};
 use voxel_block::BlockId;
 use voxel_chunk::ChunkPos;
 use voxel_physics::{Ray, VoxelCollider};
 use voxel_player::{KnapCell, Knapping, Target};
+use voxel_state::WorldSeed;
 use voxel_world::{
-    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, DroppedItem, VoxelWorld,
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, DroppedItem, Generator,
+    VoxelWorld,
 };
 
 use super::crafting::{RESULT, crafting_layout, grid};
@@ -21,7 +23,7 @@ fn survival_scene() -> App {
     let mut app = common::shipped::player_app(WorldSeed(65));
     // This one chunk contains two riverbank flints, a fallen branch and an oak trunk.
     let pos = ChunkPos(IVec3::new(-1, 1, 0));
-    let terrain = app.world().resource::<Generator>().0.generate(pos);
+    let terrain = app.world().resource::<Generator>().generate(pos);
     let chunk = app
         .world_mut()
         .spawn((ChunkEntity, ChunkCoord(pos), ChunkData(Arc::new(terrain))))

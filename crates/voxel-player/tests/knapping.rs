@@ -8,6 +8,7 @@ use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_assets::Blocks;
+use voxel_particles::MiningDebris;
 use voxel_player::{
     Inventory, ItemStack, KnapCell, Knapping, Look, Player, PlayerView,
 };
@@ -195,9 +196,8 @@ fn cutting_the_shape_free_finishes() {
     #[derive(Resource, Default)]
     struct Flakes(u32);
     app.init_resource::<Flakes>().add_observer(
-        |event: On<'_, '_, voxel_world::MiningDebris>,
-         mut flakes: ResMut<'_, Flakes>| {
-            if matches!(*event, voxel_world::MiningDebris::Chips { .. }) {
+        |event: On<'_, '_, MiningDebris>, mut flakes: ResMut<'_, Flakes>| {
+            if matches!(*event, MiningDebris::Chips { .. }) {
                 flakes.0 += 1;
             }
         },
@@ -265,10 +265,8 @@ fn rendered_scene() -> App {
 #[test]
 fn flake_hangs_in_front_of_the_eyes() {
     let mut app = rendered_scene();
-    // A model's off hand, which the flake must not follow.
-    app.world_mut()
-        .spawn(voxel_player::HandGrip(voxel_player::Hand::Off));
     knap(&mut app, 0);
+    assert!(app.world().resource::<voxel_player::OffHandTaken>().0);
     let world = app.world_mut();
     let (parent, transform) = world
         .query_filtered::<(&ChildOf, &Transform), With<voxel_player::KnapCore>>(
@@ -291,9 +289,8 @@ fn finishing_hit_sheds_chips() {
     #[derive(Resource, Default)]
     struct Flakes(u32);
     app.init_resource::<Flakes>().add_observer(
-        |event: On<'_, '_, voxel_world::MiningDebris>,
-         mut flakes: ResMut<'_, Flakes>| {
-            if matches!(*event, voxel_world::MiningDebris::Chips { .. }) {
+        |event: On<'_, '_, MiningDebris>, mut flakes: ResMut<'_, Flakes>| {
+            if matches!(*event, MiningDebris::Chips { .. }) {
                 flakes.0 += 1;
             }
         },
@@ -624,7 +621,7 @@ fn progress_counts_down() {
     assert!(app.world().get::<Text>(text).unwrap().0.contains("1 left"));
     // Changing locale while the flake stays still must also refresh its cached progress.
     app.world_mut()
-        .resource_mut::<voxel_player::GameSettings>()
+        .resource_mut::<voxel_ui::GameSettings>()
         .language = "zh_cn".into();
     app.update();
     let localized = &app.world().get::<Text>(text).unwrap().0;

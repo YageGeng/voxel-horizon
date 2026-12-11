@@ -6,28 +6,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::light::{GlobalAmbientLight, SunDisk};
 use bevy::prelude::*;
-use bevy::render::extract_resource::ExtractResource;
+use voxel_state::DayTime;
 
-/// The time of day in game ticks, like vanilla `DayTime`: 24000 a day, counted from the
-/// world's first sunrise.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, ExtractResource)]
-#[extract_app(bevy::render::RenderApp)]
-pub struct DayTime {
-    /// Game ticks since the world's first sunrise.
-    pub ticks: u64,
-    /// Whether game ticks advance the clock, like vanilla `advance_time` game rule.
-    pub advance: bool,
-}
-
-impl Default for DayTime {
-    /// A new world's first sunrise, with the clock running.
-    fn default() -> Self {
-        Self {
-            ticks: 0,
-            advance: true,
-        }
-    }
-}
+use super::Daylight;
 
 /// Keyframes of one of the vanilla day timeline tracks, `(tick of the day, value)` in tick order,
 /// linear in between and wrapping around the day.
@@ -59,82 +40,119 @@ impl Track {
     }
 }
 
-impl DayTime {
-    /// Game ticks in a day.
-    pub const DAY: u64 = 24_000;
-    /// The tick whose sun the scenery was tuned under; examples stop the clock here so
-    /// their shots stay comparable.
-    pub const TUNED: u64 = 4091;
-    /// How far the sun's path leans south (+Z) from the zenith. Vanilla sun crosses the
-    /// zenith; the lean keeps noon shadows off the vertical and puts the sun the scenery
-    /// was tuned under on the path, at [`Self::TUNED`].
-    const TILT: f32 = 17_f32.to_radians();
-    /// Vanilla `visual/star_brightness`, the brightness of the stars at night.
-    const STARS: Track = Track(&[
-        (92, 0.037),
-        (627, 0.),
-        (11_373, 0.),
-        (11_732, 0.016),
-        (11_959, 0.044),
-        (12_399, 0.143),
-        (12_729, 0.258),
-        (13_228, 0.5),
-        (22_772, 0.5),
-        (23_032, 0.364),
-        (23_356, 0.225),
-        (23_758, 0.101),
-    ]);
-    /// Vanilla `visual/sky_light_factor`, which dims the sky's light at night; its
-    /// `visual/sky_light_color` turns blue on the same keyframes.
-    const SKY_LIGHT: Track =
-        Track(&[(730, 1.), (11_270, 1.), (13_140, 0.24), (22_860, 0.24)]);
-    /// Mist over valleys and water: full at sunrise, gone two game hours later, light from
-    /// dusk through the night and rising again before dawn. Not a vanilla track.
-    const MIST: Track = Track(&[
-        (500, 1.),
-        (2000, 0.),
-        (11_500, 0.),
-        (13_500, 0.3),
-        (22_000, 0.3),
-        (23_500, 1.),
-    ]);
+/// How far the sun's path leans south (+Z) from the zenith. Vanilla sun crosses the
+/// zenith; the lean keeps noon shadows off the vertical and puts the sun the scenery
+/// was tuned under on the path, at [`DayTime::TUNED`].
+const TILT: f32 = 17_f32.to_radians();
+/// Vanilla `visual/star_brightness`, the brightness of the stars at night.
+const STARS: Track = Track(&[
+    (92, 0.037),
+    (627, 0.),
+    (11_373, 0.),
+    (11_732, 0.016),
+    (11_959, 0.044),
+    (12_399, 0.143),
+    (12_729, 0.258),
+    (13_228, 0.5),
+    (22_772, 0.5),
+    (23_032, 0.364),
+    (23_356, 0.225),
+    (23_758, 0.101),
+]);
+/// Vanilla `visual/sky_light_factor`, which dims the sky's light at night; its
+/// `visual/sky_light_color` turns blue on the same keyframes.
+const SKY_LIGHT: Track =
+    Track(&[(730, 1.), (11_270, 1.), (13_140, 0.24), (22_860, 0.24)]);
+/// Mist over valleys and water: full at sunrise, gone two game hours later, light from
+/// dusk through the night and rising again before dawn. Not a vanilla track.
+const MIST: Track = Track(&[
+    (500, 1.),
+    (2000, 0.),
+    (11_500, 0.),
+    (13_500, 0.3),
+    (22_000, 0.3),
+    (23_500, 1.),
+]);
+/// [`DayTime::NIGHT_SKY`] per cd/m² of [`DayTime::NIGHT_AMBIENT`].
+const NIGHT_SKY_SCALE: f32 = 0.2051 / DayTime::NIGHT_AMBIENT.z;
+/// Share of Bevy's ambient light that water faces take at full night. Water has no
+/// diffuse color of its own; its texture stands in for the light it scatters, which dims
+/// to [`DayTime::NIGHT_SKY`], where rough faces keep 0.45 of [`DayTime::NIGHT_AMBIENT`] at
+/// Bevy's EV 13 exposure, 1 / (1.2 × 2¹³). Both share one hue, so one ratio, about 0.17,
+/// dims the texture with the scattering.
+const NIGHT_WATER_AMBIENT: f32 = NIGHT_SKY_SCALE * (1.2 * 8192.) / 0.45;
+
+/// The lighting and celestial curves sampled from the shared world clock.
+pub trait DayTimeVisuals {
     /// Ambient light, in cd/m², that lights open ground on a full night in place of vanilla
     /// night lightmap, which at the default brightness leaves a texture about 0.32 of its
     /// sRGB color and 0.49 in blue. Blue is 2.6 times red, that ratio in linear light;
     /// the level puts mid-toned ground near the vanilla game's after ACES tone mapping, whose toe
     /// darkens dark ground more and leaves light ground brighter.
-    pub const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
+    const NIGHT_AMBIENT: Vec3;
     /// Vanilla night lightmap under open sky, in linear light relative to the day's: the
     /// 0.49 of sRGB blue it leaves a texture (0.2051 linear), at the [`Self::NIGHT_AMBIENT`]
     /// hue. Light computed outside Bevy's PBR, such as water's scattering, dims by it, as it
     /// has no ambient term or tone mapping to tune against.
-    pub const NIGHT_SKY: Vec3 = Vec3::new(
-        Self::NIGHT_AMBIENT.x * Self::NIGHT_SKY_SCALE,
-        Self::NIGHT_AMBIENT.y * Self::NIGHT_SKY_SCALE,
-        0.2051,
-    );
-    /// [`Self::NIGHT_SKY`] per cd/m² of [`Self::NIGHT_AMBIENT`].
-    const NIGHT_SKY_SCALE: f32 = 0.2051 / Self::NIGHT_AMBIENT.z;
-    /// Share of Bevy's ambient light that water faces take at full night. Water has no
-    /// diffuse color of its own; its texture stands in for the light it scatters, which dims
-    /// to [`Self::NIGHT_SKY`], where rough faces keep 0.45 of [`Self::NIGHT_AMBIENT`] at
-    /// Bevy's EV 13 exposure, 1 / (1.2 × 2¹³). Both share one hue, so one ratio, about 0.17,
-    /// dims the texture with the scattering.
-    const NIGHT_WATER_AMBIENT: f32 =
-        Self::NIGHT_SKY_SCALE * (1.2 * 8192.) / 0.45;
-
-    /// Advances one game tick, unless the clock is stopped.
-    pub fn tick(&mut self) {
-        if self.advance {
-            self.ticks += 1;
-        }
-    }
+    const NIGHT_SKY: Vec3;
 
     /// Vanilla `visual/sun_angle` in radians: 0 at noon with the sun overhead, a full turn a
     /// day, eased by `cubic_bezier(0.362, 0.241, 0.638, 0.759)` so the sun crosses the
     /// horizon faster than the zenith.
     #[must_use]
-    pub fn sun_angle(self) -> f32 {
+    fn sun_angle(self) -> f32;
+
+    /// The sky's rotation: vanilla celestial frame, whose +Y points at the sun, turned by
+    /// [`Self::sun_angle`] from east (+X) over to west and leaned by `TILT`. The
+    /// moon sits at its -Y and the stars turn with it, as vanilla `moon_angle` and
+    /// `star_angle` follow the sun's.
+    #[must_use]
+    fn sky_rotation(self) -> Quat;
+
+    /// The moon's phase, 0 (full) to 7, a new one each day, like vanilla `moon.json`.
+    #[must_use]
+    fn moon_phase(self) -> u64;
+
+    /// Vanilla `visual/star_brightness`: 0 by day up to 0.5 at night.
+    #[must_use]
+    fn star_brightness(self) -> f32;
+
+    /// The mist's share of its full density at this time of day.
+    #[must_use]
+    fn mist(self) -> f32;
+
+    /// Light shaft strength for the sun's height, as Complementary weakens shafts toward
+    /// noon: an eighth with the sun overhead, all of it on the horizon, and none once the
+    /// sun has set, when the shaft passes are skipped.
+    #[must_use]
+    fn shaft_strength(self) -> f32;
+
+    /// Vanilla `visual/sky_light_factor`: 1 by day down to 0.24 at night, which scales the
+    /// sky's light in classic rendering.
+    #[must_use]
+    fn sky_factor(self) -> f32;
+
+    /// How far into night the sky's light has dimmed, 0 by day to 1 at night, following
+    /// Vanilla `visual/sky_light_factor`.
+    #[must_use]
+    fn night(self) -> f32;
+
+    /// Share of Bevy's ambient light water faces take: all of the daytime sky's, easing to
+    /// the night ambient share as darkness falls.
+    #[must_use]
+    fn water_ambient(self) -> f32;
+}
+
+impl DayTimeVisuals for DayTime {
+    const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
+    const NIGHT_SKY: Vec3 = Vec3::new(
+        Self::NIGHT_AMBIENT.x * NIGHT_SKY_SCALE,
+        Self::NIGHT_AMBIENT.y * NIGHT_SKY_SCALE,
+        0.2051,
+    );
+
+    /// Eases the sun through one revolution, with zero at noon.
+    fn sun_angle(self) -> f32 {
         let bezier = |s: f32, (a, b): (f32, f32)| {
             3. * (1. - s) * (1. - s) * s * a
                 + 3. * (1. - s) * s * s * b
@@ -155,39 +173,28 @@ impl DayTime {
         bezier((low + high) / 2., (0.241, 0.759)) * std::f32::consts::TAU
     }
 
-    /// The sky's rotation: vanilla celestial frame, whose +Y points at the sun, turned by
-    /// [`Self::sun_angle`] from east (+X) over to west and leaned by [`Self::TILT`]. The
-    /// moon sits at its -Y and the stars turn with it, as vanilla `moon_angle` and
-    /// `star_angle` follow the sun's.
-    #[must_use]
-    pub fn sky_rotation(self) -> Quat {
-        Quat::from_rotation_x(Self::TILT)
-            * Quat::from_rotation_z(self.sun_angle())
+    /// Rotates the celestial frame along the tilted sun path.
+    fn sky_rotation(self) -> Quat {
+        Quat::from_rotation_x(TILT) * Quat::from_rotation_z(self.sun_angle())
     }
 
-    /// The moon's phase, 0 (full) to 7, a new one each day, like vanilla `moon.json`.
-    #[must_use]
-    pub fn moon_phase(self) -> u64 {
+    /// Selects the phase for the current day in the eight-day cycle.
+    fn moon_phase(self) -> u64 {
         self.ticks / Self::DAY % 8
     }
 
-    /// Vanilla `visual/star_brightness`: 0 by day up to 0.5 at night.
-    #[must_use]
-    pub fn star_brightness(self) -> f32 {
-        Self::STARS.sample(self.ticks)
+    /// Samples the night sky brightness track.
+    fn star_brightness(self) -> f32 {
+        STARS.sample(self.ticks)
     }
 
-    /// The mist's share of its full density at this time of day.
-    #[must_use]
-    pub fn mist(self) -> f32 {
-        Self::MIST.sample(self.ticks)
+    /// Samples the valley mist density track.
+    fn mist(self) -> f32 {
+        MIST.sample(self.ticks)
     }
 
-    /// Light shaft strength for the sun's height, as Complementary weakens shafts toward
-    /// noon: an eighth with the sun overhead, all of it on the horizon, and none once the
-    /// sun has set, when the shaft passes are skipped.
-    #[must_use]
-    pub fn shaft_strength(self) -> f32 {
+    /// Scales shafts by the sun’s height above the horizon.
+    fn shaft_strength(self) -> f32 {
         let height = (self.sky_rotation() * Vec3::Y).y;
         if height < -SunDisk::EARTH.angular_size {
             return 0.;
@@ -195,32 +202,28 @@ impl DayTime {
         (1. - height.clamp(0., 1.)).powi(2) * 0.875 + 0.125
     }
 
-    /// Vanilla `visual/sky_light_factor`: 1 by day down to 0.24 at night, which scales the
-    /// sky's light in classic rendering.
-    #[must_use]
-    pub fn sky_factor(self) -> f32 {
-        Self::SKY_LIGHT.sample(self.ticks)
+    /// Samples the light scaling used by classic rendering.
+    fn sky_factor(self) -> f32 {
+        SKY_LIGHT.sample(self.ticks)
     }
 
-    /// How far into night the sky's light has dimmed, 0 by day to 1 at night, following
-    /// Vanilla `visual/sky_light_factor`.
-    #[must_use]
-    pub fn night(self) -> f32 {
-        (1. - Self::SKY_LIGHT.sample(self.ticks)) / (1. - 0.24)
+    /// Normalizes the amount of light lost relative to noon.
+    fn night(self) -> f32 {
+        (1. - SKY_LIGHT.sample(self.ticks)) / (1. - 0.24)
     }
 
-    /// Share of Bevy's ambient light water faces take: all of the daytime sky's, easing to
-    /// [`Self::NIGHT_WATER_AMBIENT`] of the night's ambient as night falls.
-    #[must_use]
-    pub fn water_ambient(self) -> f32 {
-        1.0.lerp(Self::NIGHT_WATER_AMBIENT, self.night())
+    /// Blends the water ambient scale between day and night.
+    fn water_ambient(self) -> f32 {
+        1.0.lerp(NIGHT_WATER_AMBIENT, self.night())
     }
+}
 
+impl Daylight {
     /// Turns the sun to the time of day, with shadows only while it is up and shaders are on,
     /// and raises the night's ambient light as the sky's light dims. Runs only when the clock
     /// moved, a sun was spawned or the options changed.
     pub(crate) fn light(
-        time: Res<'_, Self>,
+        time: Res<'_, DayTime>,
         options: Option<Res<'_, crate::ShaderOptions>>,
         mut ambient: ResMut<'_, GlobalAmbientLight>,
         mut suns: Query<'_, '_, (&mut Transform, &mut DirectionalLight)>,
@@ -240,7 +243,7 @@ impl DayTime {
                 );
             }
         }
-        let night = Self::NIGHT_AMBIENT * time.night();
+        let night = DayTime::NIGHT_AMBIENT * time.night();
         let brightness = night.max_element();
         ambient.brightness = brightness;
         if brightness > 0. {
@@ -277,7 +280,7 @@ mod tests {
             .spawn((Transform::default(), DirectionalLight::default()))
             .id();
         let shadows = |world: &mut World| {
-            world.run_system_once(DayTime::light).unwrap();
+            world.run_system_once(Daylight::light).unwrap();
             world
                 .get::<DirectionalLight>(sun)
                 .unwrap()

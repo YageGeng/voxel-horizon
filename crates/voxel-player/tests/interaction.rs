@@ -324,7 +324,7 @@ fn placement_replaces_only_tagged_blocks() {
 /// A direct hit replaces each selectable ground cover in place using the clicked face.
 #[test]
 fn placement_replaces_the_targeted_plant() {
-    let mut app = common::shipped::player_app(voxel_assets::WorldSeed(65));
+    let mut app = common::shipped::player_app(voxel_state::WorldSeed(65));
     common::load_floor(&mut app);
     let cell = IVec3::new(3, 1, 0);
     let behind = cell - IVec3::X;

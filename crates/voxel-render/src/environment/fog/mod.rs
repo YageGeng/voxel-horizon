@@ -10,11 +10,12 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
+use voxel_state::DayTime;
 
 pub use layers::{BorderFog, HeightLayer, TerrainFog};
 pub(crate) use void::VoidSkirt;
 
-use super::{CameraEnvironment, DayTime};
+use super::{CameraEnvironment, DayTimeVisuals};
 use crate::ShaderOptions;
 
 /// What the loaded world tells the fog: where its terrain ends and where its sea lies.

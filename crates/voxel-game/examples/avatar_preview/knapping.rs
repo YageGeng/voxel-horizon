@@ -11,10 +11,10 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
 use voxel_assets::KnappingRecipes;
 use voxel_inventory::{Item, ItemStack, KnappingPattern};
+use voxel_particles::MiningDebris;
 use voxel_player::{
     Blow, Inventory, KnapCore, KnapHover, Knapping, PlayerCamera, PlayerView,
 };
-use voxel_world::MiningDebris;
 
 use super::{Act, LOOSE, PreviewCamera};
 

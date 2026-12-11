@@ -126,9 +126,9 @@ impl Look {
 
     /// `displacement`'s horizontal part along this view as unit components, x to the
     /// right and y forward (the convention of [`MoveIntent::wish`]); zero when it is under
-    /// 1e-4 blocks, as YSM's movement input.
+    /// 1e-4 blocks.
     #[must_use]
-    pub(crate) fn relative_input(self, displacement: Vec3) -> Vec2 {
+    pub fn relative_input(self, displacement: Vec3) -> Vec2 {
         let local = Quat::from_rotation_y(-self.yaw) * displacement;
         let input = Vec2::new(local.x, -local.z);
         if input.length() < 1e-4 {

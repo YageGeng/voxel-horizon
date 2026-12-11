@@ -11,12 +11,13 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::state::app::StatesPlugin;
 use bevy::transform::TransformPlugin;
-use voxel_assets::{GameState, VoxelAssetsPlugin};
+use voxel_assets::VoxelAssetsPlugin;
 use voxel_audio::{
     AudioPlayback, SoundBus, SoundMix, SoundPosition, SoundRequest, VoiceId,
     VoxelAudioPlugin,
 };
 use voxel_block::ResourceLocation;
+use voxel_state::GameState;
 
 /// Loads the real content pack without a GPU, window or saved settings.
 fn main() -> AppExit {

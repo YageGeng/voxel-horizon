@@ -1,10 +1,11 @@
 //! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
 use super::slot::{Displayed, WearBar, WearBars};
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
-use crate::theme::popup;
-use crate::{GameSettings, Inventory, ItemStack};
+use crate::{Inventory, ItemStack};
 use bevy::prelude::*;
 use voxel_assets::{ItemIcons, Items, Translations};
+use voxel_ui::GameSettings;
+use voxel_ui::theme::popup;
 
 /// The stack the pointer carries, drawn at the pointer.
 #[derive(Component)]

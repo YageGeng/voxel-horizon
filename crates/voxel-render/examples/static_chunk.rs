@@ -9,7 +9,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraPlugin};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use voxel_assets::{Blocks, GameState, VoxelAssetsPlugin};
+use voxel_assets::{Blocks, VoxelAssetsPlugin};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Chunk, ChunkNeighborhood, LocalPos};
 use voxel_mesh::{ChunkMesher, MeshScratch};
@@ -17,6 +17,7 @@ use voxel_render::{
     CameraEnvironment, MeshBuffersExt, RenderSet, VoxelMaterials,
     VoxelRenderPlugin,
 };
+use voxel_state::GameState;
 
 /// Workspace asset folder, resolved at compile time.
 const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");

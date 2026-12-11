@@ -4,7 +4,6 @@
 pub mod shipped;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +11,17 @@ use bevy::input::{
     ButtonState, InputPlugin,
     keyboard::{Key, KeyboardInput, NativeKey},
 };
-use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::picking::backend::HitData;
+use bevy::picking::events::{Pointer, PointerClick, PointerPress};
+use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{PrimaryWindow, WindowEvent};
+use bevy::window::{
+    CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent, WindowRef,
+};
 use voxel_assets::{
-    Blocks, GameState, Hotbar, ItemRegistry, Items, Recipes, Translations,
+    Blocks, Hotbar, ItemRegistry, Items, Recipes, Translations,
 };
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
@@ -30,13 +33,13 @@ use voxel_inventory::{
     ContainerMenu, Ingredient, ItemFilter, ItemStack, MenuSlot, Recipe,
     RecipeBook, Section, SectionKind, Smelting,
 };
-use voxel_player::Item;
 use voxel_player::{
-    AvatarLibrary, AvatarRoot, Inventory, Look, PhysicsPos, Player,
-    VoxelPlayerPlugin,
+    Inventory, Item, Look, PhysicsPos, Player, VoxelPlayerPlugin,
 };
-use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
+use voxel_state::GameState;
+use voxel_world::{
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator, WorldgenConfig,
+};
 
 const NAMES: &[&str] = &[
     "birch_leaves",
@@ -500,8 +503,6 @@ pub fn id(app: &App, name: &str) -> BlockId {
     r.default_state(r.block_by_name(name).expect("known block"))
 }
 
-/// Headless app with the player plugin; `with_floor` loads chunk
-/// (0,-1,0) as stone and (0,0,0) as air.
 /// The shipped English and Chinese text, as the content pack would load it.
 pub fn translations() -> Translations {
     let mut translations = Translations::default();
@@ -527,6 +528,7 @@ pub fn translations() -> Translations {
     translations
 }
 
+/// Headless player with an optional stone floor and air above it.
 pub fn player_app(with_floor: bool) -> App {
     player_app_with_registry(with_floor, registry())
 }
@@ -591,8 +593,8 @@ pub fn player_app_prepared(
     }
     configure(&mut config);
     let generator =
-        TerrainGenerator::new(config, &registry).expect("player test terrain");
-    app.insert_resource(Generator(Arc::new(generator)));
+        Generator::from_config(config, &registry).expect("player test terrain");
+    app.insert_resource(generator);
     let log = registry.block_by_name("log").expect("log block");
     app.insert_resource(Hotbar(vec![log]));
     let items = pickaxe_items(&registry, ItemDisplay::default());
@@ -602,90 +604,16 @@ pub fn player_app_prepared(
     app.insert_resource(Blocks(registry));
     app.insert_resource(translations());
     app.init_resource::<ChunkMap>();
-    app.add_plugins((voxel_world::DroppedItemPlugin, VoxelPlayerPlugin));
+    app.add_plugins((
+        voxel_world::DroppedItemPlugin,
+        voxel_ui::SettingsUi,
+        VoxelPlayerPlugin,
+    ));
     app.insert_state(GameState::InGame);
     if with_floor {
         load_floor(&mut app);
     }
     app
-}
-
-/// A player app on a floor whose player wears a model, read from the model folder
-/// `models`; the saved choice is in effect from the first update.
-pub fn avatar_app(models: &Path) -> App {
-    let mut app = player_app_prepared(
-        true,
-        registry(),
-        |_| {},
-        |app| {
-            // With these stores present the avatar plugin draws the model.
-            app.init_asset::<Mesh>()
-                .init_asset::<Image>()
-                .init_asset::<StandardMaterial>()
-                .init_asset::<SkinnedMeshInverseBindposes>();
-        },
-    );
-    app.insert_resource(AvatarLibrary::new(Some(models.to_owned())));
-    app
-}
-
-/// The most frames a test waits for the model folder to be listed or a model to load.
-const PATIENCE: usize = 400;
-
-/// Runs frames until no model is loading and an avatar is worn.
-pub fn settle(app: &mut App) {
-    let settled = (0..PATIENCE).any(|_| {
-        app.update();
-        let loading =
-            app.world().resource::<AvatarLibrary>().loading().is_some();
-        let world = app.world_mut();
-        let worn = world.query::<&AvatarRoot>().iter(world).count();
-        !loading && worn > 0
-    });
-    assert!(settled, "the avatar never settled");
-    app.update();
-}
-
-/// Runs frames until the model folder's listing in progress is done.
-pub fn listed(app: &mut App) {
-    let done = (0..PATIENCE).any(|_| {
-        app.update();
-        !app.world().resource::<AvatarLibrary>().scanning()
-    });
-    assert!(done, "the models were never listed");
-}
-
-/// Copies folder `from` into `to`.
-pub fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("copy folder");
-    for entry in std::fs::read_dir(from).expect("source folder") {
-        let path = entry.expect("source entry").path();
-        let target = to.join(path.file_name().expect("named entry"));
-        if path.is_dir() {
-            copy_dir(&path, &target);
-        } else {
-            std::fs::copy(&path, &target).expect("copy file");
-        }
-    }
-}
-
-/// A fresh model folder for test `name` holding `copy`, the shipped default model renamed
-/// `Copy`, and `bad`, whose index does not parse.
-pub fn avatar_models(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("voxel-models-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let shipped =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ysm/default");
-    copy_dir(&shipped, &dir.join("copy"));
-    let manifest = dir.join("copy/ysm.json");
-    let json = std::fs::read_to_string(&manifest)
-        .expect("copied index")
-        .replacen(r#""name": "Default""#, r#""name": "Copy""#, 1);
-    std::fs::write(&manifest, json).expect("renamed index");
-    std::fs::create_dir_all(dir.join("bad")).expect("bad model folder");
-    std::fs::write(dir.join("bad/ysm.json"), "{").expect("bad index");
-    dir
 }
 
 /// Loads a level stone floor and a clear chunk above it, using the active content pack.
@@ -795,5 +723,57 @@ pub fn press(app: &mut App, name: &str) {
     let entity = named(app, name).expect("the pressed entity exists");
     app.world_mut()
         .trigger(bevy::ui_widgets::Activate { entity });
+    app.update();
+}
+
+/// Spawns the focused window with its cursor captured, as in play.
+pub fn capture(app: &mut App) -> Entity {
+    app.world_mut()
+        .spawn((
+            Window::default(),
+            PrimaryWindow,
+            CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                visible: false,
+                ..default()
+            },
+        ))
+        .id()
+}
+
+/// Presses and clicks `button` on the entity named `name`, as the picking backend reports a
+/// real click over `window`.
+pub fn click_named(
+    app: &mut App,
+    window: Entity,
+    name: &str,
+    button: PointerButton,
+) {
+    let target = named(app, name).expect("clicked entity exists");
+    let location = Location {
+        target: bevy::camera::NormalizedRenderTarget::Window(
+            WindowRef::Entity(window)
+                .normalize(Some(window))
+                .expect("window target"),
+        ),
+        position: Vec2::ZERO,
+    };
+    let pointer = Pointer::new(PointerId::Mouse, location);
+    let hit = HitData::new(window, 0.0, None, None);
+    app.world_mut().trigger(PointerPress {
+        entity: target,
+        pointer: pointer.clone(),
+        button,
+        hit: hit.clone(),
+        count: 1,
+    });
+    app.world_mut().trigger(PointerClick {
+        entity: target,
+        pointer,
+        button,
+        hit,
+        duration: Duration::from_millis(10),
+        count: 1,
+    });
     app.update();
 }

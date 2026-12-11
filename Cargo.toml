@@ -3,14 +3,19 @@ resolver = "3"
 members = [
     "crates/voxel-assets",
     "crates/voxel-audio",
+    "crates/voxel-avatar",
     "crates/voxel-block",
     "crates/voxel-chunk",
+    "crates/voxel-core",
     "crates/voxel-game",
     "crates/voxel-inventory",
     "crates/voxel-mesh",
+    "crates/voxel-particles",
     "crates/voxel-physics",
     "crates/voxel-player",
     "crates/voxel-render",
+    "crates/voxel-state",
+    "crates/voxel-ui",
     "crates/voxel-world",
     "crates/voxel-worldgen",
     "crates/voxel-ysm",
@@ -63,13 +68,18 @@ mem_forget = "warn"
 # Internal crates
 voxel-assets = { path = "crates/voxel-assets" }
 voxel-audio = { path = "crates/voxel-audio" }
+voxel-avatar = { path = "crates/voxel-avatar" }
 voxel-block = { path = "crates/voxel-block" }
 voxel-chunk = { path = "crates/voxel-chunk" }
+voxel-core = { path = "crates/voxel-core" }
 voxel-inventory = { path = "crates/voxel-inventory" }
 voxel-mesh = { path = "crates/voxel-mesh" }
+voxel-particles = { path = "crates/voxel-particles" }
 voxel-physics = { path = "crates/voxel-physics" }
 voxel-player = { path = "crates/voxel-player" }
 voxel-render = { path = "crates/voxel-render" }
+voxel-state = { path = "crates/voxel-state" }
+voxel-ui = { path = "crates/voxel-ui" }
 voxel-world = { path = "crates/voxel-world" }
 voxel-worldgen = { path = "crates/voxel-worldgen" }
 voxel-ysm = { path = "crates/voxel-ysm" }

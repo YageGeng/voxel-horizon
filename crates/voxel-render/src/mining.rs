@@ -10,8 +10,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use voxel_assets::{BlockTextures, Blocks, GameState};
+use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BlockId, BlockRegistry, Face, Layer, ResourceLocation};
+use voxel_state::GameState;
 
 use voxel_mesh::{CellSurface, FaceSpan, SurfaceQuad};
 

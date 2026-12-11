@@ -27,13 +27,13 @@ use bevy::{
     },
     window::PrimaryWindow,
 };
-use voxel_assets::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
 use voxel_render::{
     AntiAliasing, ColoredLight, Occlusion, ShaderOptions, ShaderProfile,
     ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, WaterReflections,
 };
+use voxel_state::WorldSeed;
 use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
 
 /// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>`,

@@ -3,8 +3,8 @@
 //! block light dims under the daytime sky.
 
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
-use voxel_assets::GameState;
 use voxel_render::{ShaderOptions, ShaderProfile};
+use voxel_state::GameState;
 
 use super::fog::solid_environment;
 use super::optics::{ABOVE, Frames, horizontal, mean};

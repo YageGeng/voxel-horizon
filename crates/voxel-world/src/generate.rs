@@ -5,15 +5,108 @@ use std::sync::Arc;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
+use voxel_assets::{Blocks, ContentFailure, WorldgenSettings};
+use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+use voxel_state::WorldSeed;
+use voxel_worldgen::{
+    TerrainGenerator, TerrainSurface, WorldgenConfig, WorldgenError,
+};
 
 use crate::connections::GeneratedConnections;
 use crate::streaming::Streaming;
 use crate::task::TaskOutcome;
 use crate::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, ChunkPlanner, Edited,
-    GenTask, Generator, NeedsMesh, Retries, StreamingStats, Unsaved,
+    GenTask, NeedsMesh, Retries, StreamingStats, Unsaved,
 };
+
+/// Terrain rules compiled against the loaded content pack's block registry.
+#[derive(Clone, Resource)]
+pub struct Generator(pub Arc<TerrainGenerator>);
+
+impl Generator {
+    /// Parses the pack's settings, optionally replacing its seed before compilation.
+    ///
+    /// # Errors
+    /// Returns an error if the settings could not be parsed or compiled.
+    pub fn from_settings(
+        settings: &WorldgenSettings,
+        blocks: &BlockRegistry,
+        seed: Option<WorldSeed>,
+    ) -> Result<Self, WorldgenError> {
+        let mut config: WorldgenConfig = serde_json::from_str(&settings.0)
+            .map_err(|error| WorldgenError::InvalidSettings {
+                details: error.to_string(),
+            })?;
+        if let Some(seed) = seed {
+            config.seed = seed.0;
+        }
+        Self::from_config(config, blocks)
+    }
+
+    /// Compiles resolved settings, such as a world saved with a different seed.
+    ///
+    /// # Errors
+    /// Returns an error if the settings cannot be used with the given block registry.
+    pub fn from_config(
+        config: WorldgenConfig,
+        blocks: &BlockRegistry,
+    ) -> Result<Self, WorldgenError> {
+        TerrainGenerator::new(config, blocks)
+            .map(|terrain| Self(Arc::new(terrain)))
+    }
+
+    /// Returns the configuration used to compile the terrain.
+    #[must_use]
+    pub fn config(&self) -> &WorldgenConfig {
+        self.0.config()
+    }
+
+    /// Generates the block data at the requested chunk position.
+    #[must_use]
+    pub fn generate(&self, pos: ChunkPos) -> Chunk {
+        self.0.generate(pos)
+    }
+
+    /// Samples the ground and water columns at the given horizontal coordinates.
+    #[must_use]
+    pub fn surface_at(&self, x: i32, z: i32) -> TerrainSurface {
+        self.0.surface_at(x, z)
+    }
+
+    /// Compiles the loaded settings on leaving the loading state.
+    pub fn compile(
+        mut commands: Commands<'_, '_>,
+        settings: Res<'_, WorldgenSettings>,
+        blocks: Res<'_, Blocks>,
+        seed: Option<Res<'_, WorldSeed>>,
+        mut exit: MessageWriter<'_, AppExit>,
+    ) {
+        let seed = seed.as_deref().copied();
+        tracing::debug!(
+            "compiling terrain with launch seed {:?}",
+            seed.map(|seed| seed.0)
+        );
+        match Self::from_settings(&settings, &blocks.0, seed) {
+            Ok(generator) => {
+                tracing::info!(
+                    "compiled terrain with seed {}",
+                    generator.config().seed
+                );
+                commands.insert_resource(generator);
+            },
+            Err(error) => {
+                tracing::error!(
+                    "content loading failed while compiling terrain: {}",
+                    error
+                );
+                commands.insert_resource(ContentFailure(error.to_string()));
+                exit.write(AppExit::error());
+            },
+        }
+    }
+}
 
 impl GenTask {
     /// Starts a generation task for `pos`.

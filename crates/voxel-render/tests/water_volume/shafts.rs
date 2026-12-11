@@ -1,6 +1,7 @@
 //! Light shafts: sunlight through a gap lights the fog in its beam and nowhere else.
 
-use voxel_render::{DayTime, HeightLayer, LightShafts};
+use voxel_render::{HeightLayer, LightShafts};
+use voxel_state::DayTime;
 
 use super::*;
 

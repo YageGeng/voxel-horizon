@@ -13,12 +13,12 @@ use merge::GroundStacks;
 pub(crate) use merge::MergeSlot;
 
 use bevy::prelude::*;
-use voxel_assets::GameState;
 use voxel_block::Face;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{Container, Item, ItemStack};
 use voxel_physics::SolidQuery;
 use voxel_render::VoxelMaterials;
+use voxel_state::GameState;
 
 use crate::{StreamingSet, lighting::ChunkLightingPlugin};
 use motion::DropMotion;

@@ -7,16 +7,17 @@ mod common;
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use std::sync::Arc;
-use voxel_assets::{Blocks, GameState, Generator};
+use voxel_assets::Blocks;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{
     Container, ContainerMenu, Item, ItemFilter, ItemStack, MenuSlot, QuickMove,
     Route, Section, SectionKind,
 };
+use voxel_state::GameState;
 use voxel_world::{
     BlockEntityId, Chests, ChunkData, ChunkMap, DroppedItem, EditError,
-    VoxelWorld,
+    Generator, VoxelWorld,
 };
 
 /// Opens the currently loaded chest through the public world edit interface.

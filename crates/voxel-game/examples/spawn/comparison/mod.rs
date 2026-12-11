@@ -57,7 +57,7 @@ impl Plugin for Comparison {
             return;
         }
         // Terrain-only ABBA readbacks require the same unobstructed foreground across all rounds.
-        app.insert_resource(voxel_player::HidePlayerAvatar);
+        app.insert_resource(voxel_avatar::HidePlayerAvatar);
         app.insert_resource(match self {
             Self::Order => TerrainOrder::Asset,
             Self::Ranges | Self::Faces => TerrainOrder::Near,

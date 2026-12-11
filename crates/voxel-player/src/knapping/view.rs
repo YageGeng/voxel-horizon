@@ -9,8 +9,9 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, Items, KnappingRecipes};
 use voxel_block::{BlockId, Face, TextureRef};
 use voxel_inventory::KnappingPattern;
+use voxel_particles::MiningDebris;
 use voxel_render::ItemSurface;
-use voxel_world::{LightFrom, MiningDebris};
+use voxel_world::LightFrom;
 
 use super::{CellRemoved, Knapping};
 use crate::{Player, PlayerCamera};

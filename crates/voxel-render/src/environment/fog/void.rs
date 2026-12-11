@@ -12,8 +12,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use voxel_assets::GameState;
 use voxel_mesh::{MeshBuffers, PackedVertex};
+use voxel_state::GameState;
 
 use super::FogSettings;
 use crate::{CameraEnvironment, MeshBuffersExt, VoxelMaterials};

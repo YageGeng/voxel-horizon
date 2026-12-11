@@ -1,0 +1,25 @@
+[package]
+name = "voxel-particles"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-mesh = { workspace = true }
+voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-world = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+bevy_hanabi = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }
+typed-builder = { workspace = true }

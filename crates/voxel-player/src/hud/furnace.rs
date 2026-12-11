@@ -2,11 +2,11 @@
 //! arrow fills as the ingredient cooks, like vanilla `AbstractFurnaceScreen`.
 use bevy::prelude::*;
 use voxel_inventory::Section;
+use voxel_ui::theme::{ACCENT, EDGE, RAIL, TEXT_DIM};
 use voxel_world::Furnaces;
 
 use super::InventoryHud;
 use crate::menu::{InventoryMenu, MenuBlock};
-use crate::theme::{ACCENT, EDGE, RAIL, TEXT_DIM};
 
 /// What part of the open furnace's state a node fills.
 #[derive(Component, Clone, Copy, Debug)]

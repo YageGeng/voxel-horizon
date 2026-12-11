@@ -1,9 +1,9 @@
 //! The player: input, fixed-step physics, cameras and interaction.
 
-mod avatar;
 mod camera;
 mod components;
 mod debug_hud;
+mod hand;
 mod held_light;
 mod hud;
 mod input;
@@ -13,25 +13,22 @@ mod knapping;
 mod menu;
 mod physics;
 mod save;
-mod settings;
 mod spawn;
-mod theme;
-mod title;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
-use voxel_assets::GameState;
+use voxel_state::GameState;
+use voxel_ui::GameSettings;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
-pub use avatar::{
-    AvatarLibrary, AvatarRoot, ExtraLock, FirstPersonGrip, Gesture, Hand,
-    HandGesture, HandGrip, HandSwing, HeldModel, HidePlayerAvatar,
-};
 pub use components::{
     CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,
     PlayerCamera, PlayerView, SpectatorCamera, Velocity, ViewToRestore,
 };
 use debug_hud::DebugHud;
+pub use hand::{
+    ArmsOverride, Gesture, Hand, HandGesture, HandSwing, KnapArms, OffHandTaken,
+};
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
@@ -41,11 +38,13 @@ pub use inventory::Inventory;
 pub use knapping::{
     Blow, KnapCell, KnapCore, KnapHover, Knapping, Session, Work,
 };
-use menu::{InventoryInput, InventoryMenu, InventoryPointer};
-pub use settings::{
-    AvatarSettings, GameSettings, LocalizedText, ShaderPreset, ShaderSettings,
-};
+use menu::{InventoryInput, InventoryPointer};
+pub use menu::{InventoryMenu, MenuControls, Screen};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
+
+/// The system that spawns the player and its cameras at world entry.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+pub struct PlayerSpawnSet;
 
 /// Ordered player phases.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -61,9 +60,12 @@ pub enum PlayerSet {
 }
 
 /// Player movement, cameras and block interaction.
+/// Install [`voxel_ui::SettingsUi`] or [`voxel_ui::VoxelUiPlugin`] alongside it
+/// to provide settings and localized text.
 pub struct VoxelPlayerPlugin;
 
 impl Plugin for VoxelPlayerPlugin {
+    /// Registers the player systems and observes shared modal requests.
     fn build(&self, app: &mut App) {
         let in_game = in_state(GameState::InGame);
         app.init_resource::<CameraMode>()
@@ -71,13 +73,11 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<ViewToRestore>()
             .init_resource::<Target>()
             .init_resource::<Mining>()
-            .add_plugins((
-                avatar::AvatarPlugin,
-                knapping::KnappingPlugin,
-                hud::PerspectiveHud,
-                settings::SettingsUi,
-                title::TitlePlugin,
-            ))
+            .init_resource::<HandSwing>()
+            .init_resource::<ArmsOverride>()
+            .init_resource::<OffHandTaken>()
+            .init_resource::<HandGesture>()
+            .add_plugins((knapping::KnappingPlugin, hud::PerspectiveHud))
             .add_observer(MinedBlock::commit)
             .add_observer(save::SavedPlayer::save)
             .init_resource::<voxel_render::MiningCracks>()
@@ -85,10 +85,11 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<inventory::InventoryFull>()
             .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
+            // Initialize storage idempotently for headless tests without VoxelWorldPlugin.
             .init_resource::<voxel_world::Chests>()
             .init_resource::<voxel_world::Furnaces>()
             .add_observer(InventoryMenu::open_block)
-            .add_observer(InventoryMenu::invalidated)
+            .add_observer(InventoryMenu::close_screen)
             .add_observer(InventoryMenu::turn_page)
             .init_resource::<InventoryPointer>()
             .add_message::<CursorCapture>()
@@ -148,6 +149,7 @@ impl Plugin for VoxelPlayerPlugin {
             .add_systems(
                 Update,
                 Player::spawn
+                    .in_set(PlayerSpawnSet)
                     .before(voxel_world::StreamingSet::Plan)
                     .run_if(in_game.clone())
                     .run_if(resource_exists::<spawn::SpawnSite>)
@@ -188,6 +190,14 @@ impl Plugin for VoxelPlayerPlugin {
                         .in_set(PlayerSet::Interact),
                 )
                     .run_if(in_game.clone()),
+            )
+            .add_systems(
+                Update,
+                PlayerCamera::apply_fov.run_if(
+                    resource_changed::<GameSettings>
+                        .or_eager(any_match_filter::<Added<PlayerCamera>>)
+                        .or_eager(any_match_filter::<Added<SpectatorCamera>>),
+                ),
             )
             .add_systems(
                 Update,

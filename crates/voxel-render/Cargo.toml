@@ -12,6 +12,7 @@ voxel-assets = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-mesh = { workspace = true }
+voxel-state = { workspace = true }
 
 # Engine
 bevy = { workspace = true }

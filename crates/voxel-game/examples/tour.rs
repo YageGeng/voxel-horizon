@@ -18,7 +18,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
 };
-use voxel_assets::{GameState, Items};
+use voxel_assets::Items;
 use voxel_block::Face;
 use voxel_game::GamePlugin;
 use voxel_inventory::{Furnace, FurnaceTimers};
@@ -26,6 +26,7 @@ use voxel_player::{
     Inventory, InventorySlot, ItemStack, Look, PhysicsPos, Player,
     SpectatorCamera,
 };
+use voxel_state::GameState;
 use voxel_world::{
     BlockEntityId, Furnaces, ReadVoxels, StreamingStats, VoxelWorld,
 };
@@ -43,8 +44,8 @@ fn main() -> AppExit {
         .add_plugins((GamePlugin, FrameTimeDiagnosticsPlugin::default()))
         .insert_resource(OutDir(out))
         // The sun where the scenery was tuned, so the shots stay comparable.
-        .insert_resource(voxel_render::DayTime {
-            ticks: voxel_render::DayTime::TUNED,
+        .insert_resource(voxel_state::DayTime {
+            ticks: voxel_state::DayTime::TUNED,
             advance: false,
         })
         .add_systems(

@@ -1,7 +1,6 @@
 //! The seeded shoreline and sediment visible to the capture camera.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxel_assets::Generator;
-use voxel_world::{ReadVoxels, StreamingStats, VoxelReader};
+use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelReader};
 
 /// Loaded terrain used to qualify the capture before its first GPU sample.
 #[derive(SystemParam)]

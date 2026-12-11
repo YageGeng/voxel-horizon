@@ -1,7 +1,4 @@
 //! Shared inventory slot rendering for the hotbar and open panel.
-use crate::theme::{
-    EDGE, EDGE_SELECTED, FIELD, FIELD_HOVER, SURFACE_RAISED, TEXT_DIM,
-};
 use crate::{
     HotbarSelection, Inventory, ItemStack,
     menu::{InventoryMenu, Slot, SlotStores},
@@ -10,6 +7,9 @@ use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use voxel_assets::ItemIcons;
 use voxel_inventory::MenuSlot;
+use voxel_ui::theme::{
+    EDGE, EDGE_SELECTED, FIELD, FIELD_HOVER, SURFACE_RAISED, TEXT_DIM,
+};
 
 /// References to a cell's retained icon, quantity label and wear bar.
 struct Widgets {

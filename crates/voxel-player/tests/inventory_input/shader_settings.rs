@@ -8,8 +8,9 @@ use bevy::ui_widgets::ValueChange;
 
 use super::{captured_scene, click_named, common, named, tap, texts};
 use common::press;
-use voxel_player::{GameSettings, ShaderPreset};
+
 use voxel_render::{AntiAliasing, ShaderProfile, ShaftQuality};
+use voxel_ui::{GameSettings, ShaderPreset};
 
 /// A captured scene on the high preset with the shader settings screen open.
 fn shader_screen() -> (App, Entity) {

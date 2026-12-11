@@ -36,8 +36,12 @@ trace = ["bevy/trace_tracy"]
 # Internal crates
 voxel-assets = { workspace = true }
 voxel-audio = { workspace = true }
+voxel-avatar = { workspace = true }
+voxel-particles = { workspace = true }
 voxel-player = { workspace = true }
 voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
 
 # Engine

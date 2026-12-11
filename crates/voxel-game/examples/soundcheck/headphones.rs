@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
-use voxel_assets::{GameState, SoundClip};
+use voxel_assets::SoundClip;
 use voxel_audio::{AudioPlayback, SoundPosition, SoundRequest};
+use voxel_state::GameState;
 
 /// The last presented direction and the start of the audible sequence.
 #[derive(Resource)]

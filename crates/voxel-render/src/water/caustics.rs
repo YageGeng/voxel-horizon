@@ -38,7 +38,7 @@ use typed_builder::TypedBuilder;
 
 use super::WaterNormals;
 use crate::pipeline::FullscreenPass;
-use crate::{CameraEnvironment, DayTime};
+use crate::{CameraEnvironment, DayTime, DayTimeVisuals};
 
 /// Draws caustics on the underwater scene of this world camera; shader options insert it
 /// while water optics and caustics are on.

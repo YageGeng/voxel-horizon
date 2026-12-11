@@ -289,7 +289,7 @@ impl ShaderOptions {
                     light.reborrow(),
                     anti_aliasing,
                 );
-                // The day turns shadows back on with shaders on; see `DayTime::light`.
+                // The day turns shadows back on with shaders on; see `Daylight::light`.
                 if options.classic {
                     light.shadow_maps_enabled = false;
                 }

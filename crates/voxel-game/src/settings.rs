@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::settings::{SaveSettingsDeferred, SaveSettingsSync, SettingsPlugin};
 use bevy::window::{PresentMode, PrimaryWindow};
-use voxel_player::GameSettings;
 use voxel_render::{AutoProfile, ShaderOptions};
+use voxel_ui::GameSettings;
 use voxel_world::StreamingConfig;
 
 /// Loads [`GameSettings`] from `voxel-horizon/settings.toml` in the user's config directory

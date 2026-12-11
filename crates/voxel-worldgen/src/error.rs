@@ -5,6 +5,12 @@ use voxel_block::ResourceLocation;
 /// A worldgen setting that cannot be used to generate terrain.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WorldgenError {
+    /// The raw settings could not be decoded.
+    #[error("invalid worldgen settings JSON: {details}")]
+    InvalidSettings {
+        /// The JSON decoder's reason and source position.
+        details: String,
+    },
     /// A noise field would exceed FastNoiseLite's signed lattice coordinates.
     #[error("worldgen field `{field}`: {details}")]
     InvalidFrequency {

@@ -1,5 +1,4 @@
 //! Exercises survival hotbar selection and inventory focus through Bevy input.
-mod avatar_screen;
 mod chest;
 #[path = "../common/mod.rs"]
 mod common;
@@ -8,12 +7,11 @@ mod furnace;
 mod hafting;
 mod menu;
 mod offhand;
-mod roulette;
 mod settings;
 mod shader_settings;
 mod throwing;
 
-use common::{key, named, tap};
+use common::{capture, click_named, key, named, tap};
 
 use std::time::Duration;
 
@@ -22,14 +20,10 @@ use bevy::input::{
     ButtonState,
     mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
 };
-use bevy::picking::backend::HitData;
-use bevy::picking::events::{Pointer, PointerClick, PointerPress};
-use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{
     CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent,
-    WindowRef,
 };
 use voxel_player::{
     HotbarSelection, Inventory, InventorySlot, Look, MoveIntent, Player,
@@ -322,21 +316,6 @@ fn captured_scene() -> (App, Entity) {
     (app, window)
 }
 
-/// Spawns the focused window with its cursor captured, as in play.
-fn capture(app: &mut App) -> Entity {
-    app.world_mut()
-        .spawn((
-            Window::default(),
-            PrimaryWindow,
-            CursorOptions {
-                grab_mode: CursorGrabMode::Locked,
-                visible: false,
-                ..default()
-            },
-        ))
-        .id()
-}
-
 /// Every visible text, for checking what the player reads.
 fn texts(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
@@ -345,41 +324,4 @@ fn texts(app: &mut App) -> Vec<String> {
         .iter(world)
         .map(|text| text.0.clone())
         .collect()
-}
-
-/// Presses and clicks `button` on the entity named `name`, as the picking backend reports a
-/// real click over `window`.
-fn click_named(
-    app: &mut App,
-    window: Entity,
-    name: &str,
-    button: PointerButton,
-) {
-    let target = named(app, name).expect("clicked entity exists");
-    let location = Location {
-        target: bevy::camera::NormalizedRenderTarget::Window(
-            WindowRef::Entity(window)
-                .normalize(Some(window))
-                .expect("window target"),
-        ),
-        position: Vec2::ZERO,
-    };
-    let pointer = Pointer::new(PointerId::Mouse, location);
-    let hit = HitData::new(window, 0.0, None, None);
-    app.world_mut().trigger(PointerPress {
-        entity: target,
-        pointer: pointer.clone(),
-        button,
-        hit: hit.clone(),
-        count: 1,
-    });
-    app.world_mut().trigger(PointerClick {
-        entity: target,
-        pointer,
-        button,
-        hit,
-        duration: Duration::from_millis(10),
-        count: 1,
-    });
-    app.update();
 }

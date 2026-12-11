@@ -17,7 +17,7 @@ use voxel_inventory::Item;
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
-use crate::avatar::{Gesture, Gestures, Hand};
+use crate::hand::{Gesture, Gestures, Hand};
 use crate::knapping::StartKnapping;
 use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
 

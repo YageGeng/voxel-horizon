@@ -13,11 +13,12 @@ use std::path::PathBuf;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use voxel_assets::WorldSeed;
+use voxel_avatar::HidePlayerAvatar;
 use voxel_block::BlockId;
 use voxel_game::GamePlugin;
-use voxel_player::{HidePlayerAvatar, PlayerSet, SpectatorCamera};
-use voxel_render::{DayTime, ShaderOptions, ShaderProfile};
+use voxel_player::{PlayerSet, SpectatorCamera};
+use voxel_render::{ShaderOptions, ShaderProfile};
+use voxel_state::{DayTime, WorldSeed};
 use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.

@@ -1,0 +1,14 @@
+[package]
+name = "voxel-core"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Serialization
+serde = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }

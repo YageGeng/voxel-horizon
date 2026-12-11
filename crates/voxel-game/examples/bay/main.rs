@@ -26,12 +26,13 @@ use bevy::{
     window::ExitCondition,
     winit::WinitPlugin,
 };
-use voxel_assets::{GameState, Generator, VoxelAssetsPlugin, WorldSeed};
+use voxel_assets::VoxelAssetsPlugin;
 use voxel_block::ViewMedium;
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
+use voxel_state::{GameState, WorldSeed};
 use voxel_world::{
-    ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats, VoxelReader,
-    VoxelWorldPlugin,
+    Generator, ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats,
+    VoxelReader, VoxelWorldPlugin,
 };
 use voxel_worldgen::WaterBody;
 
@@ -78,7 +79,10 @@ fn main() -> AppExit {
         validated: false,
     })
     .insert_resource(WorldSeed(Bay::SEED))
-    .add_systems(OnEnter(GameState::InGame), Bay::spawn)
+    .add_systems(
+        OnEnter(GameState::InGame),
+        Bay::spawn.run_if(resource_exists::<Generator>),
+    )
     .add_systems(Last, Bay::validate.run_if(in_state(GameState::InGame)))
     .add_systems(Last, Bay::timeout);
     match mode {

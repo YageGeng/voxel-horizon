@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState, VoxelAssetsPlugin};
+use voxel_assets::{Blocks, VoxelAssetsPlugin};
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
 use voxel_physics::VoxelCollider;
@@ -23,11 +23,11 @@ use voxel_player::{
     Look, OnGround, PhysicsPos, Player, Target, VoxelPlayerPlugin,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
+use voxel_state::{AfterLoading, GameState};
 use voxel_world::{
     ChunkMap, Edited, EditedChunks, Generator, ReadVoxels, StreamingConfig,
-    VoxelReader, VoxelWorld, VoxelWorldPlugin,
+    VoxelReader, VoxelWorld, VoxelWorldPlugin, WorldgenConfig,
 };
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 /// A headless game with production assets and a stationary camera between input events.
 struct FenceScene(App);
@@ -68,9 +68,12 @@ impl FenceScene {
                     .build(),
             )
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            // Hold world entry until the fixture has applied its terrain overrides.
+            .insert_resource(AfterLoading(GameState::Title))
             .add_plugins((
                 VoxelAssetsPlugin,
                 VoxelWorldPlugin,
+                voxel_ui::VoxelUiPlugin,
                 VoxelPlayerPlugin,
             ));
         app.finish();
@@ -78,16 +81,19 @@ impl FenceScene {
         let mut scene = Self(app);
         scene.wait_for(|s| s.0.world().contains_resource::<Generator>());
         let generator = scene.0.world().resource::<Generator>();
-        let mut config = generator.0.config().clone();
+        let mut config = generator.config().clone();
         configure(&mut config);
-        if config != *generator.0.config() {
+        if config != *generator.config() {
             let registry = &scene.0.world().resource::<Blocks>().0;
-            let terrain = TerrainGenerator::new(config, registry)
+            let terrain = Generator::from_config(config, registry)
                 .expect("test terrain settings");
-            scene
-                .0
-                .insert_resource(Generator(std::sync::Arc::new(terrain)));
+            scene.0.insert_resource(terrain);
         }
+        scene
+            .0
+            .world_mut()
+            .resource_mut::<NextState<GameState>>()
+            .set(GameState::InGame);
         scene.wait_for(|s| {
             s.0.world_mut()
                 .query::<&Player>()

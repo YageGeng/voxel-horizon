@@ -6034,9 +6034,8 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxel-block",
- "voxel-chunk",
  "voxel-inventory",
- "voxel-worldgen",
+ "voxel-state",
 ]
 
 [[package]]
@@ -6050,7 +6049,29 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxel-assets",
+ "voxel-core",
+ "voxel-state",
+]
+
+[[package]]
+name = "voxel-avatar"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "serde_json",
+ "tracing",
+ "typed-builder",
+ "voxel-assets",
+ "voxel-audio",
  "voxel-block",
+ "voxel-chunk",
+ "voxel-inventory",
+ "voxel-player",
+ "voxel-render",
+ "voxel-state",
+ "voxel-ui",
+ "voxel-world",
+ "voxel-ysm",
 ]
 
 [[package]]
@@ -6062,6 +6083,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "typed-builder",
+ "voxel-core",
 ]
 
 [[package]]
@@ -6073,6 +6095,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "voxel-game"
 version = "0.1.0"
 dependencies = [
@@ -6080,10 +6110,14 @@ dependencies = [
  "tracing",
  "voxel-assets",
  "voxel-audio",
+ "voxel-avatar",
  "voxel-block",
  "voxel-inventory",
+ "voxel-particles",
  "voxel-player",
  "voxel-render",
+ "voxel-state",
+ "voxel-ui",
  "voxel-world",
  "voxel-worldgen",
  "wgpu-types",
@@ -6109,6 +6143,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-particles"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_hanabi",
+ "tracing",
+ "typed-builder",
+ "voxel-assets",
+ "voxel-block",
+ "voxel-chunk",
+ "voxel-mesh",
+ "voxel-render",
+ "voxel-state",
+ "voxel-world",
+]
+
+[[package]]
 name = "voxel-physics"
 version = "0.1.0"
 dependencies = [
@@ -6130,11 +6181,12 @@ dependencies = [
  "voxel-block",
  "voxel-chunk",
  "voxel-inventory",
+ "voxel-particles",
  "voxel-physics",
  "voxel-render",
+ "voxel-state",
+ "voxel-ui",
  "voxel-world",
- "voxel-worldgen",
- "voxel-ysm",
 ]
 
 [[package]]
@@ -6151,7 +6203,28 @@ dependencies = [
  "voxel-block",
  "voxel-chunk",
  "voxel-mesh",
+ "voxel-state",
  "wgpu-types",
+]
+
+[[package]]
+name = "voxel-state"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
+name = "voxel-ui"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "tracing",
+ "typed-builder",
+ "voxel-assets",
+ "voxel-render",
+ "voxel-state",
+ "voxel-world",
 ]
 
 [[package]]
@@ -6159,7 +6232,6 @@ name = "voxel-world"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bevy_hanabi",
  "flate2",
  "serde",
  "serde_json",
@@ -6173,6 +6245,7 @@ dependencies = [
  "voxel-mesh",
  "voxel-physics",
  "voxel-render",
+ "voxel-state",
  "voxel-worldgen",
 ]
 

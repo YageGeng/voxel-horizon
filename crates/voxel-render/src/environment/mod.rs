@@ -18,10 +18,10 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 use typed_builder::TypedBuilder;
-use voxel_assets::GameState;
+use voxel_state::GameState;
 
 pub use daylight::{Daylight, SkyLight};
-pub use daytime::DayTime;
+pub use daytime::DayTimeVisuals;
 pub use exposure::EyeAdaptation;
 pub(crate) use fog::VoidSkirt;
 pub use fog::{BorderFog, FogBuffer, FogSettings, HeightLayer, TerrainFog};
@@ -85,7 +85,7 @@ impl CameraEnvironment {
     }
 
     /// Spawns the sun and the planet atmosphere for the world being entered; the sun turns
-    /// with the time of day in [`DayTime::light`].
+    /// with the time of day in [`Daylight::light`].
     pub(crate) fn spawn_sky(
         mut commands: Commands<'_, '_>,
         mut media: ResMut<'_, Assets<ScatteringMedium>>,

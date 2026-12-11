@@ -8,9 +8,10 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::{ContentFailure, GameState, VoxelAssetsPlugin, WorldSeed};
+use voxel_assets::{ContentFailure, VoxelAssetsPlugin};
 use voxel_player::VoxelPlayerPlugin;
-use voxel_world::{ChunkMap, DroppedItemPlugin};
+use voxel_state::{GameState, WorldSeed};
+use voxel_world::{ChunkMap, DroppedItemPlugin, Generator};
 
 /// Loads real block models, tags and items and allows gameplay input without a window backend.
 pub fn player_app(seed: WorldSeed) -> App {
@@ -27,8 +28,11 @@ pub fn player_app(seed: WorldSeed) -> App {
         TransformPlugin,
         VoxelAssetsPlugin,
         DroppedItemPlugin,
+        voxel_ui::VoxelUiPlugin,
         VoxelPlayerPlugin,
     ))
+    // Compile terrain for the fixture's manually managed chunks.
+    .add_systems(OnExit(GameState::Loading), Generator::compile)
     .init_asset::<ShaderBuffer>()
     .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
     .init_resource::<ChunkMap>()

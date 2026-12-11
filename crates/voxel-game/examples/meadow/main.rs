@@ -17,10 +17,10 @@ use bevy::{
     window::{PresentMode, PrimaryWindow},
     winit::WinitSettings,
 };
-use voxel_assets::{GameState, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::PlayerSet;
 use voxel_render::ShaderProfile;
+use voxel_state::{GameState, WorldSeed};
 
 /// Records raw wall-clock frame intervals or an independently acknowledged capture sequence.
 #[derive(Resource)]
@@ -132,7 +132,7 @@ fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins(GamePlugin);
     if shots.is_some() {
-        app.insert_resource(voxel_player::HidePlayerAvatar)
+        app.insert_resource(voxel_avatar::HidePlayerAvatar)
             .add_systems(Startup, |mut gizmos: ResMut<'_, GizmoConfigStore>| {
                 // A reticle box around the nearest crossed quad would obscure the reference plant.
                 gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled =

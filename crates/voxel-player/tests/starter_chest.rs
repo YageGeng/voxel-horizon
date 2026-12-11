@@ -20,7 +20,7 @@ fn load_terrain(app: &mut App, cell: IVec3) {
         if app.world().resource::<ChunkMap>().0.contains_key(&pos) {
             continue;
         }
-        let chunk = app.world().resource::<Generator>().0.generate(pos);
+        let chunk = app.world().resource::<Generator>().generate(pos);
         let entity = app.world_mut().spawn(ChunkData(Arc::new(chunk))).id();
         app.world_mut()
             .resource_mut::<ChunkMap>()
@@ -199,7 +199,7 @@ fn origin_lake_relocates_spawn_and_chest_independently_of_stream_order() {
         let generator = Arc::clone(&app.world().resource::<Generator>().0);
         assert_eq!(
             generator.water_at(0, 0),
-            Some((voxel_worldgen::WaterBody::Lake, 26))
+            Some((voxel_world::WaterBody::Lake, 26))
         );
         let (origin, local) = ChunkPos::from_world(IVec3::new(0, 26, 0));
         assert_eq!(
@@ -279,7 +279,7 @@ fn all_water_search_falls_back_above_the_origin() {
             for z in -(64 - x.abs())..=(64 - x.abs()) {
                 assert_eq!(
                     generator.water_at(x, z),
-                    Some((voxel_worldgen::WaterBody::Ocean, surface))
+                    Some((voxel_world::WaterBody::Ocean, surface))
                 );
             }
         }

@@ -1,0 +1,21 @@
+[package]
+name = "voxel-ui"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-world = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Infrastructure
+tracing = { workspace = true }
+typed-builder = { workspace = true }

@@ -5,7 +5,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxel_assets::{SoundBank, SoundClip};
-use voxel_block::ResourceLocation;
+use voxel_core::ResourceLocation;
 
 use crate::binaural::SpatialEmitter;
 use crate::source::DrySound;

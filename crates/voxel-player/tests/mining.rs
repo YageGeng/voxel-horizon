@@ -8,11 +8,10 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 use voxel_block::BlockId;
+use voxel_particles::{Debris, MiningDebris, WorldParticlePlugin};
 use voxel_player::{HotbarSelection, Inventory, Item, Target};
 use voxel_render::MiningCracks;
-use voxel_world::{
-    Debris, DroppedItem, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld,
-};
+use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
 const FRONT: IVec3 = IVec3::new(2, 1, 2);
 
@@ -29,7 +28,11 @@ struct Thrown {
 impl Scene {
     /// Faces a stable horizontal row of loaded cells, with a configurable render frame duration.
     fn new(hz: u32) -> Self {
-        let mut app = common::player_app(true);
+        let mut app =
+            common::player_app_unstarted(true, common::registry(), |_| {});
+        // Start the player before moving it into the mining fixture.
+        app.add_plugins(WorldParticlePlugin);
+        app.update();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_secs_f64(1. / f64::from(hz)),
         ));

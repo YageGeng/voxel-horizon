@@ -9,7 +9,6 @@ use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
 use voxel_inventory::{Item, KnappingRecipe, RecipeBook};
-use voxel_worldgen::TerrainGenerator;
 
 use crate::items::ItemRegistry;
 use crate::{ContentError, ItemIcons, OpaqueTexels, Translations};
@@ -82,13 +81,9 @@ pub struct BlockTextures {
     pub fluid_animations: Handle<ShaderBuffer>,
 }
 
-/// Terrain rules compiled against the registry of the loaded content pack.
-#[derive(Clone, Resource)]
-pub struct Generator(pub Arc<TerrainGenerator>);
-
-/// Optional seed for this world. Insert before loading to override the content pack's seed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Resource)]
-pub struct WorldSeed(pub i32);
+/// Raw terrain settings from the loaded content pack.
+#[derive(Clone, Debug, Resource)]
+pub struct WorldgenSettings(pub String);
 
 /// Block indices of the hotbar slots.
 #[derive(Clone, Debug, Resource)]
@@ -173,7 +168,7 @@ pub(crate) struct Content {
     pub(crate) knapping: KnappingRecipes,
     pub(crate) textures: BlockTextures,
     pub(crate) icons: ItemIcons,
-    pub(crate) worldgen: Generator,
+    pub(crate) worldgen: WorldgenSettings,
     pub(crate) hotbar: Hotbar,
     pub(crate) translations: Translations,
     pub(crate) sounds: crate::SoundBank,

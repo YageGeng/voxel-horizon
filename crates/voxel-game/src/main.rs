@@ -2,8 +2,8 @@
 //! Run `cargo run --release -p voxel-game -- --seed 42` to suggest a seed for new worlds.
 
 use bevy::prelude::*;
+use voxel_avatar::AvatarLibrary;
 use voxel_game::{GamePlugin, LaunchOptions, SavedSettings};
-use voxel_player::AvatarLibrary;
 use voxel_world::SaveRoot;
 
 /// Validates launch options before initializing the window or GPU.

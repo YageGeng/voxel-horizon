@@ -1,10 +1,10 @@
 //! On-demand streaming and real frame-time overlay.
 
-use crate::theme::{DEBUG_SURFACE, TEXT_ON_DARK, TOAST_EDGE};
 use crate::{PhysicsPos, Player};
 use bevy::prelude::*;
 use std::time::Duration;
 use voxel_chunk::ChunkPos;
+use voxel_ui::theme::{DEBUG_SURFACE, TEXT_ON_DARK, TOAST_EDGE};
 use voxel_world::{Generator, SectionCensus, StreamingQueues};
 
 /// Owns the wall-time samples accumulated since the last visible refresh.
@@ -44,7 +44,7 @@ impl DebugHud {
                 border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
-            DespawnOnExit(voxel_assets::GameState::InGame),
+            DespawnOnExit(voxel_state::GameState::InGame),
         ));
     }
 

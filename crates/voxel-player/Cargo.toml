@@ -13,18 +13,18 @@ voxel-audio = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-inventory = { workspace = true }
+voxel-particles = { workspace = true }
 voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
-voxel-worldgen = { workspace = true }
-voxel-ysm = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
-serde_json = { workspace = true }
 
 # Infrastructure
 tracing = { workspace = true }

@@ -14,13 +14,14 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use voxel_assets::{Items, WorldSeed};
+use voxel_assets::Items;
 use voxel_game::GamePlugin;
 use voxel_player::{
     HandSwing, Inventory, Look, OnGround, PhysicsPos, Player, PlayerCamera,
     PlayerSet, PlayerView, Target, Velocity,
 };
 use voxel_render::CameraEnvironment;
+use voxel_state::WorldSeed;
 use voxel_world::{ReadVoxels, StreamingConfig, StreamingStats, VoxelWorld};
 
 /// Runs normal gameplay with fixed frame deltas so environmental load cannot change the poses.
@@ -51,7 +52,7 @@ fn main() -> AppExit {
             Update,
             (
                 Scene::prepare
-                    .run_if(in_state(voxel_assets::GameState::InGame))
+                    .run_if(in_state(voxel_state::GameState::InGame))
                     .run_if(not(resource_exists::<Frame>)),
                 (Frame::advance, Frame::aim)
                     .chain()

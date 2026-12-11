@@ -5,10 +5,9 @@ use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Items, Tool};
 use voxel_block::{BlockId, BlockRegistry, Hardness};
+use voxel_particles::MiningDebris;
 use voxel_render::{CrackTarget, MiningCracks};
-use voxel_world::{
-    DroppedItem, MiningDebris, ReadVoxels, VoxelReader, VoxelWorld,
-};
+use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
 use super::{Clicks, CurrentAim, HeldBlock};
 use crate::{HandSwing, HotbarSelection, Inventory};

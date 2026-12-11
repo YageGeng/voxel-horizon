@@ -8,8 +8,9 @@ use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
+use voxel_state::DayTime;
 
-use super::{CameraEnvironment, DayTime};
+use super::{CameraEnvironment, DayTimeVisuals};
 use crate::ShaderOptions;
 
 /// Share of the midday sun's light that crosses the game's atmosphere, by solar elevation:

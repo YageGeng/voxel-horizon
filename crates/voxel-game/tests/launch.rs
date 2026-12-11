@@ -13,11 +13,14 @@ use std::{
     ffi::OsString,
     time::{Duration, Instant},
 };
-use voxel_assets::{GameState, Generator, VoxelAssetsPlugin, WorldSeed};
+use voxel_assets::VoxelAssetsPlugin;
 use voxel_game::LaunchOptions;
-use voxel_player::{Inventory, LocalizedText, VoxelPlayerPlugin};
+use voxel_player::{Inventory, VoxelPlayerPlugin};
+use voxel_state::{GameState, WorldSeed};
+use voxel_ui::LocalizedText;
 use voxel_world::{
-    ChunkMap, DroppedItemPlugin, FaceCulling, SaveRoot, TerrainOrder, WorldSave,
+    ChunkMap, DroppedItemPlugin, FaceCulling, Generator, SaveRoot,
+    TerrainOrder, WorldSave,
 };
 
 /// The title screen creates a world with the launch seed and an empty inventory.
@@ -41,12 +44,15 @@ fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
             TransformPlugin,
             VoxelAssetsPlugin,
             DroppedItemPlugin,
+            voxel_ui::VoxelUiPlugin,
             VoxelPlayerPlugin,
         ),
         Some(SaveRoot(dir.clone())),
     );
     // Register the asset types normally supplied by the renderer.
-    app.init_resource::<ChunkMap>()
+    // Compile the pack's generator without starting chunk streaming.
+    app.add_systems(OnExit(GameState::Loading), Generator::compile)
+        .init_resource::<ChunkMap>()
         .init_asset::<ShaderBuffer>()
         .register_asset_loader(ImageLoader::new(
             CompressedImageFormats::empty(),
@@ -64,7 +70,7 @@ fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
         assert!(Instant::now() < deadline, "content loading timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(app.world().resource::<Generator>().0.config().seed, 42);
+    assert_eq!(app.world().resource::<Generator>().config().seed, 42);
 
     // Each caption's translation key identifies the button to activate.
     for key in ["title.new", "title.create"] {

@@ -2,7 +2,7 @@
 
 use bevy::app::{App, Plugins};
 use std::ffi::OsString;
-use voxel_assets::{AfterLoading, GameState, WorldSeed};
+use voxel_state::{AfterLoading, GameState, WorldSeed};
 use voxel_world::{FaceCulling, SaveRoot, TerrainOrder};
 
 /// World and renderer overrides parsed before engine startup.

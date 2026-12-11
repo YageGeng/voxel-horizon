@@ -14,11 +14,11 @@ use std::time::Duration;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use voxel_assets::{Blocks, GameState};
+use voxel_assets::Blocks;
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::ChunkPos;
 use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
-use voxel_render::DayTime;
+use voxel_state::{DayTime, GameState};
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
     Furnaces, Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader,

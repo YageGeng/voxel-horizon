@@ -2,7 +2,6 @@
 
 use bevy::math::UVec2;
 use voxel_block::RegistryError;
-use voxel_worldgen::WorldgenError;
 
 /// Why content could not be assembled; fatal at startup.
 #[derive(Debug, thiserror::Error)]
@@ -40,9 +39,6 @@ pub enum ContentError {
     /// Block content is inconsistent.
     #[error(transparent)]
     Registry(#[from] RegistryError),
-    /// Worldgen names an unknown block.
-    #[error(transparent)]
-    Worldgen(#[from] WorldgenError),
     /// The hotbar names an unknown block.
     #[error("hotbar: unknown block `{name}`")]
     UnknownHotbarBlock {

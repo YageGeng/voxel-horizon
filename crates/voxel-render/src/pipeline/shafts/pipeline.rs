@@ -37,7 +37,7 @@ use typed_builder::TypedBuilder;
 
 use super::LightShafts;
 use crate::pipeline::{FullscreenPass, ShaderStage};
-use crate::{CameraEnvironment, DayTime, FogBuffer};
+use crate::{CameraEnvironment, DayTime, DayTimeVisuals, FogBuffer};
 
 /// The two passes' shaders and their own bind group layouts; group 0 is Bevy's mesh view
 /// layout for the view's key.

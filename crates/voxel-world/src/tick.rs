@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use voxel_assets::Recipes;
-use voxel_render::DayTime;
+use voxel_state::DayTime;
 
 use crate::VoxelWorld;
 

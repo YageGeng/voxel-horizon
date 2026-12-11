@@ -2,7 +2,7 @@
 //! 3×3 one opened by right-clicking it.
 use super::*;
 use voxel_inventory::{Container, ItemStack};
-use voxel_player::GameSettings;
+use voxel_ui::GameSettings;
 use voxel_world::VoxelWorld;
 
 const CELL: IVec3 = IVec3::new(2, 1, 1);

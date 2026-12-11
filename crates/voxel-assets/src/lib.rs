@@ -14,16 +14,16 @@ mod loader;
 mod path;
 mod recipes;
 mod sound;
-mod state;
 mod texture_array;
 
 use bevy::prelude::*;
+use voxel_state::GameState;
 
 use crate::handles::LoadingHandles;
 
 pub use content::{
-    BlockTextures, Blocks, ContentFailure, Generator, Hotbar, Items,
-    KnappingRecipes, Recipes, WorldSeed,
+    BlockTextures, Blocks, ContentFailure, Hotbar, Items, KnappingRecipes,
+    Recipes, WorldgenSettings,
 };
 pub use error::ContentError;
 pub use icons::ItemIcons;
@@ -33,13 +33,14 @@ pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use sound::{
     PreparedSound, SoundBank, SoundClip, SoundClipError, SoundVariant,
 };
-pub use state::{AfterLoading, GameState};
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
 
-/// Registers content asset types and drives `Loading -> InGame`.
+/// Loads content during `Loading` and enters the state chosen by [`voxel_state::AfterLoading`].
+/// The game chooses `Title`, while examples and tests default to `InGame`.
 pub struct VoxelAssetsPlugin;
 
 impl Plugin for VoxelAssetsPlugin {
+    /// Registers content asset types and schedules loading and assembly.
     fn build(&self, app: &mut App) {
         // Content-only apps load the same Ogg assets without opening an audio device.
         if !app.world().contains_resource::<Assets<AudioSource>>() {

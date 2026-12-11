@@ -6,7 +6,8 @@ mod source;
 
 use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
-use voxel_assets::{GameState, SoundBank};
+use voxel_assets::SoundBank;
+use voxel_state::GameState;
 
 pub use playback::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,

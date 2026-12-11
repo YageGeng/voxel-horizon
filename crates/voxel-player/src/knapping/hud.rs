@@ -3,15 +3,16 @@
 
 use bevy::prelude::*;
 use bevy::ui_widgets::Button as PressButton;
-use voxel_assets::{GameState, Items, KnappingRecipes, Translations};
+use voxel_assets::{Items, KnappingRecipes, Translations};
+use voxel_state::GameState;
+use voxel_ui::theme::{
+    GlassScreen, TEXT_BRIGHT, TEXT_ON_DARK, TEXT_SHADOW, popup,
+};
+use voxel_ui::{GameSettings, LocalizedText, Skin};
 
 use super::Knapping;
 use crate::interaction::Clicks;
-use crate::settings::{LocalizedText, Skin};
-use crate::theme::{
-    GlassScreen, TEXT_BRIGHT, TEXT_ON_DARK, TEXT_SHADOW, popup,
-};
-use crate::{GameSettings, HotbarSelection, Inventory};
+use crate::{HotbarSelection, Inventory};
 
 /// Root of the knapping screen, which stays for the whole session.
 #[derive(Component)]

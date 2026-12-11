@@ -5,12 +5,13 @@ use std::sync::Arc;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
-use voxel_assets::{GameState, SoundClip};
+use voxel_assets::SoundClip;
 use voxel_audio::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,
     SoundRequest, VoiceId, VoxelAudioPlugin,
 };
-use voxel_block::ResourceLocation;
+use voxel_core::ResourceLocation;
+use voxel_state::GameState;
 
 const CHIME: &[u8] = include_bytes!(
     "../../../../assets/content/assets/horizon/sounds/ui/chime.ogg"

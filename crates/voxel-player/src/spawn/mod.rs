@@ -8,12 +8,12 @@ use std::collections::HashMap;
 
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
-use voxel_assets::{Blocks, GameState};
+use voxel_assets::Blocks;
 use voxel_block::{BlockId, BlockRegistry, ViewMedium};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_render::CameraEnvironment;
+use voxel_state::GameState;
 use voxel_world::{Generator, StreamingAnchor};
-use voxel_worldgen::TerrainGenerator;
 
 use crate::save::SavedPlayer;
 use crate::{PhysicsPos, Player, PlayerCamera, SpectatorCamera};
@@ -24,7 +24,7 @@ pub(crate) struct SpawnSite(pub(crate) IVec3);
 
 /// Reuses generated neighboring chunks while testing candidates against their actual geometry.
 struct SpawnSearch<'a> {
-    terrain: &'a TerrainGenerator,
+    terrain: &'a Generator,
     blocks: &'a BlockRegistry,
     chunks: HashMap<ChunkPos, Chunk>,
 }
@@ -114,7 +114,7 @@ impl SpawnSite {
         blocks: Res<'_, Blocks>,
     ) {
         let site = SpawnSearch {
-            terrain: &generator.0,
+            terrain: &generator,
             blocks: &blocks.0,
             chunks: HashMap::new(),
         }
@@ -122,7 +122,7 @@ impl SpawnSite {
         tracing::info!(
             "selected spawn cell {} for seed {}",
             site,
-            generator.0.config().seed
+            generator.config().seed
         );
         commands.insert_resource(Self(site));
     }

@@ -45,6 +45,26 @@ fn spectator_controller_starts_disabled() {
     assert!(!spectator_state(&mut app).0);
 }
 
+/// A separately added spectator camera gets the saved FOV after settings stop changing.
+#[test]
+fn new_spectator_camera_gets_configured_fov() {
+    let mut app = common::player_app(true);
+    let fov = 97_f32;
+    app.world_mut().resource_mut::<voxel_ui::GameSettings>().fov = fov;
+    app.update();
+
+    // Leave the existing player camera in place so only the spectator-added condition fires.
+    let camera = app
+        .world_mut()
+        .spawn((SpectatorCamera, Projection::default()))
+        .id();
+    app.update();
+
+    let projection = app.world().get::<Projection>(camera);
+    assert!(matches!(projection, Some(Projection::Perspective(lens))
+        if (lens.fov - fov.to_radians()).abs() < f32::EPSILON));
+}
+
 #[test]
 fn f4_enables_spectator_with_player_view() {
     let mut app = common::player_app(true);

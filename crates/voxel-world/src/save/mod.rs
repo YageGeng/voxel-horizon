@@ -20,9 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_render::DayTime;
-
-use voxel_assets::GameState;
+use voxel_state::{DayTime, GameState};
 
 use crate::task::TaskOutcome;
 use crate::{ChunkCoord, ChunkData, EditedChunks, GenTask, Generator};
@@ -201,17 +199,16 @@ impl WorldSave {
         commands: &mut Commands<'_, '_>,
         pack: &Generator,
     ) -> Result<(), SaveError> {
-        let mut config = pack.0.config().clone();
+        let mut config = pack.config().clone();
         config.seed = self.level.seed;
-        let terrain =
-            voxel_worldgen::TerrainGenerator::new(config, &self.registry)?;
+        let generator = Generator::from_config(config, &self.registry)?;
         tracing::info!(
             "entering world {} with seed {} from {}",
             self.level.name,
             self.level.seed,
             self.dir.display()
         );
-        commands.insert_resource(Generator(Arc::new(terrain)));
+        commands.insert_resource(generator);
         commands.insert_resource(self);
         commands.set_state(GameState::InGame);
         Ok(())

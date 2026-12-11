@@ -17,19 +17,18 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 use typed_builder::TypedBuilder;
-use voxel_assets::{
-    GameState, ItemIcons, Items, KnappingRecipes, Translations,
-};
+use voxel_assets::{ItemIcons, Items, KnappingRecipes, Translations};
 use voxel_inventory::{
     Container, Item, ItemStack, KnappingPattern, KnappingRecipe,
 };
+use voxel_state::GameState;
+use voxel_ui::GameSettings;
 use voxel_world::DroppedItem;
 
-use crate::avatar::{ArmsOverride, KnapArms, OffHandTaken};
+use crate::hand::{ArmsOverride, KnapArms, OffHandTaken};
 use crate::menu::{InventoryMenu, MenuControls};
 use crate::{
-    GameSettings, HotbarSelection, Inventory, Look, PhysicsPos, Player,
-    PlayerSet, PlayerView,
+    HotbarSelection, Inventory, Look, PhysicsPos, Player, PlayerSet, PlayerView,
 };
 use hud::{KnapChoice, KnapPicker, KnapProgress, KnappingHint, KnappingPanel};
 pub use input::KnapHover;
