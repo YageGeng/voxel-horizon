@@ -3,6 +3,7 @@
 
 mod bedrock;
 mod coded;
+mod file;
 mod layer;
 mod select;
 pub mod slot;

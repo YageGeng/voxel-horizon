@@ -2,15 +2,20 @@
 //! function files, plus the lifecycle events that run before the animation slots.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
 use std::sync::Arc;
 
-use serde_json::Value as Json;
+use indexmap::IndexMap;
 use typed_builder::TypedBuilder;
 
+use super::file::{
+    AnimationRef, Condition, ControllerDef, ControllerFile, StateDef,
+};
 use super::layer::Transition;
 use super::select::Found;
 use super::slot::SlotKey;
 use crate::animation::AnimationSet;
+use crate::bedrock::{Entry, Object};
 use crate::geometry::Skeleton;
 use crate::molang::{Env, Program, VariableLayout};
 
@@ -152,26 +157,13 @@ impl TableReader<'_> {
         files: impl IntoIterator<Item = (&'f str, &'f [u8])>,
         functions: impl IntoIterator<Item = (&'f str, &'f [u8])>,
     ) -> Controllers {
-        let mut declared: BTreeMap<String, &Json> = BTreeMap::new();
-        let parsed: Vec<(&str, Json)> = files
-            .into_iter()
-            .filter_map(|(path, bytes)| match serde_json::from_slice(bytes) {
-                Ok(json) => Some((path, json)),
+        let mut declared = BTreeMap::new();
+        for (path, bytes) in files {
+            match serde_json::from_slice::<Object<ControllerFile>>(bytes) {
+                Ok(Object(file)) => declared.extend(file.animation_controllers),
                 Err(error) => {
-                    self.report
-                        .push(format!("controller file {path}: {error}"));
-                    None
+                    self.report.push(format!("controller file {path}: {error}"))
                 },
-            })
-            .collect();
-        for (_, json) in &parsed {
-            let controllers = json
-                .get("animation_controllers")
-                .and_then(Json::as_object)
-                .into_iter()
-                .flatten();
-            for (name, controller) in controllers {
-                declared.insert(name.clone(), controller);
             }
         }
         let index: HashMap<&str, usize> = declared
@@ -182,8 +174,13 @@ impl TableReader<'_> {
         let mut children = BTreeSet::new();
         let all: Vec<Arc<BedrockController>> = declared
             .iter()
-            .map(|(name, json)| {
-                Arc::new(self.controller(name, json, &index, &mut children))
+            .map(|(name, Object(controller))| {
+                Arc::new(self.controller(
+                    name,
+                    controller,
+                    &index,
+                    &mut children,
+                ))
             })
             .collect();
         let mut slots: BTreeMap<SlotKey, ControllerSlot> = BTreeMap::new();
@@ -273,48 +270,39 @@ impl TableReader<'_> {
         events
     }
 
-    /// Reads the controller `name` from `json`; child states look their controllers up
+    /// Reads the controller `name` from the file; child states look their controllers up
     /// in `index` and are recorded in `children`.
     fn controller<'n>(
         &mut self,
         name: &str,
-        json: &Json,
+        file: &ControllerDef,
         index: &HashMap<&'n str, usize>,
         children: &mut BTreeSet<&'n str>,
     ) -> BedrockController {
-        let states_json = json.get("states").and_then(Json::as_object);
-        let names: Vec<&str> = states_json
-            .into_iter()
-            .flatten()
-            .map(|(state, _)| state.as_str())
-            .collect();
-        let initial_name = json
-            .get("initial_state")
-            .and_then(Json::as_str)
-            .unwrap_or(DEFAULT_STATE);
-        let initial = names.iter().position(|n| *n == initial_name);
+        let initial_name =
+            file.initial_state.as_deref().unwrap_or(DEFAULT_STATE);
+        let initial = file.states.get_index_of(initial_name);
         // An empty controller is how a model switches a slot off; only a missing named
         // state is a mistake.
-        if initial.is_none() && !names.is_empty() {
+        if initial.is_none() && !file.states.is_empty() {
             self.report
                 .push(format!("controller {name} has no state {initial_name}"));
         }
-        let states = states_json
-            .into_iter()
-            .flatten()
-            .map(|(state, body)| {
+        let states = file
+            .states
+            .iter()
+            .map(|(state, Object(body))| {
                 let place = format!("controller {name} state {state}");
+                let animations = self.animations(body, &place);
+                let transitions = self.transitions(body, &file.states, &place);
+                let mut on_entry = self.scripts(&body.on_entry, &place);
+                on_entry.extend(body.sound_effects.programs());
                 State::builder()
-                    .animations(self.animations(body, &place))
-                    .transitions(self.transitions(body, &names, &place))
-                    .on_entry(
-                        self.scripts(body.get("on_entry"), &place)
-                            .into_iter()
-                            .chain(Program::effects(body.get("sound_effects")))
-                            .collect(),
-                    )
-                    .on_exit(self.scripts(body.get("on_exit"), &place))
-                    .blend(Self::blend(body.get("blend_transition")))
+                    .animations(animations)
+                    .transitions(transitions)
+                    .on_entry(on_entry)
+                    .on_exit(self.scripts(&body.on_exit, &place))
+                    .blend(Transition::from(&body.blend_transition))
                     .kind(self.kind(name, state, index, children))
                     .build()
             })
@@ -350,111 +338,102 @@ impl TableReader<'_> {
         }))
     }
 
-    /// The transitions of a state `body`: conditions and the indices in `names` of the
-    /// states they lead to, in declared order; those to missing states are reported.
+    /// Resolves transition targets to indices without changing their authored priority.
     fn transitions(
         &mut self,
-        body: &Json,
-        names: &[&str],
+        body: &StateDef,
+        states: &IndexMap<String, Object<StateDef>>,
         place: &str,
     ) -> Vec<(Program, usize)> {
-        body.get("transitions")
-            .and_then(Json::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Json::as_object)
-            .flatten()
+        body.transitions
+            .iter()
+            .flat_map(|Object(targets)| targets)
             .filter_map(|(target, condition)| {
-                let Some(to) = names.iter().position(|n| n == target) else {
+                let Some(to) = states.get_index_of(target) else {
                     self.report.push(format!("{place}: no state {target}"));
                     return None;
                 };
-                Some((self.condition(condition, place)?, to))
+                let guard = self.condition(
+                    condition,
+                    format_args!("{place} transition to {target}"),
+                )?;
+                Some((guard, to))
             })
             .collect()
     }
 
-    /// The animations of a state `body`: names, or single-entry objects of name and
-    /// condition.
-    fn animations(&mut self, body: &Json, place: &str) -> Vec<StateAnimation> {
-        let entries = body
-            .get("animations")
-            .and_then(Json::as_array)
-            .into_iter()
-            .flatten();
-        entries
-            .filter_map(|entry| match entry {
-                Json::String(name) => Some((name.as_str(), None)),
-                Json::Object(map) => map
-                    .iter()
-                    .next()
-                    .map(|(name, condition)| (name.as_str(), Some(condition))),
-                _ => None,
-            })
-            .map(|(name, condition)| {
+    /// Resolves state animations. A failed explicit condition stays muted and keeps its clock.
+    fn animations(
+        &mut self,
+        body: &StateDef,
+        place: &str,
+    ) -> Vec<StateAnimation> {
+        body.animations
+            .iter()
+            .filter_map(|entry| {
+                let (name, condition) = match entry {
+                    AnimationRef::Name(name) => (name, None),
+                    AnimationRef::Conditional(entries) => {
+                        let (name, condition) = entries.first()?;
+                        let guard = self.condition(
+                            condition,
+                            format_args!("{place} animation {name}"),
+                        );
+                        (name, Some(guard.unwrap_or_default()))
+                    },
+                    AnimationRef::Invalid(_) => return None,
+                };
                 let found =
                     self.animations.get_key_value(name).map(Found::from);
                 if found.is_none() {
                     self.report.push(format!("{place}: no animation {name}"));
                 }
-                let condition =
-                    condition.and_then(|c| self.condition(c, place));
-                StateAnimation { found, condition }
+                Some(StateAnimation { found, condition })
             })
             .collect()
     }
 
-    /// A condition: an expression, or a boolean or number literal; blank is true.
-    fn condition(&mut self, condition: &Json, place: &str) -> Option<Program> {
-        let source = match condition {
-            Json::String(source) if !source.trim().is_empty() => source.clone(),
-            Json::Bool(value) => value.to_string(),
-            Json::Number(number) => number.to_string(),
-            _ => "1".to_owned(),
-        };
-        self.compile(&source, place)
+    /// Compiles source conditions once and translates literal conditions directly.
+    fn condition(
+        &mut self,
+        condition: &Condition,
+        place: impl Display,
+    ) -> Option<Program> {
+        match condition {
+            Condition::Expression(source) if source.trim().is_empty() => {
+                Some(Program::from(1.))
+            },
+            Condition::Expression(source) => self.compile(source, place),
+            Condition::Boolean(value) => Some(Program::from(f32::from(*value))),
+            Condition::Number(number) => Some(Program::from(*number)),
+            Condition::Invalid(_) => {
+                self.report.push(format!(
+                    "{place}: expected a boolean, number or Molang condition"
+                ));
+                None
+            },
+        }
     }
 
-    /// The scripts of `on_entry` or `on_exit`: one program per string.
-    fn scripts(&mut self, json: Option<&Json>, place: &str) -> Vec<Program> {
-        json.and_then(Json::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Json::as_str)
+    /// Compiles the text entries of a state's entry or exit list in order.
+    fn scripts(
+        &mut self,
+        lines: &[Entry<String>],
+        place: &str,
+    ) -> Vec<Program> {
+        lines
+            .iter()
+            .filter_map(Entry::as_option)
             .filter_map(|source| self.compile(source, place))
             .collect()
     }
 
-    /// A `blend_transition`: seconds, or (seconds, old pose weight) points.
-    fn blend(json: Option<&Json>) -> Transition {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "transition times and weights are small"
-        )]
-        match json {
-            Some(Json::Number(seconds)) => {
-                Transition::from(seconds.as_f64().unwrap_or(0.) as f32)
-            },
-            Some(Json::Object(points)) => {
-                let mut points: Vec<(f32, f32)> = points
-                    .iter()
-                    .filter_map(|(time, weight)| {
-                        Some((time.parse().ok()?, weight.as_f64()? as f32))
-                    })
-                    .collect();
-                points.sort_by(|a, b| a.0.total_cmp(&b.0));
-                if points.len() < 2 {
-                    Transition::Instant
-                } else {
-                    Transition::Curve(points.into())
-                }
-            },
-            _ => Transition::Instant,
-        }
-    }
-
     /// Compiles `source`, reporting a failure at `place`.
-    fn compile(&mut self, source: &str, place: &str) -> Option<Program> {
+    fn compile(
+        &mut self,
+        source: &str,
+        place: impl Display,
+    ) -> Option<Program> {
         Program::compile_for(
             source,
             self.layout,

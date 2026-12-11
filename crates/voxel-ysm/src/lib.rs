@@ -2,6 +2,7 @@
 //! animation and YSM's built-in controllers, independent of the engine that draws them.
 
 pub mod animation;
+mod bedrock;
 pub mod controller;
 mod frame;
 pub mod geometry;

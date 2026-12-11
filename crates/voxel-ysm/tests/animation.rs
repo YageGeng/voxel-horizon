@@ -288,3 +288,191 @@ fn timeline_lines_merge() {
     .expect("compiles");
     assert_eq!(read.eval(&mut env), 2.);
 }
+
+/// Mixed field shapes retain their positions, sorted times and valid neighbouring tracks.
+#[test]
+fn typed_channels_keep_timed_keys_and_tolerate_malformed_siblings() {
+    let parsed = parse(
+        r#"{
+        "bad":[1,2],
+        "walk":{"loop":"true","animation_length":{},"bones":{
+            "body":{"scale":{"pre":99,"custom":{"nested":[{}]},
+                             "1":{"pre":null,"vector":[2],"post":[3,false,5,88]},
+                             "0":[1,2]}},
+            "arm":{"rotation":null,"position":{"vector":[16]}}
+        }},
+        "run":{"loop":"loop","bones":false}
+    }"#,
+        false,
+    );
+    assert_eq!(animation(&parsed, "bad").tracks.len(), 0);
+    let walk = animation(&parsed, "walk");
+    assert_eq!(walk.mode, LoopMode::Loop);
+    assert_eq!(animation(&parsed, "run").mode, LoopMode::Loop);
+    let mut tracks = walk.tracks.iter();
+    let body = tracks.next().expect("body");
+    let scale = body.scale.as_ref().expect("scale channel");
+    assert_eq!(scale.keys.len(), 2);
+    close(sample(scale, &parsed.layout, 0.), Vec3::new(1., 2., 0.));
+    close(sample(scale, &parsed.layout, 0.5), Vec3::new(0.5, 1., 0.));
+    close(sample(scale, &parsed.layout, 1.), Vec3::new(3., 0., 5.));
+    let arm = tracks.next().expect("arm");
+    close(
+        sample(arm.rotation.as_ref().expect("null key"), &parsed.layout, 0.),
+        Vec3::ZERO,
+    );
+    close(
+        sample(
+            arm.position.as_ref().expect("single vector"),
+            &parsed.layout,
+            0.,
+        ),
+        Vec3::new(-1., 1., 1.),
+    );
+    assert!(arm.scale.is_none());
+}
+
+/// Repeated known fields and timestamp keys take the last value without dropping neighbouring clips.
+#[test]
+fn repeated_members_keep_the_last_authored_value() {
+    let parsed = parse(
+        r#"{
+        "other":{},
+        "repeat":{"loop":false,"loop":true,"bones":{"body":{
+            "scale":false,"scale":{"0":[9],"0":{"post":[2],"post":[3]}}
+        }}}
+    }"#,
+        false,
+    );
+    let clip = animation(&parsed, "repeat");
+    assert_eq!(clip.mode, LoopMode::Loop);
+    let scale = clip
+        .tracks
+        .first()
+        .and_then(|track| track.scale.as_ref())
+        .expect("scale channel");
+    assert_eq!(scale.keys.len(), 1);
+    close(sample(scale, &parsed.layout, 0.), Vec3::splat(3.));
+    assert!(parsed.set.contains("other"));
+}
+
+/// Structural errors at the file boundary remain distinguishable from invalid JSON syntax.
+#[test]
+fn animations_object_is_required_but_malformed_entries_are_local() {
+    use voxel_ysm::animation::AnimationError;
+    let bones = skeleton(&[]);
+    let mut layout = VariableLayout::default();
+    let mut unknown = BTreeSet::new();
+    let mut bad = Vec::new();
+    let mut ctx = CompileCtx::builder()
+        .layout(&mut layout)
+        .unknown(&mut unknown)
+        .bad(&mut bad)
+        .merge_multiline(false)
+        .file("fixture")
+        .build();
+    for file in ["null", "[]", "{}", r#"{"animations":[]}"#] {
+        assert!(matches!(
+            AnimationSet::parse(file.as_bytes(), &bones, &mut ctx),
+            Err(AnimationError::NoAnimations)
+        ));
+    }
+    assert!(matches!(
+        AnimationSet::parse(br#"{"animations":{}} trailing"#, &bones, &mut ctx),
+        Err(AnimationError::Json(_))
+    ));
+}
+
+/// Invalid time keys cannot change a clip's length or schedule work on its timeline.
+#[test]
+fn nonfinite_times_are_ignored_independently() {
+    let parsed = parse(
+        r#"{"a":{
+        "bones":{"body":{"scale":{"0":[1],"NaN":[9],"1":[2],"-inf":[8],"1e99":[7]}}},
+        "timeline":{"NaN":"1 +","inf":"1 +","-inf":"1 +","0.5":"v.ok = 1;"},
+        "sound_effects":{"0.25":{"effect":"valid"},"-1":{"effect":"negative"},"NaN":{"effect":"invalid"}}
+    }}"#,
+        false,
+    );
+    let clip = animation(&parsed, "a");
+    assert_eq!(clip.length, 1.);
+    let channel = clip
+        .tracks
+        .first()
+        .and_then(|bone| bone.scale.as_ref())
+        .expect("scale");
+    assert_eq!(
+        channel.keys.iter().map(|k| k.time).collect::<Vec<_>>(),
+        [0., 1.]
+    );
+    assert_eq!(
+        clip.timeline
+            .iter()
+            .map(|(time, _)| *time)
+            .collect::<Vec<_>>(),
+        [0.25, 0.5]
+    );
+    assert!(parsed.bad.is_empty());
+}
+
+/// Externally tagged objects are not part of Bedrock's boolean/string mode syntax.
+#[test]
+fn mode_fields_only_accept_their_authored_scalar_shapes() {
+    let parsed = parse(
+        r#"{
+       "object":{"loop":{"loop":null},"bones":{"body":{"scale":{"lerp_mode":{"catmullrom":null},"vector":[1]}}}},
+       "escaped":{"loop":"hold_on_last_\u0066rame","bones":{"body":{"scale":{"lerp_mode":"catmull\u0072om","vector":[1]}}}},
+       "number":{"loop":0,"bones":{"body":{"scale":{"lerp_mode":0,"vector":[1]}}}}
+    }"#,
+        false,
+    );
+    for (name, mode, catmull) in [
+        ("object", LoopMode::Once, false),
+        ("escaped", LoopMode::Hold, true),
+        ("number", LoopMode::Once, false),
+    ] {
+        let clip = animation(&parsed, name);
+        assert_eq!(clip.mode, mode);
+        let key = clip
+            .tracks
+            .first()
+            .and_then(|bone| bone.scale.as_ref())
+            .and_then(|channel| channel.keys.first())
+            .expect("key");
+        assert_eq!(key.catmull, catmull);
+    }
+}
+
+/// A shared authored side compiles once; two explicit sides keep independent programs.
+#[test]
+fn detailed_keyframes_share_only_the_fallback_expression() {
+    use std::sync::Arc;
+    use voxel_ysm::animation::Scalar;
+
+    for (fields, shared, failures) in [
+        (r#""vector":["v.a","1 +",0]"#, true, 1),
+        (r#""pre":["v.a","1 +",0]"#, true, 1),
+        (r#""post":["v.a","1 +",0]"#, true, 1),
+        (r#""pre":"v.a","post":"v.b","vector":"1 +""#, false, 0),
+        (r#""pre":"v.a","vector":"v.b""#, false, 0),
+        (r#""post":"v.b","vector":"v.a""#, false, 0),
+    ] {
+        let source = format!(
+            r#"{{"a":{{"bones":{{"body":{{"scale":{{{fields}}}}}}}}}}}"#
+        );
+        let parsed = parse(&source, false);
+        let key = animation(&parsed, "a")
+            .tracks
+            .first()
+            .and_then(|track| track.scale.as_ref())
+            .and_then(|channel| channel.keys.first())
+            .expect("key");
+        let (Some(Scalar::Expr(before)), Some(Scalar::Expr(after))) =
+            (key.pre.first(), key.post.first())
+        else {
+            panic!("expected Molang axes")
+        };
+        assert_eq!(Arc::ptr_eq(before, after), shared, "{fields}");
+        assert_eq!(parsed.bad.len(), failures, "{fields}");
+    }
+}

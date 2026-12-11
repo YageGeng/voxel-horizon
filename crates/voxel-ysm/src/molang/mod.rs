@@ -361,25 +361,23 @@ pub struct Program {
     temps: u16,
 }
 
+impl From<f32> for Program {
+    /// Builds a literal controller condition without parsing generated Molang source.
+    fn from(value: f32) -> Self {
+        Self {
+            body: vec![Stmt::Expr(Expr::Const(Value::from(value)))],
+            temps: 0,
+        }
+    }
+}
+
 impl Program {
-    /// Builds anonymous playback statements directly from Bedrock effect objects, preserving literal names.
-    pub(crate) fn effects(
-        value: Option<&serde_json::Value>,
-    ) -> impl Iterator<Item = Self> {
-        value
-            .into_iter()
-            .flat_map(|v| {
-                v.as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(std::slice::from_ref(v))
-            })
-            .filter_map(|v| {
-                v.get("effect")?.as_str().filter(|name| !name.is_empty())
-            })
-            .map(|name| Self {
-                body: vec![Stmt::Sound(Arc::from(name))],
-                temps: 0,
-            })
+    /// Builds one anonymous playback statement from an authored Bedrock sound name.
+    pub(crate) fn play_effect(name: &str) -> Self {
+        Self {
+            body: vec![Stmt::Sound(Arc::from(name))],
+            temps: 0,
+        }
     }
 
     /// Compiles `src`, giving its `v.*` names slots in `layout`. Builtin names this runtime

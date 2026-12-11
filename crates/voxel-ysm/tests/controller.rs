@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use voxel_ysm::controller::{Animator, FrameInput, HandInput};
 use voxel_ysm::molang::Program;
-use voxel_ysm::pack::{Fallback, Manifest, Pack};
+use voxel_ysm::pack::{Diagnostics, Fallback, Manifest, Pack};
 use voxel_ysm::{EntityState, MainState};
 
 /// A pack whose skeleton is `Body`, `RightArm` and `Head` with child `Head2`, animated by
@@ -96,6 +96,23 @@ impl Rig {
         functions: &[(&str, &str)],
         fallback: Option<&Fallback>,
     ) -> Self {
+        let (rig, diagnostics) = Self::load_controllers(
+            animations,
+            controllers,
+            functions,
+            fallback,
+        );
+        assert_eq!(diagnostics.summary(), None);
+        rig
+    }
+
+    /// Loads the same controller fixture while retaining any recoverable model diagnostics.
+    fn load_controllers(
+        animations: &str,
+        controllers: &str,
+        functions: &[(&str, &str)],
+        fallback: Option<&Fallback>,
+    ) -> (Self, Diagnostics) {
         let manifest = br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
             "files":{"player":{"model":{"main":"main.json"},
             "animation":{"main":"main.animation.json"},"texture":["skin.png"],
@@ -130,8 +147,7 @@ impl Rig {
             fallback,
         )
         .expect("builds");
-        assert_eq!(diagnostics.summary(), None);
-        Self::of(Arc::new(pack))
+        (Self::of(Arc::new(pack)), diagnostics)
     }
 
     /// A rig over `pack`, standing idle with empty hands.
@@ -790,6 +806,69 @@ fn false_condition_mutes() {
     near(rig.pitch("Head"), 45.);
 }
 
+/// Invalid explicit conditions stay muted; an invalid transition cannot hide later valid targets.
+#[test]
+fn malformed_conditions_do_not_enable_playback_or_mask_siblings() {
+    let animations = format!(
+        r#"{{"good":{},"broken":{}}}"#,
+        hold("Head", 20.),
+        hold("Head", 80.)
+    );
+    let states = r#"{
+        "default":{"transitions":[{"bad":{}},{"later":true,"other":1}]},
+        "bad":{"on_entry":["v.bad = 1;"]},
+        "other":{"on_entry":["v.other = 1;"]},
+        "later":{"animations":["broken"],"animations":[{"broken":"("},{"broken":[]},null,"good"],
+                 "on_entry":[7,"v.entered = 1;"]}}"#;
+    let (mut rig, diagnostics) = Rig::load_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    assert_eq!(
+        diagnostics.controllers.len(),
+        3,
+        "{:?}",
+        diagnostics.controllers
+    );
+    assert!(diagnostics.controllers.iter().any(|reason| {
+        reason.contains("state later")
+            && reason.contains("expected")
+            && reason.contains('(')
+    }));
+    rig.run(0.4);
+    near(rig.pitch("Head"), 20.);
+    assert_eq!(rig.animator.variable("v.entered"), Some(1.));
+    assert_ne!(rig.animator.variable("v.bad"), Some(1.));
+    assert_ne!(rig.animator.variable("v.other"), Some(1.));
+}
+
+/// Wrong container shapes do not consume neighbouring fields; mixed lists keep valid entries in order.
+#[test]
+fn streamed_state_arrays_keep_valid_siblings_in_order() {
+    let animations = format!(r#"{{"tilt":{}}}"#, hold("Head", 40.));
+    let states = r#"{
+        "default":{"animations":{"unexpected":[{"nested":"tilt"}]},
+                   "on_entry":{"unexpected":[]}, "on_entry":[null,"v.order = 1;"],
+                   "on_exit":[{},"v.order = v.order * 10 + 2;"],
+                   "transitions":[false,[{}],{"next":true}]},
+        "next":{"transitions":{"bad":true},"on_exit":"ignored",
+                "animations":[["invalid"],"tilt"],
+                "on_entry":[false,"v.order = v.order * 10 + 3;"]},
+        "bad":{"on_entry":["v.order = 999;"]}
+    }"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.run(0.4);
+    assert_eq!(rig.animator.variable("v.order"), Some(123.));
+    near(rig.pitch("Head"), 40.);
+}
+
 /// Animations of one state add where they overlap; a bone only one of them writes replaces
 /// what the slots before wrote.
 #[test]
@@ -841,6 +920,8 @@ fn blend_transition_curves() {
         at(r#","blend_transition":{"0.0":1,"0.1":0.5,"0.2":0}"#),
         20.,
     );
+    // One finite point cannot define a curve; invalid time keys must not prolong a blend.
+    near(at(r#","blend_transition":{"0.0":1,"inf":0,"NaN":0}"#), 40.);
     near(at(r#","blend_transition":0.2"#), 20.);
     near(at(""), 40.);
 }

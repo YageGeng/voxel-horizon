@@ -1,15 +1,16 @@
-//! Reads animation JSON, whose values come in many shapes: a number, a Molang string, an
-//! array of either, a keyframe object with `pre`/`post`, or a map of keyframes by time.
+//! Resolves a typed Bedrock animation file against a skeleton and compiles its Molang.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::Value as Json;
-
+use super::file::{
+    AnimationDef, AnimationFile, Axis, ChannelDef, ChannelObject,
+    Interpolation, Key, KeyFields, Vector,
+};
 use super::{
     Animation, AnimationError, AnimationSet, BoneTrack, Channel, CompileCtx,
-    Keyframe, LoopMode, Property, Scalar,
+    Keyframe, Property, Scalar,
 };
+use crate::bedrock::{Entry, Object, OneOrMany, TimeMap};
 use crate::geometry::Skeleton;
 use crate::molang::Program;
 
@@ -21,111 +22,87 @@ impl AnimationSet {
         skeleton: &Skeleton,
         ctx: &mut CompileCtx<'_>,
     ) -> Result<Self, AnimationError> {
-        let json: Json = serde_json::from_slice(bytes)?;
-        let animations = json
-            .get("animations")
-            .and_then(Json::as_object)
-            .ok_or(AnimationError::NoAnimations)?;
+        let Object(file) =
+            serde_json::from_slice::<Object<AnimationFile>>(bytes)?;
+        let animations = file.animations.ok_or(AnimationError::NoAnimations)?;
         let mut reader = Reader { ctx, skeleton };
         Ok(Self(
             animations
-                .iter()
-                .map(|(name, body)| {
-                    (name.clone(), Arc::new(reader.animation(name, body)))
+                .into_iter()
+                .map(|(name, Object(body))| {
+                    let animation = reader.animation(&name, body);
+                    (name, Arc::new(animation))
                 })
-                .collect::<HashMap<_, _>>(),
+                .collect(),
         ))
     }
 }
 
-/// Where in a file an expression sits, for the report should it fail to compile.
+/// Location in an animation file used for expression diagnostics.
 struct Place<'p> {
-    /// The animation.
     animation: &'p str,
-    /// The bone, or `timeline`.
     target: &'p str,
-    /// The channel; empty on the timeline.
     channel: &'p str,
 }
 
 /// Reads one file's animations against a skeleton.
 struct Reader<'c, 'a> {
-    /// Where programs and problems go.
     ctx: &'c mut CompileCtx<'a>,
-    /// The bones animations may address.
     skeleton: &'c Skeleton,
 }
 
 impl Reader<'_, '_> {
-    /// One animation.
-    fn animation(&mut self, name: &str, body: &Json) -> Animation {
-        let mode = match body.get("loop") {
-            Some(Json::Bool(true)) => LoopMode::Loop,
-            Some(Json::String(mode)) if mode == "true" || mode == "loop" => {
-                LoopMode::Loop
-            },
-            Some(Json::String(mode)) if mode == "hold_on_last_frame" => {
-                LoopMode::Hold
-            },
-            _ => LoopMode::Once,
-        };
+    /// Resolves authored bone names and derives a missing length from the last bone key.
+    fn animation(&mut self, name: &str, body: AnimationDef) -> Animation {
         let mut tracks = Vec::new();
         let mut last_key = 0f32;
-        for (bone_name, channels) in body
-            .get("bones")
-            .and_then(Json::as_object)
-            .into_iter()
-            .flatten()
-        {
-            let Some(bone) = self.skeleton.find(bone_name) else {
+        for (bone_name, Object(channels)) in body.bones {
+            let Some(bone) = self.skeleton.find(&bone_name) else {
                 continue;
             };
-            let channel = |reader: &mut Self, key: &str, property| {
+            let mut channel = |value: Option<ChannelDef>, property, key| {
                 let place = Place {
                     animation: name,
-                    target: bone_name,
+                    target: &bone_name,
                     channel: key,
                 };
-                channels
-                    .get(key)
-                    .map(|value| reader.channel(property, value, &place))
+                value.map(|value| {
+                    let channel = self.channel(property, value, &place);
+                    if let Some(key) = channel.keys.last() {
+                        last_key = last_key.max(key.time);
+                    }
+                    channel
+                })
             };
-            let track = BoneTrack::builder()
-                .bone(bone)
-                .rotation(channel(self, "rotation", Property::Rotation))
-                .position(channel(self, "position", Property::Position))
-                .scale(channel(self, "scale", Property::Scale))
-                .build();
-            for channel in [&track.rotation, &track.position, &track.scale]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(key) = channel.keys.last() {
-                    last_key = last_key.max(key.time);
-                }
-            }
-            tracks.push(track);
+            tracks.push(
+                BoneTrack::builder()
+                    .bone(bone)
+                    .rotation(channel(
+                        channels.rotation,
+                        Property::Rotation,
+                        "rotation",
+                    ))
+                    .position(channel(
+                        channels.position,
+                        Property::Position,
+                        "position",
+                    ))
+                    .scale(channel(channels.scale, Property::Scale, "scale"))
+                    .build(),
+            );
         }
-        let length = match body.get("animation_length").and_then(Json::as_f64) {
-            Some(length) if length > 0. => length as f32,
-            // Without a length, an animation lasts until its last bone key, or forever.
-            _ if last_key > 0. => last_key,
-            _ => f32::INFINITY,
+        let length = if body.animation_length > 0. {
+            body.animation_length
+        } else if last_key > 0. {
+            last_key
+        } else {
+            f32::INFINITY
         };
-        let mut timeline = self.timeline(name, body.get("timeline"));
-        for (time, effects) in body
-            .get("sound_effects")
-            .and_then(Json::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if let Ok(time) = time.parse::<f32>()
-                && time.is_finite()
-                && time >= 0.
-            {
+        let mut timeline = self.timeline(name, body.timeline);
+        for (time, effects) in body.sound_effects.entries.into_values() {
+            if time >= 0. {
                 timeline.extend(
-                    Program::effects(Some(effects))
-                        .map(|program| (time, Arc::new(program))),
+                    effects.programs().map(|program| (time, Arc::new(program))),
                 );
             }
         }
@@ -136,118 +113,124 @@ impl Reader<'_, '_> {
             channel: "",
         };
         let blend_weight = body
-            .get("blend_weight")
-            .map(|weight| self.scalar(weight, &weight_place, 0.));
+            .blend_weight
+            .as_ref()
+            .map(|axis| self.scalar(axis, &weight_place, 0.));
         Animation::builder()
             .length(length)
-            .mode(mode)
+            .mode(body.loop_mode)
             .tracks(tracks)
             .timeline(timeline)
             .blend_weight(blend_weight)
             .build()
     }
 
-    /// A channel: one bare value, one keyframe object, or keyframes by time.
+    /// Resolves a constant channel or its timestamped keys in ascending playback order.
     fn channel(
         &mut self,
         property: Property,
-        value: &Json,
+        value: ChannelDef,
         place: &Place<'_>,
     ) -> Channel {
-        let keyed = value
-            .as_object()
-            .filter(|map| map.keys().any(|key| key.parse::<f32>().is_ok()));
-        let mut keys = match keyed {
-            Some(map) => map
-                .iter()
-                .filter_map(|(time, value)| {
-                    let time = time.parse::<f32>().ok()?;
-                    Some(self.keyframe(time, value, place))
-                })
-                .collect(),
-            None => vec![self.keyframe(0., value, place)],
+        let keys = match value {
+            ChannelDef::Vector(vector) => {
+                vec![self.keyframe(0., &Key::Vector(vector), place)]
+            },
+            ChannelDef::Object(ChannelObject::Single(fields)) => {
+                vec![self.keyframe(0., &Key::Object(fields), place)]
+            },
+            ChannelDef::Object(ChannelObject::Timed(timed)) => {
+                let mut keys: Vec<_> = timed
+                    .entries
+                    .into_values()
+                    .map(|(time, key)| self.keyframe(time, &key, place))
+                    .collect();
+                keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+                keys
+            },
         };
-        keys.sort_by(|a: &Keyframe, b| a.time.total_cmp(&b.time));
         Channel { property, keys }
     }
 
-    /// A keyframe: a value, or an object with `pre`, `post`, `vector` and `lerp_mode`.
+    /// Compiles a key's pre/post values, using the opposite side only after the shared vector.
     fn keyframe(
         &mut self,
         time: f32,
-        value: &Json,
+        key: &Key,
         place: &Place<'_>,
     ) -> Keyframe {
-        // One keyframe has these fields; keyframes by time have times instead.
-        let key_fields = ["pre", "post", "vector", "lerp_mode"];
-        let Some(object) = value
-            .as_object()
-            .filter(|o| key_fields.iter().any(|key| o.contains_key(*key)))
-        else {
-            let vector = self.vector(value, place, time);
-            return Keyframe::builder()
-                .time(time)
-                .pre(vector.clone())
-                .post(vector)
-                .catmull(false)
-                .build();
+        let (pre, post, catmull) = match key {
+            Key::Vector(vector) => {
+                let value = self.vector(vector, place, time);
+                (value.clone(), value, false)
+            },
+            Key::Object(fields) => {
+                let KeyFields {
+                    pre,
+                    post,
+                    vector,
+                    lerp_mode,
+                } = fields.as_ref();
+                // Two distinct authored sides compile independently. A lone source supplies
+                // both sides of the key and shares its compiled programs and diagnostics.
+                let (before, after) = match (pre, post, vector) {
+                    (Some(left), Some(right), _)
+                    | (Some(left), None, Some(right))
+                    | (None, Some(right), Some(left)) => (
+                        self.vector(left, place, time),
+                        self.vector(right, place, time),
+                    ),
+                    _ => {
+                        let source =
+                            pre.as_ref().or(post.as_ref()).or(vector.as_ref());
+                        let value = source.map_or_else(
+                            || [0., 0., 0.].map(Scalar::Const),
+                            |value| self.vector(value, place, time),
+                        );
+                        (value.clone(), value)
+                    },
+                };
+                (before, after, *lerp_mode == Interpolation::CatmullRom)
+            },
         };
-        let side = |key: &str| object.get(key).or_else(|| object.get("vector"));
-        let pre_json = side("pre").or_else(|| object.get("post"));
-        let post_json = side("post").or_else(|| object.get("pre"));
-        let zero = || [0., 0., 0.].map(Scalar::Const);
-        let pre = pre_json.map_or_else(zero, |v| self.vector(v, place, time));
-        let post = post_json.map_or_else(zero, |v| self.vector(v, place, time));
         Keyframe::builder()
             .time(time)
             .pre(pre)
             .post(post)
-            .catmull(
-                object.get("lerp_mode").and_then(Json::as_str)
-                    == Some("catmullrom"),
-            )
+            .catmull(catmull)
             .build()
     }
 
-    /// Three axes from a number, a string, or an array of one or three of either, for the
-    /// key at `time`.
+    /// One scalar or a singleton array broadcasts; other arrays supply axes independently.
     fn vector(
         &mut self,
-        value: &Json,
+        vector: &Vector,
         place: &Place<'_>,
         time: f32,
     ) -> [Scalar; 3] {
-        match value {
-            Json::Array(items) if items.len() == 1 => {
-                let axis = items
-                    .first()
-                    .map_or(Scalar::Const(0.), |v| self.scalar(v, place, time));
-                [axis.clone(), axis.clone(), axis]
+        let axis = match vector {
+            Vector::Uniform(axis) => self.scalar(axis, place, time),
+            Vector::Axes(axes) => {
+                return axes
+                    .each_ref()
+                    .map(|axis| self.scalar(axis, place, time));
             },
-            Json::Array(items) => [0, 1, 2].map(|i| {
-                items
-                    .get(i)
-                    .map_or(Scalar::Const(0.), |v| self.scalar(v, place, time))
-            }),
-            single => {
-                let axis = self.scalar(single, place, time);
-                [axis.clone(), axis.clone(), axis]
-            },
-        }
+        };
+        [axis.clone(), axis.clone(), axis]
     }
 
-    /// One axis: a number, or Molang compiled now; bad Molang reads 0 and is recorded.
-    fn scalar(&mut self, value: &Json, place: &Place<'_>, time: f32) -> Scalar {
+    /// Stores literal numbers directly and compiles authored Molang once at load time.
+    fn scalar(&mut self, value: &Axis, place: &Place<'_>, time: f32) -> Scalar {
         match value {
-            Json::Number(n) => Scalar::Const(n.as_f64().unwrap_or(0.) as f32),
-            Json::String(src) => self.compile(src, place, time).map_or(
+            Axis::Number(number) => Scalar::Const(*number),
+            Axis::Invalid(_) => Scalar::Const(0.),
+            Axis::Expression(src) => self.compile(src, place, time).map_or(
                 Scalar::Const(0.),
                 |program| match program.constant() {
                     Some(n) => Scalar::Const(n),
                     None => Scalar::Expr(Arc::new(program)),
                 },
             ),
-            _ => Scalar::Const(0.),
         }
     }
 
@@ -266,7 +249,6 @@ impl Reader<'_, '_> {
         ) {
             Ok(program) => Some(program),
             Err(error) => {
-                // Formatted only here: nearly every expression compiles.
                 let Place {
                     animation,
                     target,
@@ -284,40 +266,34 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// The timeline: programs by time, merged per key when the model asks.
+    /// Compiles timeline lines in authored order, optionally merging lines at the same key.
     fn timeline(
         &mut self,
         name: &str,
-        value: Option<&Json>,
+        keys: TimeMap<OneOrMany<Entry<String>>>,
     ) -> Vec<(f32, Arc<Program>)> {
         let mut timeline = Vec::new();
-        for (time, lines) in
-            value.and_then(Json::as_object).into_iter().flatten()
-        {
-            let Ok(time) = time.parse::<f32>() else {
-                continue;
-            };
-            let lines: Vec<&str> = match lines {
-                Json::String(line) => vec![line.as_str()],
-                Json::Array(lines) => {
-                    lines.iter().filter_map(Json::as_str).collect()
-                },
-                _ => Vec::new(),
-            };
-            let place = Place {
-                animation: name,
-                target: "timeline",
-                channel: "",
-            };
-            let sources = if self.ctx.merge_multiline {
-                vec![lines.join("\n")]
-            } else {
-                lines.into_iter().map(str::to_owned).collect()
-            };
-            for src in sources {
-                if let Some(program) = self.compile(&src, &place, time) {
+        let place = Place {
+            animation: name,
+            target: "timeline",
+            channel: "",
+        };
+        let merge_multiline = self.ctx.merge_multiline;
+        for (time, lines) in keys.entries.into_values() {
+            let lines = lines
+                .as_ref()
+                .iter()
+                .filter_map(Entry::as_option)
+                .map(String::as_str);
+            let mut compile = |source: &str| {
+                if let Some(program) = self.compile(source, &place, time) {
                     timeline.push((time, Arc::new(program)));
                 }
+            };
+            if merge_multiline {
+                compile(&lines.collect::<Vec<_>>().join("\n"));
+            } else {
+                lines.for_each(compile);
             }
         }
         timeline

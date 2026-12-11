@@ -18,6 +18,7 @@ zip = { workspace = true }
 
 # Infrastructure
 elsa = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }

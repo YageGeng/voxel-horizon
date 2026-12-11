@@ -2,6 +2,7 @@
 //! values evaluated when sampled, and timeline programs run as time passes their keys.
 
 mod channel;
+mod file;
 mod parse;
 
 use std::collections::{BTreeSet, HashMap};
