@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use typed_builder::TypedBuilder;
 
-use super::BLEND_IN;
+use super::BLEND;
 use super::layer::{Frame, Layer, Transition, Want};
 use super::select::Found;
 use crate::animation::{AnimationSet, LoopMode};
@@ -59,7 +59,7 @@ impl CodedRun {
         Self {
             program,
             request: Request::default(),
-            layer: Layer::new(Transition::Linear(BLEND_IN), false, false),
+            layer: Layer::new(BLEND, false, false),
         }
     }
 
@@ -97,15 +97,10 @@ impl CodedRun {
                 return false;
             },
         };
-        let own = actions.transition.filter(|seconds| *seconds >= 0.).map(
-            |seconds| {
-                if seconds > 0. {
-                    Transition::Linear(seconds)
-                } else {
-                    Transition::Instant
-                }
-            },
-        );
+        let own = actions
+            .transition
+            .filter(|seconds| *seconds >= 0.)
+            .map(Transition::from);
         let want = want.blending(own.as_ref().or(transition));
         self.layer.tick(want, code == PAUSE, frame, work, None);
         true

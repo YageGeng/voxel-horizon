@@ -192,11 +192,11 @@ pub(super) struct Slot {
 }
 
 impl Slot {
-    /// A slot only the model drives.
-    pub(super) fn bare(key: SlotKey, transition: Transition) -> Self {
+    /// A slot only the model drives: its layer never plays, as it has no built-in one.
+    pub(super) fn bare(key: SlotKey) -> Self {
         Self::builder()
             .key(key)
-            .layer(Layer::new(transition, false, false))
+            .layer(Layer::new(Transition::Instant, false, false))
             .build()
     }
 
@@ -214,22 +214,20 @@ impl Slot {
             self.builtin(choice, None, frame, work);
             return;
         }
-        let handover = match &mut self.bedrock {
-            None => Some(None),
-            Some(run) => match run.settle(choice.controllers, 0, frame) {
-                Outcome::Played => None,
-                Outcome::Builtin(transition) => Some(transition),
-            },
-        };
-        match handover {
+        // Without a Bedrock controller the slot is handed on at once.
+        let outcome =
+            self.bedrock.as_mut().map_or(Outcome::Builtin(None), |run| {
+                run.settle(choice.controllers, 0, frame)
+            });
+        match outcome {
             // What else drives the slot gives its bones back before the controller plays.
-            None => {
+            Outcome::Played => {
                 self.layer.tick(Want::Stop, false, frame, work, None);
                 if let Some(run) = &mut self.coded {
                     run.stop(frame, work);
                 }
             },
-            Some(transition) => {
+            Outcome::Builtin(transition) => {
                 let coded = self.coded.as_mut().is_some_and(|run| {
                     run.tick(
                         CodedFrame::builder()

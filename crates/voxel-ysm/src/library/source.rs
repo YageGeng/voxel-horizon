@@ -38,10 +38,7 @@ impl Source {
             Self::Folder(root) => names
                 .iter()
                 .map(|name| {
-                    let inside = Path::new(name)
-                        .components()
-                        .all(|part| matches!(part, Component::Normal(_)));
-                    let bytes = if inside {
+                    let bytes = if Self::inside(name) {
                         std::fs::read(root.join(name))
                     } else {
                         Err(std::io::ErrorKind::InvalidInput.into())
@@ -105,6 +102,31 @@ impl Source {
     ) -> Result<Vec<u8>, LibraryError> {
         let mut files = Self::read_zip(zip, root, &[name.to_owned()])?;
         Ok(files.remove(name).unwrap_or_default())
+    }
+
+    /// Whether the model has the file `name`; a name that climbs out of the model names
+    /// none.
+    pub fn contains(&self, name: &str) -> Result<bool, LibraryError> {
+        let found = match self {
+            Self::Folder(root) => {
+                Self::inside(name) && root.join(name).is_file()
+            },
+            Self::Zip { archive, root } => Self::open(archive)?
+                .index_for_name(&format!("{root}{name}"))
+                .is_some(),
+        };
+        if !found {
+            tracing::debug!("model file {} is not in {:?}", name, self);
+        }
+        Ok(found)
+    }
+
+    /// Whether the model-relative `name` stays inside the model: plain parts only, no
+    /// `..`, root or `.`.
+    fn inside(name: &str) -> bool {
+        Path::new(name)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
     }
 
     /// The files directly in folder `dir` of the model, as model-relative paths, sorted;

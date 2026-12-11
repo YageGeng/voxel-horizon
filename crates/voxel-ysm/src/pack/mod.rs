@@ -111,13 +111,21 @@ impl Manifest {
         Ok((manifest, files))
     }
 
-    /// Every file of the model at `source` that building it reads: [`Self::files`] and
-    /// its `functions/*.molang` files.
+    /// Every file of the model at `source` that building it reads: [`Self::files`] less
+    /// the controller files it lacks, which [`Pack::build`] reports instead of failing the
+    /// model, and its `functions/*.molang` files.
     pub fn files_in(
         &self,
         source: &Source,
     ) -> Result<Vec<String>, LibraryError> {
+        let mut missing = Vec::new();
+        for path in self.0.files.player.controllers() {
+            if !source.contains(path)? {
+                missing.push(path);
+            }
+        }
         let mut files = self.files();
+        files.retain(|file| !missing.contains(&file.as_str()));
         files.extend(
             source
                 .list("functions")?

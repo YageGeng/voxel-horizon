@@ -89,9 +89,8 @@ impl<'e, 'a> Machine<'e, 'a> {
                 if let Some(actions) = &mut self.env.actions {
                     match action {
                         Action::SetAnimation(name) => {
-                            let mode = (args.len() > 1)
-                                .then(|| Self::loop_mode(second))
-                                .flatten();
+                            // A missing mode reads 0, which names none.
+                            let mode = Self::loop_mode(second);
                             actions.animation = Some((Arc::clone(name), mode));
                         },
                         Action::IndicateReload => actions.reload = true,

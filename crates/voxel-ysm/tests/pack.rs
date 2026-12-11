@@ -319,6 +319,64 @@ fn with_controllers(
     Pack::build(manifest, &files, None).expect("builds")
 }
 
+/// A chain of `levels` child controllers below `player.main`, each entered from its parent.
+fn nested(levels: usize) -> String {
+    let entry = r#"{"states":{"default":{"transitions":[{"ysm-entry-a":"1"}]},"ysm-entry-a":{}}}"#;
+    let leaf = r#"{"states":{"default":{"animations":["idle"]}}}"#;
+    let controllers: Vec<String> = (0..=levels)
+        .map(|n| {
+            let name = format!("player.main{}", ".a".repeat(n));
+            format!(r#""{name}":{}"#, if n < levels { entry } else { leaf })
+        })
+        .collect();
+    format!(
+        r#"{{"animation_controllers":{{{}}}}}"#,
+        controllers.join(",")
+    )
+}
+
+/// Five levels of child controllers run; a sixth is reported, as it does not.
+#[test]
+fn child_controllers_nest_five_deep() {
+    let deep = |levels| {
+        with_controllers(&nested(levels), &[])
+            .1
+            .controllers
+            .join("\n")
+    };
+    assert_eq!(deep(5), "");
+    assert!(
+        deep(6).contains("controller player.main nests"),
+        "{}",
+        deep(6)
+    );
+}
+
+/// A model folder listing a controller file it lacks still loads, and names the file.
+#[test]
+fn missing_controller_file_is_reported_not_fatal() {
+    let dir = std::env::temp_dir()
+        .join(format!("ysm-pack-{}-missing-ctrl", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let manifest = r#"{"spec":2,"files":{"player":{"model":{"main":"main.json"},
+        "animation":{"main":"main.animation.json"},"texture":["skin.png"],
+        "animation_controllers":["gone.json"]}}}"#;
+    std::fs::write(dir.join("ysm.json"), manifest).expect("manifest");
+    std::fs::write(dir.join("main.json"), geometry(&["Head"])).expect("model");
+    std::fs::write(
+        dir.join("main.animation.json"),
+        turns("Head", &[("idle", 10.)]),
+    )
+    .expect("animation");
+
+    let (_, diagnostics) = Pack::read_dir(&dir).expect("loads");
+    assert_eq!(
+        diagnostics.controllers,
+        ["controller file gone.json is missing"]
+    );
+}
+
 /// Controllers attach to slots by name; unmatched ones and broken references are reported.
 #[test]
 fn controllers_attach_to_slots() {

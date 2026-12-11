@@ -27,8 +27,9 @@ use slot::{Builtin, Choice, Group, Slot, SlotKey};
 pub(crate) use table::TableReader;
 pub use table::{BedrockController, ControllerSlot, Controllers};
 
-/// Seconds the main, hold and use controllers take to blend a new animation in.
-pub(super) const BLEND_IN: f32 = 0.1;
+/// How the main, hold and use controllers blend a new animation in: over a tenth of a
+/// second.
+const BLEND: Transition = Transition::Linear(0.1);
 
 /// Ground speed above which an unlocked extra animation stops, in blocks per second.
 const EXTRA_INTERRUPT_SPEED: f32 = 0.1;
@@ -121,7 +122,7 @@ impl Animator {
                     })
                     .collect(),
             )
-            .extra(Layer::new(Transition::Linear(BLEND_IN), false, false))
+            .extra(Layer::new(BLEND, false, false))
             .hands([hand(Side::Main), hand(Side::Off)])
             .arm_slots(Self::parallel_slots(
                 &pack.arm_animations,
@@ -147,13 +148,9 @@ impl Animator {
                 .map(|slot| (slot.key.clone(), slot))
                 .collect();
         for controller in &pack.controllers.slots {
-            let slot =
-                slots.entry(controller.key.clone()).or_insert_with(|| {
-                    Slot::bare(
-                        controller.key.clone(),
-                        Transition::Linear(BLEND_IN),
-                    )
-                });
+            let slot = slots
+                .entry(controller.key.clone())
+                .or_insert_with(|| Slot::bare(controller.key.clone()));
             slot.bedrock = controller
                 .bedrock
                 .as_ref()
@@ -177,19 +174,13 @@ impl Animator {
                 .layer(Layer::new(transition, false, force_loop))
                 .build()
         };
-        let blend = || Transition::Linear(BLEND_IN);
         let mut slots = Self::parallel_slots(set, Group::PreParallel);
         slots.extend([
-            fixed(Group::Main, Builtin::Main, blend(), true),
-            fixed(Group::HoldOffhand, Builtin::Hold(Side::Off), blend(), false),
-            fixed(
-                Group::HoldMainhand,
-                Builtin::Hold(Side::Main),
-                blend(),
-                false,
-            ),
+            fixed(Group::Main, Builtin::Main, BLEND, true),
+            fixed(Group::HoldOffhand, Builtin::Hold(Side::Off), BLEND, false),
+            fixed(Group::HoldMainhand, Builtin::Hold(Side::Main), BLEND, false),
             fixed(Group::Swing, Builtin::Swing, Transition::Instant, false),
-            fixed(Group::Use, Builtin::Use, blend(), true),
+            fixed(Group::Use, Builtin::Use, BLEND, true),
         ]);
         slots.extend(Self::parallel_slots(set, Group::Parallel));
         slots

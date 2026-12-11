@@ -23,6 +23,9 @@ const BUILTIN_STATE: &str = "ysm-builtin";
 /// The prefix of a state that runs a child controller.
 const ENTRY_STATE: &str = "ysm-entry-";
 
+/// How deep child controllers (`ysm-entry-*` states) nest below a slot's controller.
+pub(super) const MAX_DEPTH: u8 = 5;
+
 /// The model's controllers, by slot.
 #[derive(Clone, Debug, Default)]
 pub struct Controllers {
@@ -154,6 +157,12 @@ impl TableReader<'_> {
         for ((name, _), controller) in declared.iter().zip(&all) {
             match SlotKey::parse(name) {
                 Some(key) => {
+                    if controller.nests_past(&all, 0) {
+                        self.report.push(format!(
+                            "controller {name} nests children deeper than \
+                             {MAX_DEPTH}; the deeper ones do not run"
+                        ));
+                    }
                     slots
                         .entry(key.clone())
                         .or_insert_with(|| ControllerSlot::empty(key))
@@ -237,12 +246,11 @@ impl TableReader<'_> {
             .flatten()
             .map(|(state, _)| state.as_str())
             .collect();
-        let position = |state: &str| names.iter().position(|n| *n == state);
         let initial_name = json
             .get("initial_state")
             .and_then(Json::as_str)
             .unwrap_or(DEFAULT_STATE);
-        let initial = position(initial_name);
+        let initial = names.iter().position(|n| *n == initial_name);
         // An empty controller is how a model switches a slot off; only a missing named
         // state is a mistake.
         if initial.is_none() && !names.is_empty() {
@@ -254,50 +262,69 @@ impl TableReader<'_> {
             .flatten()
             .map(|(state, body)| {
                 let place = format!("controller {name} state {state}");
-                let kind = if state == BUILTIN_STATE {
-                    StateKind::Builtin
-                } else if let Some(child) = state.strip_prefix(ENTRY_STATE) {
-                    let full = format!("{name}.{child}");
-                    let found = index.get_key_value(full.as_str());
-                    if found.is_none() {
-                        self.report
-                            .push(format!("{place}: no controller {full}"));
-                    }
-                    StateKind::Entry(found.map(|(child, i)| {
-                        children.insert(*child);
-                        *i
-                    }))
-                } else {
-                    StateKind::Plain
-                };
-                let transitions = body
-                    .get("transitions")
-                    .and_then(Json::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Json::as_object)
-                    .flatten()
-                    .filter_map(|(target, condition)| {
-                        let Some(to) = position(target) else {
-                            self.report
-                                .push(format!("{place}: no state {target}"));
-                            return None;
-                        };
-                        let program = self.condition(condition, &place)?;
-                        Some((program, to))
-                    })
-                    .collect();
                 State::builder()
                     .animations(self.animations(body, &place))
-                    .transitions(transitions)
+                    .transitions(self.transitions(body, &names, &place))
                     .on_entry(self.scripts(body.get("on_entry"), &place))
                     .on_exit(self.scripts(body.get("on_exit"), &place))
                     .blend(Self::blend(body.get("blend_transition")))
-                    .kind(kind)
+                    .kind(self.kind(name, state, index, children))
                     .build()
             })
             .collect();
         BedrockController { initial, states }
+    }
+
+    /// What kind of state `state` of controller `name` is; a child state looks its
+    /// controller up in `index` and records it in `children`.
+    fn kind<'n>(
+        &mut self,
+        name: &str,
+        state: &str,
+        index: &HashMap<&'n str, usize>,
+        children: &mut BTreeSet<&'n str>,
+    ) -> StateKind {
+        if state == BUILTIN_STATE {
+            return StateKind::Builtin;
+        }
+        let Some(child) = state.strip_prefix(ENTRY_STATE) else {
+            return StateKind::Plain;
+        };
+        let full = format!("{name}.{child}");
+        let found = index.get_key_value(full.as_str());
+        if found.is_none() {
+            self.report.push(format!(
+                "controller {name} state {state}: no controller {full}"
+            ));
+        }
+        StateKind::Entry(found.map(|(child, i)| {
+            children.insert(*child);
+            *i
+        }))
+    }
+
+    /// The transitions of a state `body`: conditions and the indices in `names` of the
+    /// states they lead to, in declared order; those to missing states are reported.
+    fn transitions(
+        &mut self,
+        body: &Json,
+        names: &[&str],
+        place: &str,
+    ) -> Vec<(Program, usize)> {
+        body.get("transitions")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_object)
+            .flatten()
+            .filter_map(|(target, condition)| {
+                let Some(to) = names.iter().position(|n| n == target) else {
+                    self.report.push(format!("{place}: no state {target}"));
+                    return None;
+                };
+                Some((self.condition(condition, place)?, to))
+            })
+            .collect()
     }
 
     /// The animations of a state `body`: names, or single-entry objects of name and
@@ -359,12 +386,7 @@ impl TableReader<'_> {
         )]
         match json {
             Some(Json::Number(seconds)) => {
-                let seconds = seconds.as_f64().unwrap_or(0.) as f32;
-                if seconds > 0. {
-                    Transition::Linear(seconds)
-                } else {
-                    Transition::Instant
-                }
+                Transition::from(seconds.as_f64().unwrap_or(0.) as f32)
             },
             Some(Json::Object(points)) => {
                 let mut points: Vec<(f32, f32)> = points
@@ -396,6 +418,22 @@ impl TableReader<'_> {
             self.report.push(format!("{place}: `{source}`: {error}"));
         })
         .ok()
+    }
+}
+
+impl BedrockController {
+    /// Whether a child chain below this controller, running at `depth`, goes deeper than
+    /// [`MAX_DEPTH`]. Children's names extend their parent's, so chains cannot loop.
+    fn nests_past(&self, all: &[Arc<Self>], depth: u8) -> bool {
+        self.states.iter().any(|state| match state.kind {
+            StateKind::Entry(Some(child)) => {
+                depth >= MAX_DEPTH
+                    || all
+                        .get(child)
+                        .is_some_and(|child| child.nests_past(all, depth + 1))
+            },
+            _ => false,
+        })
     }
 }
 

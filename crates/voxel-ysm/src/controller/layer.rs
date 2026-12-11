@@ -26,6 +26,17 @@ pub(crate) enum Transition {
     Curve(Arc<[(f32, f32)]>),
 }
 
+impl From<f32> for Transition {
+    /// A linear transition over `seconds`; at once when not above 0.
+    fn from(seconds: f32) -> Self {
+        if seconds > 0. {
+            Self::Linear(seconds)
+        } else {
+            Self::Instant
+        }
+    }
+}
+
 impl Transition {
     /// How far in the new animation is after `elapsed` seconds, from 0 to 1; `None` once
     /// the transition is over (at once for [`Self::Instant`]).

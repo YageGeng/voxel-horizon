@@ -6,11 +6,8 @@ use std::sync::Arc;
 use typed_builder::TypedBuilder;
 
 use super::layer::{Frame, Layer, Mix, Transition, Want};
-use super::table::{BedrockController, StateKind};
+use super::table::{BedrockController, MAX_DEPTH, StateKind};
 use crate::pose::Pose;
-
-/// How deep child controllers (`ysm-entry-*` states) nest.
-const MAX_DEPTH: u8 = 5;
 
 /// What a controller does with its slot this frame.
 pub(super) enum Outcome {
