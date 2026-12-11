@@ -106,7 +106,7 @@ fastnoise-lite = "=1.1.1"
 indexmap = "2"
 thiserror = "2"
 tracing = "0.1"
-typed-builder = "0.23"
+typed-builder = "0.24"
 
 # Development
 criterion = "0.8"
