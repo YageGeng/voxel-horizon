@@ -5,7 +5,6 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
 use voxel_ui::AvatarSettings;
@@ -16,9 +15,9 @@ use voxel_ysm::pose::Pose;
 
 use super::assets::{AvatarRig, SkinnedModel};
 use super::context::{AvatarContext, BodyYaw, HandParts, PlayerParts};
-use super::first_person::{FIRST_PERSON_SCALE, FirstPersonArms, Limb};
+use super::first_person::FirstPersonArms;
 use super::state::HeldHands;
-use super::{AvatarOwner, ExtraLock, FirstPersonGrip, HandGrip, LocalAvatar};
+use super::{AvatarOwner, ExtraLock, HandGrip, LocalAvatar};
 use voxel_player::{Hand, LocalPlayer, Player};
 
 /// Records the model and resolved texture currently worn by a player.
@@ -86,7 +85,7 @@ impl AvatarRoot {
 
 /// Where YSM puts a held item relative to its hand locator: 1/16 down, 0.1 forward, and
 /// turned -90° about X so the item's display pose reads as in a Minecraft hand.
-const LOCATOR_ITEM: Transform = Transform {
+pub(super) const LOCATOR_ITEM: Transform = Transform {
     translation: Vec3::new(0., -1. / 16., -0.1),
     rotation: Quat::from_xyzw(-FRAC_1_SQRT_2, 0., 0., FRAC_1_SQRT_2),
     scale: Vec3::ONE,
@@ -98,11 +97,23 @@ pub(super) trait SkeletonExt {
     /// `pose`'s local transform of `bone` as a Bevy transform.
     fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform;
 
+    /// Finds the hand's locator or hand joint, accepting exporter-appended numeric suffixes
+    /// and optionally restricting the search to joints under `subtree`.
+    fn find_hand_joint(&self, hand: Hand, subtree: Option<u16>) -> Option<u16>;
+
     /// The bone `hand`'s grip hangs from: its locator, else the hand, else the arm.
     fn grip(&self, hand: Hand) -> Option<u16>;
 
-    /// Where `hand`'s grip bone sits from the arm bone `root` at rest; zero without either.
-    fn reach(&self, root: Option<u16>, hand: Hand) -> Vec3;
+    /// Walks from a joint through its authored parents, including the joint itself.
+    fn ancestors(&self, bone: u16) -> impl Iterator<Item = u16>;
+
+    /// Composes a posed joint into the frame of an exclusive ancestor, or model space.
+    fn relative_pose(
+        &self,
+        pose: &Pose,
+        bone: u16,
+        ancestor: Option<u16>,
+    ) -> Transform;
 
     /// Spawns the bones under `root` in their rest pose, each hand's grip below its best
     /// bone with `grip` on it, and returns the bone entities by index. Bones without a
@@ -116,20 +127,61 @@ pub(super) trait SkeletonExt {
 }
 
 impl SkeletonExt for Skeleton {
-    fn grip(&self, hand: Hand) -> Option<u16> {
+    fn find_hand_joint(&self, hand: Hand, subtree: Option<u16>) -> Option<u16> {
         let names = match hand {
-            Hand::Main => ["RightHandLocator", "RightHand", "RightArm"],
-            Hand::Off => ["LeftHandLocator", "LeftHand", "LeftArm"],
+            Hand::Main => ["RightHandLocator", "RightHand"],
+            Hand::Off => ["LeftHandLocator", "LeftHand"],
         };
-        names.into_iter().find_map(|name| self.find(name))
+        // Some exporters append digits to conventional locator names (e.g. RightHandLocator1).
+        for name in names {
+            let candidates =
+                (0u16..).zip(&self.bones).filter(|(index, bone)| {
+                    bone.name
+                        .trim_end_matches(|c: char| c.is_ascii_digit())
+                        .eq_ignore_ascii_case(name)
+                        && subtree.is_none_or(|root| {
+                            self.ancestors(*index).any(|i| i == root)
+                        })
+                });
+            if let Some((index, _)) =
+                candidates.min_by_key(|(_, bone)| bone.name.len())
+            {
+                return Some(index);
+            }
+        }
+        None
     }
 
-    fn reach(&self, root: Option<u16>, hand: Hand) -> Vec3 {
-        let pivot =
-            |bone: u16| self.bones.get(usize::from(bone)).map(|b| b.pivot);
-        root.and_then(pivot)
-            .zip(self.grip(hand).and_then(pivot))
-            .map_or(Vec3::ZERO, |(root, grip)| grip - root)
+    fn grip(&self, hand: Hand) -> Option<u16> {
+        let shoulder = match hand {
+            Hand::Main => "RightArm",
+            Hand::Off => "LeftArm",
+        };
+        self.find_hand_joint(hand, None)
+            .or_else(|| self.find(shoulder))
+    }
+
+    /// Keeps the authored hierarchy available even when view-space entities are detached.
+    fn ancestors(&self, bone: u16) -> impl Iterator<Item = u16> {
+        // Bound by bone count so a malformed cyclic parent chain cannot spin forever.
+        std::iter::successors(Some(bone), |&i| {
+            self.bones.get(usize::from(i)).and_then(|bone| bone.parent)
+        })
+        .take(self.bones.len())
+    }
+
+    /// Accumulates parent transforms without decomposing possibly zero-scaled matrices.
+    fn relative_pose(
+        &self,
+        pose: &Pose,
+        bone: u16,
+        ancestor: Option<u16>,
+    ) -> Transform {
+        self.ancestors(bone)
+            .take_while(|&i| Some(i) != ancestor)
+            .fold(Transform::IDENTITY, |child, i| {
+                self.bone_transform(pose, i).mul_transform(child)
+            })
     }
 
     fn bone_transform(&self, pose: &Pose, bone: u16) -> Transform {
@@ -167,10 +219,9 @@ impl SkeletonExt for Skeleton {
             );
         }
         for hand in [Hand::Main, Hand::Off] {
-            let locator = self
-                .grip(hand)
-                .and_then(|bone| bones.get(usize::from(bone)));
-            if let Some(&locator) = locator {
+            if let Some(bone) = self.grip(hand)
+                && let Some(&locator) = bones.get(usize::from(bone))
+            {
                 commands.spawn((
                     HandGrip(hand),
                     grip.clone(),
@@ -260,39 +311,12 @@ impl AvatarRig {
         else {
             return;
         };
-        let holder = commands
-            .spawn((
-                Transform::from_scale(Vec3::splat(FIRST_PERSON_SCALE)),
-                Visibility::Hidden,
-                AvatarOwner(player),
-                LocalAvatar,
-                ChildOf(camera),
-            ))
-            .id();
-        let bones = arm.skeleton.spawn_bones(
+        FirstPersonArms::spawn(
             commands,
-            holder,
-            (FirstPersonGrip, AvatarOwner(player)),
+            (player, camera),
+            (&arm.skeleton, skeleton),
+            (model, material),
         );
-        let limbs = [("RightArm", Hand::Main), ("LeftArm", Hand::Off)].map(
-            |(name, hand)| {
-                let root = arm.skeleton.find(name);
-                Limb {
-                    root,
-                    reach: arm.skeleton.reach(root, hand),
-                    ..default()
-                }
-            },
-        );
-        commands.entity(holder).insert((
-            FirstPersonArms {
-                bones: bones.clone(),
-                limbs,
-            },
-            model.bundle(material, bones),
-            // The arms are part of the view, not the world.
-            NotShadowCaster,
-        ));
     }
 }
 

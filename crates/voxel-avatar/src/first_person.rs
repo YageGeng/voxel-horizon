@@ -4,12 +4,16 @@
 
 use std::f32::consts::PI;
 
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use voxel_inventory::Item;
+use voxel_ysm::geometry::Skeleton;
+use voxel_ysm::pose::Pose;
 
+use super::assets::SkinnedModel;
 use super::context::{AvatarContext, AvatarHands, HandParts};
-use super::rig::{AvatarRoot, Bone, SkeletonExt};
-use super::{AvatarOwner, LocalAvatar};
+use super::rig::{AvatarRoot, Bone, LOCATOR_ITEM, SkeletonExt};
+use super::{AvatarOwner, FirstPersonGrip, HandGrip, LocalAvatar};
 use voxel_player::{Hand, KnapArms, KnapCore, LocalPlayer};
 
 /// Seconds a newly held item takes to rise into view.
@@ -43,6 +47,8 @@ const KNAP_LANDED: Vec3 = Vec3::new(0.04, 0.01, 0.03);
 pub(super) struct FirstPersonArms {
     /// Arm bone entities by skeleton index.
     pub bones: Vec<Entity>,
+    /// Non-root bone indices and entities inside either limb subtree, precomputed at spawn.
+    limb_bones: Vec<(u16, Entity)>,
     /// Each hand's arm (main, off).
     pub limbs: [Limb; 2],
 }
@@ -52,11 +58,41 @@ pub(super) struct FirstPersonArms {
 pub(super) struct Limb {
     /// The arm's root bone.
     pub root: Option<u16>,
-    /// The hand's locator relative to the root at rest, which knapping places on its
-    /// target.
-    pub reach: Vec3,
+    /// The joint and joint-local point shared by held items and knapping.
+    pub grip: Option<(u16, Vec3)>,
     /// The hand's equip motion.
     pub equip: Equip,
+}
+
+impl Limb {
+    /// Resolves the shoulder and the point on its subtree shared by items and knapping.
+    pub(super) fn new(arm: &Skeleton, body: &Skeleton, hand: Hand) -> Self {
+        let shoulder = match hand {
+            Hand::Main => "RightArm",
+            Hand::Off => "LeftArm",
+        };
+        let root = arm.find(shoulder);
+        let grip = root.map(|root| {
+            if let Some(index) = arm.find_hand_joint(hand, Some(root)) {
+                return (index, Vec3::ZERO);
+            }
+            // Rigid arm meshes can omit all wrist joints. Both pivots are in authored
+            // model space, so their difference places the hand relative to the shoulder.
+            let offset = body
+                .find_hand_joint(hand, None)
+                .and_then(|i| body.bones.get(usize::from(i)))
+                .zip(arm.bones.get(usize::from(root)))
+                .map_or(Vec3::ZERO, |(wrist, shoulder)| {
+                    wrist.pivot - shoulder.pivot
+                });
+            (root, offset)
+        });
+        Self {
+            root,
+            grip,
+            equip: Equip::default(),
+        }
+    }
 }
 
 /// A hand lowering and rising again when what it holds changes, as in Minecraft.
@@ -84,13 +120,13 @@ trait HandPose {
     /// Places the arm in view space with the current swing and equip offsets.
     fn arm_in_view(self, swing: Option<f32>, equip: f32) -> Mat4;
 
-    /// Combines the hand placement with the model bone's local pose.
+    /// Combines the hand placement with the arm root's model-space pose.
     fn arm_transform(
         self,
         swing: Option<f32>,
         equip: f32,
         offset: Vec3,
-        local: Transform,
+        model: Transform,
     ) -> Transform;
 }
 
@@ -124,20 +160,20 @@ impl HandPose for Hand {
     }
 
     /// The transform of this hand's arm root under the first-person holder: its view
-    /// placement (`arm_in_view` moved by `offset`) followed by the bone's own pose `local`.
-    /// The placement has unit scale, so it decomposes safely; composing `local` afterwards
+    /// placement (`arm_in_view` moved by `offset`) followed by the arm root's model-space pose.
+    /// The placement has unit scale, so it decomposes safely; composing the bone transform afterwards
     /// keeps a pack's zero scale from turning the rotation into NaN.
     fn arm_transform(
         self,
         swing: Option<f32>,
         equip: f32,
         offset: Vec3,
-        local: Transform,
+        model: Transform,
     ) -> Transform {
         Transform::from_matrix(
             Mat4::from_translation(offset) * self.arm_in_view(swing, equip),
         )
-        .mul_transform(local)
+        .mul_transform(model)
     }
 }
 
@@ -208,6 +244,88 @@ type LocalArms = (
 );
 
 impl FirstPersonArms {
+    /// Spawns the first-person arm holder under `camera`, detaching the two shoulders onto
+    /// the holder, zero-scaling stray non-limb bones once, and attaching each hand's grip.
+    pub(super) fn spawn(
+        commands: &mut Commands<'_, '_>,
+        (player, camera): (Entity, Entity),
+        (arm, body): (&Skeleton, &Skeleton),
+        (model, material): (&SkinnedModel, &Handle<StandardMaterial>),
+    ) {
+        let holder = commands
+            .spawn((
+                Transform::from_scale(Vec3::splat(FIRST_PERSON_SCALE)),
+                Visibility::Hidden,
+                AvatarOwner(player),
+                LocalAvatar,
+                ChildOf(camera),
+            ))
+            .id();
+        let limbs =
+            [Hand::Main, Hand::Off].map(|hand| Limb::new(arm, body, hand));
+        let rest = Pose::rest(arm.bones.len());
+        let mut bones: Vec<Entity> = Vec::with_capacity(arm.bones.len());
+        let mut limb_bones: Vec<(u16, Entity)> = Vec::new();
+        for (index, bone) in (0u16..).zip(&arm.bones) {
+            let is_root = limbs.iter().any(|limb| limb.root == Some(index));
+            // Only joints in a limb subtree contribute geometry in first person; stray
+            // bones stay zero-scaled from spawn so `pose` never needs to touch them.
+            let in_limb = is_root
+                || arm
+                    .ancestors(index)
+                    .any(|i| limbs.iter().any(|limb| limb.root == Some(i)));
+            let parent = bone
+                .parent
+                .filter(|_| !is_root)
+                .and_then(|parent| bones.get(usize::from(parent)).copied())
+                .unwrap_or(holder);
+            let transform = if in_limb {
+                arm.bone_transform(&rest, index)
+            } else {
+                Transform::from_scale(Vec3::ZERO)
+            };
+            let entity = commands
+                .spawn((
+                    Bone,
+                    Name::new(bone.name.clone()),
+                    transform,
+                    Visibility::default(),
+                    ChildOf(parent),
+                ))
+                .id();
+            bones.push(entity);
+            if in_limb && !is_root {
+                limb_bones.push((index, entity));
+            }
+        }
+        for (hand, limb) in [Hand::Main, Hand::Off].into_iter().zip(&limbs) {
+            if let Some((bone, offset)) = limb.grip
+                && let Some(&locator) = bones.get(usize::from(bone))
+            {
+                // Both `offset` and `LOCATOR_ITEM.translation` are in the parent joint's
+                // unrotated local frame.
+                commands.spawn((
+                    HandGrip(hand),
+                    FirstPersonGrip,
+                    AvatarOwner(player),
+                    LOCATOR_ITEM
+                        .with_translation(offset + LOCATOR_ITEM.translation),
+                    ChildOf(locator),
+                ));
+            }
+        }
+        commands.entity(holder).insert((
+            Self {
+                bones: bones.clone(),
+                limb_bones,
+                limbs,
+            },
+            model.bundle(material, bones),
+            // The arms are part of the view, not the world.
+            NotShadowCaster,
+        ));
+    }
+
     /// Shows the arms and hides the body while the camera looks through the eyes, and the
     /// reverse otherwise; then poses the arms.
     pub(super) fn follow(
@@ -270,36 +388,46 @@ impl FirstPersonArms {
         }
         let [_, off_item] = items;
         let left_shown = off_item.is_some() || knap.is_some();
-        for (index, &entity) in (0u16..).zip(&self.bones) {
+        for &(index, entity) in &self.limb_bones {
+            if let Ok(mut transform) = bones.get_mut(entity) {
+                transform.set_if_neq(arm.skeleton.bone_transform(pose, index));
+            }
+        }
+        for (hand, limb) in [Hand::Main, Hand::Off].into_iter().zip(&self.limbs)
+        {
+            let Some(index) = limb.root else {
+                continue;
+            };
+            let Some(&entity) = self.bones.get(usize::from(index)) else {
+                continue;
+            };
             let Ok(mut transform) = bones.get_mut(entity) else {
                 continue;
             };
-            let local = arm.skeleton.bone_transform(pose, index);
-            let Some((hand, limb)) = [Hand::Main, Hand::Off]
-                .into_iter()
-                .zip(&self.limbs)
-                .find(|(_, limb)| limb.root == Some(index))
-            else {
-                transform.set_if_neq(local);
-                continue;
-            };
-            let lowered = limb.equip.lowered;
             if hand == Hand::Off && !left_shown {
-                transform.set_if_neq(local.with_scale(Vec3::ZERO));
+                transform.set_if_neq(Transform::from_scale(Vec3::ZERO));
                 continue;
             }
+            let lowered = limb.equip.lowered;
+            // Detached shoulders still inherit animation from their original parents.
+            let model = arm.skeleton.relative_pose(pose, index, None);
             let placed = match knap {
                 // Knapping moves the arm so its hand lands on its place by the flake.
                 Some(knap) => knap.place(
                     hand,
-                    hand.arm_transform(None, lowered, Vec3::ZERO, local),
-                    limb.reach,
+                    hand.arm_transform(None, lowered, Vec3::ZERO, model),
+                    // Follow forearm and locator animation while reaching for the flake.
+                    limb.grip.map_or(Vec3::ZERO, |(grip, offset)| {
+                        arm.skeleton
+                            .relative_pose(pose, grip, limb.root)
+                            .transform_point(offset)
+                    }),
                 ),
                 None => hand.arm_transform(
                     hands.stroke(hand),
                     lowered,
                     Vec3::Y * ARM_LIFT,
-                    local,
+                    model,
                 ),
             };
             transform.set_if_neq(placed);
@@ -366,6 +494,109 @@ mod tests {
             .expect("posed")
             .translation();
         camera.affine().inverse().transform_point3(at)
+    }
+
+    /// Parenting both shoulders under an offset joint preserves their camera and grip poses.
+    #[test]
+    fn parented_shoulders_match_root_shoulders() {
+        use crate::assets::AvatarRig;
+        use voxel_ysm::{
+            library::Source,
+            pack::{Manifest, Pack},
+        };
+
+        let source = Source::Folder(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/ysm/default"),
+        );
+        let manifest = source.manifest().expect("shipped manifest");
+        let mut files = Manifest::parse(&manifest)
+            .expect("manifest")
+            .read_source(&source, false)
+            .expect("shipped files");
+        let mut geometry: serde_json::Value =
+            serde_json::from_slice(&files["models/arm.json"])
+                .expect("shipped arms");
+        let joints = geometry["minecraft:geometry"][0]["bones"]
+            .as_array_mut()
+            .expect("bones");
+        for joint in &mut *joints {
+            if joint["parent"].is_null() {
+                joint["parent"] = "Arm".into();
+            }
+        }
+        joints.push(serde_json::json!({"name":"Arm", "pivot":[1,27,-2]}));
+        joints.push(serde_json::json!({"name":"bb_main", "pivot":[0,4,0]}));
+
+        // Move the shoulder by the same animated offset, once locally and once via its parent.
+        let [mut original, mut parented] = ["RightArm", "Arm"].map(|joint| {
+            if joint == "Arm" {
+                let bytes = serde_json::to_vec(&geometry).expect("geometry");
+                files.insert("models/arm.json".into(), bytes);
+            }
+            let animation = serde_json::json!({
+                "animations": {"parallel0": {
+                    "loop": true,
+                    "bones": {joint: {"position": [2, 3, 4]}}
+                }}
+            });
+            let bytes = serde_json::to_vec(&animation).expect("animation");
+            files.insert("animations/fp.arm.animation.json".into(), bytes);
+            let spec = Manifest::parse(&manifest).expect("manifest");
+            let (pack, _) = Pack::build(spec, &files, None).expect("pack");
+            AvatarRig::test_app(pack)
+        });
+        for app in [&mut original, &mut parented] {
+            app.insert_resource(PlayerView::First);
+            spawn_player(app, Look::default());
+            for _ in 0..12 {
+                app.update();
+            }
+        }
+        for name in ["RightArm", "RightHandLocator"] {
+            assert!(
+                arm_bone_in_view(&mut original, name)
+                    .abs_diff_eq(arm_bone_in_view(&mut parented, name), 1e-6),
+                "{name}"
+            );
+        }
+        let world = parented.world_mut();
+        let body = world.query::<&AvatarRoot>().single(world).expect("body");
+        let parent = body
+            .pack
+            .arm
+            .as_ref()
+            .expect("arm")
+            .skeleton
+            .find("Arm")
+            .expect("parent");
+        assert!(
+            body.animator
+                .arm_pose()
+                .expect("pose")
+                .bone(parent)
+                .position
+                .length()
+                > 0.1
+        );
+        let (holder, arms) = world
+            .query::<(Entity, &FirstPersonArms)>()
+            .single(world)
+            .expect("arms");
+        for &entity in &arms.bones {
+            let name = world.get::<Name>(entity).expect("joint").as_str();
+            if matches!(name, "RightArm" | "LeftArm") {
+                assert_eq!(
+                    world.get::<ChildOf>(entity).expect("shoulder").parent(),
+                    holder
+                );
+            } else if matches!(name, "Arm" | "bb_main") {
+                assert_eq!(
+                    world.get::<Transform>(entity).expect("stray").scale,
+                    Vec3::ZERO
+                );
+            }
+        }
     }
 
     /// While knapping each hand reaches its place by the flake, and the hammer hand rises

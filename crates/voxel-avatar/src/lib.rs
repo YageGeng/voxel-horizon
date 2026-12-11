@@ -277,47 +277,54 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets/ysm/default");
         let (pack, _) = Pack::read_dir(&root).expect("shipped pack");
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            bevy::transform::TransformPlugin,
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<Image>()
-        .init_asset::<StandardMaterial>()
-        .init_asset::<SkinnedMeshInverseBindposes>()
-        .init_resource::<PlayerView>()
-        .init_resource::<CameraMode>()
-        // Fixed frames, so blends finish in a known number of updates.
-        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_secs_f64(1. / 60.),
-        ));
-        let pack = Arc::new(pack);
-        let rig = app
-            .world_mut()
-            .run_system_once(move |mut stores: RigStores<'_>| {
-                let loaded = LoadedPack {
-                    sounds: default(),
-                    pack: Arc::clone(&pack),
-                    textures: Vec::new(),
-                };
-                stores.rig("default".to_owned(), loaded)
-            })
-            .expect("uploads");
-        app.world_mut().insert_resource(AvatarAssets {
-            rigs: [("default".to_owned(), rig)].into(),
-        });
-        app.add_systems(
-            Update,
-            (
-                AvatarAssets::attach,
-                AvatarRoot::animate,
-                FirstPersonArms::follow,
-            )
-                .chain(),
-        );
-        app
+        assets::AvatarRig::test_app(pack)
+    }
+
+    impl assets::AvatarRig {
+        /// Drives the normal attachment and pose systems with a specified test pack.
+        pub(crate) fn test_app(pack: Pack) -> App {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                bevy::transform::TransformPlugin,
+            ))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_resource::<PlayerView>()
+            .init_resource::<CameraMode>()
+            // Fixed frames, so blends finish in a known number of updates.
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(1. / 60.),
+            ));
+            let pack = Arc::new(pack);
+            let rig = app
+                .world_mut()
+                .run_system_once(move |mut stores: RigStores<'_>| {
+                    let loaded = LoadedPack {
+                        sounds: default(),
+                        pack: Arc::clone(&pack),
+                        textures: Vec::new(),
+                    };
+                    stores.rig("default".to_owned(), loaded)
+                })
+                .expect("uploads");
+            app.world_mut().insert_resource(AvatarAssets {
+                rigs: [("default".to_owned(), rig)].into(),
+            });
+            app.add_systems(
+                Update,
+                (
+                    AvatarAssets::attach,
+                    AvatarRoot::animate,
+                    FirstPersonArms::follow,
+                )
+                    .chain(),
+            );
+            app
+        }
     }
 
     /// Spawns a player looking `look`, as the game would.
