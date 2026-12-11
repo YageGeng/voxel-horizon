@@ -171,6 +171,7 @@ impl Player {
             .with_child((
                 Camera3d::default(),
                 PlayerCamera,
+                voxel_audio::GAME_LISTENER,
                 StreamingAnchor,
                 // Streaming may run before Bevy first propagates this new child transform.
                 GlobalTransform::from_translation(

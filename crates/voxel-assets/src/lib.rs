@@ -13,6 +13,7 @@ mod lang;
 mod loader;
 mod path;
 mod recipes;
+mod sound;
 mod state;
 mod texture_array;
 
@@ -29,6 +30,7 @@ pub use icons::ItemIcons;
 pub use items::{BlockItemPoses, ItemDef, ItemRegistry, Tool};
 pub use lang::Translations;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
+pub use sound::{SoundBank, SoundClip, SoundClipError, SoundVariant};
 pub use state::{AfterLoading, GameState};
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
 
@@ -37,6 +39,11 @@ pub struct VoxelAssetsPlugin;
 
 impl Plugin for VoxelAssetsPlugin {
     fn build(&self, app: &mut App) {
+        // Content-only apps load the same Ogg assets without opening an audio device.
+        if !app.world().contains_resource::<Assets<AudioSource>>() {
+            app.init_asset::<AudioSource>()
+                .init_asset_loader::<bevy::audio::AudioLoader>();
+        }
         app.init_state::<GameState>()
             .init_asset::<TextAsset>()
             .register_asset_loader(TextLoader)

@@ -91,7 +91,7 @@ impl CameraMode {
     }
 
     /// F4 switches between the player camera and the free spectator camera;
-    /// streaming follows whichever camera is active. The render crate gives the interface
+    /// streaming and spatial listening follow the active camera. The render crate gives the interface
     /// to the camera that presents the frame.
     pub(crate) fn toggle(
         mut commands: Commands<'_, '_>,
@@ -129,9 +129,13 @@ impl CameraMode {
                 state.pitch = pitch;
             }
             if active {
-                commands.entity(entity).insert(StreamingAnchor);
+                commands
+                    .entity(entity)
+                    .insert((StreamingAnchor, voxel_audio::GAME_LISTENER));
             } else {
-                commands.entity(entity).remove::<StreamingAnchor>();
+                commands
+                    .entity(entity)
+                    .remove::<(StreamingAnchor, SpatialListener)>();
             }
         }
         tracing::info!("camera mode: {:?}", *mode);

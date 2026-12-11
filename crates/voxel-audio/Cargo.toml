@@ -1,0 +1,22 @@
+[package]
+name = "voxel-audio"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+rodio = { workspace = true }
+sofar = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+tracing = { workspace = true }
+typed-builder = { workspace = true }

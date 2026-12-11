@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/voxel-assets",
+    "crates/voxel-audio",
     "crates/voxel-block",
     "crates/voxel-chunk",
     "crates/voxel-game",
@@ -61,6 +62,7 @@ mem_forget = "warn"
 [workspace.dependencies]
 # Internal crates
 voxel-assets = { path = "crates/voxel-assets" }
+voxel-audio = { path = "crates/voxel-audio" }
 voxel-block = { path = "crates/voxel-block" }
 voxel-chunk = { path = "crates/voxel-chunk" }
 voxel-inventory = { path = "crates/voxel-inventory" }
@@ -83,6 +85,10 @@ bevy = { version = "0.20.1", features = [
     "system_font_discovery",
 ] }
 bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
+# The Vorbis decoder used by Bevy audio, also used to validate packed clips.
+lewton = "0.10"
+rodio = { version = "=0.22", default-features = false }
+sofar = { version = "0.4", default-features = false, features = ["dsp"] }
 wgpu-types = "=30"
 
 # Math

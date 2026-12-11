@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-assets = { workspace = true }
+voxel-audio = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-inventory = { workspace = true }

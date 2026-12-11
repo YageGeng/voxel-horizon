@@ -37,6 +37,10 @@ pub(crate) enum ContentKind {
     ItemData,
     /// `assets/<ns>/lang/<locale>.json`, display strings by key.
     Lang,
+    /// A namespace's sound event definitions.
+    SoundEvents,
+    /// An Ogg Vorbis file under the namespace's sounds directory.
+    SoundClip,
 }
 
 impl ContentKind {
@@ -75,6 +79,15 @@ impl ContentKind {
 
     /// Kind and id path of a file under `assets/<ns>/`.
     fn asset(rest: &str) -> Option<(ContentKind, String)> {
+        if rest == "sounds.json" {
+            return Some((Self::SoundEvents, "sounds".to_owned()));
+        }
+        if let Some(name) = rest.strip_prefix("sounds/") {
+            return Some((
+                Self::SoundClip,
+                name.strip_suffix(".ogg")?.to_owned(),
+            ));
+        }
         if let Some(name) = rest.strip_prefix("blockstates/") {
             return Some((
                 ContentKind::BlockState,
@@ -236,7 +249,14 @@ mod tests {
             assert_eq!(kind_of(path), Some((kind, id.to_owned())), "{path}");
         }
         assert_eq!(kind_of("content/readme.txt"), None);
-        assert_eq!(kind_of("content/assets/horizon/sounds/a.ogg"), None);
+        assert_eq!(
+            kind_of("content/assets/horizon/sounds/a.ogg"),
+            Some((ContentKind::SoundClip, "horizon:a".into()))
+        );
+        assert_eq!(
+            kind_of("content/assets/other/sounds.json"),
+            Some((ContentKind::SoundEvents, "other:sounds".into()))
+        );
     }
 
     /// Malformed names are errors, not silently skipped files.

@@ -9,8 +9,8 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, GameState, Generator, Hotbar,
-    ItemIcons, ItemRegistry, Items, Recipes, Translations, VoxelAssetsPlugin,
-    WorldSeed,
+    ItemIcons, ItemRegistry, Items, Recipes, SoundBank, Translations,
+    VoxelAssetsPlugin, WorldSeed,
 };
 use voxel_block::{BiomeTint, DisplayTransform, Face, Layer, SupportType};
 use voxel_inventory::{Item, ItemStack};
@@ -71,6 +71,16 @@ fn real_content_reaches_in_game() {
         *app.world().resource::<State<GameState>>().get(),
         GameState::InGame
     );
+    let sounds = app.world().resource::<SoundBank>();
+    let sources = app.world().resource::<Assets<AudioSource>>();
+    for name in [
+        "horizon:ui.chime",
+        "horizon:ambient.wind",
+        "horizon:music.dusk",
+    ] {
+        let variant = sounds.select(&name.parse().unwrap()).expect(name);
+        assert!(sources.contains(variant.clip.handle().id()), "{name}");
+    }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
     assert_eq!(blocks.0.block_count(), 39);

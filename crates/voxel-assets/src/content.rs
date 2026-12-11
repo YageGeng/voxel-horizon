@@ -176,6 +176,7 @@ pub(crate) struct Content {
     pub(crate) worldgen: Generator,
     pub(crate) hotbar: Hotbar,
     pub(crate) translations: Translations,
+    pub(crate) sounds: crate::SoundBank,
     /// Counts for the load log.
     pub(crate) stats: ContentStats,
 }

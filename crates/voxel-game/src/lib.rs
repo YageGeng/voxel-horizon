@@ -52,6 +52,7 @@ impl Plugin for GamePlugin {
                 }),
             FreeCameraPlugin,
             VoxelAssetsPlugin,
+            voxel_audio::VoxelAudioPlugin,
             VoxelRenderPlugin,
             VoxelWorldPlugin,
             SectionCulling::Cull,
@@ -96,7 +97,7 @@ impl GamePlugin {
     const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
 
     /// Default log filter; `RUST_LOG` overrides it at runtime.
-    const LOG_FILTER: &str = "info,wgpu=error,naga=warn";
+    const LOG_FILTER: &str = "info,wgpu=error,naga=warn,sofar=warn";
 
     /// Resolves the submission backend before camera creation, retaining explicit benchmark and CLI choices.
     fn configure_terrain(

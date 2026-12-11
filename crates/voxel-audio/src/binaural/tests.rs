@@ -1,0 +1,308 @@
+//! Offline acoustic checks use the same request, transform and decoding path as the device mixer.
+
+use std::sync::Arc;
+
+use bevy::ecs::system::RunSystemOnce;
+use bevy::state::app::StatesPlugin;
+use voxel_assets::{GameState, SoundClip};
+
+use super::*;
+use crate::{
+    AudioPlayback, GAME_LISTENER, SoundPosition, SoundRequest, VoiceId,
+    VoxelAudioPlugin,
+};
+
+/// A headless scene with transform propagation and encoded clips.
+struct Scene {
+    app: App,
+    listener: Entity,
+    clip: SoundClip,
+}
+
+impl Scene {
+    /// Installs the production renderer without opening a device.
+    fn new(bytes: &[u8]) -> Self {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            StatesPlugin,
+            bevy::transform::TransformPlugin,
+        ))
+        .insert_state(GameState::InGame)
+        .init_asset::<AudioSource>()
+        .add_plugins(VoxelAudioPlugin);
+        app.finish();
+        app.cleanup();
+        let listener = app.world_mut().spawn(GAME_LISTENER).id();
+        let clip = SoundClip::from_bytes(
+            Arc::from(bytes),
+            &mut app.world_mut().resource_mut::<Assets<AudioSource>>(),
+        )
+        .expect("valid packed clip");
+        Self {
+            app,
+            listener,
+            clip,
+        }
+    }
+
+    /// Receives the stereo stream that Bevy would hand to its device sink.
+    fn play(
+        &mut self,
+        position: SoundPosition,
+        pitch: f32,
+        looping: bool,
+    ) -> BinauralStream {
+        let request = SoundRequest::builder()
+            .source(self.clip.clone())
+            .position(position)
+            .pitch(pitch)
+            .looping(looping)
+            .build();
+        let voice: VoiceId = self
+            .app
+            .world_mut()
+            .run_system_once_with(
+                |In(request): In<SoundRequest>,
+                 mut audio: AudioPlayback<'_, '_>| {
+                    audio.play(request)
+                },
+                request,
+            )
+            .expect("playback system")
+            .expect("valid voice");
+        self.app.world_mut().run_schedule(PostUpdate);
+        let world = self.app.world();
+        let handle = &world
+            .get::<AudioPlayer<BinauralSound>>(voice.entity())
+            .expect("propagated stereo voice")
+            .0;
+        world
+            .resource::<Assets<BinauralSound>>()
+            .get(handle)
+            .expect("resident voice")
+            .decoder()
+    }
+}
+
+/// Computes ear energy and a normalized high-frequency measure, independent of overall gain.
+fn ear_response(samples: &[f32], channel: usize) -> (f64, f64) {
+    let mut energy = 0.;
+    let mut difference = 0.;
+    let mut last = 0.;
+    for x in samples
+        .iter()
+        .skip(channel)
+        .step_by(2)
+        .copied()
+        .map(f64::from)
+    {
+        energy += x * x;
+        difference += (x - last).powi(2);
+        last = x;
+    }
+    (energy, difference / energy)
+}
+
+const WIND: &[u8] = include_bytes!(
+    "../../../../assets/content/assets/horizon/sounds/ambient/wind.ogg"
+);
+const CHIME: &[u8] = include_bytes!(
+    "../../../../assets/content/assets/horizon/sounds/ui/chime.ogg"
+);
+
+/// Front/back and elevation change the spectrum even on the midline; distance changes gain.
+#[test]
+fn measured_filters_encode_elevation_and_front_back() {
+    let mut scene = Scene::new(WIND);
+    let mut response = |p| {
+        let stereo: Vec<_> = scene
+            .play(SoundPosition::World(p), 1., false)
+            // Compare the primed block, independently of the streaming worker's scheduling.
+            .take(3072)
+            .collect();
+        assert_eq!(stereo.len(), 3072);
+        ear_response(&stereo, 0)
+    };
+    let (front, front_colour) = response(Vec3::NEG_Z);
+    let (_, rear_colour) = response(Vec3::Z);
+    let (_, up_colour) = response(Vec3::Y);
+    let (_, down_colour) = response(Vec3::NEG_Y);
+    let (distant, _) = response(2. * Vec3::NEG_Z);
+    assert!(
+        (front_colour / rear_colour - 1.).abs() > 0.02,
+        "{front_colour} {rear_colour}"
+    );
+    assert!(
+        (up_colour / down_colour - 1.).abs() > 0.02,
+        "{up_colour} {down_colour}"
+    );
+    assert!((distant / front - 1. / 16.).abs() < 1e-4);
+}
+
+/// The same live stream swaps ears when the listener turns and when its owner moves, across dry loops.
+#[test]
+fn moving_emitter_and_turning_listener_steer_the_existing_loop() {
+    let mut scene = Scene::new(CHIME);
+    let owner = scene
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(Vec3::NEG_X))
+        .id();
+    let mut stream = scene.play(SoundPosition::Attached(owner), 1., true);
+    for step in 0..3 {
+        match step {
+            1 => {
+                scene
+                    .app
+                    .world_mut()
+                    .get_mut::<Transform>(scene.listener)
+                    .unwrap()
+                    .rotation = Quat::from_rotation_y(std::f32::consts::PI)
+            },
+            2 => {
+                scene
+                    .app
+                    .world_mut()
+                    .get_mut::<Transform>(owner)
+                    .unwrap()
+                    .translation = Vec3::X
+            },
+            _ => {},
+        }
+        scene.app.world_mut().run_schedule(PostUpdate);
+        // Discard the crossfade, then consume more than one full 0.5-second source loop.
+        let samples: Vec<_> = stream.by_ref().skip(1024).take(60_000).collect();
+        assert_eq!(samples.len(), 60_000);
+        let left = ear_response(&samples, 0).0;
+        let right = ear_response(&samples, 1).0;
+        if step == 1 {
+            assert!(right > left, "{left} {right}");
+        } else {
+            assert!(left > right, "{left} {right}");
+        }
+    }
+}
+
+/// A one-shot drains the FIR history once; pitching the dry source halves only its dry duration.
+#[test]
+fn pitch_and_one_shot_tail_at_the_measurement_rate() {
+    let mut scene = Scene::new(CHIME);
+    let tail = scene
+        .app
+        .world()
+        .resource::<HrtfProfile>()
+        .plan
+        .filter_len()
+        - 1;
+    let dry = scene
+        .app
+        .world()
+        .resource::<Assets<AudioSource>>()
+        .get(scene.clip.handle())
+        .unwrap();
+    use rodio::Source;
+    // Keep one continuous dry span, matching the resampler's phase across all packet boundaries.
+    let dry = DrySound::new(&scene.clip, dry, false);
+    let resampled = |pitch| {
+        rodio::source::UniformSourceIterator::new(
+            dry.decoder().speed(pitch),
+            std::num::NonZeroU16::MIN,
+            stream::RATE,
+        )
+        .count()
+    };
+    let frames = resampled(1.);
+    let doubled = resampled(2.);
+    let normal = scene
+        .play(SoundPosition::World(Vec3::ZERO), 1., false)
+        .count()
+        / 2;
+    let fast = scene
+        .play(SoundPosition::World(Vec3::ZERO), 2., false)
+        .count()
+        / 2;
+    assert_eq!(normal, frames + tail);
+    assert_eq!(fast, doubled + tail);
+    assert!(
+        doubled.abs_diff(frames / 2) < frames / 200,
+        "normal={normal}, fast={fast}, tail={tail}"
+    );
+}
+
+/// A large radial move with sub-threshold rotation changes live gain while retaining the published direction.
+#[test]
+fn radial_motion_updates_only_the_distance_fader() {
+    let scene = Scene::new(CHIME);
+    let world = scene.app.world();
+    let clip = world
+        .resource::<Assets<AudioSource>>()
+        .get(scene.clip.handle())
+        .unwrap();
+    let emitter = SpatialEmitter {
+        dry: DrySound::new(&scene.clip, clip, true),
+        pitch: 1.,
+    };
+    let profile = world.resource::<HrtfProfile>();
+    let mut moving = BinauralSound::new(profile, emitter.clone(), Vec3::X);
+    let mut actual = moving.decoder();
+    let reference = BinauralSound::new(profile, emitter, Vec3::X);
+    let mut expected = reference.decoder();
+    moving.steer(profile, Vec3::new(2., 0.001, 0.));
+    assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::X);
+    // Past the gain ramp and filter tail, both voices must differ only by inverse-square gain.
+    let skip = 2 * (BLOCK + profile.plan.filter_len());
+    let gain = distance_gain(Vec3::new(2., 0.001, 0.));
+    let mut energy = 0.;
+    for (sample, dry) in actual
+        .by_ref()
+        .skip(skip)
+        .zip(expected.by_ref().skip(skip))
+        .take(4096)
+    {
+        energy += dry * dry;
+        assert!((sample - dry * gain).abs() < 1e-5);
+    }
+    assert!(energy > 0.01);
+    moving.steer(profile, Vec3::Y);
+    assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::Y);
+}
+
+/// Both custom source types have an actual backend reader after plugin finalization in either order.
+#[test]
+fn backend_registration_is_independent_of_plugin_order() {
+    use bevy::audio::AudioPlugin;
+    for backend_first in [true, false] {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .insert_state(GameState::InGame);
+        if backend_first {
+            app.add_plugins((AudioPlugin::default(), VoxelAudioPlugin));
+        } else {
+            app.add_plugins((VoxelAudioPlugin, AudioPlugin::default()));
+        }
+        app.finish();
+        app.cleanup();
+        app.update();
+        let world = app.world();
+        let schedule = world.resource::<Schedules>().get(PostUpdate).unwrap();
+        let volume = world.component_id::<GlobalVolume>().unwrap();
+        for assets in [
+            world.component_id::<Assets<BinauralSound>>().unwrap(),
+            world.component_id::<Assets<DrySound>>().unwrap(),
+        ] {
+            // The backend reads both global volume and the source assets. HRTF steering writes the latter.
+            assert!(
+                schedule.systems_with_access().unwrap().any(|(_, system)| {
+                    let access = system.access().to_filtered_access_set();
+                    let access = access.combined_access();
+                    access.has_read(volume)
+                        && access.has_read(assets)
+                        && !access.has_write(assets)
+                }),
+                "missing audio backend reader, backend_first={backend_first}"
+            );
+        }
+    }
+}

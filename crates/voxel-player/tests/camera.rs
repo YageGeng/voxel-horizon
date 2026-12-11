@@ -66,6 +66,23 @@ fn f4_enables_spectator_with_player_view() {
     assert!((pitch + 0.3).abs() < 1e-3, "{pitch}");
 }
 
+/// Exactly one active camera supplies listener transforms across both directions of an F4 switch.
+#[test]
+fn listener_follows_the_active_camera() {
+    let mut app = common::player_app(true);
+    for switches in 0..=2 {
+        if switches > 0 {
+            key(&mut app, KeyCode::F4, Key::F4);
+        }
+        let world = app.world_mut();
+        let mut listeners = world.query_filtered::<(&Camera, Has<SpectatorCamera>), With<SpatialListener>>();
+        let (camera, is_spectator) =
+            listeners.single(world).expect("one listener");
+        assert!(camera.is_active);
+        assert_eq!(is_spectator, switches == 1);
+    }
+}
+
 /// All nine key labels persist, including empty slots, and idle frames do no text layout.
 #[test]
 fn nine_hotbar_digits_persist_without_idle_text_changes() {

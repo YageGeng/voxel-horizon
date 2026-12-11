@@ -23,6 +23,7 @@ use crate::handles::LoadingHandles;
 use crate::items::{ItemBaker, ItemRegistry};
 use crate::path::ContentKind;
 use crate::recipes::RecipeResolver;
+use crate::sound::{SoundBank, SoundClip, SoundFile};
 use crate::{
     BlockTextures, Blocks, ContentError, Generator, Hotbar, ItemIcons, Items,
     KnappingRecipes, OpaqueTexels, Recipes, TextAsset, TextureArrayBuilder,
@@ -82,6 +83,10 @@ struct ContentFiles {
     /// Display strings by `<ns>:<locale>`, merged in this order so later namespaces win.
     #[builder(default)]
     lang: BTreeMap<ResourceLocation, BTreeMap<String, String>>,
+    #[builder(default)]
+    sound_files: BTreeMap<ResourceLocation, SoundFile>,
+    #[builder(default)]
+    sound_clips: BTreeMap<ResourceLocation, SoundClip>,
 }
 
 impl ContentFiles {
@@ -132,6 +137,9 @@ impl ContentFiles {
             ContentKind::Lang => {
                 self.lang.insert(id, serde_json::from_str(text)?);
             },
+            ContentKind::SoundEvents => {
+                self.sound_files.insert(id, serde_json::from_str(text)?);
+            },
             ContentKind::Worldgen if default_ns => {
                 self.worldgen = Some(serde_json::from_str(text)?);
             },
@@ -140,6 +148,7 @@ impl ContentFiles {
             },
             ContentKind::Worldgen
             | ContentKind::Hotbar
+            | ContentKind::SoundClip
             | ContentKind::Texture => {},
         }
         Ok(())
@@ -172,6 +181,7 @@ pub(crate) struct ContentAssets<'w> {
     texts: Res<'w, Assets<TextAsset>>,
     shader_buffers: ResMut<'w, Assets<ShaderBuffer>>,
     images: ResMut<'w, Assets<Image>>,
+    audio: Res<'w, Assets<AudioSource>>,
     /// The GPU, absent in headless apps (no layer check there).
     device: Option<Res<'w, RenderDevice>>,
 }
@@ -224,6 +234,20 @@ impl ContentAssets<'_> {
                 continue;
             };
             files.namespaces.insert(id.namespace().to_owned());
+            if kind == ContentKind::SoundClip {
+                let clip = handle.clone().try_typed::<AudioSource>().map_err(
+                    |error| failed(format!("not an audio source: {error:?}")),
+                )?;
+                let source = self
+                    .audio
+                    .get(&clip)
+                    .ok_or_else(|| failed("audio source not loaded".into()))?;
+                // Bevy assumes AudioSource can be decoded. Report an invalid header at pack load instead.
+                let clip = SoundClip::loaded(clip, source)
+                    .map_err(|error| failed(error.to_string()))?;
+                files.sound_clips.insert(id, clip);
+                continue;
+            }
             if kind == ContentKind::Texture {
                 let image = handle
                     .clone()
@@ -252,6 +276,10 @@ impl ContentAssets<'_> {
     ) -> Result<Content, ContentError> {
         let mut files = self.collect(handles)?;
 
+        let sounds = SoundBank::from_files(
+            std::mem::take(&mut files.sound_files),
+            &files.sound_clips,
+        )?;
         let mut array = TextureArrayBuilder::default();
         // Fluid textures keep their own edge: flowing water is twice the block edge, like vanilla's.
         let mut fluids = TextureArrayBuilder::default();
@@ -411,6 +439,7 @@ impl ContentAssets<'_> {
             .worldgen(Generator(Arc::new(generator)))
             .hotbar(hotbar)
             .translations(translations)
+            .sounds(sounds)
             .stats(stats)
             .build())
     }
