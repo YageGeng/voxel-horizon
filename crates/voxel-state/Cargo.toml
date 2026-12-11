@@ -3,9 +3,16 @@ name = "voxel-state"
 edition.workspace = true
 version.workspace = true
 
+[features]
+# The renderer extracts the shared clock into its render world.
+client = ["bevy/bevy_render"]
+
 [lints]
 workspace = true
 
 [dependencies]
+# Internal crates
+voxel-core = { workspace = true }
+
 # Engine
 bevy = { workspace = true }

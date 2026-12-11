@@ -11,6 +11,16 @@ use super::{Level, SaveError};
 pub struct SaveRoot(pub PathBuf);
 
 impl SaveRoot {
+    /// Shared content cache inside this save root.
+    pub const YSM_CACHE: &str = "ysm_cache";
+
+    /// Identifies the cache while preserving older worlds that already used the directory name.
+    fn is_model_cache(&self, dir: &Path) -> bool {
+        dir == self.0.join(Self::YSM_CACHE)
+            && !dir.join(Level::FILE).exists()
+            && !dir.join("checkpoint.json").exists()
+    }
+
     /// Characters the vanilla game's world folders replace, unsafe on some file system.
     const RESERVED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
@@ -53,7 +63,7 @@ impl SaveRoot {
         let mut worlds: Vec<_> = entries
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
-                path.is_dir().then(|| {
+                (path.is_dir() && !self.is_model_cache(&path)).then(|| {
                     let level = Level::read(&path);
                     (path, level)
                 })
@@ -89,7 +99,8 @@ impl SaveRoot {
         };
         let mut folder = self.0.join(clean);
         let mut number = 2;
-        while folder.exists() {
+        // Reserve the cache name even before the first multiplayer download.
+        while self.is_model_cache(&folder) || folder.exists() {
             folder = self.0.join(format!("{clean} ({number})"));
             number += 1;
         }
@@ -101,7 +112,7 @@ impl SaveRoot {
     /// # Errors
     /// [`SaveError`] when `dir` lies elsewhere or cannot be removed.
     pub fn delete(&self, dir: &Path) -> Result<(), SaveError> {
-        if dir.parent() != Some(self.0.as_path()) {
+        if dir.parent() != Some(self.0.as_path()) || self.is_model_cache(dir) {
             return Err(SaveError::Corrupt(format!(
                 "{} is not a world of {}",
                 dir.display(),
@@ -178,6 +189,14 @@ mod tests {
             .unwrap();
             dir
         };
+        std::fs::create_dir_all(root.0.join(SaveRoot::YSM_CACHE))
+            .expect("cache");
+        assert_eq!(
+            root.new_folder(SaveRoot::YSM_CACHE),
+            root.0.join("ysm_cache (2)")
+        );
+        root.delete(&root.0.join(SaveRoot::YSM_CACHE))
+            .expect_err("cache is not a world");
         let old = write("Home", 10);
         let new = write("Home", 20);
         assert_eq!(new, root.0.join("Home (2)"));

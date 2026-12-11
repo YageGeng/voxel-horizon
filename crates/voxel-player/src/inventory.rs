@@ -2,12 +2,12 @@
 use bevy::prelude::*;
 use voxel_world::DroppedItem;
 
-use crate::{CameraMode, PhysicsPos, Player};
+use crate::{CameraMode, LocalPlayer, PhysicsPos, Player};
 use voxel_inventory::{Container, Item, ItemStack};
 
 /// The first nine cells form the hotbar and precede main storage in pickup order; the last
 /// cell is the off hand, which only the player fills.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
     /// Storage shared by the HUD, player interactions and menus of other containers.
     pub slots: Container<{ Self::SLOTS }>,
@@ -25,7 +25,7 @@ impl Inventory {
     pub const OFFHAND: usize = Self::HOTBAR * 4;
     /// The hotbar and main storage, the cells pickup may fill.
     pub const STORAGE: std::ops::Range<usize> = 0..Self::OFFHAND;
-    pub const SLOTS: usize = Self::OFFHAND + 1;
+    pub const SLOTS: usize = voxel_inventory::PLAYER_INVENTORY_SLOTS;
     /// Cells of the crafting grid, a crafting table's 3×3.
     pub const CRAFTING: usize = 9;
 
@@ -96,34 +96,41 @@ impl Inventory {
     pub(crate) fn pick_up(
         mut commands: Commands<'_, '_>,
         mode: Res<'_, CameraMode>,
-        player: Single<'_, '_, &PhysicsPos, With<Player>>,
-        mut inventory: ResMut<'_, Self>,
+        mut players: Query<
+            '_,
+            '_,
+            (&PhysicsPos, &mut Self, Has<LocalPlayer>),
+            With<Player>,
+        >,
         mut drops: Query<'_, '_, (Entity, &mut DroppedItem)>,
         mut full: MessageWriter<'_, InventoryFull>,
     ) {
-        if *mode != CameraMode::Player {
-            return;
-        }
-        let body = player.body();
-        for (entity, mut item) in &mut drops {
-            let center = item.position();
-            if !item.ready()
-                || center.distance_squared(center.clamp(body.min, body.max))
-                    > 1.4 * 1.4
-            {
+        for (pos, mut inventory, local) in &mut players {
+            if local && *mode != CameraMode::Player {
                 continue;
             }
-            if item.collect_within(
-                &mut inventory.bypass_change_detection().slots,
-                Self::STORAGE,
-            ) > 0
-            {
-                inventory.set_changed();
-            }
-            if item.stack().count == 0 {
-                commands.entity(entity).despawn();
-            } else {
-                full.write(InventoryFull);
+            let body = pos.body();
+            for (entity, mut item) in &mut drops {
+                let center = item.position();
+                // A previous player in this step may have picked up the whole stack.
+                if !item.ready()
+                    || center.distance_squared(center.clamp(body.min, body.max))
+                        > 1.4 * 1.4
+                {
+                    continue;
+                }
+                if item.collect_within(
+                    &mut inventory.bypass_change_detection().slots,
+                    Self::STORAGE,
+                ) > 0
+                {
+                    inventory.set_changed();
+                }
+                if item.stack().count == 0 {
+                    commands.entity(entity).despawn();
+                } else if local {
+                    full.write(InventoryFull);
+                }
             }
         }
     }

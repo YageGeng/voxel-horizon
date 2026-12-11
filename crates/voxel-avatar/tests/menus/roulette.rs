@@ -8,7 +8,7 @@ use serde_json::{Value as Json, json};
 
 use super::avatar_screen::avatar_scene;
 use super::common;
-use common::{key, named, press, settle, tap};
+use common::{key, local_player, named, press, settle, tap};
 use voxel_avatar::{AvatarLibrary, AvatarRoot, ExtraLock};
 use voxel_ui::GameSettings;
 
@@ -177,7 +177,8 @@ fn alt_l_toggles_the_lock() {
     tap(&mut app, KeyCode::KeyL);
     key(&mut app, KeyCode::AltLeft, ButtonState::Released);
     app.update();
-    assert!(app.world().resource::<ExtraLock>().0);
+    let world = app.world();
+    assert!(world.get::<ExtraLock>(local_player(world)).unwrap().0);
     tap(&mut app, KeyCode::KeyZ);
     press(&mut app, "Roulette slot 1");
     key(&mut app, KeyCode::KeyW, ButtonState::Pressed);

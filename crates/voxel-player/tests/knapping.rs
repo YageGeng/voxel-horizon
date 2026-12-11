@@ -27,7 +27,7 @@ fn scene() -> App {
 /// Stands the player in `app` with the scene's flint, looking at the sky.
 fn stage(mut app: App) -> App {
     let flint = common::item(&app, "flint");
-    app.world_mut().resource_mut::<Inventory>().slots = [
+    common::inventory_mut(&mut app).slots = [
         (0, ItemStack::new(flint, 2)),
         (Inventory::OFFHAND, ItemStack::new(flint, 3)),
     ]
@@ -74,15 +74,14 @@ fn right_click(app: &mut App) {
 
 /// How many items the bag holds in `slot`.
 fn count(app: &App, slot: usize) -> u8 {
-    app.world()
-        .resource::<Inventory>()
+    common::inventory(app)
         .stack(slot)
         .map_or(0, |stack| stack.count)
 }
 
 /// The knapping state.
 fn state(app: &App) -> &Knapping {
-    app.world().resource::<Knapping>()
+    common::local_component::<Knapping>(app)
 }
 
 /// The cells knocked off so far; zero when not striking.
@@ -123,8 +122,7 @@ fn blocks_and_single_flint_do_not_knap() {
     right_click(&mut app);
     assert!(!state(&app).is_active());
     let mut app = scene();
-    app.world_mut()
-        .resource_mut::<Inventory>()
+    common::inventory_mut(&mut app)
         .slots
         .take(Inventory::OFFHAND, voxel_player::TransferAmount::Stack);
     right_click(&mut app);
@@ -209,7 +207,7 @@ fn cutting_the_shape_free_finishes() {
     strike(&mut app, 10, 20);
     assert!(!state(&app).is_active());
     let blade = common::item(&app, "flint_knife_blade");
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert!(
         (0..Inventory::STORAGE.end)
             .any(|slot| bag.stack(slot) == Some(ItemStack::new(blade, 1)))
@@ -239,7 +237,7 @@ fn finishing_gives_the_result() {
     knap(&mut app, 1);
     strike(&mut app, 99, 20);
     let blade = common::item(&app, "flint_knife_blade");
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert!(
         (0..Inventory::STORAGE.end)
             .any(|slot| bag.stack(slot) == Some(ItemStack::new(blade, 1)))
@@ -266,7 +264,7 @@ fn rendered_scene() -> App {
 fn flake_hangs_in_front_of_the_eyes() {
     let mut app = rendered_scene();
     knap(&mut app, 0);
-    assert!(app.world().resource::<voxel_player::OffHandTaken>().0);
+    assert!(common::local_component::<voxel_player::OffHandTaken>(&app).0);
     let world = app.world_mut();
     let (parent, transform) = world
         .query_filtered::<(&ChildOf, &Transform), With<voxel_player::KnapCore>>(
@@ -316,8 +314,8 @@ fn flake_uses_the_players_voxel_light() {
         .single(world)
         .unwrap();
     assert_eq!(
-        world.get::<voxel_world::LightFrom>(core),
-        Some(&voxel_world::LightFrom(player))
+        world.get::<voxel_scene::LightFrom>(core),
+        Some(&voxel_scene::LightFrom(player))
     );
     assert!(world.get::<bevy::mesh::MeshTag>(core).is_some());
     // The renderer picks the material family from this layer.
@@ -341,7 +339,7 @@ fn flake_uses_the_players_voxel_light() {
 fn full_bag_drops_the_result() {
     let mut app = scene();
     let log = common::item(&app, "log");
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     for slot in 1..Inventory::STORAGE.end {
         bag.slots
             .insert_within(slot..slot + 1, ItemStack::new(log, 64));
@@ -402,7 +400,7 @@ fn changed_hands_cancel_without_taking_other_items() {
     knap(&mut app, 0);
     strike(&mut app, 5, 20);
     let rock = common::item(&app, "rock");
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     bag.slots
         .take(Inventory::OFFHAND, voxel_player::TransferAmount::Stack);
     bag.slots.insert_within(
@@ -424,9 +422,7 @@ fn keys_do_nothing_while_knapping() {
     assert!(state(&app).is_active());
     assert!(common::named(&mut app, "Knapping progress").is_some());
     assert_eq!(
-        app.world()
-            .resource::<voxel_player::HotbarSelection>()
-            .index(),
+        common::local_component::<voxel_player::HotbarSelection>(&app).index(),
         0
     );
 }
@@ -479,7 +475,7 @@ fn saving_while_knapping_restores_the_view_and_settles_the_flake_once() {
     let completed = reopened(&mut app, true);
     assert_eq!(count(&completed, Inventory::OFFHAND), 1);
     assert_eq!(
-        completed.world().resource::<Inventory>().stack(1),
+        common::inventory(&completed).stack(1),
         Some(ItemStack::new(
             common::item(&completed, "flint_knife_blade"),
             1
@@ -599,8 +595,7 @@ fn hint_shows_with_two_flints_at_the_sky() {
     knap(&mut app, 0);
     assert!(!hint_shown(&mut app), "knapping");
     common::tap(&mut app, KeyCode::Escape);
-    app.world_mut()
-        .resource_mut::<Inventory>()
+    common::inventory_mut(&mut app)
         .slots
         .take(Inventory::OFFHAND, voxel_player::TransferAmount::Stack);
     frames(&mut app, 2);

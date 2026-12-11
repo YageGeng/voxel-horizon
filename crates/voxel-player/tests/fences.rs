@@ -1,5 +1,7 @@
 //! Exercises the shipped fence content through player input and real chunk streaming.
 
+mod common;
+
 use std::time::{Duration, Instant};
 use voxel_player::Item;
 
@@ -23,10 +25,11 @@ use voxel_player::{
     Look, OnGround, PhysicsPos, Player, Target, VoxelPlayerPlugin,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
+use voxel_scene::VoxelScenePlugin;
 use voxel_state::{AfterLoading, GameState};
 use voxel_world::{
     ChunkMap, Edited, EditedChunks, Generator, ReadVoxels, StreamingConfig,
-    VoxelReader, VoxelWorld, VoxelWorldPlugin, WorldgenConfig,
+    VoxelReader, VoxelWorld, WorldgenConfig,
 };
 
 /// A headless game with production assets and a stationary camera between input events.
@@ -72,7 +75,7 @@ impl FenceScene {
             .insert_resource(AfterLoading(GameState::Title))
             .add_plugins((
                 VoxelAssetsPlugin,
-                VoxelWorldPlugin,
+                VoxelScenePlugin,
                 voxel_ui::VoxelUiPlugin,
                 VoxelPlayerPlugin,
             ));
@@ -107,10 +110,7 @@ impl FenceScene {
         );
         // This building fixture supplies finite materials in the original fixture slots.
         let bar = scene.0.world().resource::<voxel_assets::Hotbar>().0.clone();
-        let mut bag = scene
-            .0
-            .world_mut()
-            .resource_mut::<voxel_player::Inventory>();
+        let mut bag = common::inventory_mut(&mut scene.0);
         // Leave the final slot empty so gate use can also be exercised empty-handed.
         for block in bar.into_iter().take(8) {
             for _ in 0..4 {
@@ -321,25 +321,9 @@ fn place_use_and_reload_connected_fences() {
     scene.aim(target + Vec3::Z * 2. - Vec3::Y * Player::EYE_HEIGHT, target);
     scene.click(MouseButton::Right, gate);
     scene.check(gate, "open", "true");
-    assert_eq!(
-        scene
-            .0
-            .world()
-            .resource::<voxel_player::Inventory>()
-            .stack(1)
-            .unwrap()
-            .count,
-        2
-    );
+    assert_eq!(common::inventory(&scene.0).stack(1).unwrap().count, 2);
     scene.select(KeyCode::Digit9);
-    assert!(
-        scene
-            .0
-            .world()
-            .resource::<voxel_player::Inventory>()
-            .stack(8)
-            .is_none()
-    );
+    assert!(common::inventory(&scene.0).stack(8).is_none());
     for x in [0.31, 0.5, 0.69] {
         assert!(!scene.blocks_passage(gate, x, 0.));
     }

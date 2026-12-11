@@ -72,7 +72,7 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     let far = IVec3::new(-6, 49, 19);
     let trunk = IVec3::new(-9, 50, 19);
 
-    assert_eq!(*app.world().resource::<Inventory>(), Inventory::default());
+    assert_eq!(*common::inventory(&app), Inventory::default());
     // Looking between the prongs must still let the player target the ground underneath.
     let gap = Ray {
         origin: FALLEN_BRANCH.as_vec3() + Vec3::new(5.5 / 16., 1., 9.5 / 16.),
@@ -147,7 +147,10 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
             app.update();
         }
     }
-    assert!(matches!(app.world().resource::<Knapping>(), Knapping::Idle));
+    assert!(matches!(
+        common::local_component::<Knapping>(&app),
+        Knapping::Idle
+    ));
     assert_eq!(stack(&app, 2), Some(ItemStack::new(head, 1)));
     assert_eq!(stack(&app, Inventory::OFFHAND), None);
 
@@ -158,13 +161,11 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
         click_at(&mut app, grid(cell, 2), MouseButton::Left);
     }
     click_at(&mut app, RESULT, MouseButton::Left);
-    let crafted = app
-        .world()
-        .resource::<Inventory>()
+    let crafted = common::inventory(&app)
         .carried
         .expect("hafting a knapped head and stick yields the axe");
     assert_eq!(crafted, ItemStack::new(common::item(&app, "flint_axe"), 1));
-    assert_eq!(app.world().resource::<Inventory>().crafting, default());
+    assert_eq!(common::inventory(&app).crafting, default());
     click_slot(&mut app, 0, MouseButton::Left);
     tap(&mut app, KeyCode::KeyE);
     tap(&mut app, KeyCode::Digit1);

@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use crate::Inventory;
 
 /// Index of the selected hotbar slot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Resource)]
+#[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]
 pub struct HotbarSelection(usize);
 
 impl HotbarSelection {
@@ -57,15 +57,18 @@ impl TryFrom<KeyCode> for HotbarSelection {
 /// Advances the selected cell and the fractional wheel position together.
 #[derive(SystemParam)]
 pub(crate) struct HotbarControls<'w, 's> {
-    pub(crate) selection: ResMut<'w, HotbarSelection>,
     pub(crate) remainder: Local<'s, f32>,
     pixels: Res<'w, MouseScrollPixelsPerLine>,
 }
 
 impl HotbarControls<'_, '_> {
     /// Direct number selection discards any fractional movement from before the key.
-    pub(crate) fn select(&mut self, selection: HotbarSelection) {
-        self.selection.set_if_neq(selection);
+    pub(crate) fn select(
+        &mut self,
+        current: &mut Mut<'_, HotbarSelection>,
+        selection: HotbarSelection,
+    ) {
+        current.set_if_neq(selection);
         *self.remainder = 0.;
     }
 
@@ -88,13 +91,17 @@ impl HotbarControls<'_, '_> {
     }
 
     /// Moves the selection by the wheel's whole steps, wrapping around the hotbar.
-    pub(crate) fn scroll(&mut self, wheel: &MouseWheel) {
+    pub(crate) fn scroll(
+        &mut self,
+        selection: &mut Mut<'_, HotbarSelection>,
+        wheel: &MouseWheel,
+    ) {
         let steps = self.steps(wheel);
         if steps != 0 {
-            let index = (self.selection.0 as i64 + i64::from(steps))
+            let index = (selection.index() as i64 + i64::from(steps))
                 .rem_euclid(Inventory::HOTBAR as i64)
                 as usize;
-            self.selection.set_if_neq(HotbarSelection(index));
+            selection.set_if_neq(HotbarSelection(index));
         }
     }
 }

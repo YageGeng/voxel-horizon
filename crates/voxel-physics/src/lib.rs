@@ -1,6 +1,8 @@
 //! Voxel collision: AABB sweeps and DDA ray casts against block boxes.
 
 mod clearance;
+mod player;
+pub use player::*;
 mod raycast;
 mod sweep;
 
@@ -348,6 +350,113 @@ mod tests {
                 9.0
             )
             .is_none()
+        );
+    }
+
+    /// Signed axes and both held buttons survive the shared wire conversion.
+    #[test]
+    fn quantized_controls_roundtrip() {
+        for axis in -127..=127 {
+            for flags in 0..4 {
+                let wish = [axis, -axis];
+                let input =
+                    MovementInput::from_quantized(wish, flags, 0.3, -0.2);
+                assert_eq!(input.to_quantized(), (wish, flags, 0.3, -0.2));
+            }
+        }
+    }
+
+    /// A body falls, lands, accelerates to both speed caps and jumps away from the floor.
+    #[test]
+    fn player_ground_movement() {
+        let collider = VoxelCollider::new(&FlatWorld);
+        let mut motion = PlayerMotion::builder()
+            .position(Vec3::new(0., 2., 4.))
+            .velocity(Vec3::ZERO)
+            .on_ground(false)
+            .in_water(false)
+            .build();
+        let dry = |_: Aabb| WaterContact::default();
+        let idle = MovementInput::from_quantized([0, 0], 0, 0., 0.);
+        motion.step(&collider, dry, idle, PLAYER_FIXED_DT);
+        assert!(
+            (motion.velocity.y - (-PlayerMotion::GRAVITY * PLAYER_FIXED_DT))
+                .abs()
+                < f32::EPSILON
+        );
+        for _ in 0..64 {
+            motion.step(&collider, dry, idle, PLAYER_FIXED_DT);
+        }
+        assert!(motion.on_ground && motion.position.y.abs() < 0.001);
+        for (flags, speed) in [
+            (0, PlayerMotion::WALK_SPEED),
+            (2, PlayerMotion::SPRINT_SPEED),
+        ] {
+            let input = MovementInput::from_quantized([127, 0], flags, 0., 0.);
+            for _ in 0..32 {
+                motion.step(&collider, dry, input, PLAYER_FIXED_DT);
+            }
+            assert_eq!(motion.velocity.x, speed);
+        }
+        motion.step(
+            &collider,
+            dry,
+            MovementInput::from_quantized([0, 0], 1, 0., 0.),
+            PLAYER_FIXED_DT,
+        );
+        assert!(!motion.on_ground);
+        assert!(
+            (motion.velocity.y - (PlayerMotion::JUMP_SPEED)).abs()
+                < f32::EPSILON
+        );
+    }
+
+    /// Only grounded movement steps onto a slab; swimmers can hop at a dry shore.
+    #[test]
+    fn player_steps_swims_and_hops() {
+        let collider = VoxelCollider::new(&FlatWorld);
+        let mut motion = PlayerMotion::builder()
+            .position(Vec3::new(4.69, Sweep::SKIN, 0.5))
+            .velocity(Vec3::X * 4.)
+            .on_ground(true)
+            .in_water(false)
+            .build();
+        let input = MovementInput::from_quantized([127, 0], 0, 0., 0.);
+        motion.step(
+            &collider,
+            |_| WaterContact::default(),
+            input,
+            PLAYER_FIXED_DT,
+        );
+        assert!((motion.position.y - 0.5).abs() < 0.001);
+        let water = |body: Aabb| WaterContact {
+            wet: body.min.y < 0.5,
+            depth: 1.,
+            flow: Vec3::Z,
+        };
+        motion.position = Vec3::new(2.65, 0.1, 0.5);
+        motion.velocity = Vec3::X;
+        motion.on_ground = false;
+        let swim = MovementInput::from_quantized([127, 0], 1, 0., 0.);
+        motion.step(&collider, water, swim, PLAYER_FIXED_DT);
+        assert!(
+            motion.in_water
+                && motion.velocity.y > 0.
+                && motion.velocity.y < 1.
+                && motion.velocity.z > 0.
+        );
+        for _ in 0..8 {
+            if motion
+                .step(&collider, water, swim, PLAYER_FIXED_DT)
+                .blocked
+                .x
+            {
+                break;
+            }
+        }
+        assert!(
+            (motion.velocity.y - (PlayerMotion::SHORE_HOP_SPEED)).abs()
+                < f32::EPSILON
         );
     }
 }

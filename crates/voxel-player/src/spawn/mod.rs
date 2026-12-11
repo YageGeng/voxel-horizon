@@ -8,15 +8,18 @@ use std::collections::HashMap;
 
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
-use voxel_assets::Blocks;
+use voxel_assets::{Blocks, Items};
 use voxel_block::{BlockId, BlockRegistry, ViewMedium};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_render::CameraEnvironment;
 use voxel_state::GameState;
-use voxel_world::{Generator, StreamingAnchor};
+use voxel_world::{Generator, ItemNames, StreamingAnchor, WorldSave};
 
 use crate::save::SavedPlayer;
-use crate::{PhysicsPos, Player, PlayerCamera, SpectatorCamera};
+use crate::{
+    LocalIdentity, LocalPlayer, PhysicsPos, Player, PlayerCamera,
+    PlayerIdentity, SpectatorCamera,
+};
 
 /// Chosen once at world entry; the streaming camera and all starter sites use this same cell.
 #[derive(Resource)]
@@ -112,7 +115,20 @@ impl SpawnSite {
         mut commands: Commands<'_, '_>,
         generator: Res<'_, Generator>,
         blocks: Res<'_, Blocks>,
+        save: Option<Res<'_, WorldSave>>,
+        remote: Option<Res<'_, voxel_world::RemoteSpawn>>,
     ) {
+        // A remote spawn is authoritative and requires no client terrain generation.
+        if let Some(remote) = remote {
+            commands.insert_resource(Self(remote.0.floor().as_ivec3()));
+            return;
+        }
+        if let Some(spawn) = save.as_deref().and_then(|save| save.level().spawn)
+        {
+            tracing::debug!("restored world spawn at {:?}", spawn);
+            commands.insert_resource(Self(IVec3::from_array(spawn)));
+            return;
+        }
         let site = SpawnSearch {
             terrain: &generator,
             blocks: &blocks.0,
@@ -142,15 +158,24 @@ impl Player {
     pub(crate) fn spawn(
         mut commands: Commands<'_, '_>,
         site: Res<'_, SpawnSite>,
+        remote: Option<Res<'_, voxel_world::RemoteSpawn>>,
         saved: Option<Res<'_, SavedPlayer>>,
+        local_id: Res<'_, LocalIdentity>,
+        items: Option<Res<'_, Items>>,
     ) {
         let feet = saved.as_deref().map_or_else(
             || site.0.as_vec3() + Vec3::new(0.5, 0., 0.5),
             SavedPlayer::position,
         );
+        let feet = remote.map_or(feet, |spawn| spawn.0);
         let (look, velocity) = saved
             .as_deref()
             .map(SavedPlayer::motion)
+            .unwrap_or_default();
+        let (inventory, hotbar) = saved
+            .as_deref()
+            .zip(items.as_deref())
+            .map(|(saved, items)| saved.possessions(&ItemNames(&items.0)))
             .unwrap_or_default();
         if saved.is_some() {
             commands.remove_resource::<SavedPlayer>();
@@ -158,6 +183,10 @@ impl Player {
         commands
             .spawn((
                 Player,
+                LocalPlayer,
+                PlayerIdentity(local_id.0.clone()),
+                inventory,
+                hotbar,
                 DespawnOnExit(GameState::InGame),
                 PhysicsPos {
                     prev: feet,
@@ -193,6 +222,10 @@ impl Player {
             CameraEnvironment::bundle(),
             Transform::from_translation(feet + Vec3::Y * Player::EYE_HEIGHT),
         ));
-        tracing::info!("player spawned at {}", feet);
+        tracing::info!(
+            "spawned local player {} at {}",
+            local_id.0.as_str(),
+            feet
+        );
     }
 }

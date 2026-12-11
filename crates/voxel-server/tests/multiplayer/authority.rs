@@ -1,0 +1,1530 @@
+//! Wire-level authority checks using a manually advanced server clock.
+
+use super::*;
+use bevy::time::TimeUpdateStrategy;
+use voxel_block::{BlockId, Face};
+use voxel_physics::{PLAYER_FIXED_DT, PlayerMotion};
+use voxel_state::DayTime;
+use voxel_world::DroppedItem;
+
+struct Simulation {
+    app: App,
+    host: Client<LocalClient>,
+    guest: Client<QuicClient>,
+}
+
+impl Simulation {
+    const CELL: IVec3 = IVec3::new(5, 240, 4);
+
+    /// Starts two real transports and waits for both to install the same chunk.
+    fn new() -> Self {
+        Self::with_save(None)
+    }
+
+    /// Uses the same authoritative clients and terrain fixture for persistent worlds.
+    fn with_save(folder: Option<&Path>) -> Self {
+        let rules = ContentRules::load_dir(&content()).expect("pack");
+        let fingerprint = digest(&rules);
+        let (local, client) = local_pair(2048);
+        let listener = QuicServer::bind(loopback()).expect("listener");
+        let address = listener.local_addr();
+        let mut mux = ServerMux::new(local);
+        mux.attach_quic(listener).expect("attach listener");
+        let mut settings = config();
+        if let Some(folder) = folder {
+            // Appearance recovery fixtures install their own catalog beside the checkpoint.
+            settings.models_dir = folder
+                .join("models")
+                .is_dir()
+                .then(|| folder.join("models"));
+            // Reopen published generations for crash recovery tests using fresh transports.
+            settings.save = Some(if folder.join("checkpoint.json").exists() {
+                voxel_world::WorldSave::open(
+                    folder.into(),
+                    std::sync::Arc::clone(&rules.blocks.0),
+                )
+                .expect("open")
+            } else {
+                voxel_world::WorldSave::create(
+                    folder.into(),
+                    &voxel_world::Level::builder()
+                        .name("Recovery".into())
+                        .seed(0)
+                        .build(),
+                    std::sync::Arc::clone(&rules.blocks.0),
+                )
+                .expect("create")
+            });
+        }
+        let mut app = settings
+            .into_app(rules, ServerTransport::Integrated(mux))
+            .expect("server");
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs_f32(PLAYER_FIXED_DT),
+        ));
+        let mut host = Client::hello(client, "actor", fingerprint);
+        let mut guest = Client::hello(
+            QuicClient::connect(address).expect("guest"),
+            "observer",
+            fingerprint,
+        );
+        let (chunk, _) = ChunkPos::from_world(Self::CELL);
+        let baseline = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos == chunk.0.to_array());
+        host.take(|| app.update(), baseline);
+        guest.take(|| app.update(), baseline);
+        let mut sim = Self { app, host, guest };
+        sim.locate("actor", [3.5, 240., 4.5]);
+        sim.locate("observer", [9.5, 240., 4.5]);
+        sim
+    }
+
+    /// Stages a grounded authoritative player without exposing test teleports on the wire.
+    fn locate(&mut self, id: &str, position: [f32; 3]) {
+        let position = Vec3::from_array(position);
+        let floor = position.floor().as_ivec3() - IVec3::Y;
+        let stone = self.state("stone");
+        self.app
+            .world_mut()
+            .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+                terrain.set_block(floor, stone)
+            })
+            .expect("edit system")
+            .expect("floor");
+        let world = self.app.world_mut();
+        let (mut player, mut anchor) = world
+            .query::<(&mut voxel_server::ServerPlayer, &mut Transform)>()
+            .iter_mut(world)
+            .find(|(p, _)| p.id.as_str() == id)
+            .expect("online player");
+        player.motion.position = position;
+        player.motion.velocity = Vec3::ZERO;
+        anchor.translation = position;
+    }
+
+    /// Seeds only the actor's authoritative bag so placement still exercises ownership checks.
+    fn equip(&mut self, state: BlockId, count: u8) {
+        let world = self.app.world_mut();
+        let kind = world
+            .resource::<voxel_assets::Blocks>()
+            .0
+            .state(state)
+            .block;
+        let item = world
+            .resource::<voxel_assets::Items>()
+            .0
+            .block_item(kind)
+            .expect("block item");
+        let mut player = world
+            .query::<&mut voxel_server::ServerPlayer>()
+            .iter_mut(world)
+            .find(|p| p.id.as_str() == "actor")
+            .expect("actor");
+        player.inventory = [(0, voxel_inventory::ItemStack::new(item, count))]
+            .into_iter()
+            .collect();
+    }
+
+    /// Looks up a real block state in the loaded pack.
+    fn state(&self, name: &str) -> BlockId {
+        let registry = &self.app.world().resource::<voxel_assets::Blocks>().0;
+        registry
+            .default_state(registry.block_by_name(name).expect("pack block"))
+    }
+
+    /// Submits a reliable interaction and checks the returned placement or mining cell.
+    fn action(&mut self, request: ControlC2S, expected: bool) {
+        self.host.io.send_control(request).expect("action");
+        let event = self.host.take(
+            || self.app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::BlockActionAck { .. })
+                )
+            },
+        );
+        assert!(
+            matches!(event, ClientEvent::Control(ControlS2C::BlockActionAck {cell,accepted}) if cell == Self::CELL.to_array() && accepted == expected),
+            "{event:?}"
+        );
+    }
+
+    /// Builds a placement onto a replaceable cell using the wire face numbering.
+    fn place(&mut self, id: BlockId, accepted: bool) {
+        self.action(
+            ControlC2S::PlaceBlock {
+                target_cell: Self::CELL.to_array(),
+                face: Face::Up.index() as u8,
+                hit_point: [0.5; 3],
+                look_dir: [1., 0., 0.],
+                block_state: id.0,
+                sneaking: false,
+            },
+            accepted,
+        );
+    }
+
+    /// Requires the exact cell edit on both independent bulk streams.
+    fn delta(&mut self, cell: IVec3, state: BlockId) {
+        let (pos, local) = ChunkPos::from_world(cell);
+        let matches = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkDelta(d)) if d.pos == pos.0.to_array() && d.edits.contains(&(local.index() as u16,state.0)) && d.new_rev == d.base_rev + 1);
+        self.host.take(|| self.app.update(), matches);
+        self.guest.take(|| self.app.update(), matches);
+    }
+
+    /// Advances exactly the given number of 64 Hz simulation steps.
+    fn advance(&mut self, ticks: usize) {
+        for _ in 0..ticks {
+            self.app.update();
+        }
+    }
+}
+
+/// Redundant and reordered batches execute one input per tick, including after a missing packet.
+#[test]
+fn redundant_input_and_snapshot_cadences() {
+    let mut sim = Simulation::new();
+    let stone = sim.state("stone");
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            for x in 2..12 {
+                terrain
+                    .set_block(IVec3::new(x, 239, 4), stone)
+                    .expect("floor");
+            }
+        })
+        .expect("install floor");
+    let frame = |seq| {
+        PlayerInputFrame::builder()
+            .seq(InputSeq(seq))
+            .wish([127, 0])
+            .flags(0)
+            .yaw(0.)
+            .pitch(0.25)
+            .build()
+    };
+    // The first packet is lost. Later packets repeat its frames and an older copy arrives last.
+    for window in [1..=6, 4..=11, 1..=4, 9..=16] {
+        sim.host
+            .io
+            .send_datagram(DatagramC2S::InputBatch {
+                frames: window.map(frame).collect(),
+            })
+            .expect("inputs");
+    }
+    sim.advance(1);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    sim.host.inbox.clear();
+    let day = sim.app.world().resource::<DayTime>().ticks;
+    sim.advance(64);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    let poses: Vec<_> = sim
+        .host
+        .inbox
+        .iter()
+        .filter_map(|ev| {
+            let ClientEvent::Datagram(DatagramS2C::WorldSnapshot {
+                server_tick,
+                players,
+            }) = ev
+            else {
+                return None;
+            };
+            Some((
+                server_tick.0,
+                players.iter().find(|p| p.player_id.as_str() == "actor")?,
+            ))
+        })
+        .collect();
+    assert_eq!(poses.len(), 20);
+    assert_eq!(sim.app.world().resource::<DayTime>().ticks - day, 20);
+    let (first_tick, first) = poses[0];
+    for &(tick, pose) in &poses {
+        assert_eq!(
+            u64::from(pose.last_acked_seq.0),
+            (u64::from(first.last_acked_seq.0) + tick - first_tick).min(16)
+        );
+        assert!(pose.on_ground && !pose.in_water);
+        assert_eq!(pose.pitch.to_bits(), 0.25f32.to_bits());
+        if pose.last_acked_seq.0 < 16 {
+            assert!(pose.position[0] > 3.5 && pose.velocity[0] > 0.);
+        }
+    }
+    assert!(poses.windows(2).all(|p| matches!(p[1].0 - p[0].0, 3 | 4)));
+    let (_, last) = poses.last().expect("last snapshot");
+    assert_eq!(last.last_acked_seq, InputSeq(16));
+    assert_eq!(last.velocity, [0.; 3]);
+    // At most sixteen steps at full walking speed, plus the short braking distance.
+    assert!(
+        last.position[0]
+            < 3.5 + 22. * PLAYER_FIXED_DT * PlayerMotion::WALK_SPEED
+    );
+}
+
+/// Mining uses server time and placement rejects both another player's body and a dropped stack.
+#[test]
+fn timed_mining_and_occupied_placement() {
+    let mut sim = Simulation::new();
+    let id = sim.state("dirt");
+    sim.place(id, false);
+    sim.equip(id, 1);
+    sim.locate("observer", [5.5, 240., 4.5]);
+    sim.place(id, false);
+    sim.locate("observer", [10.5, 240., 4.5]);
+    let item = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .iter()
+        .next()
+        .expect("item")
+        .item;
+    let stack =
+        DroppedItem::mined(item, Simulation::CELL, Face::Up).expect("stack");
+    let entity = sim.app.world_mut().spawn(stack).id();
+    sim.place(id, false);
+    sim.app.world_mut().despawn(entity);
+    sim.place(id, true);
+    sim.delta(Simulation::CELL, id);
+    let cell = Simulation::CELL.to_array();
+    let start = ControlC2S::StartMining {
+        cell,
+        expected_state: id.0,
+        tool_slot: 0,
+    };
+    let finish = ControlC2S::FinishMining {
+        cell,
+        expected_state: id.0,
+    };
+    sim.action(start.clone(), true);
+    sim.action(finish.clone(), false);
+    sim.host
+        .io
+        .send_control(ControlC2S::CancelMining)
+        .expect("cancel");
+    sim.advance(128);
+    sim.action(finish.clone(), false);
+    sim.action(start, true);
+    sim.advance(128);
+    sim.action(finish, true);
+    sim.delta(Simulation::CELL, BlockId::AIR);
+    let spawned = |event: &ClientEvent| matches!(event, ClientEvent::Control(ControlS2C::DropSpawned {position,..}) if position[0] > 5. && position[0] < 6.);
+    // A previous occupancy fixture also spawned one stack; match the live entity's identity.
+    let world = sim.app.world_mut();
+    let live = world
+        .query::<&voxel_server::ReplicatedDrop>()
+        .single(world)
+        .expect("mined entity")
+        .0;
+    let visible = |e: &ClientEvent| {
+        spawned(e)
+            && matches!(e,ClientEvent::Control(ControlS2C::DropSpawned{id,stack,..}) if *id==live && stack.count==1)
+    };
+    sim.host.take(|| sim.app.update(), visible);
+    sim.guest.take(|| sim.app.update(), visible);
+    sim.locate("actor", [5.5, 240., 4.5]);
+    sim.locate("observer", [5.5, 240., 4.5]);
+    let gone = |e: &ClientEvent| matches!(e,ClientEvent::Control(ControlS2C::DropDespawned{id}) if *id==live);
+    sim.host.take(|| sim.app.update(), gone);
+    sim.guest.take(|| sim.app.update(), gone);
+    let world = sim.app.world_mut();
+    for p in world.query::<&voxel_server::ServerPlayer>().iter(world) {
+        let total: u32 = p
+            .inventory
+            .as_ref()
+            .iter()
+            .flatten()
+            .map(|s| u32::from(s.count))
+            .sum();
+        assert_eq!(
+            total,
+            u32::from(p.id.as_str() == "actor"),
+            "lowest connection wins exactly one item"
+        );
+    }
+    assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 0);
+}
+
+/// Water waits sixteen fixed steps, day sync uses simulated time and resync targets one peer.
+#[test]
+fn fluid_daytime_and_chunk_resync() {
+    use voxel_world::{ReadVoxels, VoxelReader};
+    let mut sim = Simulation::new();
+    let water = sim.state("water");
+    sim.equip(water, 1);
+    sim.place(water, true);
+    let below = Simulation::CELL - IVec3::Y;
+    let read = move |terrain: VoxelReader<'_, '_>| {
+        terrain.block(below).expect("loaded")
+    };
+    sim.advance(15);
+    assert_eq!(
+        sim.app.world_mut().run_system_once(read).expect("read"),
+        BlockId::AIR
+    );
+    sim.advance(1);
+    let flowing = sim.app.world_mut().run_system_once(read).expect("read");
+    assert!(
+        sim.app
+            .world()
+            .resource::<voxel_assets::Blocks>()
+            .0
+            .state(flowing)
+            .fluid
+            .is_some()
+    );
+    sim.delta(Simulation::CELL, water);
+    sim.delta(below, flowing);
+    let sync = |e: &ClientEvent| matches!(e,ClientEvent::Control(ControlS2C::DayTimeSync {ticks, advance:true}) if *ticks>=20);
+    sim.host.take(|| sim.app.update(), sync);
+    sim.guest.take(|| sim.app.update(), sync);
+    let (chunk, local) = ChunkPos::from_world(Simulation::CELL);
+    let pos = chunk.0.to_array();
+    let welcome = sim.host.take(
+        || {},
+        |e| matches!(e, ClientEvent::Control(ControlS2C::Welcome { .. })),
+    );
+    let ClientEvent::Control(ControlS2C::Welcome {
+        chunk_epoch: epoch, ..
+    }) = welcome
+    else {
+        unreachable!()
+    };
+    let baseline = |e: &ClientEvent| matches!(e,ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos==pos);
+    sim.host
+        .io
+        .send_control(ControlC2S::RequestChunkResync {
+            epoch: ChunkEpoch(epoch.0.wrapping_add(1)),
+            pos,
+        })
+        .expect("old epoch");
+    sim.advance(16);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    assert!(!sim.host.inbox.iter().any(baseline));
+    sim.host
+        .io
+        .send_control(ControlC2S::RequestChunkResync { epoch, pos })
+        .expect("resync");
+    let event = sim.host.take(|| sim.app.update(), baseline);
+    let ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) = event else {
+        unreachable!()
+    };
+    assert_eq!(s.epoch, epoch);
+    assert_eq!(s.decode(u16::MAX).expect("snapshot").get(local), water);
+    sim.advance(16);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    assert!(!sim.host.inbox.iter().chain(&sim.guest.inbox).any(baseline));
+}
+
+/// Missing terrain freezes acknowledgements; resuming consumes the newest bounded input window.
+#[test]
+fn missing_feet_chunk_freezes_the_bounded_queue() {
+    use voxel_world::{ChunkData, ChunkMap};
+    let mut sim = Simulation::new();
+    let chunk = ChunkPos::from_world(Simulation::CELL).0;
+    let entity = sim.app.world().resource::<ChunkMap>().0[&chunk];
+    let data = sim
+        .app
+        .world_mut()
+        .entity_mut(entity)
+        .take::<ChunkData>()
+        .expect("loaded chunk");
+    for batch in 0..5 {
+        let frames = (1..=8)
+            .map(|n| {
+                PlayerInputFrame::builder()
+                    .seq(InputSeq(batch * 8 + n))
+                    .wish([127, 0])
+                    .flags(0)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build()
+            })
+            .collect();
+        sim.host
+            .io
+            .send_datagram(DatagramC2S::InputBatch { frames })
+            .expect("input");
+    }
+    sim.advance(10);
+    let mut players =
+        sim.app.world_mut().query::<&voxel_server::ServerPlayer>();
+    let actor = players
+        .iter(sim.app.world())
+        .find(|p| p.id.as_str() == "actor")
+        .expect("player");
+    assert_eq!(actor.last_acked_seq, InputSeq(0));
+    assert_eq!(actor.motion.position, Vec3::new(3.5, 240., 4.5));
+    sim.app.world_mut().entity_mut(entity).insert(data);
+    sim.advance(1);
+    let actor = players
+        .iter(sim.app.world())
+        .find(|p| p.id.as_str() == "actor")
+        .expect("player");
+    assert_eq!(actor.last_acked_seq, InputSeq(9));
+}
+
+/// Solid targets require a matching visible face and acknowledge the adjacent destination.
+#[test]
+fn solid_target_resolves_the_visible_face() {
+    let mut sim = Simulation::new();
+    let stone = sim.state("stone");
+    sim.equip(stone, 1);
+    let target = Simulation::CELL + IVec3::X;
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain.set_block(target, stone)
+        })
+        .expect("edit")
+        .expect("support");
+    let eye = Vec3::new(3.5, 241.62, 4.5);
+    let aim = target.as_vec3() + Vec3::splat(0.5) - eye;
+    let place = |face: Face| ControlC2S::PlaceBlock {
+        target_cell: target.to_array(),
+        face: face.index() as u8,
+        hit_point: [0., 0.5, 0.5],
+        look_dir: aim.to_array(),
+        block_state: stone.0,
+        sneaking: false,
+    };
+    sim.host
+        .io
+        .send_control(place(Face::East))
+        .expect("wrong face");
+    let result = sim.host.take(
+        || sim.app.update(),
+        |e| {
+            matches!(e, ClientEvent::Control(ControlS2C::BlockActionAck { .. }))
+        },
+    );
+    assert!(matches!(
+        result,
+        ClientEvent::Control(ControlS2C::BlockActionAck {
+            accepted: false,
+            ..
+        })
+    ));
+    sim.action(place(Face::West), true);
+    sim.delta(Simulation::CELL, stone);
+}
+
+/// A worn tool in the ninth hotbar slot controls mining time, harvest eligibility and breakage.
+#[test]
+fn selected_tool_controls_harvest_and_wear() {
+    let mut sim = Simulation::new();
+    let stone = sim.state("stone");
+    let world = sim.app.world_mut();
+    let items = &world.resource::<voxel_assets::Items>().0;
+    let pick = items
+        .by_name(&"horizon:iron_pickaxe".parse().expect("name"))
+        .expect("iron pick");
+    let cobble = items
+        .by_name(&"horizon:cobblestone".parse().expect("name"))
+        .expect("drop");
+    let max = pick.max_damage().expect("durable");
+    let mut stack = voxel_inventory::ItemStack::new(pick, 1);
+    stack.components.damage = max - 2;
+    world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory = [(8, stack)].into_iter().collect();
+    let start = ControlC2S::StartMining {
+        cell: Simulation::CELL.to_array(),
+        expected_state: stone.0,
+        tool_slot: 8,
+    };
+    let finish = ControlC2S::FinishMining {
+        cell: Simulation::CELL.to_array(),
+        expected_state: stone.0,
+    };
+    sim.host
+        .io
+        .send_control(ControlC2S::SelectHotbar { slot: 8 })
+        .expect("select");
+    sim.host
+        .io
+        .send_control(ControlC2S::SelectHotbar { slot: 9 })
+        .expect("invalid selection");
+    for use_number in 1..=2 {
+        sim.app
+            .world_mut()
+            .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+                terrain.set_block(Simulation::CELL, stone)
+            })
+            .expect("edit")
+            .expect("stone");
+        sim.action(start.clone(), true);
+        sim.action(finish.clone(), false);
+        // Half a second is sufficient for an iron pick, but too early for bare hands.
+        sim.advance(32);
+        sim.action(finish.clone(), true);
+        sim.host.take(||sim.app.update(), |event| matches!(event,
+            ClientEvent::Control(ControlS2C::InventorySync {hotbar:8,slots,..})
+            if if use_number==2 {slots.is_empty()} else {matches!(slots.as_slice(),[(8,wire)] if wire.item==pick.id() && wire.durability==Some(max-1))}
+        ));
+        sim.guest.take(||sim.app.update(), |event|matches!(event,ClientEvent::Control(ControlS2C::DropSpawned {stack,..}) if stack.item==cobble.id() && stack.count==1));
+    }
+}
+
+/// Breaking and reinstalling a chest evicts its viewer and preserves spilled contents.
+#[test]
+fn replaced_chest_rejects_the_previous_viewer() {
+    let mut sim = Simulation::new();
+    let chest = sim.state("chest");
+    let stone = sim.state("stone");
+    sim.equip(stone, 1);
+    let cell = Simulation::CELL;
+    let item = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"horizon:coal".parse().expect("name"))
+        .expect("coal");
+    let old = sim
+        .app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(cell, chest).expect("install");
+            let id = world.open_chest(cell).expect("chest");
+            world
+                .chest_mut(id)
+                .expect("slots")
+                .insert(voxel_inventory::ItemStack::new(item, 3));
+            id
+        })
+        .expect("seed chest");
+    let open = ControlC2S::OpenContainer {
+        cell: cell.to_array(),
+    };
+    sim.guest.io.send_control(open.clone()).expect("open");
+    sim.guest.take(||sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::ContainerOpened {generation,slots,..}) if *generation == old.generation() && slots.len()==1));
+    sim.action(
+        ControlC2S::StartMining {
+            cell: cell.to_array(),
+            expected_state: chest.0,
+            tool_slot: 0,
+        },
+        true,
+    );
+    sim.advance(320);
+    sim.action(
+        ControlC2S::FinishMining {
+            cell: cell.to_array(),
+            expected_state: chest.0,
+        },
+        true,
+    );
+    sim.guest.take(||sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::ContainerClosed {generation}) if *generation == old.generation()));
+    sim.guest.take(||sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::DropSpawned {stack,..}) if stack.item == item.id() && stack.count==3));
+    // Allow the drops to fall clear before placing through the normal occupancy check.
+    sim.advance(96);
+    sim.equip(chest, 1);
+    sim.place(chest, true);
+    let new = sim
+        .app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            let id = world.open_chest(cell).expect("replacement");
+            world
+                .chest_mut(id)
+                .expect("storage")
+                .insert(voxel_inventory::ItemStack::new(item, 1));
+            id
+        })
+        .expect("seed replacement");
+    assert_ne!(old, new);
+    sim.guest
+        .io
+        .send_control(ControlC2S::ContainerAction {
+            op: ContainerOp::QuickMove(ContainerSlot::Chest(0)),
+        })
+        .expect("stale action");
+    sim.guest.io.send_control(open).expect("explicit reopen");
+    sim.guest.take(||sim.app.update(), |e| matches!(e,ClientEvent::Control(ControlS2C::ContainerOpened {generation,slots,..}) if *generation == new.generation() && matches!(slots.as_slice(),[(0,s)] if s.item == item.id() && s.count==1)));
+}
+
+/// Both furnace viewers receive live counters and output, then the actor crafts from a private grid.
+#[test]
+fn live_furnace_and_personal_crafting() {
+    let mut sim = Simulation::new();
+    let cell = Simulation::CELL;
+    let furnace = sim.state("furnace");
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(cell, furnace)
+        })
+        .expect("terrain")
+        .expect("install");
+    let w = sim.app.world_mut();
+    let items = &w.resource::<voxel_assets::Items>().0;
+    let [sand, coal, glass, log, planks] =
+        ["sand", "coal", "glass", "log", "planks"].map(|name| {
+            items
+                .by_name(&format!("horizon:{name}").parse().expect("name"))
+                .expect("item")
+        });
+    w.query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(w)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory = [sand, coal, log]
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| (i, voxel_inventory::ItemStack::new(item, 1)))
+        .collect();
+    let open = ControlC2S::OpenContainer {
+        cell: cell.to_array(),
+    };
+    sim.host.io.send_control(open.clone()).expect("open");
+    sim.guest.io.send_control(open).expect("open");
+    let opened = |e: &ClientEvent| {
+        matches!(
+            e,
+            ClientEvent::Control(ControlS2C::ContainerOpened {
+                kind: ContainerKind::Furnace,
+                ..
+            })
+        )
+    };
+    sim.host.take(|| sim.app.update(), opened);
+    sim.guest.take(|| sim.app.update(), opened);
+    for i in 0..2 {
+        sim.host
+            .io
+            .send_control(ControlC2S::ContainerAction {
+                op: ContainerOp::QuickMove(ContainerSlot::Player(i)),
+            })
+            .expect("insert");
+    }
+    let burning = |e: &ClientEvent| matches!(e,ClientEvent::Control(ControlS2C::ContainerUpdated {furnace:Some(t),..}) if t.burn_remaining>0 && t.cook_progress>0);
+    sim.host.take(|| sim.app.update(), burning);
+    sim.guest.take(|| sim.app.update(), burning);
+    let cooked = |e: &ClientEvent| matches!(e,ClientEvent::Control(ControlS2C::ContainerUpdated {slots,..}) if slots.iter().any(|(i,s)|*i==2 && s.item==glass.id() && s.count==1));
+    sim.host.take(|| sim.app.update(), cooked);
+    sim.guest.take(|| sim.app.update(), cooked);
+    sim.host
+        .io
+        .send_control(ControlC2S::OpenInventory)
+        .expect("inventory");
+    for op in [
+        ContainerOp::Click(ContainerSlot::Player(2)),
+        ContainerOp::Click(ContainerSlot::CraftingGrid(0)),
+        ContainerOp::Craft { all: false },
+    ] {
+        sim.host
+            .io
+            .send_control(ControlC2S::ContainerAction { op })
+            .expect("craft");
+    }
+    sim.host.take(||sim.app.update(), |e|matches!(e,ClientEvent::Control(ControlS2C::InventorySync{slots,carried:Some(s),..}) if slots.is_empty() && s.item==planks.id() && s.count==4));
+    sim.host
+        .io
+        .send_control(ControlC2S::CloseContainer)
+        .expect("close");
+    sim.host.take(||sim.app.update(), |e|matches!(e,ClientEvent::Control(ControlS2C::InventorySync{slots,carried:None,..}) if matches!(slots.as_slice(),[(0,s)] if s.item==planks.id() && s.count==4)));
+}
+
+/// Disconnecting with a full bag spills each transient stack once at the player's feet.
+#[test]
+fn disconnect_spills_private_grid_and_cursor_overflow() {
+    use voxel_inventory::ItemStack;
+    let mut sim = Simulation::new();
+    let w = sim.app.world_mut();
+    let items = &w.resource::<voxel_assets::Items>().0;
+    let [coal, stone] = ["coal", "stone"].map(|name| {
+        items
+            .by_name(&format!("horizon:{name}").parse().expect("name"))
+            .expect("item")
+    });
+    w.query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(w)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory = [(0, ItemStack::new(coal, 4))].into_iter().collect();
+    sim.host
+        .io
+        .send_control(ControlC2S::OpenInventory)
+        .expect("inventory");
+    for op in [
+        ContainerOp::Click(ContainerSlot::Player(0)),
+        ContainerOp::Half(ContainerSlot::CraftingGrid(0)),
+    ] {
+        sim.host
+            .io
+            .send_control(ControlC2S::ContainerAction { op })
+            .expect("move");
+    }
+    sim.host.take(||sim.app.update(), |e|matches!(e,ClientEvent::Control(ControlS2C::InventorySync{carried:Some(s),..}) if s.count==3));
+    // Fill storage while the cursor and grid still contain the original four items.
+    let w = sim.app.world_mut();
+    w.query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(w)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory = (0..36)
+        .map(|i| (i, ItemStack::new(stone, stone.max_stack_size())))
+        .collect();
+    sim.host
+        .io
+        .send_control(ControlC2S::Disconnect {
+            reason: "leave table".into(),
+        })
+        .expect("disconnect");
+    sim.guest.take(||sim.app.update(), |e|matches!(e,ClientEvent::Control(ControlS2C::PlayerLeft {player_id}) if player_id.as_str()=="actor"));
+    let w = sim.app.world_mut();
+    let spilled: u32 = w
+        .query::<&DroppedItem>()
+        .iter(w)
+        .map(DroppedItem::stack)
+        .filter(|s| s.item == coal)
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert_eq!(spilled, 4);
+}
+
+impl Simulation {
+    /// Submits an intent and consumes its ordered baseline, including rejected intents.
+    fn flake(&mut self, action: ControlC2S) -> ControlS2C {
+        self.host.io.send_control(action).expect("flake action");
+        let ClientEvent::Control(frame) = self.host.take(
+            || self.app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::KnappingSync { .. })
+                )
+            },
+        ) else {
+            unreachable!()
+        };
+        frame
+    }
+}
+
+/// Rejected intents conserve the flake, and a real reconnect restores only untouched cores.
+#[test]
+fn knapping_rejections_and_disconnect_settlement() {
+    use voxel_inventory::{ItemStack, OFFHAND};
+    for chipped in [false, true] {
+        let mut sim = Simulation::new();
+        let w = sim.app.world_mut();
+        let flint = w
+            .resource::<voxel_assets::Items>()
+            .0
+            .by_name(&"horizon:flint".parse().expect("name"))
+            .expect("flint");
+        let (index, recipe) = w
+            .resource::<voxel_assets::KnappingRecipes>()
+            .for_hands(flint, flint)
+            .next()
+            .expect("recipe");
+        let pattern = recipe.pattern;
+        let index = u16::try_from(index).expect("index");
+        let stack = ItemStack::new(flint, 1);
+        let actor = w
+            .query::<(Entity, &voxel_server::ServerPlayer)>()
+            .iter(w)
+            .find(|(_, p)| p.id.as_str() == "actor")
+            .expect("actor")
+            .0;
+        w.get_mut::<voxel_server::ServerPlayer>(actor)
+            .expect("actor")
+            .inventory = [(0, stack)].into_iter().collect();
+        let idle = sim.flake(ControlC2S::StartKnapping);
+        assert!(matches!(
+            idle,
+            ControlS2C::KnappingSync { active: false, .. }
+        ));
+        assert_eq!(sim.flake(ControlC2S::KnapStrike { cell: [1, 1] }), idle);
+        sim.app
+            .world_mut()
+            .get_mut::<voxel_server::ServerPlayer>(actor)
+            .expect("actor")
+            .inventory = [(0, stack), (OFFHAND, stack)].into_iter().collect();
+        let choosing = sim.flake(ControlC2S::StartKnapping);
+        assert!(matches!(
+            choosing,
+            ControlS2C::KnappingSync {
+                active: true,
+                recipe: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            sim.flake(ControlC2S::ChooseKnappingRecipe { recipe: u16::MAX }),
+            choosing
+        );
+        let intact =
+            sim.flake(ControlC2S::ChooseKnappingRecipe { recipe: index });
+        let kept = (0..100).find(|&cell| pattern.keeps(cell)).expect("kept");
+        assert_eq!(
+            sim.flake(ControlC2S::KnapStrike {
+                cell: [(kept % 10) as u8, (kept / 10) as u8]
+            }),
+            intact
+        );
+        assert_eq!(sim.flake(ControlC2S::KnapStrike { cell: [10, 0] }), intact);
+        if chipped {
+            let waste = pattern.waste().trailing_zeros() as u8;
+            let action = ControlC2S::KnapStrike {
+                cell: [waste % 10, waste / 10],
+            };
+            let worked = sim.flake(action.clone());
+            assert!(
+                matches!(worked,ControlS2C::KnappingSync {cells,..} if cells == 1 << waste)
+            );
+            assert_eq!(sim.flake(action), worked);
+        }
+        sim.host.io.disconnect("lost link".into());
+        sim.guest.take(||sim.app.update(), |e|matches!(e, ClientEvent::Control(ControlS2C::PlayerLeft{player_id}) if player_id.as_str()=="actor"));
+        let ServerTransport::Integrated(mux) =
+            sim.app.world().resource::<ServerTransport>()
+        else {
+            unreachable!()
+        };
+        let mut resumed = Client::hello(
+            QuicClient::connect(mux.local_addr().expect("listener"))
+                .expect("reconnect"),
+            "actor",
+            digest(&ContentRules::load_dir(&content()).expect("pack")),
+        );
+        let baseline = resumed.take(
+            || sim.app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::InventorySync { .. })
+                )
+            },
+        );
+        let ClientEvent::Control(ControlS2C::InventorySync { slots, .. }) =
+            baseline
+        else {
+            unreachable!()
+        };
+        let mut expected = vec![(0, stack.into())];
+        if !chipped {
+            expected.push((OFFHAND as u8, stack.into()));
+        }
+        assert_eq!(slots, expected);
+    }
+}
+
+/// A completed outline drops exactly one output when the owner's storage is full.
+#[test]
+fn knapping_spills_completed_output_once() {
+    use voxel_inventory::{ItemStack, OFFHAND};
+    let mut sim = Simulation::new();
+    let world = sim.app.world_mut();
+    let flint = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"horizon:flint".parse().expect("name"))
+        .expect("flint");
+    let (index, recipe) = world
+        .resource::<voxel_assets::KnappingRecipes>()
+        .for_hands(flint, flint)
+        .next()
+        .expect("recipe");
+    let output = recipe.result;
+    let pattern = recipe.pattern;
+    let stone = ItemStack::new(flint, flint.max_stack_size());
+    world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory = (0..=OFFHAND).map(|i| (i, stone)).collect();
+    sim.flake(ControlC2S::StartKnapping);
+    sim.flake(ControlC2S::ChooseKnappingRecipe {
+        recipe: u16::try_from(index).expect("index"),
+    });
+    for cell in 0..100u8 {
+        if !pattern.keeps(usize::from(cell)) {
+            let frame = sim.flake(ControlC2S::KnapStrike {
+                cell: [cell % 10, cell / 10],
+            });
+            if matches!(frame, ControlS2C::KnappingSync { active: false, .. }) {
+                break;
+            }
+        }
+    }
+    assert!(matches!(
+        sim.flake(ControlC2S::KnapStrike { cell: [0, 0] }),
+        ControlS2C::KnappingSync { active: false, .. }
+    ));
+    let w = sim.app.world_mut();
+    let drops: Vec<_> = w
+        .query::<&DroppedItem>()
+        .iter(w)
+        .map(DroppedItem::stack)
+        .collect();
+    assert_eq!(drops, [output]);
+    let bag = &w
+        .query::<&voxel_server::ServerPlayer>()
+        .iter(w)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor")
+        .inventory;
+    assert_eq!(
+        bag.stack(OFFHAND).expect("unreserved stones").count,
+        stone.count - 1
+    );
+    assert!(bag.as_ref().iter().flatten().all(|s| s.item == flint));
+}
+
+/// A saved world that is reopened by a completely new app and transport.
+struct RecoveryFolder(PathBuf);
+
+impl Drop for RecoveryFolder {
+    /// Removes only the private world created by this test case.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryBoundary {
+    BeforePublication,
+    AfterPublication,
+    Disconnect,
+}
+
+impl RecoveryFolder {
+    /// Runs the same transfer up to the requested crash or disconnect boundary.
+    fn exercise(case: RecoveryBoundary) {
+        use voxel_world::SaveWorld;
+        let folder =
+            Self(std::env::temp_dir().join(format!(
+                "voxel-recovery-{}-{case:?}",
+                std::process::id()
+            )));
+        let mut sim = Simulation::with_save(Some(&folder.0));
+        let chest = sim.state("chest");
+        sim.equip(chest, 1);
+        sim.place(chest, true);
+        let coal = sim
+            .app
+            .world()
+            .resource::<voxel_assets::Items>()
+            .0
+            .by_name(&"horizon:coal".parse().expect("name"))
+            .expect("coal");
+        let actor = Vec3::new(3.5, 240., 4.5);
+        let drop = DroppedItem::new(
+            voxel_inventory::ItemStack::new(coal, 1),
+            actor + Vec3::Y,
+            Vec3::ZERO,
+        )
+        .expect("drop");
+        sim.app.world_mut().spawn(drop);
+        sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::InventorySync {slots,..}) if slots.iter().any(|(_, s)| s.item == coal.id())));
+        let open = ControlC2S::OpenContainer {
+            cell: Simulation::CELL.to_array(),
+        };
+        let transfer = |slot| ControlC2S::ContainerAction {
+            op: ContainerOp::QuickMove(slot),
+        };
+        sim.host.io.send_control(open.clone()).expect("open chest");
+        sim.host
+            .io
+            .send_control(transfer(ContainerSlot::Player(0)))
+            .expect("fill chest");
+        sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::ContainerUpdated {slots,..}) if matches!(slots.as_slice(), [(0,s)] if s.count == 1 && s.item == coal.id())));
+        sim.app.world_mut().resource_mut::<DayTime>().ticks = 12345;
+        sim.app.world_mut().resource_mut::<DayTime>().advance = false;
+        sim.app.world_mut().trigger(SaveWorld { wait: true });
+        sim.app.world_mut().flush();
+
+        if case == RecoveryBoundary::Disconnect {
+            // Keep a second kind of item in the chest across a normal disconnect.
+            sim.equip(sim.state("stone"), 2);
+        }
+        sim.host
+            .io
+            .send_control(open.clone())
+            .expect("reopen chest");
+        if case == RecoveryBoundary::Disconnect {
+            sim.host
+                .io
+                .send_control(transfer(ContainerSlot::Player(0)))
+                .expect("store stone");
+        }
+        sim.host
+            .io
+            .send_control(transfer(ContainerSlot::Chest(0)))
+            .expect("take coal");
+        sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::ContainerUpdated {slots,..}) if slots.iter().all(|(_,s)| s.item != coal.id())));
+        sim.host
+            .io
+            .send_control(ControlC2S::SelectHotbar { slot: 3 })
+            .expect("select");
+        let selected = sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::InventorySync {hotbar:3, slots,..}) if slots.iter().any(|(_,s)| s.item == coal.id())));
+        let expected_spawn = if case == RecoveryBoundary::Disconnect {
+            // Move to another supported position before disconnecting.
+            let new = [4.5, 240., 4.5];
+            sim.locate("actor", new);
+            sim.host
+                .io
+                .send_control(ControlC2S::Disconnect {
+                    reason: "done".into(),
+                })
+                .expect("disconnect");
+            sim.guest.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::PlayerLeft {player_id}) if player_id.as_str()=="actor"));
+            new
+        } else {
+            if case == RecoveryBoundary::AfterPublication {
+                let ClientEvent::Control(ControlS2C::InventorySync {
+                    slots,
+                    ..
+                }) = selected
+                else {
+                    unreachable!()
+                };
+                let (slot, _) = slots
+                    .iter()
+                    .find(|(_, stack)| stack.item == coal.id())
+                    .expect("transferred coal");
+                let click = ControlC2S::ContainerAction {
+                    op: ContainerOp::Click(ContainerSlot::Player(*slot)),
+                };
+                sim.host.io.send_control(click).expect("pick up coal");
+                sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::InventorySync {carried:Some(s),..}) if s.item == coal.id()));
+                sim.host.inbox.clear();
+                sim.app.world_mut().trigger(SaveWorld { wait: true });
+                sim.app.world_mut().flush();
+                // A post-checkpoint chest action proves the live menu still owns its cursor.
+                sim.host
+                    .io
+                    .send_control(ControlC2S::ContainerAction {
+                        op: ContainerOp::Click(ContainerSlot::Chest(0)),
+                    })
+                    .expect("return coal");
+                sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::ContainerUpdated {slots,..}) if matches!(slots.as_slice(), [(0,s)] if s.item == coal.id())));
+                assert!(!sim.host.inbox.iter().any(|e| matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::ContainerClosed { .. })
+                )));
+            } else {
+                folder.stage_player();
+            }
+            actor.to_array()
+        };
+        std::mem::drop(sim); // No AppExit or final save on this path.
+        folder.verify(case, expected_spawn, coal.id(), open);
+    }
+
+    /// Leaves a fully written player snapshot behind without changing the published manifest.
+    fn stage_player(&self) {
+        use std::fs;
+        // Emulate a synced newer player file before the manifest rename.
+        let orphan = self.0.join("checkpoints/g2/players");
+        fs::create_dir_all(&orphan).expect("stage");
+        let mut record: serde_json::Value = serde_json::from_slice(
+            &fs::read(self.0.join("checkpoints/g1/players/actor.json"))
+                .expect("committed player"),
+        )
+        .expect("player");
+        *record.get_mut("inventory").expect("inventory field") =
+            serde_json::json!([{"slot":0,"item":"horizon:coal","count":1}]);
+        fs::write(
+            orphan.join("actor.json"),
+            serde_json::to_vec(&record).expect("encode"),
+        )
+        .expect("stage player");
+        fs::File::open(orphan.join("actor.json"))
+            .expect("open staged record")
+            .sync_all()
+            .expect("sync staged record");
+    }
+
+    /// Checks the welcome, inventory and chest over a fresh connection after reopening.
+    fn verify(
+        &self,
+        case: RecoveryBoundary,
+        expected_spawn: [f32; 3],
+        coal: u16,
+        open: ControlC2S,
+    ) {
+        use voxel_world::{Level, WorldSave};
+        let rules = ContentRules::load_dir(&content()).expect("fresh pack");
+        let fingerprint = digest(&rules);
+        let save = WorldSave::open(
+            self.0.clone(),
+            std::sync::Arc::clone(&rules.blocks.0),
+        )
+        .expect("open committed generation");
+        assert_eq!(save.level().day_time, 12345);
+        assert_eq!(Level::read(&self.0).expect("listing").day_time, 12345);
+        let mut settings = config();
+        settings.save = Some(save);
+        let (server, client) = local_pair(2048);
+        let mut app = settings
+            .into_app(
+                rules,
+                ServerTransport::Integrated(ServerMux::new(server)),
+            )
+            .expect("fresh app");
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        let mut client = Client::hello(client, "actor", fingerprint);
+        client.take(|| app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::Welcome {spawn,day_time:12345,..}) if spawn.map(f32::to_bits) == expected_spawn.map(f32::to_bits)));
+        let inventory = client.take(
+            || app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::InventorySync { .. })
+                )
+            },
+        );
+        let ClientEvent::Control(ControlS2C::InventorySync {
+            hotbar,
+            slots,
+            carried,
+        }) = inventory
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            hotbar,
+            if case == RecoveryBoundary::BeforePublication {
+                0
+            } else {
+                3
+            }
+        );
+        assert_eq!(carried, None);
+        let bag: u8 = slots
+            .iter()
+            .filter(|(_, s)| s.item == coal)
+            .map(|(_, s)| s.count)
+            .sum();
+        assert_eq!(bag, u8::from(case != RecoveryBoundary::BeforePublication));
+        assert_eq!(slots.len(), usize::from(bag));
+        let chunk = ChunkPos::from_world(Simulation::CELL).0;
+        client.take(|| app.update(), |e| matches!(e, ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos==chunk.0.to_array()));
+        client.io.send_control(open).expect("open restored block");
+        let contents = client.take(
+            || app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::ContainerOpened { .. })
+                )
+            },
+        );
+        let ClientEvent::Control(ControlS2C::ContainerOpened { slots, .. }) =
+            contents
+        else {
+            unreachable!()
+        };
+        let stored: u8 = slots
+            .iter()
+            .filter(|(_, s)| s.item == coal)
+            .map(|(_, s)| s.count)
+            .sum();
+        assert_eq!(stored + bag, 1);
+        if case == RecoveryBoundary::Disconnect {
+            assert!(
+                matches!(slots.as_slice(), [(_,s)] if s.count==2 && s.item!=coal)
+            );
+        }
+    }
+}
+
+/// An unpublished player snapshot cannot duplicate the chest's unique item.
+#[test]
+fn crash_before_checkpoint_publication() {
+    RecoveryFolder::exercise(RecoveryBoundary::BeforePublication);
+}
+
+/// Publishing the manifest moves ownership to the player exactly once.
+#[test]
+fn crash_after_checkpoint_publication() {
+    RecoveryFolder::exercise(RecoveryBoundary::AfterPublication);
+}
+
+/// Disconnect persists motion, selection, inventory, chest contents, terrain and clock.
+#[test]
+fn disconnect_checkpoint_survives_restart() {
+    RecoveryFolder::exercise(RecoveryBoundary::Disconnect);
+}
+
+/// A checkpoint preserves both live interactions and recovers their private items exactly once.
+#[test]
+fn live_crafting_and_knapping_survive_checkpoint() {
+    use voxel_inventory::{ItemStack, OFFHAND};
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("voxel-live-items-{}", std::process::id())),
+    );
+    let mut sim = Simulation::with_save(Some(&folder.0));
+    let world = sim.app.world_mut();
+    let items = &world.resource::<voxel_assets::Items>().0;
+    let [flint, coal, stone] = ["flint", "coal", "stone"].map(|name| {
+        items
+            .by_name(&format!("horizon:{name}").parse().expect("name"))
+            .expect("item")
+    });
+    let core = ItemStack::new(flint, 1);
+    for mut player in world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+    {
+        if player.id.as_str() == "actor" {
+            player.inventory =
+                [(0, core), (OFFHAND, core)].into_iter().collect();
+        } else {
+            player.inventory = (0..OFFHAND)
+                .map(|slot| {
+                    (
+                        slot,
+                        if slot == 0 {
+                            ItemStack::new(coal, 4)
+                        } else {
+                            ItemStack::new(stone, stone.max_stack_size())
+                        },
+                    )
+                })
+                .collect();
+        }
+    }
+    let choosing = sim.flake(ControlC2S::StartKnapping);
+    assert!(matches!(
+        choosing,
+        ControlS2C::KnappingSync { active: true, .. }
+    ));
+    sim.guest
+        .io
+        .send_control(ControlC2S::OpenInventory)
+        .expect("open");
+    for op in [
+        ContainerOp::Click(ContainerSlot::Player(0)),
+        ContainerOp::Half(ContainerSlot::CraftingGrid(0)),
+    ] {
+        sim.guest
+            .io
+            .send_control(ControlC2S::ContainerAction { op })
+            .expect("move coal");
+    }
+    sim.guest.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::InventorySync {carried:Some(s),..}) if s.count == 3));
+    // Leave just enough space for the cursor. The grid item must spill on restart.
+    let world = sim.app.world_mut();
+    world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "observer")
+        .expect("observer")
+        .inventory = (0..OFFHAND)
+        .map(|slot| {
+            (
+                slot,
+                if slot == 0 {
+                    ItemStack::new(coal, coal.max_stack_size() - 3)
+                } else {
+                    ItemStack::new(stone, stone.max_stack_size())
+                },
+            )
+        })
+        .collect();
+    world.trigger(voxel_world::SaveWorld { wait: true });
+    world.flush();
+    // A rejected strike reports the live flake without changing the saved stone.
+    assert_eq!(
+        sim.flake(ControlC2S::KnapStrike { cell: [10, 10] }),
+        choosing
+    );
+    drop(sim);
+    let mut restarted = Simulation::with_save(Some(&folder.0));
+    let world = restarted.app.world_mut();
+    let mut players = world.query::<&voxel_server::ServerPlayer>();
+    for player in players.iter(world) {
+        assert_eq!(player.carried, None);
+        if player.id.as_str() == "actor" {
+            let occupied: Vec<_> = player
+                .inventory
+                .as_ref()
+                .iter()
+                .flatten()
+                .copied()
+                .collect();
+            assert_eq!(occupied, [core, core]);
+            assert_eq!(player.inventory.stack(OFFHAND), Some(core));
+        } else {
+            assert_eq!(
+                player.inventory.stack(0),
+                Some(ItemStack::new(coal, coal.max_stack_size()))
+            );
+        }
+    }
+    let spills: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .map(DroppedItem::stack)
+        .collect();
+    assert_eq!(spills, [ItemStack::new(coal, 1)]);
+}
+
+/// Catalog validation, ordered broadcast and checkpoint replay survive a fresh server.
+#[test]
+fn restores_only_catalog_appearances() {
+    let fixture = super::models::ModelDirectory::create();
+    let save = fixture.0.join("save");
+    let models = save.join("models");
+    std::fs::create_dir_all(&models).expect("model directory");
+    let zip = models.join("visitor.zip");
+    std::fs::copy(fixture.0.join("visitor.zip"), &zip).expect("install model");
+    std::fs::write(models.join("broken.zip"), b"invalid")
+        .expect("corrupt fixture");
+    let mut sim = Simulation::with_save(Some(&save));
+    sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::YsmCatalog {packs})
+        if matches!(packs.as_slice(), [entry] if entry.model_id == "visitor.zip" && entry.textures.iter().any(|t| t == "blue")
+            && entry.pack_hash.0 == *blake3::hash(&std::fs::read(&zip).expect("zip bytes")).as_bytes())));
+    let allowed = PlayerAppearanceWire::builder()
+        .model("visitor.zip".into())
+        .texture("blue".into())
+        .build();
+    let invalid = [
+        PlayerAppearanceWire {
+            model: "outsider".into(),
+            ..allowed.clone()
+        },
+        PlayerAppearanceWire {
+            texture: "unknown".into(),
+            ..allowed.clone()
+        },
+        PlayerAppearanceWire {
+            config_values: vec![("x".into(), ConfigValueWire::Int(1)); 65],
+            ..allowed.clone()
+        },
+    ];
+    for appearance in invalid.iter().chain([&allowed]) {
+        sim.host
+            .io
+            .send_control(ControlC2S::SetAppearance(appearance.clone()))
+            .expect("request");
+    }
+    let updated = |e: &ClientEvent| matches!(e, ClientEvent::Control(ControlS2C::PlayerAppearanceUpdated { player_id, appearance }) if player_id.as_str() == "actor" && appearance == &allowed);
+    sim.host.take(|| sim.app.update(), updated);
+    sim.guest.take(|| sim.app.update(), updated);
+    assert!(!sim.guest.inbox.iter().any(|e| matches!(e, ClientEvent::Control(ControlS2C::PlayerAppearanceUpdated {appearance, ..}) if invalid.contains(appearance))));
+    sim.app
+        .world_mut()
+        .trigger(voxel_world::SaveWorld { wait: true });
+    sim.app.update();
+    assert!(save.join("checkpoint.json").is_file());
+    drop(sim);
+    let mut restarted = Simulation::with_save(Some(&save));
+    restarted.host.take(|| restarted.app.update(), updated);
+    restarted.guest.take(|| restarted.app.update(), updated);
+}
+
+/// The observer receives changed public frames once and a later peer gets the same baseline.
+#[test]
+fn public_actions_reach_observers_and_late_joiners() {
+    let mut sim = Simulation::new();
+    sim.equip(sim.state("stone"), 3);
+    let world = sim.app.world_mut();
+    let mut actor = world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "actor")
+        .expect("actor");
+    let stack = actor.inventory.stack(0).expect("stone");
+    let main = voxel_inventory::ItemStack::new(
+        stack.item,
+        stack.item.max_stack_size(),
+    );
+    actor.inventory = [(1, main)].into_iter().collect();
+    let drop =
+        DroppedItem::new(stack, actor.motion.position + Vec3::Y, Vec3::ZERO)
+            .expect("ground stack");
+    world.spawn(drop);
+    sim.guest.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::PlayerActionUpdated { player_id, action }) if player_id.as_str()=="actor" && action.main_hand == Some(stack.into()) && action.off_hand.is_none()));
+    for request in [
+        ControlC2S::OpenInventory,
+        ControlC2S::ContainerAction {
+            op: ContainerOp::Click(ContainerSlot::Player(0)),
+        },
+        ControlC2S::ContainerAction {
+            op: ContainerOp::Click(ContainerSlot::Player(
+                voxel_inventory::OFFHAND as u8,
+            )),
+        },
+        ControlC2S::CloseContainer,
+    ] {
+        sim.host.io.send_control(request).expect("equip offhand");
+    }
+    sim.guest.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::PlayerActionUpdated { player_id, action }) if player_id.as_str()=="actor" && action.main_hand.is_none() && action.off_hand == Some(stack.into())));
+
+    let appearance = PlayerAppearanceWire {
+        config_values: vec![("v.hat".into(), ConfigValueWire::Int(2))],
+        ..Default::default()
+    };
+    for control in [
+        ControlC2S::SelectHotbar { slot: 1 },
+        ControlC2S::TriggerSwing,
+        ControlC2S::SetAppearance(appearance.clone()),
+        ControlC2S::TriggerExtraAnim {
+            name: Some("dance".into()),
+            locked: true,
+        },
+    ] {
+        sim.host.io.send_control(control).expect("send");
+    }
+    let changed = |e: &ClientEvent| {
+        matches!(e, ClientEvent::Control(ControlS2C::PlayerActionUpdated {player_id, action})
+        if player_id.as_str()=="actor" && action.main_hand == Some(main.into()) && action.off_hand == Some(stack.into()) && action.swing_tick.is_some() && matches!(&action.extra_anim, Some((n, t, true)) if n=="dance" && Some(*t)==action.swing_tick))
+    };
+    let frame = sim.guest.take(|| sim.app.update(), changed);
+    let visible = |e: &ClientEvent| matches!(e, ClientEvent::Control(ControlS2C::PlayerAppearanceUpdated {player_id, appearance: a}) if player_id.as_str()=="actor" && *a == appearance);
+    sim.guest.take(|| sim.app.update(), visible);
+    let ServerTransport::Integrated(mux) =
+        sim.app.world().resource::<ServerTransport>()
+    else {
+        unreachable!()
+    };
+    let mut later = Client::hello(
+        QuicClient::connect(mux.local_addr().expect("listener"))
+            .expect("connect"),
+        "later",
+        digest(&ContentRules::load_dir(&content()).expect("pack")),
+    );
+    later.take(|| sim.app.update(), visible);
+    let replay = later.take(|| sim.app.update(), changed);
+    assert!(
+        matches!((frame,replay),(ClientEvent::Control(a),ClientEvent::Control(b)) if a == b)
+    );
+    sim.host
+        .io
+        .send_control(ControlC2S::TriggerExtraAnim {
+            name: Some("x".repeat(129)),
+            locked: false,
+        })
+        .expect("invalid clip");
+    sim.advance(10);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    // A subsequent ordered appearance update acts as a delivery barrier for the invalid request.
+    sim.host
+        .io
+        .send_control(ControlC2S::SetAppearance(Default::default()))
+        .expect("reset form");
+    sim.guest.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::PlayerAppearanceUpdated {player_id, appearance}) if player_id.as_str()=="actor" && appearance.config_values.is_empty()));
+    assert!(!sim.guest.inbox.iter().any(|event| matches!(event, ClientEvent::Control(ControlS2C::PlayerActionUpdated {player_id, action}) if player_id.as_str() == "actor" && action.swing_tick.is_some())));
+    sim.host
+        .io
+        .send_control(ControlC2S::TriggerExtraAnim {
+            name: None,
+            locked: false,
+        })
+        .expect("stop");
+    sim.guest.take(|| sim.app.update(), |event| matches!(event, ClientEvent::Control(ControlS2C::PlayerActionUpdated {player_id, action}) if player_id.as_str()=="actor" && action.swing_tick.is_some() && action.extra_anim.is_none()));
+}

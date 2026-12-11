@@ -13,7 +13,8 @@ use voxel_assets::KnappingRecipes;
 use voxel_inventory::{Item, ItemStack, KnappingPattern};
 use voxel_particles::MiningDebris;
 use voxel_player::{
-    Blow, Inventory, KnapCore, KnapHover, Knapping, PlayerCamera, PlayerView,
+    Blow, Inventory, KnapCore, KnapHover, Knapping, LocalPlayer, PlayerCamera,
+    PlayerView,
 };
 
 use super::{Act, LOOSE, PreviewCamera};
@@ -76,7 +77,7 @@ impl PreviewPointer<'_, '_> {
 #[derive(SystemParam)]
 pub(super) struct KnapDriver<'w, 's> {
     pub(super) pointer: PreviewPointer<'w, 's>,
-    state: Res<'w, Knapping>,
+    state: Single<'w, 's, &'static Knapping, With<LocalPlayer>>,
     recipes: Option<Res<'w, KnappingRecipes>>,
     hover: Res<'w, KnapHover>,
     clock: ResMut<'w, TimeUpdateStrategy>,
@@ -194,7 +195,7 @@ impl KnapDriver<'_, '_> {
         if last && phase == 2 && matches!(*self.state, Knapping::Idle) {
             return Ok(());
         }
-        let Knapping::Striking(_, work) = *self.state else {
+        let Knapping::Striking(_, work) = **self.state else {
             return Err(format!(
                 "session ended before cell {cell}, phase {phase}"
             ));
@@ -356,7 +357,7 @@ impl KnapDriver<'_, '_> {
         if matches!(blows.act, Act::KnapHalf)
             && (blows.finished()..=blows.capture()).contains(&frame)
         {
-            let Knapping::Striking(_, work) = *self.state else {
+            let Knapping::Striking(_, work) = **self.state else {
                 return Err("half-finished flake was lost".into());
             };
             let next = (blows.struck & !work.removed).trailing_zeros() as usize;
@@ -413,7 +414,7 @@ impl KnapDriver<'_, '_> {
                 ));
             }
         } else {
-            let Knapping::Striking(_, work) = *self.state else {
+            let Knapping::Striking(_, work) = **self.state else {
                 return Err("missing striking session".into());
             };
             if work.recipe != 0

@@ -1,15 +1,42 @@
 //! Per-launch overrides for the world and terrain renderer.
 
 use bevy::app::{App, Plugins};
-use std::ffi::OsString;
+use clap::Parser;
+use std::{ffi::OsString, net::SocketAddr};
+use typed_builder::TypedBuilder;
+use voxel_scene::{FaceCulling, TerrainOrder};
 use voxel_state::{AfterLoading, GameState, WorldSeed};
-use voxel_world::{FaceCulling, SaveRoot, TerrainOrder};
+use voxel_ui::JoinRequest;
+use voxel_world::SaveRoot;
+
+/// Optional launch-time display name applied after reading the persistent profile.
+#[derive(bevy::prelude::Resource)]
+pub(crate) struct LaunchName(pub String);
 
 /// World and renderer overrides parsed before engine startup.
-#[derive(Default)]
+#[derive(Default, Parser, TypedBuilder)]
+#[command(name = "voxel-game", args_override_self = true)]
 pub struct LaunchOptions {
-    seed: Option<WorldSeed>,
-    terrain: Option<(TerrainOrder, FaceCulling)>,
+    /// Suggest this seed when creating a world.
+    #[arg(long, allow_negative_numbers = true)]
+    #[builder(default)]
+    seed: Option<i32>,
+    /// Use native terrain draw ordering.
+    #[arg(long, overrides_with = "face_culling")]
+    #[builder(default)]
+    native_terrain: bool,
+    /// Enable near-first terrain draws with directional face culling.
+    #[arg(long, overrides_with = "native_terrain")]
+    #[builder(default)]
+    face_culling: bool,
+    /// Join this server after content has loaded.
+    #[arg(long)]
+    #[builder(default)]
+    connect: Option<SocketAddr>,
+    /// Display name to use for multiplayer sessions.
+    #[arg(long)]
+    #[builder(default)]
+    name: Option<String>,
 }
 
 impl LaunchOptions {
@@ -39,10 +66,22 @@ impl LaunchOptions {
         let mut app = App::new();
         app.add_plugins(plugins);
         if let Some(seed) = self.seed {
-            app.insert_resource(seed);
+            app.insert_resource(WorldSeed(seed));
         }
-        if let Some((order, culling)) = self.terrain {
-            app.insert_resource(order).insert_resource(culling);
+        // Clap resolves conflicting renderer switches in command-line order.
+        if self.native_terrain {
+            app.insert_resource(TerrainOrder::Native)
+                .insert_resource(FaceCulling::Disabled);
+        } else if self.face_culling {
+            app.insert_resource(TerrainOrder::Near)
+                .insert_resource(FaceCulling::Enabled);
+        }
+        if let Some(addr) = self.connect {
+            app.insert_resource(JoinRequest(addr))
+                .insert_resource(AfterLoading(GameState::Title));
+        }
+        if let Some(name) = self.name {
+            app.insert_resource(LaunchName(name));
         }
         app
     }
@@ -50,37 +89,11 @@ impl LaunchOptions {
     /// Reads flags in order so the last explicit choice for each setting wins.
     ///
     /// # Errors
-    /// Returns a message when a seed is missing or is not a signed 32-bit integer.
-    pub fn parse(
-        mut args: impl Iterator<Item = OsString>,
-    ) -> Result<Self, String> {
-        const INVALID_SEED: &str =
-            "--seed expects a signed 32-bit integer (for example, --seed 42)";
-        let mut options = Self::default();
-        while let Some(arg) = args.next() {
-            let seed = match arg.to_string_lossy().as_ref() {
-                "--native-terrain" => {
-                    options.terrain =
-                        Some((TerrainOrder::Native, FaceCulling::Disabled));
-                    continue;
-                },
-                "--face-culling" => {
-                    options.terrain =
-                        Some((TerrainOrder::Near, FaceCulling::Enabled));
-                    continue;
-                },
-                "--seed" => {
-                    args.next().ok_or(INVALID_SEED)?.to_string_lossy().parse()
-                },
-                flag if let Some(value) = flag.strip_prefix("--seed=") => {
-                    value.parse()
-                },
-                _ => continue,
-            };
-            options.seed = Some(WorldSeed(
-                seed.map_err(|error| format!("{INVALID_SEED}: {error}"))?,
-            ));
-        }
-        Ok(options)
+    /// Returns clap diagnostics for invalid flags, seeds and socket addresses.
+    pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, String> {
+        Self::try_parse_from(
+            std::iter::once(OsString::from("voxel-game")).chain(args),
+        )
+        .map_err(|error| error.to_string())
     }
 }

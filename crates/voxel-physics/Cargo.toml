@@ -12,3 +12,6 @@ voxel-block = { workspace = true }
 
 # Math
 glam = { workspace = true }
+
+# Infrastructure
+typed-builder = { workspace = true }

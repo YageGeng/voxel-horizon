@@ -3,10 +3,10 @@ use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxel_assets::Blocks;
 use voxel_block::{BlockId, Face, TagId};
-use voxel_world::{Generator, ReadVoxels, VoxelWorld};
+use voxel_world::{Generator, ReadVoxels, VoxelWorld, WorldSave};
 
 use super::SpawnSite;
-use crate::{PhysicsPos, Player};
+use crate::{LocalPlayer, PhysicsPos};
 
 /// Finite, generation-order-independent list of candidate sites near the spawn column.
 #[derive(Resource, TypedBuilder)]
@@ -25,7 +25,15 @@ impl StarterChest {
         blocks: Res<'_, Blocks>,
         site: Res<'_, SpawnSite>,
         generator: Res<'_, Generator>,
+        mut save: Option<ResMut<'_, WorldSave>>,
     ) {
+        if let Some(save) = &mut save {
+            // A recorded spawn with no pending chest means the site was already processed.
+            if save.level().spawn.is_some() && !save.level().starter_chest {
+                return;
+            }
+            save.set_spawn(site.0);
+        }
         let Some(block) = blocks
             .0
             .block_by_name("horizon:chest")
@@ -34,8 +42,14 @@ impl StarterChest {
             tracing::debug!(
                 "skipping starter chest because the pack has no horizon:chest storage block"
             );
+            if let Some(save) = &mut save {
+                save.set_starter_chest(false);
+            }
             return;
         };
+        if let Some(save) = &mut save {
+            save.set_starter_chest(true);
+        }
         let sites = [
             (0, -3),
             (2, -2),
@@ -54,6 +68,10 @@ impl StarterChest {
             .parse()
             .ok()
             .and_then(|tag| blocks.0.tag(&tag));
+        tracing::debug!(
+            "starter chest waiting for loaded terrain near {}",
+            site.0
+        );
         commands.insert_resource(
             Self::builder()
                 .block(block)
@@ -76,8 +94,9 @@ impl StarterChest {
     pub(crate) fn place(
         mut commands: Commands<'_, '_>,
         mut starter: ResMut<'_, Self>,
-        players: Query<'_, '_, &PhysicsPos, With<Player>>,
+        players: Query<'_, '_, &PhysicsPos, With<LocalPlayer>>,
         mut world: VoxelWorld<'_, '_>,
+        mut save: Option<ResMut<'_, WorldSave>>,
     ) {
         let Ok(player) = players.single() else {
             return;
@@ -117,6 +136,9 @@ impl StarterChest {
                 match result {
                     Ok(_) => {
                         tracing::info!("placed starter chest at {}", cell);
+                        if let Some(save) = &mut save {
+                            save.set_starter_chest(false);
+                        }
                         commands.remove_resource::<Self>();
                         return;
                     },
@@ -133,6 +155,9 @@ impl StarterChest {
         tracing::info!(
             "no supported empty site for a chest near the spawn column"
         );
+        if let Some(save) = &mut save {
+            save.set_starter_chest(false);
+        }
         commands.remove_resource::<Self>();
     }
 }

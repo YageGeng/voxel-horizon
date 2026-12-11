@@ -3,13 +3,13 @@
 //! hands' classification are the caller's state.
 
 use std::f32::consts::{PI, TAU};
+use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_state::DayTime;
 use voxel_ysm::EntityState;
 
-use super::ExtraLock;
 use super::state::Classifier;
 use voxel_player::{
     ArmsOverride, CameraMode, Hand, HandGesture, HandSwing, HotbarSelection,
@@ -95,6 +95,21 @@ pub(super) type PlayerParts = (
     &'static PhysicsPos,
 );
 
+/// The components that drive the hands of one player.
+pub(super) type HandParts<'a> = (
+    &'a Inventory,
+    &'a HotbarSelection,
+    &'a HandSwing,
+    &'a HandGesture,
+    &'a ArmsOverride,
+);
+
+/// A player's hands sampled at the current animation time.
+pub(super) struct AvatarHands<'a> {
+    parts: HandParts<'a>,
+    now: Duration,
+}
+
 /// Everything besides the player's components that the animations read.
 #[derive(SystemParam)]
 pub(super) struct AvatarContext<'w> {
@@ -102,36 +117,19 @@ pub(super) struct AvatarContext<'w> {
     time: Res<'w, Time<Virtual>>,
     /// Wall-clock time between rendered frames, including when simulation time is paused.
     real: Res<'w, Time<Real>>,
-    /// The mining swing.
-    swing: Res<'w, HandSwing>,
-    /// Place and use gestures.
-    gesture: Res<'w, HandGesture>,
-    /// Knapping's hold on the arms.
-    arms: Res<'w, ArmsOverride>,
     /// Item definitions, once loaded.
     items: Option<Res<'w, voxel_assets::Items>>,
     /// Block tags, once loaded.
     blocks: Option<Res<'w, voxel_assets::Blocks>>,
-    /// What the hands hold.
-    inventory: Res<'w, Inventory>,
-    /// The selected hotbar slot.
-    selection: Res<'w, HotbarSelection>,
     /// First or rear view.
     view: Res<'w, PlayerView>,
     /// Player or free camera.
     mode: Res<'w, CameraMode>,
     /// The time of day, when the world has one.
     day: Option<Res<'w, DayTime>>,
-    /// Whether moving leaves the roulette's animation playing.
-    lock: Res<'w, ExtraLock>,
 }
 
 impl AvatarContext<'_> {
-    /// Whether moving leaves the roulette's animation playing.
-    pub(super) fn extra_locked(&self) -> bool {
-        self.lock.0
-    }
-
     /// Seconds since the last frame.
     pub(super) fn dt(&self) -> f32 {
         self.time.delta_secs()
@@ -154,11 +152,13 @@ impl AvatarContext<'_> {
             &PhysicsPos,
         ),
         body: BodyYaw,
+        hands: &AvatarHands<'_>,
+        local: bool,
     ) -> EntityState {
         let dt = self.dt();
         let speed = velocity.0.xz().length();
         let moving = speed > MOVING;
-        let swing = self.stroke(Hand::Main);
+        let swing = hands.stroke(Hand::Main);
         let ticks = self.day.as_ref().map_or(0, |day| day.ticks);
         let tick = ticks % DAY_TICKS;
         let moved = velocity.0 * dt;
@@ -179,9 +179,9 @@ impl AvatarContext<'_> {
             .sprinting(intent.sprint && moving)
             .swimming(water.0 && !ground.0 && moving)
             .jumping(intent.jump)
-            .first_person(self.through_eyes())
-            .has_mainhand(self.held(Hand::Main).is_some())
-            .has_offhand(self.held(Hand::Off).is_some())
+            .first_person(local && self.through_eyes())
+            .has_mainhand(hands.held(Hand::Main).is_some())
+            .has_offhand(hands.held(Hand::Off).is_some())
             .swinging(swing.is_some())
             .position(position.curr)
             .position_delta(moved)
@@ -196,44 +196,12 @@ impl AvatarContext<'_> {
         self.view.through_eyes(*self.mode)
     }
 
-    /// Knapping's hold on the arms, if any.
-    pub(super) fn knap(&self) -> Option<KnapArms> {
-        self.arms.0
-    }
-
-    /// What `hand` holds.
-    pub(super) fn held(&self, hand: Hand) -> Option<voxel_inventory::Item> {
-        self.inventory.held(hand, &self.selection)
-    }
-
-    /// How far `hand` is through a swing: a knapping blow, the mining swing or a gesture.
-    pub(super) fn stroke(&self, hand: Hand) -> Option<f32> {
-        if let Some(knap) = self.arms.0 {
-            return match (knap, hand) {
-                (KnapArms::Blow { phase }, Hand::Main) => Some(phase),
-                _ => None,
-            };
+    /// Samples the hand components of a particular player.
+    pub(super) fn hands<'a>(&self, parts: HandParts<'a>) -> AvatarHands<'a> {
+        AvatarHands {
+            parts,
+            now: self.time.elapsed(),
         }
-        let now = self.time.elapsed();
-        let swing = (hand == Hand::Main)
-            .then(|| self.swing.phase(now))
-            .flatten();
-        swing.or_else(|| {
-            self.gesture
-                .phase(now)
-                .filter(|&(_, by, _)| by == hand)
-                .map(|(_, _, phase)| phase)
-        })
-    }
-
-    /// What the hands hold (main, off).
-    pub(super) fn items(&self) -> [Option<voxel_inventory::Item>; 2] {
-        [self.held(Hand::Main), self.held(Hand::Off)]
-    }
-
-    /// How far each hand is through a stroke (main, off).
-    pub(super) fn strokes(&self) -> [Option<f32>; 2] {
-        [self.stroke(Hand::Main), self.stroke(Hand::Off)]
     }
 
     /// The loaded content that classifies held items.
@@ -250,6 +218,48 @@ impl AvatarContext<'_> {
                     .as_ref()
                     .is_some_and(|blocks| blocks.is_changed()),
         }
+    }
+}
+
+impl AvatarHands<'_> {
+    /// Knapping's hold on the arms, if any.
+    pub(super) fn knap(&self) -> Option<KnapArms> {
+        self.parts.4.0
+    }
+
+    /// What `hand` holds.
+    pub(super) fn held(&self, hand: Hand) -> Option<voxel_inventory::Item> {
+        self.parts.0.held(hand, self.parts.1)
+    }
+
+    /// How far `hand` is through a swing: a knapping blow, the mining swing or a gesture.
+    pub(super) fn stroke(&self, hand: Hand) -> Option<f32> {
+        if let Some(knap) = self.knap() {
+            return match (knap, hand) {
+                (KnapArms::Blow { phase }, Hand::Main) => Some(phase),
+                _ => None,
+            };
+        }
+        let swing = (hand == Hand::Main)
+            .then(|| self.parts.2.phase(self.now))
+            .flatten();
+        swing.or_else(|| {
+            self.parts
+                .3
+                .phase(self.now)
+                .filter(|&(_, by, _)| by == hand)
+                .map(|(_, _, phase)| phase)
+        })
+    }
+
+    /// What the hands hold (main, off).
+    pub(super) fn items(&self) -> [Option<voxel_inventory::Item>; 2] {
+        [self.held(Hand::Main), self.held(Hand::Off)]
+    }
+
+    /// How far each hand is through a stroke (main, off).
+    pub(super) fn strokes(&self) -> [Option<f32>; 2] {
+        [self.stroke(Hand::Main), self.stroke(Hand::Off)]
     }
 }
 

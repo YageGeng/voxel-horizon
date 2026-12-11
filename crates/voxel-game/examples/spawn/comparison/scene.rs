@@ -1,7 +1,7 @@
 //! Fixed benchmark camera poses in the loaded spawn column.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxel_block::BlockId;
-use voxel_player::{Look, Player, PlayerCamera};
+use voxel_player::{LocalPlayer, Look, Player, PlayerCamera};
 use voxel_world::{ReadVoxels, VoxelReader};
 
 /// Named camera poses used by the in-window comparison.
@@ -22,12 +22,14 @@ impl Viewpoint {
     ];
 }
 
+/// Selects the local body independently from the camera's transform.
+type LocalBody = (With<Player>, With<LocalPlayer>);
+
 /// All poses share the streamed columns. Only the camera moves underground.
 #[derive(SystemParam)]
 pub(super) struct Scene<'w, 's> {
     reader: VoxelReader<'w, 's>,
-    player:
-        Single<'w, 's, (&'static Transform, &'static mut Look), With<Player>>,
+    player: Single<'w, 's, (&'static Transform, &'static mut Look), LocalBody>,
     camera: Single<
         'w,
         's,

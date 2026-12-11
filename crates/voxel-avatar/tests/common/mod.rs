@@ -38,10 +38,10 @@ use voxel_inventory::{
     KnappingRecipe, MenuSlot, Section, SectionKind,
 };
 use voxel_player::{Inventory, Item, PhysicsPos, Player, VoxelPlayerPlugin};
+use voxel_scene::DroppedItemPlugin;
 use voxel_state::GameState;
 use voxel_world::{
-    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, DroppedItemPlugin, Generator,
-    WorldgenConfig,
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator, WorldgenConfig,
 };
 
 /// Bakes the stone floor, the flint used for knapping and the torch used for held light.
@@ -455,4 +455,18 @@ pub fn avatar_models(name: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("bad")).expect("bad model folder");
     std::fs::write(dir.join("bad/ysm.json"), "{").expect("bad index");
     dir
+}
+
+/// Finds the entity controlled by the client in the headless fixture.
+pub fn local_player(world: &World) -> Entity {
+    QueryState::<Entity, With<voxel_player::LocalPlayer>>::try_new(world)
+        .expect("local player component registered")
+        .single(world)
+        .expect("one local player")
+}
+
+/// Mutably borrows the local player's inventory.
+pub fn inventory_mut(app: &mut App) -> Mut<'_, voxel_player::Inventory> {
+    let player = local_player(app.world());
+    app.world_mut().get_mut(player).expect("player inventory")
 }

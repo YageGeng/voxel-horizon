@@ -22,8 +22,7 @@ fn scene(bag: &[(usize, ItemStack)]) -> App {
         },
     ));
     common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
-    app.world_mut().resource_mut::<Inventory>().slots =
-        bag.iter().copied().collect();
+    common::inventory_mut(&mut app).slots = bag.iter().copied().collect();
     app.update();
     app
 }
@@ -116,7 +115,7 @@ fn result_label(app: &mut App) -> String {
 
 /// The player's bag, crafting grid and carried stack.
 fn bag(app: &App) -> &Inventory {
-    app.world().resource::<Inventory>()
+    common::inventory(app)
 }
 
 /// The name over either crafting result follows the displayed stack and language while
@@ -127,7 +126,7 @@ fn hovering_a_crafting_result_tracks_the_displayed_stack() {
         let planks = stack(&app, "planks", 1);
         app.world_mut().resource_mut::<GameSettings>().language =
             "en_us".into();
-        app.world_mut().resource_mut::<Inventory>().crafting =
+        common::inventory_mut(&mut app).crafting =
             [(0, planks), (width, planks)].into_iter().collect();
         pointer(&mut app, RESULT);
         let tooltip = named(&mut app, "Item name").expect("panel tooltip");
@@ -146,8 +145,7 @@ fn hovering_a_crafting_result_tracks_the_displayed_stack() {
             "zh_cn".into();
         app.update();
         assert_tooltip(&app, Some("木棍"));
-        app.world_mut().resource_mut::<Inventory>().crafting =
-            Container::default();
+        common::inventory_mut(&mut app).crafting = Container::default();
         app.update();
         assert_tooltip(&app, None);
     }
@@ -159,7 +157,7 @@ fn hovering_a_crafting_result_tracks_the_displayed_stack() {
 fn the_inventory_grid_crafts_planks_from_a_log() {
     let mut app = inventory(&[]);
     let log = |app: &App, count| stack(app, "log", count);
-    app.world_mut().resource_mut::<Inventory>().slots =
+    common::inventory_mut(&mut app).slots =
         [(9, log(&app, 3))].into_iter().collect();
     assert_eq!(crafting_layout(&mut app, 2), 4);
     click_slot(&mut app, 9, MouseButton::Left);
@@ -182,7 +180,7 @@ fn the_inventory_grid_crafts_planks_from_a_log() {
 fn shift_clicking_the_result_crafts_every_log() {
     let mut app = inventory(&[]);
     let logs = stack(&app, "log", 3);
-    app.world_mut().resource_mut::<Inventory>().crafting =
+    common::inventory_mut(&mut app).crafting =
         [(0, logs)].into_iter().collect();
     app.update();
     key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
@@ -199,7 +197,7 @@ fn a_crafting_table_crafts_pickaxes() {
     assert_eq!(crafting_layout(&mut app, 3), 9);
     let planks = stack(&app, "planks", 2);
     let sticks = stack(&app, "stick", 2);
-    app.world_mut().resource_mut::<Inventory>().crafting = [
+    common::inventory_mut(&mut app).crafting = [
         (0, planks),
         (1, planks),
         (2, planks),
@@ -221,7 +219,7 @@ fn a_crafting_table_crafts_pickaxes() {
 fn closing_returns_the_grid_to_the_bag() {
     let mut app = inventory(&[]);
     let logs = stack(&app, "log", 5);
-    app.world_mut().resource_mut::<Inventory>().crafting =
+    common::inventory_mut(&mut app).crafting =
         [(1, logs)].into_iter().collect();
     key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
     app.update();
@@ -234,7 +232,7 @@ fn closing_returns_the_grid_to_the_bag() {
 fn closing_returns_a_full_grid() {
     let mut app = inventory(&[]);
     let logs = stack(&app, "log", 64);
-    app.world_mut().resource_mut::<Inventory>().crafting =
+    common::inventory_mut(&mut app).crafting =
         (0..4).map(|cell| (cell, logs)).collect();
     key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
     app.update();
@@ -248,7 +246,7 @@ fn closing_returns_a_full_grid() {
 fn replacing_the_table_closes_its_menu() {
     let mut app = table(&[]);
     let sticks = stack(&app, "stick", 2);
-    app.world_mut().resource_mut::<Inventory>().crafting =
+    common::inventory_mut(&mut app).crafting =
         [(4, sticks)].into_iter().collect();
     let stone = common::id(&app, "stone");
     app.world_mut()

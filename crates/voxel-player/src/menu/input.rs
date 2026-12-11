@@ -5,7 +5,10 @@ use super::{
     player::InventoryPlayer,
     pointer::InventoryPanel,
 };
-use crate::{CameraMode, Inventory, hud::HotbarControls, input::CursorCapture};
+use crate::{
+    CameraMode, HotbarSelection, Inventory, LocalPlayer, hud::HotbarControls,
+    input::CursorCapture,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
@@ -47,11 +50,15 @@ impl InputWindow<'_, '_> {
         let player_view = *scene.mode == CameraMode::Player;
         let block = panel.block();
         let slots = block.and_then(|block| input.blocks.slots(block));
-        // A same-cell replacement must invalidate every event queued for the old instance.
+        // The remote server owns terrain validity; camera changes belong to the client.
         if let Some(block) = block
-            && (block.stores() && slots.is_none()
-                || !player_view
-                || !scene.player.as_ref().is_some_and(|p| p.can_reach(block)))
+            && (!player_view
+                || scene.remote.is_none()
+                    && (block.stores() && slots.is_none()
+                        || !scene
+                            .player
+                            .as_ref()
+                            .is_some_and(|p| p.can_reach(block))))
         {
             tracing::debug!(
                 "closing the menu of {:?}, no longer usable",
@@ -64,9 +71,15 @@ impl InputWindow<'_, '_> {
             input.commands.trigger(CloseScreen);
             return;
         }
+        let Some(possessions) = &mut input.possessions else {
+            self.events.clear();
+            device.wheel.clear();
+            return;
+        };
+        let (bag, selection) = &mut **possessions;
         let mut storage = MenuStorage {
             layout: panel.layout(),
-            player: input.bag.reborrow(),
+            player: bag.reborrow(),
             block: slots,
             recipes: input.recipes.as_deref().map(|recipes| &recipes.0),
         };
@@ -77,6 +90,48 @@ impl InputWindow<'_, '_> {
                 batch.cancel(None);
             },
             _ if !focused => {},
+            event if scene.remote.is_some() && !gameplay => {
+                use voxel_inventory::ContainerOp;
+                let kind = storage.layout.kind;
+                let op = match event {
+                    InventoryEvent::Pointer(event) => batch.remote(
+                        event,
+                        id,
+                        panel,
+                        kind,
+                        input.modifiers.shift(),
+                    ),
+                    InventoryEvent::Select(selection) => {
+                        batch.hovered(panel).and_then(|s| {
+                            Some(ContainerOp::Swap(
+                                kind.address(s)?,
+                                kind.address(
+                                    storage.layout.hotbar(selection.index())?,
+                                )?,
+                            ))
+                        })
+                    },
+                    InventoryEvent::Key(key, state) => {
+                        input.modifiers.read(key, state);
+                        if key == KeyCode::KeyF && state.is_pressed() {
+                            batch.hovered(panel).and_then(|s| {
+                                Some(ContainerOp::Swap(
+                                    kind.address(s)?,
+                                    kind.address(storage.layout.offhand()?)?,
+                                ))
+                            })
+                        } else {
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                if let Some(op) = op {
+                    input.commands.write_message(
+                        crate::RemoteContainerAction::Action { op },
+                    );
+                }
+            },
             InventoryEvent::Key(key, state) => {
                 if gameplay && key == KeyCode::Escape && state.is_pressed() {
                     grab = CursorGrabMode::None;
@@ -94,10 +149,25 @@ impl InputWindow<'_, '_> {
                 {
                     None
                 } else if gameplay && grab != CursorGrabMode::None {
-                    storage.layout.hotbar(input.hotbar.selection.index())
+                    storage.layout.hotbar(selection.index())
                 } else {
                     batch.hovered(panel)
                 };
+                // The server owns remote stack transfers; Q uses the selected hotbar slot.
+                if scene.remote.is_some() {
+                    if gameplay
+                        && slot.is_some()
+                        && let Some(amount) = amount
+                    {
+                        scene.actions.write(
+                            crate::RemoteBlockAction::DropHeld {
+                                all: amount
+                                    == voxel_inventory::TransferAmount::Stack,
+                            },
+                        );
+                    }
+                    return;
+                }
                 if let Some(slot) = slot {
                     if let Some(amount) = amount
                         && let Some(player) = &mut scene.player
@@ -112,7 +182,14 @@ impl InputWindow<'_, '_> {
             },
             InventoryEvent::Select(slot) if gameplay => {
                 selected_by_digit = true;
-                input.hotbar.select(slot);
+                if scene.remote.is_some() && **selection != slot {
+                    scene.actions.write(
+                        crate::RemoteBlockAction::SelectHotbar {
+                            slot: slot.index() as u8,
+                        },
+                    );
+                }
+                input.hotbar.select(selection, slot);
             },
             // Vanilla number keys swap the hovered slot with that hotbar slot.
             InventoryEvent::Select(slot) => {
@@ -124,7 +201,15 @@ impl InputWindow<'_, '_> {
             },
             // Number selection wins over later wheel motion in the same batch.
             InventoryEvent::Scroll(wheel) if gameplay && !selected_by_digit => {
-                input.hotbar.scroll(wheel)
+                let previous = **selection;
+                input.hotbar.scroll(selection, wheel);
+                if scene.remote.is_some() && **selection != previous {
+                    scene.actions.write(
+                        crate::RemoteBlockAction::SelectHotbar {
+                            slot: selection.index() as u8,
+                        },
+                    );
+                }
             },
             // Mouse Tweaks' wheel: each notch down sends one item of the hovered stack across
             // the menu, and each notch up brings one back.
@@ -183,17 +268,28 @@ impl InputWindow<'_, '_> {
 }
 
 /// Terrain and the physical player become available once world loading has completed.
-#[derive(SystemParam)]
+#[derive(SystemParam, typed_builder::TypedBuilder)]
 pub(crate) struct InventoryScene<'w, 's> {
+    #[builder(default)]
+    remote: Option<Res<'w, voxel_world::RemoteWorld>>,
+    actions: MessageWriter<'w, crate::RemoteBlockAction>,
     state: Res<'w, State<GameState>>,
     mode: Res<'w, CameraMode>,
+    #[builder(default)]
     player: Option<InventoryPlayer<'w, 's>>,
 }
 
 /// The hotbar and panel share possessions and track the same physical modifier keys.
 #[derive(SystemParam)]
 pub(crate) struct InventoryInput<'w, 's> {
-    bag: ResMut<'w, Inventory>,
+    possessions: Option<
+        Single<
+            'w,
+            's,
+            (&'static mut Inventory, &'static mut HotbarSelection),
+            With<LocalPlayer>,
+        >,
+    >,
     blocks: BlockStores<'w>,
     /// Absent while content loads.
     recipes: Option<Res<'w, Recipes>>,

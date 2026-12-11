@@ -13,7 +13,7 @@ use bevy::window::{
     CursorLeft, CursorOptions, PrimaryWindow, WindowEvent, WindowFocused,
     WindowResized, WindowScaleFactorChanged,
 };
-use voxel_player::{HotbarSelection, Inventory, Item, ItemStack};
+use voxel_player::{HotbarSelection, Item, ItemStack};
 
 const STONE: Item = Item::new(1, 64);
 const DIRT: Item = Item::new(2, 64);
@@ -36,8 +36,7 @@ fn menu_scene(stacks: &[(usize, ItemStack)]) -> App {
         PrimaryWindow,
         CursorOptions::default(),
     ));
-    app.world_mut().resource_mut::<Inventory>().slots =
-        stacks.iter().copied().collect();
+    common::inventory_mut(&mut app).slots = stacks.iter().copied().collect();
     key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
     app.update();
     key(&mut app, KeyCode::KeyE, ButtonState::Released);
@@ -48,7 +47,7 @@ fn menu_scene(stacks: &[(usize, ItemStack)]) -> App {
 
 /// The stack the pointer carries.
 fn carried(app: &App) -> Option<ItemStack> {
-    app.world().resource::<Inventory>().carried
+    common::inventory(app).carried
 }
 
 /// The count drawn on the carried stack at the pointer; `None` while nothing is drawn.
@@ -259,8 +258,7 @@ fn left_drag_after_a_pick_up_gathers_matching_stacks() {
 #[test]
 fn wheel_moves_one_item_per_notch() {
     let mut app = menu_scene(&[(9, stone(8)), (0, dirt(1))]);
-    let grid =
-        |app: &App| app.world().resource::<Inventory>().crafting.stack(0);
+    let grid = |app: &App| common::inventory(app).crafting.stack(0);
     pointer(&mut app, center(9));
     wheel(&mut app, -2.);
     assert_eq!(
@@ -272,7 +270,7 @@ fn wheel_moves_one_item_per_notch() {
         (stack(&app, 9), grid(&app)),
         (Some(stone(7)), Some(stone(1)))
     );
-    assert_eq!(app.world().resource::<HotbarSelection>().index(), 0);
+    assert_eq!(common::local_component::<HotbarSelection>(&app).index(), 0);
 }
 
 /// Mouse Tweaks: a right press while carrying puts nothing down until the pointer leaves the
@@ -321,7 +319,7 @@ fn number_keys_swap_the_hovered_slot_with_the_hotbar() {
         (stack(&app, 9), stack(&app, 2)),
         (Some(dirt(1)), Some(stone(8)))
     );
-    assert_eq!(app.world().resource::<HotbarSelection>().index(), 0);
+    assert_eq!(common::local_component::<HotbarSelection>(&app).index(), 0);
 }
 
 /// Closing the menu puts the carried stack back into the bag.
@@ -401,19 +399,13 @@ fn clicks_hit_the_right_cell_on_a_scaled_window() {
 #[test]
 fn only_effective_clicks_mark_the_inventory_changed() {
     let mut app = menu_scene(&[(9, stone(8))]);
-    let original = app.world().resource_ref::<Inventory>().last_changed();
+    let original = common::inventory_ref(&app).last_changed();
     click_slot(&mut app, 10, MouseButton::Left);
     click_slot(&mut app, 10, MouseButton::Right);
     wheel(&mut app, -1.);
     pointer(&mut app, center(9));
     wheel(&mut app, 1.);
-    assert_eq!(
-        app.world().resource_ref::<Inventory>().last_changed(),
-        original
-    );
+    assert_eq!(common::inventory_ref(&app).last_changed(), original);
     click_slot(&mut app, 9, MouseButton::Right);
-    assert_ne!(
-        app.world().resource_ref::<Inventory>().last_changed(),
-        original
-    );
+    assert_ne!(common::inventory_ref(&app).last_changed(), original);
 }

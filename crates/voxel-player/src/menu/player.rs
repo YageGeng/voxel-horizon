@@ -5,12 +5,13 @@ use voxel_inventory::{ContainerMenu, MenuSlot, TransferAmount};
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader};
 
 use super::MenuBlock;
-use crate::{ItemStack, Look, PhysicsPos, Player};
+use crate::{ItemStack, LocalPlayer, Look, PhysicsPos, Player};
 
 /// Resolves reach and drop clearance against the same physical player and world view.
 #[derive(SystemParam)]
 pub(crate) struct InventoryPlayer<'w, 's> {
-    players: Query<'w, 's, (&'static PhysicsPos, &'static Look), With<Player>>,
+    players:
+        Query<'w, 's, (&'static PhysicsPos, &'static Look), With<LocalPlayer>>,
     world: VoxelReader<'w, 's>,
     commands: Commands<'w, 's>,
 }

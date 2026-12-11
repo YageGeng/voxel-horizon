@@ -3,6 +3,15 @@ name = "voxel-assets"
 edition.workspace = true
 version.workspace = true
 
+[features]
+default = ["client"]
+# Client pack assembly uploads textures and decodes audio alongside gameplay rules.
+client = ["bevy/default", "dep:fastrand", "dep:lewton", "dep:opus-pure", "dep:rodio", "voxel-state/client"]
+
+[[test]]
+name = "load_content"
+required-features = ["client"]
+
 [lints]
 workspace = true
 
@@ -14,12 +23,12 @@ voxel-state = { workspace = true }
 
 # Engine
 bevy = { workspace = true }
-lewton = { workspace = true }
-opus-pure = { workspace = true }
-rodio = { workspace = true }
+lewton = { workspace = true, optional = true }
+opus-pure = { workspace = true, optional = true }
+rodio = { workspace = true, optional = true }
 
 # Math
-fastrand = { workspace = true }
+fastrand = { workspace = true, optional = true }
 
 # Serialization
 serde = { workspace = true }
@@ -29,3 +38,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-protocol = { workspace = true }

@@ -16,8 +16,8 @@ use bevy::render::{
 use region::LightRegion;
 use typed_builder::TypedBuilder;
 use voxel_block::{Aabb, BlockId, BlockRegistry};
+use voxel_scene::LightDemand;
 use voxel_state::GameState;
-use voxel_world::LightDemand;
 
 pub(super) use motion::TerrainMotion;
 use page::{PageSource, TerrainPage, TerrainUploads};
@@ -380,7 +380,7 @@ mod tests {
                 .run_system_once(LightDemand::maintain)
                 .expect("light lease resources exist");
             chunks.map(|id| {
-                world.get::<voxel_world::ChunkIllumination>(id).is_some()
+                world.get::<voxel_scene::ChunkIllumination>(id).is_some()
             })
         };
         let at_center = world.spawn(central).id();

@@ -61,7 +61,7 @@ fn wheel(app: &mut App, unit: MouseScrollUnit, x: f32, y: f32) -> usize {
         window: Entity::PLACEHOLDER,
     });
     app.update();
-    app.world().resource::<HotbarSelection>().index()
+    common::local_component::<HotbarSelection>(app).index()
 }
 
 /// Empty cells are selectable. Fractional, multi-notch, horizontal and vertical scrolling wrap.
@@ -70,7 +70,7 @@ fn nine_slots_wrap_even_when_empty() {
     let mut app = common::player_app(true);
     key(&mut app, KeyCode::Digit9, ButtonState::Pressed);
     app.update();
-    assert_eq!(app.world().resource::<HotbarSelection>().index(), 8);
+    assert_eq!(common::local_component::<HotbarSelection>(&app).index(), 8);
     key(&mut app, KeyCode::Digit9, ButtonState::Released);
     assert_eq!(wheel(&mut app, MouseScrollUnit::Line, 1., 0.), 0);
     assert_eq!(wheel(&mut app, MouseScrollUnit::Line, -1., 0.), 8);
@@ -132,7 +132,7 @@ fn inventory_respects_camera_and_uncaptured_cursor() {
 
 /// The bag's stack in `slot`.
 fn stack(app: &App, slot: usize) -> Option<ItemStack> {
-    app.world().resource::<Inventory>().stack(slot)
+    common::inventory(app).stack(slot)
 }
 
 /// Returns the window that would have generated the native input.
@@ -228,9 +228,7 @@ fn inventory_clicks_move_items_without_changing_the_world() {
         .block_by_name("log")
         .unwrap();
     for _ in 0..3 {
-        app.world_mut()
-            .resource_mut::<Inventory>()
-            .collect_one(Item::new(log, 64));
+        common::inventory_mut(&mut app).collect_one(Item::new(log, 64));
     }
     common::place_player(&mut app, Vec3::new(0.5, 0., 0.5));
     let world = app.world_mut();
@@ -270,15 +268,12 @@ fn inventory_clicks_move_items_without_changing_the_world() {
     click_slot(&mut app, 0, MouseButton::Left);
     click_slot(&mut app, 9, MouseButton::Right);
     click_slot(&mut app, 10, MouseButton::Left);
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert!(bag.stack(0).is_none() && bag.carried.is_none());
     assert_eq!(bag.stack(9).unwrap().count, 1);
     assert_eq!(bag.stack(10).unwrap().count, 2);
     click_slot(&mut app, 10, MouseButton::Left);
-    assert_eq!(
-        app.world().resource::<Inventory>().carried.unwrap().count,
-        2
-    );
+    assert_eq!(common::inventory(&app).carried.unwrap().count, 2);
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
     app.update();
@@ -296,7 +291,7 @@ fn inventory_clicks_move_items_without_changing_the_world() {
             .count(),
         0
     );
-    let bag = world.resource::<Inventory>();
+    let bag = world.get::<Inventory>(common::local_player(world)).unwrap();
     assert_eq!(bag.carried, None);
     assert_eq!(bag.stack(9).unwrap().count, 3, "merged back on close");
     assert!(bag.stack(10).is_none());

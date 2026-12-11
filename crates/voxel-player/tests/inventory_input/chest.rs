@@ -33,9 +33,7 @@ fn scene_holding(held: fn(&App) -> Item, count: usize) -> App {
         .expect("chest can be placed in the loaded air cell");
     let item = held(&app);
     for _ in 0..count {
-        app.world_mut()
-            .resource_mut::<Inventory>()
-            .collect_one(item);
+        common::inventory_mut(&mut app).collect_one(item);
     }
     app.update();
     app.update();
@@ -77,7 +75,7 @@ fn a_held_pickaxe_still_opens_the_chest() {
     assert_eq!(panel_layout(&mut app), 27);
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
-        app.world().resource::<Inventory>().stack(0),
+        common::inventory(&app).stack(0),
         Some(ItemStack::new(pick, 1))
     );
 }
@@ -105,7 +103,7 @@ fn chest_clicks_move_stacks_across_matching_slot_numbers() {
     let planks = |count| Some(ItemStack::new(Item::new(1, 64), count));
     let chest =
         |app: &App| app.world().resource::<Chests>().get(id).unwrap().stack(0);
-    let bag = |app: &App| app.world().resource::<Inventory>().stack(0);
+    let bag = |app: &App| common::inventory(app).stack(0);
     click_at(&mut app, BAG_SLOT, MouseButton::Left);
     click_at(&mut app, CHEST_SLOT, MouseButton::Left);
     assert_eq!((bag(&app), chest(&app)), (None, planks(4)));
@@ -120,7 +118,7 @@ fn chest_clicks_move_stacks_across_matching_slot_numbers() {
     app.update();
     assert_eq!(panel_layout(&mut app), 0);
     assert_eq!(bag(&app), planks(4));
-    assert_eq!(app.world().resource::<Inventory>().carried, None);
+    assert_eq!(common::inventory(&app).carried, None);
 }
 
 /// Like vanilla, a shift-click out of the chest fills the hotbar from its right end first.
@@ -138,7 +136,7 @@ fn chest_shift_clicks_fill_the_hotbar_from_the_right() {
     key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
     click_at(&mut app, CHEST_SLOT, MouseButton::Left);
     key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(Inventory::HOTBAR - 1), Some(sand));
     assert_eq!(bag.stack(1), None);
 }
@@ -195,7 +193,7 @@ fn chest_drag_cancellation_keeps_every_item() {
         }
         button(&mut app, MouseButton::Left, ButtonState::Released);
         app.update();
-        let bag = app.world().resource::<Inventory>();
+        let bag = common::inventory(&app);
         let planks = Some(ItemStack::new(Item::new(1, 64), 4));
         if matches!(cause, "dpi" | "focus") {
             assert_eq!((bag.stack(0), bag.carried), (None, planks), "{cause}");
@@ -248,10 +246,7 @@ fn chest_throws_debit_only_the_hovered_container() {
             .stack(0)
             .is_none()
     );
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        4
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 4);
     let w = app.world_mut();
     let total: u16 = w
         .query::<&DroppedItem>()
@@ -289,7 +284,7 @@ fn chest_merge_full_stack_and_swap_conserve_items() {
             app.world().resource::<Chests>().get(id).unwrap().stack(0),
             Some(item(expected_chest))
         );
-        let bag = app.world().resource::<Inventory>();
+        let bag = common::inventory(&app);
         assert_eq!(bag.stack(0), None);
         assert_eq!(bag.carried, expected_carried.map(item));
     }
@@ -395,10 +390,7 @@ fn stale_chest_observes_modifier_releases_while_discarding_actions() {
     assert_eq!(panel_layout(&mut app), 0);
     key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
     app.update();
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        3
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 3);
 }
 
 /// A physically stationary pointer should target the current window position when reopening a chest.
@@ -442,7 +434,7 @@ fn reopening_a_chest_targets_the_stationary_window_pointer() {
     );
     key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
     app.update();
-    let bag = app.world().resource::<Inventory>().stack(0);
+    let bag = common::inventory(&app).stack(0);
     let chest = app.world().resource::<Chests>().get(id).unwrap().stack(0);
     assert_eq!(
         bag.unwrap().count,
@@ -457,8 +449,8 @@ fn reopening_a_chest_targets_the_stationary_window_pointer() {
 fn f_in_chest_does_nothing() {
     let mut app = scene();
     panel_layout(&mut app);
-    let before = app.world().resource::<Inventory>().clone();
+    let before = common::inventory(&app).clone();
     pointer(&mut app, BAG_SLOT);
     tap(&mut app, KeyCode::KeyF);
-    assert_eq!(*app.world().resource::<Inventory>(), before);
+    assert_eq!(*common::inventory(&app), before);
 }

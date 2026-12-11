@@ -1,6 +1,8 @@
 //! Voxel Horizon: assembles the engine plugins into one game.
 
 mod launch;
+pub mod net;
+pub use net::ClientNetPlugin;
 mod settings;
 
 pub use launch::LaunchOptions;
@@ -17,11 +19,12 @@ use bevy::state::state::StateTransitionEvent;
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
 use voxel_render::{ShaderOptions, VoxelMaterials, VoxelRenderPlugin};
+use voxel_scene::{
+    FaceCulling, SectionCulling, TerrainOrder, VoxelScenePlugin,
+};
 use voxel_state::GameState;
 use voxel_ui::VoxelUiPlugin;
-use voxel_world::{
-    FaceCulling, SectionCulling, StreamingSet, TerrainOrder, VoxelWorldPlugin,
-};
+use voxel_world::StreamingSet;
 
 /// Everything the game needs: Bevy defaults plus the voxel plugins.
 pub struct GamePlugin;
@@ -57,12 +60,13 @@ impl Plugin for GamePlugin {
             VoxelAssetsPlugin,
             voxel_audio::VoxelAudioPlugin,
             VoxelRenderPlugin,
-            VoxelWorldPlugin,
+            VoxelScenePlugin,
             voxel_particles::WorldParticlePlugin,
             SectionCulling::Cull,
             VoxelUiPlugin,
             VoxelPlayerPlugin,
             voxel_avatar::AvatarPlugin,
+            ClientNetPlugin,
         ))
         // Player edits land before streaming, so remesh requests start in
         // the same frame. Streaming reads the anchor's GlobalTransform,

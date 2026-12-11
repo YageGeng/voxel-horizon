@@ -2,6 +2,7 @@
 //! it, which is outlined; a left click asks to knock it off, and so does sweeping over cells
 //! with the button held.
 
+use crate::LocalPlayer;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
@@ -115,7 +116,7 @@ impl KnapCore {
 
     /// Finds the cell under the cursor and asks to strike it on a left click.
     pub(super) fn pick(
-        state: Res<'_, Knapping>,
+        state: Single<'_, '_, &Knapping, With<LocalPlayer>>,
         mut pointer: KnapPointer<'_, '_>,
         cameras: Query<'_, '_, (&Camera, &GlobalTransform), With<PlayerCamera>>,
         cores: Query<'_, '_, &GlobalTransform, With<Self>>,
@@ -161,7 +162,7 @@ impl KnapCore {
 
     /// Outlines the cell under the cursor: white if it can come off, red if the recipe keeps it.
     pub(super) fn highlight(
-        state: Res<'_, Knapping>,
+        state: Single<'_, '_, &Knapping, With<LocalPlayer>>,
         hover: Res<'_, KnapHover>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         cores: Query<'_, '_, &GlobalTransform, With<Self>>,

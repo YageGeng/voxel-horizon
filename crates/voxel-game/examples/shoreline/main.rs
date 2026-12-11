@@ -25,10 +25,9 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
+use voxel_scene::{ChunkMeshes, VoxelScenePlugin};
 use voxel_state::{GameState, WorldSeed};
-use voxel_world::{
-    ChunkMeshes, StreamingAnchor, StreamingConfig, VoxelWorldPlugin,
-};
+use voxel_world::{StreamingAnchor, StreamingConfig};
 
 /// Runs the production render and streaming plugins with one offscreen camera.
 fn main() -> AppExit {
@@ -69,7 +68,7 @@ fn main() -> AppExit {
             RenderDiagnosticsPlugin,
             VoxelAssetsPlugin,
             VoxelRenderPlugin,
-            VoxelWorldPlugin,
+            VoxelScenePlugin,
         ))
         .insert_resource(WorldSeed(Coast::SEED))
         .insert_resource(StreamingConfig::builder().radius(6).build())

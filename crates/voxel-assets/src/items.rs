@@ -41,6 +41,27 @@ pub struct Tool {
 }
 
 impl Tool {
+    /// Mining time of `state` with `tool` in hand, and whether the block then drops, like
+    /// Vanilla tool rules. A tool whose tag holds the block mines it at its speed and
+    /// harvests it, unless the block is too hard for the tool's tier; otherwise the block
+    /// mines at hand speed. A block that does not require a tool always drops.
+    pub fn breaking(
+        registry: &BlockRegistry,
+        state: voxel_block::BlockId,
+        tool: Option<Tool>,
+    ) -> (std::time::Duration, bool) {
+        let block = registry.block_of(state);
+        let tool = tool.filter(|tool| registry.has_tag(state, tool.blocks));
+        let harvests = tool.is_some_and(|tool| {
+            !tool
+                .incorrect
+                .is_some_and(|tag| registry.has_tag(state, tag))
+        });
+        let drops = harvests || !block.requires_tool;
+        let speed = tool.map_or(1.0, |tool| tool.speed);
+        (block.hardness.duration(speed, drops), drops)
+    }
+
     /// Resolves item `name`'s `file` to registered tags and checks its speed.
     ///
     /// # Errors
@@ -231,7 +252,14 @@ impl ItemRegistry {
         (def.block == Some(block)).then_some(def.item)
     }
 
-    /// Item by id.
+    /// Resolves a numeric wire identifier to its registry-owned metadata.
+    pub fn by_id(&self, id: u16) -> Option<Item> {
+        self.defs
+            .get(usize::from(id).checked_sub(1)?)
+            .map(|def| def.item)
+    }
+
+    /// Item by name.
     #[must_use]
     pub fn by_name(&self, name: &ResourceLocation) -> Option<Item> {
         self.names.get(name).copied()
@@ -295,7 +323,8 @@ impl BlockItemPoses for BlockPoses<'_> {
 pub(crate) struct ItemBaker<'a> {
     resolver: ModelResolver<'a>,
     table: &'a TextureTable,
-    opaque: &'a OpaqueTexels,
+    #[builder(default)]
+    opaque: Option<&'a OpaqueTexels>,
 }
 
 impl ItemBaker<'_> {
@@ -370,10 +399,19 @@ impl ItemBaker<'_> {
                 format_args!("texture `{layer}` not found"),
             )
         })?;
+        let Some(opaque) = self.opaque else {
+            // The headless registry retains the pose and sprite ID without extruding pixels.
+            return Ok(ItemModel::builder()
+                .faces(Vec::new())
+                .layer(voxel_block::Layer::Cutout)
+                .display(display)
+                .sprite(Some(sprite))
+                .build());
+        };
         Ok(ItemModel::generated(
             sprite,
-            self.opaque.edge(),
-            |texel| self.opaque.texel(sprite.base_layer, texel),
+            opaque.edge(),
+            |texel| opaque.texel(sprite.base_layer, texel),
             display,
         ))
     }
@@ -682,7 +720,7 @@ mod tests {
         let baker = ItemBaker::builder()
             .resolver(ModelResolver { models: &models })
             .table(&table)
-            .opaque(&opaque)
+            .opaque(Some(&opaque))
             .build();
         for (name, needle) in [("x", "horizon:x"), ("y", "horizon:y")] {
             let err = baker.model(&id(name)).unwrap_err().to_string();
@@ -707,7 +745,7 @@ mod tests {
         let baker = ItemBaker::builder()
             .resolver(ModelResolver { models: &models })
             .table(&table)
-            .opaque(&opaque)
+            .opaque(Some(&opaque))
             .build();
         let blocks = blocks(None);
         let items =

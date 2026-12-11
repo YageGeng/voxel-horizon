@@ -10,10 +10,14 @@ members = [
     "crates/voxel-game",
     "crates/voxel-inventory",
     "crates/voxel-mesh",
+    "crates/voxel-net",
     "crates/voxel-particles",
     "crates/voxel-physics",
     "crates/voxel-player",
+    "crates/voxel-protocol",
     "crates/voxel-render",
+    "crates/voxel-scene",
+    "crates/voxel-server",
     "crates/voxel-state",
     "crates/voxel-ui",
     "crates/voxel-world",
@@ -66,7 +70,7 @@ mem_forget = "warn"
 
 [workspace.dependencies]
 # Internal crates
-voxel-assets = { path = "crates/voxel-assets" }
+voxel-assets = { path = "crates/voxel-assets", default-features = false }
 voxel-audio = { path = "crates/voxel-audio" }
 voxel-avatar = { path = "crates/voxel-avatar" }
 voxel-block = { path = "crates/voxel-block" }
@@ -74,10 +78,14 @@ voxel-chunk = { path = "crates/voxel-chunk" }
 voxel-core = { path = "crates/voxel-core" }
 voxel-inventory = { path = "crates/voxel-inventory" }
 voxel-mesh = { path = "crates/voxel-mesh" }
+voxel-net = { path = "crates/voxel-net" }
 voxel-particles = { path = "crates/voxel-particles" }
 voxel-physics = { path = "crates/voxel-physics" }
 voxel-player = { path = "crates/voxel-player" }
+voxel-protocol = { path = "crates/voxel-protocol" }
 voxel-render = { path = "crates/voxel-render" }
+voxel-scene = { path = "crates/voxel-scene" }
+voxel-server = { path = "crates/voxel-server" }
 voxel-state = { path = "crates/voxel-state" }
 voxel-ui = { path = "crates/voxel-ui" }
 voxel-world = { path = "crates/voxel-world" }
@@ -85,15 +93,8 @@ voxel-worldgen = { path = "crates/voxel-worldgen" }
 voxel-ysm = { path = "crates/voxel-ysm" }
 
 # Engine
-# UI widgets, the settings file and system fonts back the in-game settings menu and CJK text.
-bevy = { version = "0.20.1", features = [
-    "bevy_settings",
-    "bevy_ui_widgets",
-    # Percentage-closer soft shadows for the sun, under TAA.
-    "experimental_pbr_pcss",
-    "free_camera",
-    "system_font_discovery",
-] }
+# The simulation uses ECS, state transitions and asynchronous task pools.
+bevy = { version = "0.20.1", default-features = false, features = ["async_executor", "bevy_state", "multi_threaded", "std"] }
 bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
 # The Vorbis decoder used by Bevy audio, also used to validate packed clips.
 lewton = "0.10"
@@ -107,9 +108,18 @@ wgpu-types = "=30"
 fastrand = "2"
 glam = "=0.33"
 
+# Networking
+bytes = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+
 # Serialization
 # Saved chunks are zlib-compressed like vanilla region files; already in Bevy's dependency tree.
 flate2 = "1"
+# Compact multiplayer envelopes share one wire format across all transports.
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Community player models ship as zips; deflate only, through the flate2 already in the tree.
@@ -120,6 +130,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 fastnoise-lite = "=1.1.1"
 
 # Infrastructure
+# Network peers fingerprint the same ordered content before exchanging numeric IDs.
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
 elsa = "1.11"
 indexmap = "2"
 rustix = "1"

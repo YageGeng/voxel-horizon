@@ -2,16 +2,23 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "client")]
 use bevy::asset::Handle;
+#[cfg(feature = "client")]
 use bevy::image::Image;
-use bevy::prelude::Resource;
+use bevy::prelude::{Resource, World};
+#[cfg(feature = "client")]
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockRegistry, ResourceLocation, TextureTable};
+use voxel_block::{BlockRegistry, ResourceLocation};
 use voxel_inventory::{Item, KnappingRecipe, RecipeBook};
 
+use crate::ContentError;
 use crate::items::ItemRegistry;
-use crate::{ContentError, ItemIcons, OpaqueTexels, Translations};
+#[cfg(feature = "client")]
+use crate::{ItemIcons, OpaqueTexels, Translations};
+#[cfg(feature = "client")]
+use voxel_block::TextureTable;
 
 /// The shared block registry.
 #[derive(Clone, Debug, Resource)]
@@ -53,6 +60,7 @@ impl KnappingRecipes {
 
 /// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
+#[cfg(feature = "client")]
 pub struct BlockTextures {
     /// Every block texture, one layer per texture or animation frame.
     pub array: Handle<Image>,
@@ -83,7 +91,8 @@ pub struct BlockTextures {
 
 /// Raw terrain settings from the loaded content pack.
 #[derive(Clone, Debug, Resource)]
-pub struct WorldgenSettings(pub String);
+// Integrated worlds share the immutable pack text during generator compilation.
+pub struct WorldgenSettings(pub Arc<str>);
 
 /// Block indices of the hotbar slots.
 #[derive(Clone, Debug, Resource)]
@@ -123,6 +132,7 @@ pub struct ContentFailure(pub String);
 
 /// File and texture counts of the assembled content, for logging.
 #[derive(Clone, Debug, TypedBuilder)]
+#[cfg(feature = "client")]
 pub(crate) struct ContentStats {
     /// Namespaces found, comma separated.
     namespaces: String,
@@ -138,6 +148,7 @@ pub(crate) struct ContentStats {
     layers: usize,
 }
 
+#[cfg(feature = "client")]
 impl std::fmt::Display for ContentStats {
     /// One-line summary for the "content loaded" log.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -159,17 +170,42 @@ impl std::fmt::Display for ContentStats {
     }
 }
 
+/// Gameplay resources shared by the client and headless worlds.
+#[derive(Debug, TypedBuilder)]
+pub struct ContentRules {
+    /// Block states, behavior and physical shapes.
+    pub blocks: Blocks,
+    /// Item definitions, tools and block drops.
+    pub items: Items,
+    /// Crafting, smelting and furnace fuel rules.
+    pub recipes: Recipes,
+    /// Knapping patterns and ingredients.
+    pub knapping: KnappingRecipes,
+    /// Settings to compile against the block registry.
+    pub worldgen: WorldgenSettings,
+    /// Initial hotbar block slots.
+    pub hotbar: Hotbar,
+}
+
+impl ContentRules {
+    /// Installs the rules into an ECS world without starting an asset server.
+    pub fn insert(self, world: &mut World) {
+        world.insert_resource(self.blocks);
+        world.insert_resource(self.items);
+        world.insert_resource(self.recipes);
+        world.insert_resource(self.knapping);
+        world.insert_resource(self.worldgen);
+        world.insert_resource(self.hotbar);
+    }
+}
+
 /// Everything assembled from content files.
 #[derive(TypedBuilder)]
+#[cfg(feature = "client")]
 pub(crate) struct Content {
-    pub(crate) blocks: Blocks,
-    pub(crate) items: Items,
-    pub(crate) recipes: Recipes,
-    pub(crate) knapping: KnappingRecipes,
+    pub(crate) rules: ContentRules,
     pub(crate) textures: BlockTextures,
     pub(crate) icons: ItemIcons,
-    pub(crate) worldgen: WorldgenSettings,
-    pub(crate) hotbar: Hotbar,
     pub(crate) translations: Translations,
     pub(crate) sounds: crate::SoundBank,
     /// Counts for the load log.

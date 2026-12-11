@@ -22,8 +22,9 @@ use voxel_ui::GameSettings;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use components::{
-    CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,
-    PlayerCamera, PlayerView, SpectatorCamera, Velocity, ViewToRestore,
+    CameraMode, InWater, LocalIdentity, LocalPlayer, Look, MoveIntent,
+    OnGround, PhysicsPos, Player, PlayerCamera, PlayerIdentity, PlayerView,
+    SpectatorCamera, Velocity, ViewToRestore, VisualOffset,
 };
 use debug_hud::DebugHud;
 pub use hand::{
@@ -32,14 +33,19 @@ pub use hand::{
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
-pub use interaction::Target;
 use interaction::{MinedBlock, Mining};
+pub use interaction::{RemoteBlockAction, Target};
 pub use inventory::Inventory;
 pub use knapping::{
-    Blow, KnapCell, KnapCore, KnapHover, Knapping, Session, Work,
+    Blow, KnapCell, KnapCore, KnapHover, Knapping, RemoteKnappingAction,
+    RemoteKnappingScreen, Session, Work,
 };
 use menu::{InventoryInput, InventoryPointer};
-pub use menu::{InventoryMenu, MenuControls, Screen};
+pub use menu::{
+    InventoryMenu, MenuBlock, MenuControls, RemoteContainerAction,
+    RemoteMenuScreen, Screen,
+};
+pub use voxel_core::PlayerId;
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
 /// The system that spawns the player and its cameras at world entry.
@@ -68,22 +74,24 @@ impl Plugin for VoxelPlayerPlugin {
     /// Registers the player systems and observes shared modal requests.
     fn build(&self, app: &mut App) {
         let in_game = in_state(GameState::InGame);
-        app.init_resource::<CameraMode>()
+        // Respect an explicit timestep supplied by a standalone simulation.
+        if !app.world().contains_resource::<Time<Fixed>>() {
+            app.insert_resource(Time::<Fixed>::from_hz(f64::from(
+                voxel_physics::PLAYER_FIXED_HZ,
+            )));
+        }
+        app.add_message::<RemoteContainerAction>()
+            .add_message::<RemoteBlockAction>()
+            .init_resource::<CameraMode>()
             .init_resource::<PlayerView>()
+            .init_resource::<LocalIdentity>()
             .init_resource::<ViewToRestore>()
             .init_resource::<Target>()
-            .init_resource::<Mining>()
-            .init_resource::<HandSwing>()
-            .init_resource::<ArmsOverride>()
-            .init_resource::<OffHandTaken>()
-            .init_resource::<HandGesture>()
             .add_plugins((knapping::KnappingPlugin, hud::PerspectiveHud))
             .add_observer(MinedBlock::commit)
             .add_observer(save::SavedPlayer::save)
             .init_resource::<voxel_render::MiningCracks>()
-            .init_resource::<Inventory>()
             .add_message::<inventory::InventoryFull>()
-            .init_resource::<HotbarSelection>()
             .init_resource::<InventoryMenu>()
             // Initialize storage idempotently for headless tests without VoxelWorldPlugin.
             .init_resource::<voxel_world::Chests>()
@@ -103,7 +111,7 @@ impl Plugin for VoxelPlayerPlugin {
                     .run_if(in_game.clone())
                     .run_if(resource_exists::<voxel_assets::Items>)
                     .run_if(resource_exists::<voxel_assets::Blocks>)
-                    .run_if(any_with_component::<Player>),
+                    .run_if(any_with_component::<LocalPlayer>),
             )
             .add_systems(
                 PostUpdate,
@@ -114,11 +122,18 @@ impl Plugin for VoxelPlayerPlugin {
             .add_message::<bevy::window::WindowEvent>()
             .add_systems(
                 OnEnter(GameState::InGame),
-                (InventoryHud::spawn, save::SavedPlayer::restore),
+                (
+                    InventoryHud::spawn,
+                    save::SavedPlayer::restore,
+                    (spawn::SpawnSite::prepare, spawn::StarterChest::prepare.run_if(not(resource_exists::<voxel_world::RemoteWorld>)))
+                        .chain()
+                        .run_if(resource_exists::<Generator>)
+                        .run_if(resource_exists::<voxel_assets::Blocks>),
+                ),
             )
             .add_systems(
                 Update,
-                (spawn::SpawnSite::prepare, spawn::StarterChest::prepare)
+                (spawn::SpawnSite::prepare, spawn::StarterChest::prepare.run_if(not(resource_exists::<voxel_world::RemoteWorld>)))
                     .chain()
                     .before(Player::spawn)
                     .run_if(in_game.clone())
@@ -150,10 +165,12 @@ impl Plugin for VoxelPlayerPlugin {
                 Update,
                 Player::spawn
                     .in_set(PlayerSpawnSet)
+                    // Flush the player and its saved inventory before local gameplay systems read them.
+                    .before(PlayerSet::Input)
                     .before(voxel_world::StreamingSet::Plan)
                     .run_if(in_game.clone())
                     .run_if(resource_exists::<spawn::SpawnSite>)
-                    .run_if(not(any_with_component::<Player>)),
+                    .run_if(not(any_with_component::<LocalPlayer>)),
             )
             .add_systems(
                 Update,
@@ -216,7 +233,8 @@ impl Plugin for VoxelPlayerPlugin {
                 Update,
                 (
                     InventoryInput::organize,
-                    InventoryMenu::return_loose.run_if(in_game.clone()),
+                    // Only the authority may settle the carried stack into storage.
+                    InventoryMenu::return_loose.run_if(in_game.clone()).run_if(not(resource_exists::<voxel_world::RemoteWorld>)),
                 )
                     .chain()
                     .after(PlayerSet::Camera)
@@ -229,7 +247,7 @@ impl Plugin for VoxelPlayerPlugin {
                         .run_if(resource_changed::<InventoryMenu>),
                     InventorySlot::refresh,
                     hud::OffhandSlot::follow
-                        .run_if(resource_changed::<Inventory>),
+                        .run_if(any_match_filter::<(With<LocalPlayer>, Changed<Inventory>)>),
                     hud::FurnaceGauge::refresh,
                     CarriedPreview::refresh,
                     ItemTooltip::refresh.after(InventorySlot::refresh),
@@ -246,8 +264,10 @@ impl Plugin for VoxelPlayerPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    Player::step_physics.in_set(PlayerSet::Physics),
+                    // A connected client advances its quantized prediction in the network plugin.
+                    Player::step_physics.in_set(PlayerSet::Physics).run_if(not(resource_exists::<voxel_world::RemoteWorld>)),
                     Inventory::pick_up
+                        .run_if(not(resource_exists::<voxel_world::RemoteWorld>))
                         .after(PlayerSet::Physics)
                         .after(DropStep)
                         .run_if(any_with_component::<DroppedItem>),

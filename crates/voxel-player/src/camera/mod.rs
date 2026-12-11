@@ -51,24 +51,39 @@ impl PlayerCamera {
 }
 
 impl PhysicsPos {
-    /// Places the player between the last two fixed steps and orients the player camera:
+    /// Interpolates every player between fixed steps and orients the local player camera:
     /// along the view, or back at the player in the front view.
     pub(crate) fn interpolate(
         fixed: Res<'_, Time<Fixed>>,
+        time: Res<'_, Time>,
         view: Res<'_, PlayerView>,
         mut players: Query<
             '_,
             '_,
-            (&PhysicsPos, &Look, &mut Transform),
+            (
+                &PhysicsPos,
+                &Look,
+                &mut Transform,
+                Option<&mut crate::VisualOffset>,
+            ),
             With<Player>,
         >,
         mut cameras: Query<'_, '_, &mut Transform, PlayerLens>,
     ) {
         let t = fixed.overstep_fraction();
-        for (pos, look, transform) in &mut players {
+        for (pos, look, transform, offset) in &mut players {
+            let local = offset.is_some();
+            // Smooth the rendered feet only, keeping collisions at the corrected position.
+            let correction = offset.map_or(Vec3::ZERO, |mut offset| {
+                offset.0 *= (-time.delta_secs() / 0.10).exp();
+                offset.0
+            });
             transform
                 .map_unchanged(|t| &mut t.translation)
-                .set_if_neq(pos.prev.lerp(pos.curr, t));
+                .set_if_neq(pos.prev.lerp(pos.curr, t) + correction);
+            if !local {
+                continue;
+            }
             // Turning the lens half way round about its own up axis keeps the view's tilt,
             // and makes the follow offset (along the lens's back) land in front.
             let rotation = if *view == PlayerView::Front {

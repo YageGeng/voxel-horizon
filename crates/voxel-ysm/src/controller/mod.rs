@@ -95,6 +95,9 @@ pub struct Animator {
     mains: Vec<(MainState, Found)>,
     /// The roulette's extra animation, which stands in for the main slot's.
     extra: Layer,
+    /// Distinguishes consecutive roulette selections of the same clip.
+    #[builder(default)]
+    extra_generation: u64,
     /// Each hand's animations (main, off).
     hands: [HandAnimations; 2],
     /// Whether first-person layers currently own audible playback contexts.
@@ -276,8 +279,21 @@ impl Animator {
         else {
             return false;
         };
+        self.extra_generation = self.extra_generation.wrapping_add(1);
         self.extra.start(name, animation, &self.committed, None);
         true
+    }
+
+    /// Identifies a restart even if the selected animation name is unchanged.
+    pub fn extra_generation(&self) -> u64 {
+        self.extra_generation
+    }
+
+    /// Catches up a remote roulette clip without emitting historical sounds.
+    pub fn play_extra_at(&mut self, name: &str, seconds: f32) {
+        if self.play_extra(name) {
+            self.extra.seek(seconds);
+        }
     }
 
     /// Stops the extra animation, fading back to the main one.

@@ -89,12 +89,37 @@ impl RegionPos {
 /// The region files of one world.
 pub(crate) struct RegionStore {
     dir: PathBuf,
+    // Background writers must hold the same lock even if the ECS world is dropped.
+    pub(super) writer: Option<File>,
 }
 
 impl RegionStore {
     /// Region files in `dir`, which need not exist yet.
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, writer: None }
+    }
+
+    /// Links immutable region files into a snapshot; writes always replace whole files.
+    pub(super) fn snapshot_into(
+        &self,
+        dest: &std::path::Path,
+    ) -> Result<(), SaveError> {
+        fs::create_dir_all(dest)?;
+        if self.dir.try_exists()? {
+            for entry in fs::read_dir(&self.dir)? {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .and_then(RegionPos::parse)
+                    .is_some()
+                {
+                    fs::hard_link(entry.path(), dest.join(entry.file_name()))?;
+                }
+            }
+        }
+        File::open(dest)?.sync_all()?;
+        Ok(())
     }
 
     /// Compressed bytes of chunk `pos`, or `None` when it was never saved.

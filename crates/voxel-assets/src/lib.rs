@@ -1,44 +1,62 @@
 //! Content loading: the `content/` pack (MC-style JSON blockstates,
 //! models, block data, item data, tags, recipes, textures and worldgen
 //! settings), assembled
-//! into engine resources during [`GameState::Loading`].
+//! into engine resources during [`voxel_state::GameState::Loading`].
 
 mod assemble;
 mod content;
 mod error;
+#[cfg(feature = "client")]
 mod handles;
+#[cfg(feature = "client")]
 mod icons;
 mod items;
 mod lang;
+#[cfg(feature = "client")]
 mod loader;
+mod opaque;
 mod path;
 mod recipes;
+#[cfg(feature = "client")]
 mod sound;
+#[cfg(feature = "client")]
 mod texture_array;
 
+#[cfg(feature = "client")]
 use bevy::prelude::*;
+#[cfg(feature = "client")]
 use voxel_state::GameState;
 
+#[cfg(feature = "client")]
 use crate::handles::LoadingHandles;
 
+#[cfg(feature = "client")]
+pub use content::BlockTextures;
 pub use content::{
-    BlockTextures, Blocks, ContentFailure, Hotbar, Items, KnappingRecipes,
+    Blocks, ContentFailure, ContentRules, Hotbar, Items, KnappingRecipes,
     Recipes, WorldgenSettings,
 };
 pub use error::ContentError;
+#[cfg(feature = "client")]
 pub use icons::ItemIcons;
 pub use items::{BlockItemPoses, ItemDef, ItemRegistry, Tool};
 pub use lang::Translations;
+#[cfg(feature = "client")]
 pub use loader::{TextAsset, TextLoadError, TextLoader};
+pub use opaque::OpaqueTexels;
+#[cfg(feature = "client")]
 pub use sound::{
     PreparedSound, SoundBank, SoundClip, SoundClipError, SoundVariant,
 };
-pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
+#[cfg(feature = "client")]
+pub use texture_array::{TextureArray, TextureArrayBuilder};
 
 /// Loads content during `Loading` and enters the state chosen by [`voxel_state::AfterLoading`].
 /// The game chooses `Title`, while examples and tests default to `InGame`.
+#[cfg(feature = "client")]
 pub struct VoxelAssetsPlugin;
 
+#[cfg(feature = "client")]
 impl Plugin for VoxelAssetsPlugin {
     /// Registers content asset types and schedules loading and assembly.
     fn build(&self, app: &mut App) {

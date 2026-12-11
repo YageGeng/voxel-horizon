@@ -3,4 +3,5 @@
 mod avatar_screen;
 #[path = "../common/mod.rs"]
 mod common;
+mod multiplayer;
 mod roulette;

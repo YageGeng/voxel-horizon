@@ -15,22 +15,47 @@ use voxel_ysm::pack::Pack;
 use voxel_ysm::pose::Pose;
 
 use super::assets::{AvatarRig, SkinnedModel};
-use super::context::{AvatarContext, BodyYaw, PlayerParts};
+use super::context::{AvatarContext, BodyYaw, HandParts, PlayerParts};
 use super::first_person::{FIRST_PERSON_SCALE, FirstPersonArms, Limb};
 use super::state::HeldHands;
-use super::{FirstPersonGrip, HandGrip};
-use voxel_player::{Hand, Player};
+use super::{AvatarOwner, ExtraLock, FirstPersonGrip, HandGrip, LocalAvatar};
+use voxel_player::{Hand, LocalPlayer, Player};
 
-/// Marks a player that wears an avatar.
-#[derive(Clone, Copy, Component, Debug, Default)]
-pub(super) struct HasAvatar;
+/// Records the model and resolved texture currently worn by a player.
+#[derive(Component)]
+pub(super) struct HasAvatar {
+    /// The actual rig, which can be the built-in fallback while another model loads.
+    pub model: String,
+    /// The texture name passed to the animator and used by the skinned meshes.
+    pub texture: String,
+}
 
 /// A bone entity, which [`AvatarRoot::animate`] or the first-person arms pose.
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub(super) struct Bone;
 
+/// The player state, hand state and animation lock sampled for each avatar.
+type AnimationPlayer = (
+    PlayerParts,
+    HandParts<'static>,
+    Has<LocalPlayer>,
+    Option<&'static ExtraLock>,
+);
+
+/// Replicated state sampled from the wearer when its model attaches or changes.
+type RemoteWearer = (
+    &'static HasAvatar,
+    Option<Ref<'static, super::RemoteAvatarClip>>,
+    Option<Ref<'static, super::AvatarConfigValues>>,
+);
+
+/// Values to restore when a later public snapshot drops an override on this rig.
+#[derive(Component, Default)]
+pub(super) struct ConfigDefaults(std::collections::HashMap<String, f32>);
+
 /// The avatar's root on the player's feet: it turns with the body and scales the model.
 #[derive(Component)]
+#[require(ConfigDefaults)]
 pub struct AvatarRoot {
     /// The pack.
     pub(crate) pack: Arc<Pack>,
@@ -181,14 +206,14 @@ impl SkinnedModel {
 impl AvatarRig {
     /// Spawns the avatar under `player`: the root on its feet, its body facing `yaw`, the
     /// bones, and the skinned body on the root; and, under its `camera`, the first-person
-    /// arms. The model's variables start at the saved config values `configs`.
+    /// arms. Only the local avatar starts from saved config values.
     pub(super) fn spawn(
         &self,
         commands: &mut Commands<'_, '_>,
-        player: Entity,
+        (player, local, yaw): (Entity, bool, f32),
         camera: Option<Entity>,
-        yaw: f32,
         saved: Option<&AvatarSettings>,
+        (texture, material): (&str, &Handle<StandardMaterial>),
     ) {
         let properties = &self.pack.properties;
         let root = commands
@@ -201,11 +226,12 @@ impl AvatarRig {
                 ))
                 .with_rotation(Quat::from_rotation_y(yaw)),
                 Visibility::default(),
+                AvatarOwner(player),
                 ChildOf(player),
             ))
             .id();
         let skeleton = &self.pack.main.skeleton;
-        let bones = skeleton.spawn_bones(commands, root, ());
+        let bones = skeleton.spawn_bones(commands, root, AvatarOwner(player));
         let mut animator = Animator::new(
             Arc::clone(&self.pack),
             u64::from(player.index_u32()),
@@ -215,18 +241,20 @@ impl AvatarRig {
             animator.set_variable(name, *value);
         }
         animator.enable_sounds();
-        animator.set_texture(
-            self.texture_name(saved.map_or("", |saved| &saved.texture)),
-        );
+        animator.set_texture(texture);
         commands.entity(root).insert((
             super::sound::AvatarSounds::new(&self.sounds),
+            HeldHands::default(),
             AvatarRoot {
                 pack: Arc::clone(&self.pack),
                 animator,
                 bones: bones.clone(),
             },
-            self.body.bundle(&self.skin, bones),
+            self.body.bundle(material, bones),
         ));
+        if local {
+            commands.entity(root).insert(LocalAvatar);
+        }
         let (Some(camera), Some(arm), Some(model)) =
             (camera, self.pack.arm.as_ref(), self.arms.as_ref())
         else {
@@ -236,10 +264,16 @@ impl AvatarRig {
             .spawn((
                 Transform::from_scale(Vec3::splat(FIRST_PERSON_SCALE)),
                 Visibility::Hidden,
+                AvatarOwner(player),
+                LocalAvatar,
                 ChildOf(camera),
             ))
             .id();
-        let bones = arm.skeleton.spawn_bones(commands, holder, FirstPersonGrip);
+        let bones = arm.skeleton.spawn_bones(
+            commands,
+            holder,
+            (FirstPersonGrip, AvatarOwner(player)),
+        );
         let limbs = [("RightArm", Hand::Main), ("LeftArm", Hand::Off)].map(
             |(name, hand)| {
                 let root = arm.skeleton.find(name);
@@ -255,7 +289,7 @@ impl AvatarRig {
                 bones: bones.clone(),
                 limbs,
             },
-            model.bundle(&self.skin, bones),
+            model.bundle(material, bones),
             // The arms are part of the view, not the world.
             NotShadowCaster,
         ));
@@ -263,42 +297,110 @@ impl AvatarRig {
 }
 
 impl AvatarRoot {
+    /// Restores remote controller state on changes and on newly attached model roots.
+    pub(super) fn sync_remote(
+        clock: Res<'_, Time<Real>>,
+        players: Query<'_, '_, RemoteWearer, Without<LocalPlayer>>,
+        mut roots: Query<
+            '_,
+            '_,
+            (&AvatarOwner, &mut Self, &mut ConfigDefaults),
+        >,
+    ) {
+        for (owner, mut root, mut defaults) in &mut roots {
+            let Ok((worn, clip, config)) = players.get(owner.0) else {
+                continue;
+            };
+            // Wait for the requested model instead of applying its controller state to the fallback.
+            if config.as_ref().is_some_and(|values| values.0 != worn.model) {
+                continue;
+            }
+            let new = root.is_added();
+            if let Some(config) = config
+                && (new || config.is_changed())
+            {
+                defaults.0.retain(|key, original| {
+                    let retained = config.1.iter().any(|(name, _)| name == key);
+                    if !retained {
+                        root.animator.set_variable(key, *original);
+                    }
+                    retained
+                });
+                for (key, value) in &config.1 {
+                    // A peer may update only variables declared by this model's forms.
+                    let public = root
+                        .pack
+                        .roulette
+                        .buttons
+                        .values()
+                        .flat_map(|b| &b.forms)
+                        .flat_map(|form| form.writes())
+                        .any(|name| name == key);
+                    if public
+                        && let Some(original) = root.animator.variable(key)
+                    {
+                        defaults.0.entry(key.clone()).or_insert(original);
+                        root.animator.set_variable(key, *value);
+                    }
+                }
+            }
+            if let Some(clip) = clip
+                && (new || clip.is_changed())
+            {
+                let elapsed =
+                    clip.age + clock.elapsed().saturating_sub(clip.received);
+                if let Some(name) = &clip.name {
+                    root.animator.play_extra_at(name, elapsed.as_secs_f32());
+                } else {
+                    root.animator.stop_extra();
+                }
+            }
+        }
+    }
+
     /// Runs each avatar's controllers for its player's state, turns the root with the body
     /// and writes every bone's pose.
     pub(super) fn animate(
         context: AvatarContext<'_>,
-        mut held: Local<'_, HeldHands>,
-        players: Query<'_, '_, PlayerParts, With<Player>>,
+        players: Query<'_, '_, AnimationPlayer, With<Player>>,
         mut roots: Query<
             '_,
             '_,
-            (&ChildOf, &mut Self, &mut BodyYaw, &mut Transform),
+            (
+                &AvatarOwner,
+                &mut Self,
+                &mut BodyYaw,
+                &mut Transform,
+                &mut HeldHands,
+            ),
         >,
         mut bones: Query<'_, '_, &mut Transform, (With<Bone>, Without<Self>)>,
     ) {
         let dt = context.dt();
         let classifier = context.classifier();
-        let (main_hand, off_hand) = held.update(
-            &classifier,
-            context.items(),
-            context.strokes(),
-            context.knap().is_some(),
-        );
-        for (parent, mut root, mut body, mut transform) in &mut roots {
-            let Ok(parts) = players.get(parent.parent()) else {
+        for (owner, mut root, mut body, mut transform, mut held) in &mut roots {
+            let Ok((parts, hand_parts, local, lock)) = players.get(owner.0)
+            else {
                 continue;
             };
+            let hands = context.hands(hand_parts);
+            let (main_hand, off_hand) = held.update(
+                &classifier,
+                hands.items(),
+                hands.strokes(),
+                hands.knap().is_some(),
+            );
             let (_, _, velocity, _, look, _) = parts;
             body.follow(look.yaw, velocity.0, dt);
             transform.rotation = Quat::from_rotation_y(body.yaw);
-            let state = context.state(parts, *body);
+            let state = context.state(parts, *body, &hands, local);
             let input = FrameInput::builder()
                 .state(&state)
                 .main_hand(main_hand)
                 .off_hand(off_hand)
                 .dt(dt)
                 .render_dt(context.render_dt())
-                .extra_locked(context.extra_locked())
+                .extra_locked(lock.is_some_and(|lock| lock.0))
                 .build();
             let root = &mut *root;
             let pose = root.animator.update_player(&input);
@@ -341,7 +443,7 @@ mod tests {
             .iter(app.world())
             .count();
         let assets = app.world().resource::<AvatarAssets>();
-        let rig = assets.rig.as_ref().expect("rig");
+        let rig = &assets.rigs["default"];
         let arm = rig.pack.arm.as_ref().expect("arm model");
         assert_eq!(
             count,
@@ -417,8 +519,10 @@ mod tests {
     #[test]
     fn knapping_sets_the_knap_category() {
         let mut app = rig_app();
-        app.insert_resource(ArmsOverride(Some(KnapArms::Ready)));
-        spawn_player(&mut app, Look::default());
+        let player = spawn_player(&mut app, Look::default());
+        app.world_mut()
+            .entity_mut(player)
+            .insert(ArmsOverride(Some(KnapArms::Ready)));
         for _ in 0..30 {
             app.update();
         }

@@ -20,8 +20,7 @@ fn furnace(bag: &[(usize, ItemStack)]) -> App {
         },
     ));
     common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
-    app.world_mut().resource_mut::<Inventory>().slots =
-        bag.iter().copied().collect();
+    common::inventory_mut(&mut app).slots = bag.iter().copied().collect();
     let furnace = common::id(&app, "furnace");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
@@ -78,8 +77,7 @@ fn shift_clicks_sort_stacks_by_kind() {
         (2, stack(&app, "planks", 4)),
         (3, stack(&app, "stick", 2)),
     ];
-    app.world_mut().resource_mut::<Inventory>().slots =
-        bag.into_iter().collect();
+    common::inventory_mut(&mut app).slots = bag.into_iter().collect();
     let id = opened(&mut app);
     let ingots = stack(&app, "iron_ingot", 7);
     app.world_mut()
@@ -101,7 +99,7 @@ fn shift_clicks_sort_stacks_by_kind() {
     );
     assert_eq!(slots.stack(Furnace::FUEL), Some(stack(&app, "coal", 3)));
     assert_eq!(slots.stack(Furnace::RESULT), None);
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(2), Some(stack(&app, "planks", 4)), "fuel is full");
     assert_eq!(bag.stack(3), None);
     assert_eq!(

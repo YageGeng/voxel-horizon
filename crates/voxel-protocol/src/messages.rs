@@ -1,0 +1,309 @@
+//! Versioned control, bulk stream and datagram schemas.
+
+use crate::{
+    ChunkDelta, ChunkEpoch, ChunkSnapshot, ContentDigest, InputSeq,
+    NetEntityId, PackHash, PlayerAppearanceWire, PlayerId, RemoteActionState,
+    SessionId, Tick, YsmPackEntry,
+};
+use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
+
+/// Compact stack whose item metadata is supplied by the negotiated registry.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WireItemStack {
+    pub item: u16,
+    pub count: u8,
+    /// Damage accumulated on a durable item.
+    pub durability: Option<u16>,
+}
+
+impl From<voxel_inventory::ItemStack> for WireItemStack {
+    /// Omits the damage component on items without durability.
+    fn from(stack: voxel_inventory::ItemStack) -> Self {
+        Self {
+            item: stack.item.id(),
+            count: stack.count,
+            durability: stack
+                .item
+                .max_damage()
+                .map(|_| stack.components.damage),
+        }
+    }
+}
+
+impl WireItemStack {
+    /// Restores registry-defined stack limits and validates the received components.
+    pub fn resolve(
+        self,
+        item: voxel_inventory::Item,
+    ) -> Option<voxel_inventory::ItemStack> {
+        let mut stack = voxel_inventory::ItemStack::new(item, self.count);
+        stack.components.damage = self.durability.unwrap_or_default();
+        (item.id() == self.item && stack.is_valid()).then_some(stack)
+    }
+}
+
+pub use voxel_inventory::{ContainerKind, ContainerOp, ContainerSlot};
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder,
+)]
+pub struct FurnaceProgress {
+    pub burn_remaining: u32,
+    pub burn_total: u32,
+    pub cook_progress: u32,
+    pub cook_total: u32,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, PartialEq, Serialize, TypedBuilder,
+)]
+pub struct DropPose {
+    pub id: NetEntityId,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+}
+
+/// Client handshake and graceful session shutdown.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum ControlC2S {
+    Hello {
+        content_digest: ContentDigest,
+        player_id: PlayerId,
+        display_name: String,
+        view_radius: u8,
+    },
+    Disconnect {
+        reason: String,
+    },
+    /// Requests a fresh baseline when independent streams arrive across a revision gap.
+    RequestChunkResync {
+        epoch: ChunkEpoch,
+        pos: [i32; 3],
+    },
+    StartMining {
+        cell: [i32; 3],
+        expected_state: u16,
+        tool_slot: u8,
+    },
+    CancelMining,
+    FinishMining {
+        cell: [i32; 3],
+        expected_state: u16,
+    },
+    PlaceBlock {
+        target_cell: [i32; 3],
+        face: u8,
+        hit_point: [f32; 3],
+        look_dir: [f32; 3],
+        block_state: u16,
+        sneaking: bool,
+    },
+    SelectHotbar {
+        slot: u8,
+    },
+    DropHeld {
+        all: bool,
+    },
+    OpenContainer {
+        cell: [i32; 3],
+    },
+    CloseContainer,
+    ContainerAction {
+        op: ContainerOp,
+    },
+    StartKnapping,
+    /// Selects a recipe by its index in the negotiated content pack.
+    ChooseKnappingRecipe {
+        recipe: u16,
+    },
+    KnapStrike {
+        cell: [u8; 2],
+    },
+    CancelKnapping,
+    /// Opens the personal crafting grid without a world target.
+    OpenInventory,
+    RequestYsmPack {
+        pack_hash: PackHash,
+    },
+    SetAppearance(PlayerAppearanceWire),
+    TriggerExtraAnim {
+        name: Option<String>,
+        locked: bool,
+    },
+    TriggerSwing,
+}
+
+/// Reliable authoritative session events.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum ControlS2C {
+    YsmCatalog {
+        packs: Vec<YsmPackEntry>,
+    },
+    PlayerAppearanceUpdated {
+        player_id: PlayerId,
+        appearance: PlayerAppearanceWire,
+    },
+    PlayerActionUpdated {
+        player_id: PlayerId,
+        action: RemoteActionState,
+    },
+    Welcome {
+        session_id: SessionId,
+        world_name: String,
+        seed: i32,
+        day_time: u64,
+        advance_time: bool,
+        spawn: [f32; 3],
+        view_radius: u8,
+        server_tick: Tick,
+        chunk_epoch: ChunkEpoch,
+    },
+    Reject {
+        reason: RejectReason,
+    },
+    PlayerJoined {
+        player_id: PlayerId,
+        display_name: String,
+        position: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+    },
+    PlayerLeft {
+        player_id: PlayerId,
+    },
+    UnloadChunks {
+        epoch: ChunkEpoch,
+        coords: Vec<[i32; 3]>,
+    },
+    BlockActionAck {
+        cell: [i32; 3],
+        accepted: bool,
+    },
+    DayTimeSync {
+        ticks: u64,
+        advance: bool,
+    },
+    InventorySync {
+        hotbar: u8,
+        slots: Vec<(u8, WireItemStack)>,
+        carried: Option<WireItemStack>,
+    },
+    DropSpawned {
+        id: NetEntityId,
+        stack: WireItemStack,
+        position: [f32; 3],
+        velocity: [f32; 3],
+    },
+    DropUpdated {
+        id: NetEntityId,
+        stack: WireItemStack,
+    },
+    DropDespawned {
+        id: NetEntityId,
+    },
+    ContainerOpened {
+        kind: ContainerKind,
+        cell: [i32; 3],
+        generation: u64,
+        slots: Vec<(u8, WireItemStack)>,
+        furnace: Option<FurnaceProgress>,
+    },
+    ContainerUpdated {
+        generation: u64,
+        slots: Vec<(u8, WireItemStack)>,
+        furnace: Option<FurnaceProgress>,
+    },
+    ContainerClosed {
+        generation: u64,
+    },
+    KnappingSync {
+        active: bool,
+        /// Reserved stone registry ID, including while the offhand appears empty.
+        material: Option<u16>,
+        recipe: Option<u16>,
+        /// Removed cells, numbered row-major from the upper left.
+        cells: u128,
+        remaining: u16,
+    },
+}
+
+/// Reason a server declined the handshake.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RejectReason {
+    ProtocolMismatch {
+        server_version: u32,
+        client_version: u32,
+    },
+    ContentMismatch,
+    DuplicatePlayerId,
+    ServerFull,
+    InvalidName,
+    Other(String),
+}
+
+/// Independent revisioned terrain transfers.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum StreamS2C {
+    ChunkSnapshot(ChunkSnapshot),
+    ChunkDelta(ChunkDelta),
+    YsmPackChunk {
+        pack_hash: PackHash,
+        offset: u32,
+        total_len: u32,
+        data: Vec<u8>,
+    },
+}
+
+/// Position and facing of a specific replicated player on a server tick.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TypedBuilder)]
+pub struct PlayerSnapshot {
+    pub player_id: PlayerId,
+    #[builder(default = InputSeq(0))]
+    pub last_acked_seq: InputSeq,
+    #[builder(default)]
+    pub velocity: [f32; 3],
+    #[builder(default)]
+    pub on_ground: bool,
+    #[builder(default)]
+    pub in_water: bool,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Maximum number of recent simulation steps repeated per datagram.
+pub const MAX_INPUT_BATCH_FRAMES: usize = 8;
+pub const FLAG_JUMP: u8 = 1;
+pub const FLAG_SPRINT: u8 = 1 << 1;
+
+/// Quantized local controls for a single simulation step.
+#[derive(
+    Clone, Copy, Debug, Deserialize, PartialEq, Serialize, TypedBuilder,
+)]
+pub struct PlayerInputFrame {
+    pub seq: InputSeq,
+    pub wish: [i8; 2],
+    pub flags: u8,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Only input frames cross the wire so the server owns every position update.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum DatagramC2S {
+    InputBatch { frames: Vec<PlayerInputFrame> },
+}
+
+/// Loss-tolerant authoritative updates.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum DatagramS2C {
+    DropsSnapshot {
+        server_tick: Tick,
+        drops: Vec<DropPose>,
+    },
+    WorldSnapshot {
+        server_tick: Tick,
+        players: Vec<PlayerSnapshot>,
+    },
+}

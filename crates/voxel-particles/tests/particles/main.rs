@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use voxel_assets::Blocks;
 use voxel_block::{BlockId, Face};
 use voxel_particles::MiningDebris;
+use voxel_scene::LightFrom;
 use voxel_state::GameState;
-use voxel_world::{LightFrom, StreamingConfig};
+use voxel_world::StreamingConfig;
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 const HOLD: Duration = Duration::from_micros(1);

@@ -2,23 +2,23 @@
 mod device;
 mod gesture;
 mod input;
-mod layout;
+
 mod player;
 mod pointer;
 mod storage;
 
 use crate::hud::InventoryHud;
-use crate::{CameraMode, Inventory, ItemStack, MoveIntent};
+use crate::{CameraMode, Inventory, ItemStack, LocalPlayer, MoveIntent};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use gesture::MenuMouse;
 pub(crate) use input::InventoryInput;
-pub(crate) use layout::MenuLayout;
 use player::InventoryPlayer;
 pub(crate) use pointer::{InventoryPanel, InventoryPointer};
 pub(crate) use storage::{BlockStores, MenuStorage, Slot, SlotStores};
 use voxel_block::{BlockId, BlockRegistry};
+pub(crate) use voxel_inventory::MenuLayout;
 use voxel_inventory::{SpreadPlan, TransferAmount};
 use voxel_ui::{CloseScreen, SettingsPage, SettingsPanel, ShaderPanel};
 use voxel_world::{BlockEntityId, WorldSave};
@@ -66,14 +66,57 @@ impl MenuBlock {
 #[derive(Event)]
 pub(crate) struct OpenBlockMenu(pub(crate) MenuBlock);
 
+/// Reliable menu intents consumed by a remote session.
+#[derive(Message, Clone, Copy, Debug)]
+pub enum RemoteContainerAction {
+    Open { cell: IVec3 },
+    OpenInventory,
+    Action { op: voxel_inventory::ContainerOp },
+    Close,
+}
+
+/// A server-confirmed screen transition. Closing an acknowledged screen never echoes a request.
+#[derive(Event)]
+pub enum RemoteMenuScreen {
+    Open(Option<MenuBlock>),
+    Close,
+}
+
+impl RemoteMenuScreen {
+    /// Replaces the visible inventory and restores cursor ownership on eviction.
+    pub fn apply(
+        event: On<'_, '_, Self>,
+        mut menu: ResMut<'_, InventoryMenu>,
+        mut controls: MenuControls<'_, '_>,
+    ) {
+        if matches!(menu.screen(), Some(Screen::Inventory(_))) {
+            menu.dismiss(&mut controls);
+        }
+        if let Self::Open(block) = *event {
+            // Another modal may have taken focus while the open request was in flight.
+            if menu.is_open() {
+                controls
+                    .commands
+                    .write_message(RemoteContainerAction::Close);
+            } else {
+                menu.open(&mut controls, Screen::Inventory(block));
+            }
+        }
+    }
+}
+
 /// Commands and player input needed to open or close a menu.
-#[derive(SystemParam)]
+#[derive(SystemParam, typed_builder::TypedBuilder)]
 pub struct MenuControls<'w, 's> {
     commands: Commands<'w, 's>,
     cursor: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
-    players: Query<'w, 's, &'static mut MoveIntent>,
+    players: Query<'w, 's, &'static mut MoveIntent, With<LocalPlayer>>,
     /// Present while a saved world is played, which settings can leave for the title.
+    #[builder(default)]
     save: Option<Res<'w, WorldSave>>,
+    // Network worlds can leave even though their save belongs to another World.
+    #[builder(default)]
+    remote: Option<Res<'w, voxel_world::RemoteWorld>>,
 }
 
 /// A screen that takes the pointer away from the world.
@@ -207,7 +250,7 @@ impl InventoryMenu {
             },
             (_, None) => SettingsPanel::spawn(
                 &mut controls.commands,
-                controls.save.is_some(),
+                controls.save.is_some() || controls.remote.is_some(),
             ),
         }
     }
@@ -272,6 +315,24 @@ impl InventoryMenu {
     /// Releases the pointer and discards the unfinished gesture with its panel; the carried
     /// stack and the crafting grid go back to the bag in `Self::return_loose`.
     pub fn close(&mut self, controls: &mut MenuControls<'_, '_>) {
+        if controls.remote.is_some()
+            && matches!(self.screen(), Some(Screen::Inventory(_)))
+        {
+            controls
+                .commands
+                .write_message(RemoteContainerAction::Close);
+        }
+        // Closing the remote flake requests settlement exactly once, at the input edge.
+        if controls.remote.is_some() && self.knapping() {
+            controls
+                .commands
+                .write_message(crate::RemoteKnappingAction::Cancel);
+        }
+        self.dismiss(controls);
+    }
+
+    /// Removes the panel without sending a network intent when applying a server reply.
+    pub(crate) fn dismiss(&mut self, controls: &mut MenuControls<'_, '_>) {
         if let Some(open) = self.open.take() {
             open.restore(&mut controls.cursor);
             controls.commands.entity(open.panel).despawn();
@@ -329,6 +390,11 @@ impl InventoryMenu {
             Some(Screen::Inventory(_)) if escape || inventory => {
                 menu.close(&mut controls);
             },
+            None if inventory && controls.remote.is_some() => {
+                controls
+                    .commands
+                    .write_message(RemoteContainerAction::OpenInventory);
+            },
             None if inventory => {
                 menu.open(&mut controls, Screen::Inventory(None))
             },
@@ -339,19 +405,15 @@ impl InventoryMenu {
         }
     }
 
-    /// Restores cursor ownership and clears player possessions when leaving this game.
+    /// Restores cursor ownership when leaving this game.
     pub(crate) fn leave(
         mut menu: ResMut<'_, Self>,
         mut cursor: Query<'_, '_, &mut CursorOptions, With<PrimaryWindow>>,
-        mut inventory: ResMut<'_, Inventory>,
-        mut selected: ResMut<'_, crate::HotbarSelection>,
     ) {
         if let Some(open) = menu.open.take() {
             open.restore(&mut cursor);
         }
         *menu = Self::default();
-        *inventory = Inventory::default();
-        *selected = crate::HotbarSelection::default();
     }
 
     /// Puts what a closed menu left outside the bag, the carried stack and the crafting
@@ -359,7 +421,7 @@ impl InventoryMenu {
     /// what cannot be thrown from here stays for the next frame.
     pub(crate) fn return_loose(
         menu: Res<'_, Self>,
-        mut bag: ResMut<'_, Inventory>,
+        mut bag: Single<'_, '_, &mut Inventory, With<LocalPlayer>>,
         mut player: InventoryPlayer<'_, '_>,
     ) {
         let loose = bag.carried.is_some()

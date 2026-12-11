@@ -154,7 +154,7 @@ impl Section {
     }
 
     /// The container slot behind this section's `index`th slot; `None` for a result.
-    fn container_slot(&self, index: usize) -> Option<usize> {
+    pub(crate) fn container_slot(&self, index: usize) -> Option<usize> {
         if let SectionKind::Result { .. } = self.kind {
             return None;
         }
@@ -549,6 +549,20 @@ impl<'a> ContainerMenu<'a> {
             {
                 self.quick_move(slot);
             }
+        }
+    }
+
+    /// Exchanges the cursor with one slot, respecting filters and consuming virtual output once.
+    pub fn swap_carried(&mut self, slot: MenuSlot) {
+        if self.is_result(slot) {
+            if self.carried.is_none() {
+                self.pick_whole(slot);
+            }
+        } else if let Some(previous) = self.cell(slot)
+            && self.carried.is_none_or(|stack| self.accepts(slot, stack))
+        {
+            self.set(slot, *self.carried);
+            *self.carried = previous;
         }
     }
 

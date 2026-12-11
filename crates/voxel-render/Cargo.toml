@@ -8,14 +8,14 @@ workspace = true
 
 [dependencies]
 # Internal crates
-voxel-assets = { workspace = true }
+voxel-assets = { workspace = true, features = ["client"] }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-mesh = { workspace = true }
 voxel-state = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["default", "experimental_pbr_pcss", "free_camera"] }
 wgpu-types = { workspace = true }
 
 # Math

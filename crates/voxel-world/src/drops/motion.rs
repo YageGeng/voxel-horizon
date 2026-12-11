@@ -1,5 +1,4 @@
-//! Fixed-step swept collision and interpolation of a small spinning block.
-use bevy::ecs::query::QueryData;
+//! Fixed-step swept collision and interpolation of dropped items.
 use bevy::prelude::*;
 use voxel_block::Aabb;
 use voxel_chunk::{Chunk, ChunkPos};
@@ -8,12 +7,14 @@ use voxel_physics::{SolidQuery, Sweep, VoxelCollider};
 use super::{DropIndex, DroppedItem, MergeSlot, merge::PendingMerge};
 use crate::{FluidContact, ReadVoxels, VoxelReader};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, typed_builder::TypedBuilder)]
 pub(super) struct DropMotion {
     previous: Vec3,
     pub(super) position: Vec3,
-    velocity: Option<Vec3>,
+    #[builder(default, setter(strip_option))]
+    pub(super) velocity: Option<Vec3>,
     /// Whether the last step floated in water, where a stack bobs without ever resting.
+    #[builder(default)]
     pub(super) floating: bool,
 }
 
@@ -31,12 +32,11 @@ impl DropMotion {
 
     /// Starts interpolation at the launch position.
     pub(super) fn new(position: Vec3, velocity: Vec3) -> Self {
-        Self {
-            previous: position,
-            position,
-            velocity: Some(velocity),
-            floating: false,
-        }
+        Self::builder()
+            .previous(position)
+            .position(position)
+            .velocity(velocity)
+            .build()
     }
 
     /// Current velocity, zero at rest.
@@ -93,32 +93,24 @@ impl DropMotion {
             self.velocity = Some(velocity);
         }
     }
-
-    /// Keeps the physics center stable while the rendered block spins and bobs above the ground.
-    pub(super) fn transform(&self, fraction: f32, time: f32) -> Transform {
-        let mut center = self.previous.lerp(self.position, fraction);
-        let phase = time * 2.4;
-        if self.at_rest() {
-            center.y += 0.025 * (1. + phase.sin());
-        }
-        Transform::from_translation(center)
-            .with_rotation(Quat::from_rotation_y(time * 1.8))
-            .with_scale(Vec3::splat(Self::SIZE))
-    }
-}
-
-/// A drop whose render transform follows its interpolated physics state.
-#[derive(QueryData)]
-#[query_data(mutable)]
-pub(super) struct AnimatedDrop {
-    id: Entity,
-    item: Ref<'static, DroppedItem>,
-    transform: &'static mut Transform,
-    /// Model offset inside the physical box, present once the model is attached.
-    pose: Option<&'static super::render::GroundPose>,
 }
 
 impl DroppedItem {
+    /// Width of the physical box and scale of its unit-sized model.
+    pub const SIZE: f32 = DropMotion::SIZE;
+
+    /// Interpolates the physical center across consecutive fixed steps.
+    #[must_use]
+    pub fn interpolated_position(&self, fraction: f32) -> Vec3 {
+        self.motion.previous.lerp(self.motion.position, fraction)
+    }
+
+    /// Whether the stack's physical center is at rest.
+    #[must_use]
+    pub fn at_rest(&self) -> bool {
+        self.motion.at_rest()
+    }
+
     /// Maximum distance from the center used for broad-phase edit contacts.
     pub(crate) const CONTACT_RADIUS: f32 =
         DropMotion::SIZE * 0.5 + 2. * Sweep::SKIN;
@@ -132,8 +124,8 @@ impl DroppedItem {
         }
     }
 
-    /// Physical bounds used when validating a prospective terrain edit.
-    pub(crate) fn bounds(&self) -> Aabb {
+    /// Physical bounds shared by terrain edits and authoritative placement checks.
+    pub fn bounds(&self) -> Aabb {
         Self::bounds_at(self.motion.position)
     }
 
@@ -203,24 +195,22 @@ impl DroppedItem {
         }
     }
 
-    /// Interpolates airborne movement between fixed steps, even on high-refresh displays.
-    pub(super) fn animate(
-        time: Res<'_, Time>,
-        fixed: Res<'_, Time<Fixed>>,
+    /// Updates the index and transform for both simulated and externally replaced positions.
+    pub(super) fn sync_positions(
         mut index: ResMut<'_, DropIndex>,
-        mut drops: Query<'_, '_, AnimatedDrop>,
+        mut drops: Query<
+            '_,
+            '_,
+            (Entity, &Self, &mut Transform),
+            Changed<Self>,
+        >,
     ) {
-        for mut drop in &mut drops {
-            // Public ECS callers may replace a mutable stack without triggering an insert hook.
-            if drop.item.is_changed() {
-                index.track(drop.id, drop.item.position());
+        for (entity, item, mut transform) in &mut drops {
+            let center = item.position();
+            index.track(entity, center);
+            if transform.translation != center {
+                transform.translation = center;
             }
-            let body = drop
-                .item
-                .motion
-                .transform(fixed.overstep_fraction(), time.elapsed_secs());
-            // The model's ground pose is relative to the spinning, bobbing physical box.
-            *drop.transform = drop.pose.map_or(body, |pose| body * pose.0);
         }
     }
 }

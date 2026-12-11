@@ -1,4 +1,6 @@
 //! Shared inventory slot rendering for the hotbar and open panel.
+
+use crate::LocalPlayer;
 use crate::{
     HotbarSelection, Inventory, ItemStack,
     menu::{InventoryMenu, Slot, SlotStores},
@@ -144,8 +146,8 @@ impl InventorySlot {
     /// leave in each slot it spreads into and what a crafting grid makes. Unchanged stacks do
     /// no text or image work.
     pub(crate) fn refresh(
-        stores: SlotStores<'_>,
-        selected: Res<'_, HotbarSelection>,
+        stores: SlotStores<'_, '_>,
+        selected: Single<'_, '_, Ref<'_, HotbarSelection>, With<LocalPlayer>>,
         menu: Res<'_, InventoryMenu>,
         mut slots: Query<
             '_,

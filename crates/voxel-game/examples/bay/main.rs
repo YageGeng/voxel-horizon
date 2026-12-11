@@ -29,10 +29,11 @@ use bevy::{
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_block::ViewMedium;
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
+use voxel_scene::VoxelScenePlugin;
 use voxel_state::{GameState, WorldSeed};
 use voxel_world::{
     Generator, ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats,
-    VoxelReader, VoxelWorldPlugin,
+    VoxelReader,
 };
 use voxel_worldgen::WaterBody;
 
@@ -70,7 +71,7 @@ fn main() -> AppExit {
         ScheduleRunnerPlugin::run_loop(Duration::from_millis(1)),
         VoxelAssetsPlugin,
         VoxelRenderPlugin,
-        VoxelWorldPlugin,
+        VoxelScenePlugin,
     ))
     .insert_resource(StreamingConfig::builder().radius(6).build())
     .insert_resource(Bay {

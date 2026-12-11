@@ -20,10 +20,11 @@ use bevy::{
 };
 use std::time::Instant;
 use voxel_render::ShaderOptions;
-use voxel_world::{
-    ChunkMeshes, FaceCulling, MeshTask, NeedsMesh, SectionCensus,
-    SectionCulling, StreamingStats, TerrainOrder,
+use voxel_scene::{
+    ChunkMeshes, FaceCulling, MeshTask, SectionCensus, SectionCulling,
+    TerrainOrder,
 };
+use voxel_world::{NeedsMesh, StreamingStats};
 
 /// Optimization varied between rounds; all other terrain settings stay fixed.
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]

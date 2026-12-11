@@ -13,7 +13,7 @@ use super::SaveError;
 /// Name, seed and play times of a saved world.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
 pub struct Level {
-    /// Format version; worlds written by a newer game are refused.
+    /// Format version; worlds from other versions are refused.
     #[builder(default = Level::VERSION)]
     pub version: u32,
     /// Name shown in the world list.
@@ -30,11 +30,19 @@ pub struct Level {
     /// first sunrise.
     #[builder(default)]
     pub day_time: u64,
+    /// Chosen spawn cell, shared by every new player in this world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[builder(default)]
+    pub spawn: Option<[i32; 3]>,
+    /// Whether the starter chest still waits for its terrain.
+    #[serde(default)]
+    #[builder(default)]
+    pub starter_chest: bool,
 }
 
 impl Level {
     /// Version of the save format this game writes.
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
 
@@ -49,16 +57,18 @@ impl Level {
     /// Reads the description of the world in folder `dir`.
     ///
     /// # Errors
-    /// [`SaveError`] when the file is missing, malformed or from a newer game.
+    /// [`SaveError`] when the file is missing, malformed or from another version.
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
         let level: Self =
             serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
-        if level.version > Self::VERSION {
-            return Err(SaveError::Corrupt(format!(
-                "world format {} is newer than this game's {}",
+        if level.version != Self::VERSION {
+            let error = SaveError::Corrupt(format!(
+                "unsupported world format {}; expected {}",
                 level.version,
                 Self::VERSION
-            )));
+            ));
+            tracing::warn!("cannot open world at {}: {}", dir.display(), error);
+            return Err(error);
         }
         Ok(level)
     }

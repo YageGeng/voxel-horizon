@@ -1,0 +1,209 @@
+//! Length-prefixed postcard envelopes with channel-specific budgets.
+
+use crate::{
+    ControlC2S, ControlS2C, DatagramC2S, DatagramS2C, PROTOCOL_VERSION,
+    StreamS2C,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// Largest complete reliable control frame, including its four-byte prefix.
+pub const MAX_CONTROL_FRAME_BYTES: usize = 64 * 1024;
+/// Largest complete independent stream frame, including its prefix.
+pub const MAX_STREAM_FRAME_BYTES: usize = 1024 * 1024;
+/// Conservative application datagram budget, including its prefix.
+pub const MAX_DATAGRAM_BYTES: usize = 1200;
+
+/// The version precedes the payload so unsupported schemas can be rejected early.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Envelope<T> {
+    pub protocol_version: u32,
+    pub payload: T,
+}
+
+/// Associates a message direction and channel with its complete frame limit.
+pub trait WireMessage: Serialize + DeserializeOwned {
+    /// Checks channel-specific semantic limits before sending or accepting a message.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        Ok(())
+    }
+
+    const MAX_FRAME_BYTES: usize;
+}
+
+impl WireMessage for ControlC2S {
+    const MAX_FRAME_BYTES: usize = MAX_CONTROL_FRAME_BYTES;
+}
+impl WireMessage for ControlS2C {
+    const MAX_FRAME_BYTES: usize = MAX_CONTROL_FRAME_BYTES;
+}
+impl WireMessage for StreamS2C {
+    /// Rejects empty, oversized and out-of-range slices before transfer state is allocated.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if let Self::YsmPackChunk {
+            offset,
+            total_len,
+            data,
+            ..
+        } = self
+            && (data.is_empty()
+                || data.len() > crate::MAX_YSM_CHUNK_BYTES
+                || *total_len as usize > crate::MAX_YSM_PACK_BYTES
+                || offset
+                    .checked_add(data.len() as u32)
+                    .is_none_or(|end| end > *total_len))
+        {
+            return Err(ProtocolError::InvalidChunk("invalid YSM pack range"));
+        }
+        Ok(())
+    }
+
+    const MAX_FRAME_BYTES: usize = MAX_STREAM_FRAME_BYTES;
+}
+impl WireMessage for DatagramC2S {
+    /// Enforces the redundant input window even when more frames fit the byte budget.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if matches!(self, Self::InputBatch { frames } if frames.len() > crate::MAX_INPUT_BATCH_FRAMES)
+        {
+            return Err(ProtocolError::InputBatchTooLarge);
+        }
+        Ok(())
+    }
+    const MAX_FRAME_BYTES: usize = MAX_DATAGRAM_BYTES;
+}
+impl WireMessage for DatagramS2C {
+    const MAX_FRAME_BYTES: usize = MAX_DATAGRAM_BYTES;
+}
+
+impl crate::PlayerSnapshot {
+    /// Measures this roster entry, including variable-length identity and sequence fields.
+    pub fn wire_size(&self) -> Result<usize, ProtocolError> {
+        Ok(postcard::experimental::serialized_size(self)?)
+    }
+}
+
+impl crate::DropPose {
+    /// Measures a pose including its variable-width network identity.
+    pub fn wire_size(&self) -> Result<usize, ProtocolError> {
+        Ok(postcard::experimental::serialized_size(self)?)
+    }
+}
+
+impl DatagramS2C {
+    /// Measures the fixed portion of a drop frame using the actual envelope schema.
+    pub fn drops_header_size(
+        tick: crate::Tick,
+    ) -> Result<usize, ProtocolError> {
+        Self::DropsSnapshot {
+            server_tick: tick,
+            drops: Vec::new(),
+        }
+        .header_size()
+    }
+    /// Measures the complete empty roster frame except its variable-length count field.
+    pub fn roster_header_size(
+        tick: crate::Tick,
+    ) -> Result<usize, ProtocolError> {
+        Self::WorldSnapshot {
+            server_tick: tick,
+            players: Vec::new(),
+        }
+        .header_size()
+    }
+
+    /// Excludes the empty sequence prefix so either snapshot can budget its actual count.
+    fn header_size(&self) -> Result<usize, ProtocolError> {
+        use postcard::experimental::serialized_size;
+        let envelope = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            payload: self,
+        };
+        Ok(size_of::<u32>() + serialized_size(&envelope)?
+            - serialized_size(&0usize)?)
+    }
+
+    /// Includes the actual postcard sequence-length prefix in a candidate roster budget.
+    pub fn roster_frame_size(
+        header: usize,
+        count: usize,
+        entries: usize,
+    ) -> Result<usize, ProtocolError> {
+        Self::snapshot_frame_size(header, count, entries)
+    }
+
+    /// Adds the sequence prefix shared by both snapshot schemas to the exact entry sizes.
+    pub fn snapshot_frame_size(
+        header: usize,
+        count: usize,
+        entries: usize,
+    ) -> Result<usize, ProtocolError> {
+        Ok(header + postcard::experimental::serialized_size(&count)? + entries)
+    }
+}
+
+/// Wire validation or compression failure.
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("frame exceeds channel size limit")]
+    FrameTooLarge,
+    #[error("too many input frames")]
+    InputBatchTooLarge,
+    #[error("frame length does not match its contents")]
+    InvalidFrameLength,
+    #[error("unsupported protocol version {0}")]
+    VersionMismatch(u32),
+    #[error("invalid postcard payload: {0}")]
+    Postcard(#[from] postcard::Error),
+    #[error("invalid chunk: {0}")]
+    InvalidChunk(&'static str),
+    #[error("chunk compression error: {0}")]
+    Compression(#[from] std::io::Error),
+}
+
+/// Encodes a current-version envelope, budgeting the prefix before allocation.
+pub fn encode_frame<T: WireMessage>(
+    message: &T,
+) -> Result<Vec<u8>, ProtocolError> {
+    message.validate()?;
+    let envelope = Envelope {
+        protocol_version: PROTOCOL_VERSION,
+        payload: message,
+    };
+    let size = postcard::experimental::serialized_size(&envelope)?;
+    if size > T::MAX_FRAME_BYTES.saturating_sub(4) {
+        return Err(ProtocolError::FrameTooLarge);
+    }
+    let len = u32::try_from(size).or(Err(ProtocolError::FrameTooLarge))?;
+    let mut frame = vec![0; size + 4];
+    let (header, body) = frame.split_at_mut(4);
+    header.copy_from_slice(&len.to_le_bytes());
+    if postcard::to_slice(&envelope, body)?.len() != size {
+        return Err(ProtocolError::InvalidFrameLength);
+    }
+    Ok(frame)
+}
+
+/// Decodes exactly one complete frame, checking its version before reading the payload.
+pub fn decode_frame<T: WireMessage>(frame: &[u8]) -> Result<T, ProtocolError> {
+    let (header, body) = frame
+        .split_first_chunk::<4>()
+        .ok_or(ProtocolError::InvalidFrameLength)?;
+    let size = u32::from_le_bytes(*header) as usize;
+    if size > T::MAX_FRAME_BYTES.saturating_sub(4)
+        || frame.len() > T::MAX_FRAME_BYTES
+    {
+        return Err(ProtocolError::FrameTooLarge);
+    }
+    if size != body.len() {
+        return Err(ProtocolError::InvalidFrameLength);
+    }
+    let (version, payload) = postcard::take_from_bytes::<u32>(body)?;
+    if version != PROTOCOL_VERSION {
+        return Err(ProtocolError::VersionMismatch(version));
+    }
+    let (message, rest) = postcard::take_from_bytes(payload)?;
+    if !rest.is_empty() {
+        return Err(ProtocolError::InvalidFrameLength);
+    }
+    T::validate(&message)?;
+    Ok(message)
+}

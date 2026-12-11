@@ -1,0 +1,226 @@
+//! Bounded wire-frame channels for an integrated session.
+
+use super::*;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+};
+use voxel_protocol::{decode_frame, encode_frame};
+
+enum Frame {
+    Control(Vec<u8>),
+    Stream(Vec<u8>),
+    Datagram(bytes::Bytes),
+}
+
+struct End {
+    tx: SyncSender<Frame>,
+    rx: Mutex<Receiver<Frame>>,
+    close: Arc<OnceLock<String>>,
+}
+
+impl End {
+    /// Limits work per poll even if producers refill the queue.
+    const POLL_BUDGET: usize = 256;
+
+    /// Enqueues an encoded frame without stalling either simulation.
+    fn send(&self, frame: Frame) -> Result<(), NetError> {
+        if self.close.get().is_some() {
+            return Err(NetError::Disconnected);
+        }
+        self.tx.try_send(frame).map_err(|err| match err {
+            TrySendError::Full(_) => NetError::Full,
+            TrySendError::Disconnected(_) => NetError::Disconnected,
+        })
+    }
+
+    /// Drains frames before reporting a close, even when the data queue was full.
+    fn drain(
+        &mut self,
+        mut receive: impl FnMut(Frame) -> Result<(), NetError>,
+    ) -> Option<String> {
+        // Snapshot closure first so a concurrent final send is drained before its close.
+        let reason = self.close.get().cloned();
+        let rx = self.rx.get_mut().unwrap_or_else(|err| err.into_inner());
+        // Limit a single poll even when a producer refills slots as they are consumed.
+        for _ in 0..Self::POLL_BUDGET {
+            let Ok(frame) = rx.try_recv() else {
+                return reason;
+            };
+            if let Err(err) = receive(frame) {
+                let _ = self.close.set(err.to_string());
+                return self.close.get().cloned();
+            }
+        }
+        None
+    }
+}
+
+impl Drop for End {
+    /// Wakes the peer's lifecycle check when a handle is abandoned.
+    fn drop(&mut self) {
+        let _ = self.close.set("local peer dropped".into());
+    }
+}
+
+/// Server half of an integrated session.
+pub struct LocalServer {
+    peer: Option<End>,
+    announce: bool,
+}
+
+/// Client half of an integrated session.
+pub struct LocalClient(Option<End>);
+
+/// Creates a pair of bounded queues carrying the same frames as a remote peer.
+pub fn local_pair(capacity: usize) -> (LocalServer, LocalClient) {
+    let (up, server) = sync_channel(capacity);
+    let (down, client) = sync_channel(capacity);
+    let close = Arc::new(OnceLock::new());
+    (
+        LocalServer {
+            peer: Some(End {
+                tx: down,
+                rx: Mutex::new(server),
+                close: Arc::clone(&close),
+            }),
+            announce: true,
+        },
+        LocalClient(Some(End {
+            tx: up,
+            rx: Mutex::new(client),
+            close,
+        })),
+    )
+}
+
+impl LocalServer {
+    /// Resolves only the integrated connection ID.
+    fn peer(&self, id: ConnectionId) -> Result<&End, NetError> {
+        self.peer
+            .as_ref()
+            .filter(|_| id == LOCAL)
+            .ok_or(NetError::Disconnected)
+    }
+}
+
+impl NetServer for LocalServer {
+    /// Announces the peer before delivering its first frame.
+    fn poll_events(&mut self, out: &mut Vec<ServerEvent>) {
+        if std::mem::take(&mut self.announce) {
+            out.push(ServerEvent::Connected(LOCAL));
+        }
+        if let Some(reason) = self.peer.as_mut().and_then(|peer| {
+            peer.drain(|frame| {
+                out.push(match frame {
+                    Frame::Control(bytes) => ServerEvent::Control {
+                        conn: LOCAL,
+                        message: decode_frame(&bytes)?,
+                    },
+                    Frame::Datagram(bytes) => ServerEvent::Datagram {
+                        conn: LOCAL,
+                        message: decode_frame(&bytes)?,
+                    },
+                    Frame::Stream(_) => {
+                        return Err(NetError::transport(
+                            "unexpected client stream",
+                        ));
+                    },
+                });
+                Ok(())
+            })
+        }) {
+            self.peer.take();
+            out.push(ServerEvent::Disconnected {
+                conn: LOCAL,
+                reason,
+            });
+        }
+    }
+    /// Queues a server control frame.
+    fn send_control(
+        &mut self,
+        conn: ConnectionId,
+        message: ControlS2C,
+    ) -> Result<(), NetError> {
+        self.peer(conn)?
+            .send(Frame::Control(encode_frame(&message)?))
+    }
+    /// Queues an independently framed bulk transfer.
+    fn send_stream_ref(
+        &mut self,
+        conn: ConnectionId,
+        message: &StreamS2C,
+    ) -> Result<(), NetError> {
+        self.peer(conn)?.send(Frame::Stream(encode_frame(message)?))
+    }
+    /// Queues a bounded world update.
+    fn send_encoded_datagram(
+        &mut self,
+        conn: ConnectionId,
+        message: &EncodedDatagram,
+    ) -> Result<(), NetError> {
+        self.peer(conn)?.send(Frame::Datagram(message.0.clone()))
+    }
+    /// Publishes the first close reason to both handles.
+    fn disconnect(&mut self, conn: ConnectionId, reason: String) {
+        if let Ok(peer) = self.peer(conn) {
+            let _ = peer.close.set(reason);
+        }
+    }
+    /// Closes the integrated session.
+    fn shutdown(&mut self) {
+        self.disconnect(LOCAL, "server shutdown".into());
+    }
+}
+
+impl NetClient for LocalClient {
+    /// Delivers buffered frames followed by a single disconnect event.
+    fn poll_events(&mut self, out: &mut Vec<ClientEvent>) {
+        if let Some(reason) = self.0.as_mut().and_then(|peer| {
+            peer.drain(|frame| {
+                out.push(match frame {
+                    Frame::Control(bytes) => {
+                        ClientEvent::Control(decode_frame(&bytes)?)
+                    },
+                    Frame::Stream(bytes) => {
+                        ClientEvent::Stream(decode_frame(&bytes)?)
+                    },
+                    Frame::Datagram(bytes) => {
+                        ClientEvent::Datagram(decode_frame(&bytes)?)
+                    },
+                });
+                Ok(())
+            })
+        }) {
+            self.0.take();
+            out.push(ClientEvent::Disconnected(reason));
+        }
+    }
+    /// Queues a client control frame.
+    fn send_control(&mut self, message: ControlC2S) -> Result<(), NetError> {
+        self.0
+            .as_ref()
+            .ok_or(NetError::Disconnected)?
+            .send(Frame::Control(encode_frame(&message)?))
+    }
+    /// Queues a bounded pose update.
+    fn send_datagram(&mut self, message: DatagramC2S) -> Result<(), NetError> {
+        self.0
+            .as_ref()
+            .ok_or(NetError::Disconnected)?
+            .send(Frame::Datagram(encode_frame(&message)?.into()))
+    }
+    /// Publishes the first close reason to both handles.
+    fn disconnect(&mut self, reason: String) {
+        if let Some(peer) = &self.0 {
+            let _ = peer.close.set(reason);
+        }
+    }
+    /// Reflects peer drop or explicit close without requiring a poll.
+    fn is_connected(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|peer| peer.close.get().is_none())
+    }
+}

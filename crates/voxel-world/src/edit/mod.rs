@@ -3,7 +3,7 @@
 mod occupancy;
 mod propagation;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
@@ -15,12 +15,18 @@ use voxel_block::{
 use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
-use crate::{ChunkData, ChunkMap, DroppedItem, Edited, NeedsMesh, Unsaved};
+use crate::{
+    BlockShapesChanged, ChunkData, ChunkEdited, ChunkMap, ChunkRevision,
+    DroppedItem, Edited, NeedsMesh, Unsaved,
+};
 use propagation::{BlockChange, BlockChanges, ConnectionUpdate};
 
 /// Why a block could not be edited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum EditError {
+    /// Remote terrain is only changed by replicated server revisions.
+    #[error("the server owns this terrain")]
+    RemoteWorld,
     /// The chunk holding the cell has no data yet.
     #[error("chunk of cell {0} is not loaded")]
     NotLoaded(IVec3),
@@ -38,16 +44,7 @@ pub enum EditError {
     Unsupported(IVec3),
 }
 
-/// Fluid touching a body, as vanilla `updateFluidHeightAndDoFluidPushing` measures it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FluidContact {
-    /// Whether a fluid surface reaches the body's bottom.
-    pub wet: bool,
-    /// Height of the highest touching surface above the body's bottom.
-    pub depth: f32,
-    /// Average flow of the touching cells, each weakened while the depth is below 0.4.
-    pub flow: Vec3,
-}
+pub use voxel_physics::WaterContact as FluidContact;
 
 /// Read-only view of loaded blocks, usable as a physics world.
 pub struct WorldView<'a, 's> {
@@ -80,7 +77,7 @@ impl WorldView<'_, '_> {
     }
 
     /// Samples the optical medium at a point, including the gap above exposed water.
-    pub(crate) fn view_medium(&self, point: Vec3) -> ViewMedium {
+    pub fn view_medium(&self, point: Vec3) -> ViewMedium {
         let origin = point.floor();
         let cell = origin.as_ivec3();
         let Some(id) = self.block(cell) else {
@@ -110,9 +107,9 @@ impl WorldView<'_, '_> {
 
     /// Height of the surface of the fluid column the cell at `eye` lies in: the top of its
     /// topmost cell of the same fluid, at that cell's fluid height, searching at most
-    /// [`Self::SURFACE_SEARCH`] cells up. `None` when the cell holds no fluid; a column
+    /// 16 cells above the starting cell. `None` when the cell holds no fluid; a column
     /// taller than the search counts its last cell searched as the top.
-    pub(crate) fn fluid_surface(&self, eye: Vec3) -> Option<f32> {
+    pub fn fluid_surface(&self, eye: Vec3) -> Option<f32> {
         let mut cell = eye.floor().as_ivec3();
         let mut id = self.block(cell)?;
         for _ in 0..=Self::SURFACE_SEARCH {
@@ -228,21 +225,51 @@ impl<'s> ReadVoxels<'s> for VoxelReader<'_, 's> {
 }
 
 /// Block editing; marks touched chunks and neighbours for remeshing.
-#[derive(SystemParam)]
+#[derive(SystemParam, typed_builder::TypedBuilder)]
 pub struct VoxelWorld<'w, 's> {
+    #[builder(default)]
+    remote: Option<Res<'w, crate::RemoteWorld>>,
+    #[builder(default)]
     chests: Option<ResMut<'w, crate::Chests>>,
+    #[builder(default)]
     pub(crate) furnaces: Option<ResMut<'w, crate::Furnaces>>,
     /// Scheduled fluid ticks, woken by every change beside a fluid.
+    #[builder(default)]
     pub(crate) fluids: Option<ResMut<'w, crate::FluidTicks>>,
-    visibility: Option<ResMut<'w, crate::visibility::SectionGraph>>,
     drops: occupancy::EditDrops<'w, 's>,
-    sky: Option<ResMut<'w, crate::sky::SkyColumns>>,
     map: Res<'w, ChunkMap>,
     chunks: Query<'w, 's, &'static mut ChunkData>,
+    revisions: Query<'w, 's, &'static mut ChunkRevision>,
+    // Standalone ECS worlds may use this editor before installing the simulation plugin.
+    #[builder(default)]
+    edited: Option<ResMut<'w, Messages<ChunkEdited>>>,
     commands: Commands<'w, 's>,
     pub(crate) blocks: Res<'w, Blocks>,
     /// Drop table for blocks that break when their support goes away.
+    #[builder(default)]
     items: Option<Res<'w, Items>>,
+}
+
+/// Safe drop positions for the storage blocks removed by an edit.
+struct StorageSpills {
+    chests: Vec<(IVec3, Vec3)>,
+    furnaces: Vec<(IVec3, Vec3)>,
+}
+
+/// Committed cell edits grouped in chunk coordinate order for publication.
+type WrittenChunks = BTreeMap<[i32; 3], (Entity, Vec<(LocalPos, BlockId)>)>;
+
+/// Effects of a terrain write that are published once all changed cells are readable.
+#[derive(typed_builder::TypedBuilder)]
+struct CommittedEdit {
+    #[builder(default)]
+    dirty: EntityHashSet,
+    #[builder(default)]
+    written: WrittenChunks,
+    #[builder(default)]
+    shapes: Vec<(IVec3, BlockId, BlockId)>,
+    #[builder(default)]
+    broken: Vec<(IVec3, BlockId)>,
 }
 
 impl<'s> ReadVoxels<'s> for VoxelWorld<'_, 's> {
@@ -275,6 +302,38 @@ impl VoxelWorld<'_, '_> {
         self.furnaces.as_deref_mut()?.open(cell)
     }
 
+    /// Borrows the exact chest addressed by a validated menu.
+    pub fn chest(
+        &self,
+        id: crate::BlockEntityId,
+    ) -> Option<&voxel_inventory::Container<{ crate::CHEST_SLOTS }>> {
+        self.chests.as_deref()?.get(id)
+    }
+
+    /// Borrows the exact furnace addressed by a validated menu.
+    pub fn furnace(
+        &self,
+        id: crate::BlockEntityId,
+    ) -> Option<&voxel_inventory::Furnace> {
+        self.furnaces.as_deref()?.get(id)
+    }
+
+    /// Borrows the exact chest addressed by a validated menu.
+    pub fn chest_mut(
+        &mut self,
+        id: crate::BlockEntityId,
+    ) -> Option<&mut voxel_inventory::Container<{ crate::CHEST_SLOTS }>> {
+        self.chests.as_deref_mut()?.get_mut(id)
+    }
+
+    /// Borrows the exact furnace addressed by a validated menu.
+    pub fn furnace_mut(
+        &mut self,
+        id: crate::BlockEntityId,
+    ) -> Option<&mut voxel_inventory::Furnace> {
+        self.furnaces.as_deref_mut()?.get_mut(id)
+    }
+
     /// Writes `id` at `cell` and returns the previous state.
     ///
     /// Writing the state already there is a no-op. Otherwise the chunk is
@@ -301,6 +360,10 @@ impl VoxelWorld<'_, '_> {
         id: BlockId,
         mut accepts: impl FnMut(IVec3, &BlockState) -> bool,
     ) -> Result<BlockId, EditError> {
+        // The mirror must keep its authoritative revision until a server delta arrives.
+        if self.remote.is_some() {
+            return Err(EditError::RemoteWorld);
+        }
         if !ChunkPos::from_world(cell).0.in_world() {
             tracing::debug!(
                 "rejected block edit outside the world at {}",
@@ -428,47 +491,76 @@ impl VoxelWorld<'_, '_> {
         changes: BlockChanges,
         explicit: Option<IVec3>,
     ) -> Result<(), EditError> {
+        let spills = self.displace_edit_drops(&changes).inspect_err(|err| {
+            tracing::debug!("block edit could not commit: {}", err)
+        })?;
+        let committed = self.write_changes(&changes, explicit);
+        self.settle_edit_drops(spills, &committed.broken);
+        self.publish_changes(committed, changes);
+        Ok(())
+    }
+
+    /// Validates all drop positions before moving active drops out of the proposed geometry.
+    fn displace_edit_drops(
+        &mut self,
+        changes: &BlockChanges,
+    ) -> Result<StorageSpills, EditError> {
         let terrain = occupancy::EditedTerrain {
             view: WorldView {
                 map: &self.map,
                 chunks: self.chunks.as_readonly(),
                 registry: &self.blocks.0,
             },
-            changes: &changes,
+            changes,
         };
+        // Any failed clearance check rejects the entire edit before it can move a stack.
         let moves = self.drops.displacements(&terrain)?;
-        let chest_spills = terrain.spills(self.chests.as_deref())?;
-        let furnace_spills = terrain.spills(self.furnaces.as_deref())?;
+        let spills = StorageSpills {
+            chests: terrain.spills(self.chests.as_deref())?,
+            furnaces: terrain.spills(self.furnaces.as_deref())?,
+        };
         for (id, offset) in moves {
             self.drops.wake(id, offset, &mut self.commands);
         }
-        let mut dirty = EntityHashSet::default();
-        // Chunks whose own data changed, including by flow and connections.
-        let mut written = EntityHashSet::default();
-        let changed: Vec<IVec3> = changes.keys().copied().collect();
+        Ok(spills)
+    }
+
+    /// Writes staged states and groups the chunks, shapes and drops affected by the edit.
+    fn write_changes(
+        &mut self,
+        changes: &BlockChanges,
+        explicit: Option<IVec3>,
+    ) -> CommittedEdit {
+        let mut committed = CommittedEdit::builder().build();
+        let record_edits = self.edited.is_some();
         // Blocks that broke because their support went; the explicit cell drops by its editor.
-        let mut broken = Vec::new();
-        for (cell, change) in changes {
+        for (&cell, change) in changes {
             if explicit != Some(cell)
                 && change.after == BlockId::AIR
                 && self.blocks.0.needs_support(change.before)
             {
-                broken.push((cell, change.before));
+                committed.broken.push((cell, change.before));
             }
             let (pos, local) = ChunkPos::from_world(cell);
             // Staging read every changed cell using this same system borrow. Chunk
             // membership and components cannot change between validation and this write.
-            let entity = self
-                .map
-                .0
-                .get(&pos)
-                .copied()
-                .expect("staged chunk is mapped");
-            let light_range = self.edit_light_range(pos, local, &change);
+            let (entity, edits) = committed
+                .written
+                .entry(pos.0.to_array())
+                .or_insert_with(|| {
+                    let entity =
+                        *self.map.0.get(&pos).expect("staged chunk is mapped");
+                    (entity, Vec::new())
+                });
+            let entity = *entity;
+            let light_range = self.edit_light_range(pos, local, change);
             let mut data =
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
             Arc::make_mut(&mut data.0).set(local, change.after);
-            written.insert(entity);
+            // Every written chunk needs a revision. Only message consumers need cell details.
+            if record_edits {
+                edits.push((local, change.after));
+            }
             if explicit == Some(cell) {
                 self.commands.entity(entity).insert(Edited);
                 tracing::debug!(
@@ -478,28 +570,14 @@ impl VoxelWorld<'_, '_> {
                     change.after
                 );
             }
-            dirty.insert(entity);
+            committed.dirty.insert(entity);
             let before = self.blocks.0.state(change.before);
             let after = self.blocks.0.state(change.after);
-            // Connectivity depends only on the edited cell's full occlusion, not on adjacent meshes or lighting.
-            if before.is_full_occluder() != after.is_full_occluder()
-                && let Some(graph) = self.visibility.as_deref_mut()
-            {
-                graph.invalidate(pos);
-            }
-            if let Some(sky) = self.sky.as_deref_mut()
-                && !before.same_light_shape(after)
-            {
-                sky.edit(
-                    cell,
-                    &self.map,
-                    &self.chunks.as_readonly(),
-                    &self.blocks.0,
-                    &mut dirty,
-                );
+            if !before.same_light_shape(after) {
+                committed.shapes.push((cell, change.before, change.after));
             }
             if light_range > 0 {
-                dirty.extend(pos.neighbors().filter_map(
+                committed.dirty.extend(pos.neighbors().filter_map(
                     |(offset, neighbor)| {
                         // A face can sample one cell beyond the receiving chunk's geometry.
                         let relative =
@@ -511,27 +589,35 @@ impl VoxelWorld<'_, '_> {
                     },
                 ));
             }
-            dirty.extend(local.border_offsets().filter_map(|offset| {
-                self.map.0.get(&ChunkPos(pos.0 + offset)).copied()
-            }));
+            committed.dirty.extend(local.border_offsets().filter_map(
+                |offset| self.map.0.get(&ChunkPos(pos.0 + offset)).copied(),
+            ));
         }
-        // Retire handles and publish the prepared drops only after the terrain transaction commits.
+        committed
+    }
+
+    /// Retires removed storage handles and spawns prepared drops after the write commits.
+    fn settle_edit_drops(
+        &mut self,
+        spills: StorageSpills,
+        broken: &[(IVec3, BlockId)],
+    ) {
         if let Some(chests) = self.chests.as_deref_mut() {
             chests.spill(
-                chest_spills,
+                spills.chests,
                 &mut self.drops.index,
                 &mut self.commands,
             );
         }
         if let Some(furnaces) = self.furnaces.as_deref_mut() {
             furnaces.spill(
-                furnace_spills,
+                spills.furnaces,
                 &mut self.drops.index,
                 &mut self.commands,
             );
         }
         if let Some(items) = self.items.as_deref() {
-            for (cell, id) in broken {
+            for &(cell, id) in broken {
                 let kind = self.blocks.0.state(id).block;
                 tracing::debug!(
                     "{} at {} lost its support and broke",
@@ -547,11 +633,36 @@ impl VoxelWorld<'_, '_> {
                 }
             }
         }
-        for entity in dirty {
+    }
+
+    /// Marks meshes and saves dirty, publishes edit notifications and wakes nearby fluids.
+    fn publish_changes(
+        &mut self,
+        committed: CommittedEdit,
+        changes: BlockChanges,
+    ) {
+        for entity in committed.dirty {
             self.commands.entity(entity).insert(NeedsMesh);
         }
-        for entity in written {
+        // Publish once per chunk only after every cell in the transaction is readable.
+        for (coords, (entity, mut edits)) in committed.written {
             self.commands.entity(entity).insert(Unsaved);
+            let mut rev = self
+                .revisions
+                .get_mut(entity)
+                .expect("chunk data requires a revision");
+            rev.0 = rev.0.wrapping_add(1);
+            if let Some(messages) = self.edited.as_deref_mut() {
+                edits.sort_unstable_by_key(|(local, _)| local.index());
+                messages.write(ChunkEdited {
+                    pos: ChunkPos(IVec3::from_array(coords)),
+                    rev: *rev,
+                    edits,
+                });
+            }
+        }
+        if !committed.shapes.is_empty() {
+            self.commands.trigger(BlockShapesChanged(committed.shapes));
         }
         if let Some(ticks) = self.fluids.as_deref_mut() {
             let view = WorldView {
@@ -563,10 +674,9 @@ impl VoxelWorld<'_, '_> {
                 view.block(at)
                     .is_some_and(|id| view.registry.state(id).fluid.is_some())
             };
-            for cell in changed {
+            for cell in changes.into_keys() {
                 ticks.changed(cell, fluid);
             }
         }
-        Ok(())
     }
 }

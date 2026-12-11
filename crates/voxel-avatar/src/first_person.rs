@@ -7,9 +7,10 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 use voxel_inventory::Item;
 
-use super::context::AvatarContext;
+use super::context::{AvatarContext, AvatarHands, HandParts};
 use super::rig::{AvatarRoot, Bone, SkeletonExt};
-use voxel_player::{Hand, KnapArms, KnapCore};
+use super::{AvatarOwner, LocalAvatar};
+use voxel_player::{Hand, KnapArms, KnapCore, LocalPlayer};
 
 /// Seconds a newly held item takes to rise into view.
 const EQUIP: f32 = 0.15;
@@ -192,35 +193,57 @@ impl KnappingPose for KnapArms {
     }
 }
 
+/// The body whose visibility follows the local camera.
+type LocalBody = (
+    &'static AvatarRoot,
+    &'static mut Visibility,
+    &'static AvatarOwner,
+);
+
+/// The arms whose visibility and pose follow the local camera and player.
+type LocalArms = (
+    &'static mut FirstPersonArms,
+    &'static mut Visibility,
+    &'static AvatarOwner,
+);
+
 impl FirstPersonArms {
     /// Shows the arms and hides the body while the camera looks through the eyes, and the
     /// reverse otherwise; then poses the arms.
     pub(super) fn follow(
         context: AvatarContext<'_>,
+        player: Single<'_, '_, (Entity, HandParts<'static>), With<LocalPlayer>>,
         mut bodies: Query<
             '_,
             '_,
-            (&AvatarRoot, &mut Visibility),
-            Without<Self>,
+            LocalBody,
+            (With<LocalAvatar>, Without<Self>),
         >,
         mut arms: Query<
             '_,
             '_,
-            (&mut Self, &mut Visibility),
-            Without<AvatarRoot>,
+            LocalArms,
+            (With<LocalAvatar>, Without<AvatarRoot>),
         >,
         mut bones: Query<'_, '_, &mut Transform, With<Bone>>,
     ) {
         let through_eyes = context.through_eyes();
         let (shown, hidden) = (Visibility::Inherited, Visibility::Hidden);
-        let Some((root, mut body)) = bodies.iter_mut().next() else {
+        let (player, hand_parts) = *player;
+        let Some((root, mut body, _)) =
+            bodies.iter_mut().find(|(_, _, owner)| owner.0 == player)
+        else {
             return;
         };
         body.set_if_neq(if through_eyes { hidden } else { shown });
-        for (mut arms, mut visibility) in &mut arms {
+        let hands = context.hands(hand_parts);
+        for (mut arms, mut visibility, owner) in &mut arms {
+            if owner.0 != player {
+                continue;
+            }
             visibility.set_if_neq(if through_eyes { shown } else { hidden });
             if through_eyes {
-                arms.pose(&context, root, &mut bones);
+                arms.pose(&hands, context.dt(), root, &mut bones);
             }
         }
     }
@@ -230,7 +253,8 @@ impl FirstPersonArms {
     /// while the off hand holds something or knapping takes it.
     fn pose(
         &mut self,
-        context: &AvatarContext<'_>,
+        hands: &AvatarHands<'_>,
+        dt: f32,
         root: &AvatarRoot,
         bones: &mut Query<'_, '_, &mut Transform, With<Bone>>,
     ) {
@@ -239,9 +263,8 @@ impl FirstPersonArms {
         else {
             return;
         };
-        let dt = context.dt();
-        let knap = context.knap();
-        let items = context.items();
+        let knap = hands.knap();
+        let items = hands.items();
         for (limb, item) in self.limbs.iter_mut().zip(items) {
             limb.equip.update(item, dt);
         }
@@ -273,7 +296,7 @@ impl FirstPersonArms {
                     limb.reach,
                 ),
                 None => hand.arm_transform(
-                    context.stroke(hand),
+                    hands.stroke(hand),
                     lowered,
                     Vec3::Y * ARM_LIFT,
                     local,
@@ -350,9 +373,11 @@ mod tests {
     #[test]
     fn knapping_hands_meet_the_flake() {
         let mut app = rig_app();
-        app.insert_resource(PlayerView::First)
-            .insert_resource(ArmsOverride(Some(KnapArms::Ready)));
-        spawn_player(&mut app, Look::default());
+        app.insert_resource(PlayerView::First);
+        let player = spawn_player(&mut app, Look::default());
+        app.world_mut()
+            .entity_mut(player)
+            .insert(ArmsOverride(Some(KnapArms::Ready)));
         for _ in 0..3 {
             app.update();
         }
@@ -456,7 +481,7 @@ mod tests {
     fn left_arm_shows_only_with_an_off_hand_item() {
         let mut app = rig_app();
         app.insert_resource(PlayerView::First);
-        spawn_player(&mut app, Look::default());
+        let player = spawn_player(&mut app, Look::default());
         let left_scale = |app: &mut App| {
             let world = app.world_mut();
             let (arms,) = world
@@ -473,7 +498,9 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(left_scale(&mut app), Vec3::ZERO);
-        app.insert_resource(ArmsOverride(Some(KnapArms::Ready)));
+        app.world_mut()
+            .entity_mut(player)
+            .insert(ArmsOverride(Some(KnapArms::Ready)));
         app.update();
         assert!(left_scale(&mut app).length() > 0.5);
     }

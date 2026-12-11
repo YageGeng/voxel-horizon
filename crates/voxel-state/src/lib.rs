@@ -1,7 +1,10 @@
 //! Runtime state shared by the game, world and renderer.
 
 use bevy::prelude::{Resource, States};
+#[cfg(feature = "client")]
 use bevy::render::extract_resource::ExtractResource;
+
+pub use voxel_core::PlayerId;
 
 /// Whether content is still loading, the title screen is up, or a world is running.
 #[derive(States, Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -26,8 +29,9 @@ pub struct WorldSeed(pub i32);
 
 /// The time of day in game ticks, like vanilla `DayTime`: 24000 a day, counted from the
 /// world's first sunrise.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, ExtractResource)]
-#[extract_app(bevy::render::RenderApp)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "client", derive(ExtractResource))]
+#[cfg_attr(feature = "client", extract_app(bevy::render::RenderApp))]
 pub struct DayTime {
     /// Game ticks since the world's first sunrise.
     pub ticks: u64,

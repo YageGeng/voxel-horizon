@@ -1,6 +1,7 @@
 //! The knapping screen: the recipe list while choosing, then a line of progress over the
 //! flake while striking.
 
+use crate::LocalPlayer;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button as PressButton;
 use voxel_assets::{Items, KnappingRecipes, Translations};
@@ -173,11 +174,11 @@ impl KnappingHint {
     /// Shows the hint while both hands hold stones a recipe takes, the crosshair is on the
     /// open sky, no screen is open and no knapping is under way.
     pub(super) fn follow(
-        inventory: Res<'_, Inventory>,
-        selection: Res<'_, HotbarSelection>,
+        inventory: Single<'_, '_, &Inventory, With<LocalPlayer>>,
+        selection: Single<'_, '_, &HotbarSelection, With<LocalPlayer>>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         clicks: Clicks<'_, '_>,
-        state: Res<'_, Knapping>,
+        state: Single<'_, '_, &Knapping, With<LocalPlayer>>,
         mut hint: Single<'_, '_, &mut Visibility, With<Self>>,
     ) {
         let shown = !state.is_active()
@@ -196,7 +197,7 @@ impl KnappingHint {
 impl KnapProgress {
     /// Writes "result · n left · Esc to cancel" into the progress line while striking.
     pub(super) fn refresh(
-        state: Res<'_, Knapping>,
+        state: Single<'_, '_, &Knapping, With<LocalPlayer>>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         items: Option<Res<'_, Items>>,
         translations: Res<'_, Translations>,

@@ -210,3 +210,28 @@ fn shallow_water_still_allows_a_normal_jump() {
     let high = run(&mut app, 40);
     assert!((1.0..1.5).contains(&high), "{high}");
 }
+
+/// Render corrections decay over wall-clock frames without shifting the collision body.
+#[test]
+fn camera_smooths_only_the_rendered_feet() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    use voxel_player::{PhysicsPos, VisualOffset};
+
+    let mut app = common::player_app(false);
+    let feet = Vec3::splat(8.0);
+    common::place_player(&mut app, feet);
+    common::local_component_mut::<VisualOffset>(&mut app).0 = Vec3::X;
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(50),
+    ));
+    for frame in [1.0_f32, 2.0] {
+        app.update();
+        let rendered = common::local_component::<Transform>(&app).translation;
+        let physics = common::local_component::<PhysicsPos>(&app);
+        assert_eq!(physics.curr, feet);
+        assert!(
+            rendered.distance(feet + Vec3::X * (-frame * 0.5).exp()) < 1e-5
+        );
+    }
+}

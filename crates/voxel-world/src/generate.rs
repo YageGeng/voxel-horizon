@@ -169,7 +169,8 @@ impl Streaming<'_> {
                 break;
             };
             let pos = ChunkPos(IVec3::from_array(xyz));
-            if self.map.0.contains_key(&pos) || !self.planner.within(pos, reach)
+            if self.map.0.contains_key(&pos)
+                || !self.planner.within_any(pos, reach)
             {
                 continue;
             }

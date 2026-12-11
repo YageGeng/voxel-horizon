@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
+use crate::LocalPlayer;
+
 /// Which of the player's hands does something.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Hand {
@@ -27,16 +29,16 @@ pub enum KnapArms {
 
 /// Another system's hold on the arms, such as knapping. It changes every frame of a blow,
 /// so held models do not watch it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct ArmsOverride(pub Option<KnapArms>);
 
 /// Whether something else, such as a flake being knapped, takes the off hand's place, so its
 /// item model gives way.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Component)]
 pub struct OffHandTaken(pub bool);
 
 /// The hand's visual swing, independent of block hardness; every view sees the same one.
-#[derive(Default, Resource)]
+#[derive(Default, Component)]
 pub struct HandSwing(Option<Duration>);
 
 impl HandSwing {
@@ -55,6 +57,16 @@ impl HandSwing {
         };
         (elapsed < Self::PERIOD)
             .then(|| elapsed.as_secs_f32() / Self::PERIOD.as_secs_f32())
+    }
+
+    /// Identifies each newly scheduled stroke for multiplayer observers.
+    pub fn start(&self) -> Option<Duration> {
+        self.0
+    }
+
+    /// Starts a replicated stroke on the local presentation clock.
+    pub fn replay(&mut self, now: Duration) {
+        self.0 = Some(now);
     }
 
     /// A new tap may buffer one follow-up. Holding only repeats a stroke once it finishes.
@@ -87,7 +99,7 @@ pub enum Gesture {
 
 /// The latest gesture, the hand making it and when it started; a new gesture restarts the
 /// clock.
-#[derive(Default, Resource)]
+#[derive(Default, Component)]
 pub struct HandGesture(Option<(Gesture, Hand, Duration)>);
 
 impl HandGesture {
@@ -111,12 +123,12 @@ impl HandGesture {
 
 /// Starts gestures at the current virtual time from gameplay systems.
 #[derive(SystemParam)]
-pub(crate) struct Gestures<'w> {
-    clock: ResMut<'w, HandGesture>,
+pub(crate) struct Gestures<'w, 's> {
+    clock: Single<'w, 's, &'static mut HandGesture, With<LocalPlayer>>,
     time: Res<'w, Time<Virtual>>,
 }
 
-impl Gestures<'_> {
+impl Gestures<'_, '_> {
     /// Starts `kind` by `hand` now.
     pub(crate) fn play(&mut self, kind: Gesture, hand: Hand) {
         self.clock.gesture(kind, hand, self.time.elapsed());

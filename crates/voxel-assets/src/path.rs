@@ -53,17 +53,38 @@ impl ContentKind {
     ///
     /// # Errors
     /// A layout file whose name is not a valid id.
+    #[cfg(any(test, feature = "client"))]
     pub(crate) fn classify(
         path: &Path,
     ) -> Result<Option<(ContentKind, ResourceLocation)>, LocationError> {
-        let parts: Vec<&str> =
-            path.iter().filter_map(|part| part.to_str()).collect();
-        let [root, side, namespace, rest @ ..] = parts.as_slice() else {
+        let Ok(relative) = path.strip_prefix(Self::ROOT) else {
             return Ok(None);
         };
-        if *root != ContentKind::ROOT {
+        Self::classify_relative(relative, |_| true)
+    }
+
+    /// Classifies the rule files and texture names inside a content directory.
+    pub(crate) fn classify_rules(
+        relative: &Path,
+    ) -> Result<Option<(Self, ResourceLocation)>, LocationError> {
+        Self::classify_relative(relative, |kind| {
+            !matches!(
+                kind,
+                Self::McMeta | Self::Lang | Self::SoundEvents | Self::SoundClip
+            )
+        })
+    }
+
+    /// Classifies the selected kinds relative to the pack root before validating their IDs.
+    fn classify_relative(
+        relative: &Path,
+        include: impl FnOnce(Self) -> bool,
+    ) -> Result<Option<(Self, ResourceLocation)>, LocationError> {
+        let parts: Vec<&str> =
+            relative.iter().filter_map(|part| part.to_str()).collect();
+        let [side, namespace, rest @ ..] = parts.as_slice() else {
             return Ok(None);
-        }
+        };
         let rest = rest.join("/");
         let found = match *side {
             "assets" => ContentKind::asset(&rest),
@@ -71,6 +92,7 @@ impl ContentKind {
             _ => None,
         };
         found
+            .filter(|(kind, _)| include(*kind))
             .map(|(kind, id_path)| {
                 Ok((kind, ResourceLocation::new(namespace, &id_path)?))
             })

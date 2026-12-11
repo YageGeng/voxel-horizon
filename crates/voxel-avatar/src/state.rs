@@ -91,7 +91,7 @@ impl HeldCache {
 }
 
 /// Both hands' inputs, kept between frames.
-#[derive(Debug, Default)]
+#[derive(bevy::prelude::Component, Debug, Default)]
 pub(super) struct HeldHands {
     /// The main hand.
     main: HeldCache,

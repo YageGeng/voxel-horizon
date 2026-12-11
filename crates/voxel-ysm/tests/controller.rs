@@ -546,6 +546,25 @@ fn once_extra_returns_to_main() {
     near(rig.pitch("Head"), 10.);
 }
 
+/// A delayed observer samples the same looping keyframes and skips an expired one-shot.
+#[test]
+fn remote_extra_seeks_to_the_authoritative_phase() {
+    let animations = r#"{"extra0":{"loop":true,"animation_length":1,"bones":{"Head":{"rotation":{"0.0":[0,0,0],"1.0":[60,0,0]}}}}}"#;
+    let mut first = Rig::new(animations);
+    let mut late = Rig::new(animations);
+    assert!(first.animator.play_extra("extra0"));
+    first.run(1.75);
+    late.animator.play_extra_at("extra0", 1.75);
+    first.step(0.);
+    late.step(0.);
+    assert!((first.pitch("Head") - late.pitch("Head")).abs() < 1.);
+    assert!(late.pitch("Head").abs() > 10.);
+    let mut once = Rig::new(&extras());
+    once.animator.play_extra_at("extra1", 4.);
+    once.step(0.);
+    assert_eq!(once.animator.extra_playing(), None);
+}
+
 /// Moving stops an extra animation unless it is locked.
 #[test]
 fn movement_interrupts_unless_locked() {

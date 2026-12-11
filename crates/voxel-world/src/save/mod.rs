@@ -1,6 +1,7 @@
 //! Saving the played world to disk: every generated chunk goes into region files, written
 //! behind the game on a background thread, and the rest of the world into JSON files.
 
+mod checkpoint;
 mod codec;
 mod entities;
 mod level;
@@ -20,12 +21,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_state::{DayTime, GameState};
+use voxel_state::{DayTime, GameState, PlayerId};
 
 use crate::task::TaskOutcome;
 use crate::{ChunkCoord, ChunkData, EditedChunks, GenTask, Generator};
+use checkpoint::Checkpoint;
 use codec::ChunkCodec;
-pub(crate) use entities::WorldEntities;
+pub use entities::WorldEntities;
+
+/// Requests player settlement once all staged region writes have completed.
+#[derive(Event)]
+pub struct CheckpointReady;
 pub use level::{ItemNames, Level, SavedComponents, SavedSlot, SavedStack};
 use region::{RegionPos, RegionStore};
 pub use root::SaveRoot;
@@ -99,19 +105,27 @@ type Written = Vec<(Snapshot, bool)>;
 
 /// The played world's folder and its chunk store. Present only while a saved world is
 /// played; without it, edited chunks stay in memory when they unload, as before.
-#[derive(Resource)]
+#[derive(Resource, typed_builder::TypedBuilder)]
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct WorldSave {
     dir: PathBuf,
+    #[builder(default)]
+    checkpoint: Option<Checkpoint>,
+    #[builder(default)]
+    restored_entities: Option<entities::EntitiesFile>,
     level: Level,
     regions: Arc<RegionStore>,
     registry: Arc<BlockRegistry>,
     /// Chunks present in region files.
     saved: HashSet<ChunkPos>,
     /// Loaded chunks the next write takes along, queued by a save.
+    #[builder(default)]
     requested: Vec<Snapshot>,
     /// The background write in progress; one at a time, so no two writes share a file.
+    #[builder(default)]
     writing: Option<Task<Written>>,
     /// Time left before writing again after a failed write.
+    #[builder(default)]
     retry_in: Duration,
     autosave: Timer,
 }
@@ -131,7 +145,10 @@ impl WorldSave {
         level: &Level,
         registry: Arc<BlockRegistry>,
     ) -> Result<Self, SaveError> {
-        if dir.join(Level::FILE).exists() {
+        // A missing listing mirror must never allow replacing a committed world.
+        if dir.join(Level::FILE).try_exists()?
+            || dir.join("checkpoint.json").try_exists()?
+        {
             return Err(SaveError::Corrupt(format!(
                 "{} already holds a world",
                 dir.display()
@@ -155,14 +172,31 @@ impl WorldSave {
     /// region files hold. Chunks are named against `registry`.
     ///
     /// # Errors
-    /// [`SaveError`] when `level.json` or a region file cannot be read, or the world comes
-    /// from a newer game.
+    /// [`SaveError`] when `level.json` or a region file cannot be read, or the save format
+    /// differs from [`Level::VERSION`].
     pub fn open(
         dir: PathBuf,
         registry: Arc<BlockRegistry>,
     ) -> Result<Self, SaveError> {
-        let level = Level::read(&dir)?;
-        let regions = RegionStore::new(dir.join("regions"));
+        // The manifest is the only authority once the first generation has been published.
+        let checkpoint = Checkpoint::read(&dir)?;
+        let base = checkpoint
+            .as_ref()
+            .map_or_else(|| dir.clone(), |c| c.directory(&dir));
+        let level = Level::read(&base)?;
+        let restored_entities = if let Some(c) = &checkpoint {
+            if !base.join("regions").is_dir() {
+                return Err(SaveError::Corrupt(
+                    "missing checkpoint regions".into(),
+                ));
+            }
+            Some(serde_json::from_slice(&std::fs::read(
+                dir.join(&c.entities),
+            )?)?)
+        } else {
+            None
+        };
+        let regions = RegionStore::new(base.join("regions"));
         let saved = regions.scan()?;
         tracing::info!(
             "opened world {} in {} with {} saved chunks",
@@ -170,23 +204,63 @@ impl WorldSave {
             dir.display(),
             saved.len()
         );
-        Ok(Self {
-            dir,
-            level,
-            regions: Arc::new(regions),
-            registry,
-            saved,
-            requested: Vec::new(),
-            writing: None,
-            retry_in: Duration::ZERO,
-            autosave: Timer::new(Self::AUTOSAVE, TimerMode::Repeating),
-        })
+        let mut save = Self::builder()
+            .checkpoint(checkpoint)
+            .restored_entities(restored_entities)
+            .dir(dir)
+            .level(level)
+            .regions(Arc::new(regions))
+            .registry(registry)
+            .saved(saved)
+            .autosave(Timer::new(Self::AUTOSAVE, TimerMode::Repeating))
+            .build();
+        if save.checkpoint.is_some() {
+            save.enable_checkpoints()?;
+        }
+        Ok(save)
     }
 
-    /// The world's name, seed and play times.
+    /// The world's metadata, including its spawn cell and pending starter chest.
     #[must_use]
     pub fn level(&self) -> &Level {
         &self.level
+    }
+
+    /// Records the selected world spawn for the next write of `level.json`.
+    pub fn set_spawn(&mut self, spawn: IVec3) {
+        self.level.spawn = Some(spawn.to_array());
+    }
+
+    /// Records whether the starter chest still needs to be placed.
+    pub fn set_starter_chest(&mut self, pending: bool) {
+        self.level.starter_chest = pending;
+    }
+
+    /// Reads the record for `id`, returning `None` when this player has no save.
+    ///
+    /// # Errors
+    /// Returns a [`SaveError`] if the file cannot be read or decoded.
+    pub fn read_player<T: DeserializeOwned>(
+        &self,
+        id: &PlayerId,
+    ) -> Result<Option<T>, SaveError> {
+        if self.checkpoint.is_some() {
+            return self.read_player_checkpoint(id);
+        }
+        self.read_json(&format!("players/{}.json", id.as_str()))
+    }
+
+    /// Atomically replaces the record for `id`, creating the player directory as needed.
+    ///
+    /// # Errors
+    /// Returns a [`SaveError`] if the value cannot be encoded or the file cannot be replaced.
+    pub fn write_player<T: Serialize>(
+        &self,
+        id: &PlayerId,
+        value: &T,
+    ) -> Result<(), SaveError> {
+        std::fs::create_dir_all(self.dir.join("players"))?;
+        self.write_json(&format!("players/{}.json", id.as_str()), value)
     }
 
     /// Plays this world: its terrain follows `pack`'s rules with the world's own seed.
@@ -424,6 +498,7 @@ impl WorldSave {
     )]
     pub(crate) fn save(
         event: On<'_, '_, SaveWorld>,
+        remote: Option<Res<'_, crate::RemoteWorld>>,
         save: Option<ResMut<'_, Self>>,
         unsaved: Query<
             '_,
@@ -436,6 +511,10 @@ impl WorldSave {
         day: Option<Res<'_, DayTime>>,
         mut commands: Commands<'_, '_>,
     ) {
+        // Persistence belongs to the server for mirrored worlds.
+        if remote.is_some() {
+            return;
+        }
         let Some(mut save) = save else {
             return;
         };
@@ -451,7 +530,10 @@ impl WorldSave {
             .collect();
         save.autosave.reset();
         save.level.last_played = Level::now();
-        if let Err(error) = save.write_json(Level::FILE, &save.level) {
+        // Coordinated saves refresh the listing only after publication.
+        if save.regions.writer.is_none()
+            && let Err(error) = save.write_json(Level::FILE, &save.level)
+        {
             tracing::error!("cannot write {}: {}", Level::FILE, error);
         }
         tracing::info!(
@@ -460,7 +542,7 @@ impl WorldSave {
             save.requested.len(),
             cache.0.len()
         );
-        if !event.wait {
+        if !event.wait && save.regions.writer.is_none() {
             return;
         }
         if let Some(task) = save.writing.take() {
@@ -470,7 +552,11 @@ impl WorldSave {
         let batch = save.batch(&cache);
         let count = batch.len();
         let written = Self::write(&save.regions, &save.registry, batch);
+        let complete = written.iter().all(|(_, ok)| *ok);
         save.finish(written, &mut cache, &chunks, &mut commands);
+        if save.regions.writer.is_some() && complete {
+            commands.trigger(CheckpointReady);
+        }
         tracing::info!(
             "saved world {}: wrote {} chunks in {} ms",
             save.dir.display(),

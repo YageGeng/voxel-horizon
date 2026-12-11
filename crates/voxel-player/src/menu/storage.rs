@@ -9,6 +9,7 @@ use voxel_world::{CHEST_SLOTS, Chests, Furnaces};
 
 use super::{MenuBlock, MenuLayout};
 use crate::Inventory;
+use crate::LocalPlayer;
 
 /// Where a cell's stack lives: the same local slot number can occur in the player's bag, its
 /// crafting grid and the opened block's container.
@@ -37,15 +38,15 @@ impl Slot {
 /// Read access to every store a cell can show, for UI code: the player's bag and crafting
 /// grid, the world's chests and furnaces and the recipes results craft with.
 #[derive(SystemParam)]
-pub(crate) struct SlotStores<'w> {
-    inventory: Res<'w, Inventory>,
+pub(crate) struct SlotStores<'w, 's> {
+    inventory: Single<'w, 's, Ref<'static, Inventory>, With<LocalPlayer>>,
     chests: Res<'w, Chests>,
     furnaces: Res<'w, Furnaces>,
     /// Absent while content loads.
     recipes: Option<Res<'w, Recipes>>,
 }
 
-impl SlotStores<'_> {
+impl SlotStores<'_, '_> {
     /// The stack `slot` shows in the menu of `block`; a result shows what the grid crafts.
     pub(crate) fn stack(
         &self,

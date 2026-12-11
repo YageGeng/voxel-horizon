@@ -12,9 +12,7 @@ voxel-assets = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-inventory = { workspace = true }
-voxel-mesh = { workspace = true }
 voxel-physics = { workspace = true }
-voxel-render = { workspace = true }
 voxel-state = { workspace = true }
 voxel-worldgen = { workspace = true }
 

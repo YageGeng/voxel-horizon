@@ -60,14 +60,11 @@ impl LoadingHandles {
                     content.stats,
                     handles.started.elapsed().as_millis()
                 );
-                commands.insert_resource(content.blocks);
-                commands.insert_resource(content.items);
-                commands.insert_resource(content.recipes);
-                commands.insert_resource(content.knapping);
+                commands.queue(move |world: &mut World| {
+                    content.rules.insert(world);
+                });
                 commands.insert_resource(content.textures);
                 commands.insert_resource(content.icons);
-                commands.insert_resource(content.worldgen);
-                commands.insert_resource(content.hotbar);
                 commands.insert_resource(content.translations);
                 commands.insert_resource(content.sounds);
                 next.set(after.map_or(GameState::InGame, |after| after.0));

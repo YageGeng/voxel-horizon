@@ -1,0 +1,24 @@
+[package]
+name = "voxel-protocol"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-core = { workspace = true }
+voxel-inventory = { workspace = true }
+
+# Serialization
+flate2 = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
+
+# Infrastructure
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+typed-builder = { workspace = true }

@@ -6,7 +6,7 @@ use voxel_block::BlockRegistry;
 use voxel_inventory::Item;
 use voxel_render::{HandLight, HeldLight};
 
-use crate::{HotbarSelection, Inventory, Player};
+use crate::{HotbarSelection, Inventory, LocalPlayer, Player};
 
 impl Inventory {
     /// Blocks below the eyes the held light starts from, like Complementary's held light.
@@ -16,11 +16,14 @@ impl Inventory {
     /// every view, never from a camera behind the player. Runs after transforms propagate,
     /// so the light starts where the player is drawn this frame.
     pub(crate) fn publish_held_light(
-        inventory: Res<'_, Self>,
-        selection: Res<'_, HotbarSelection>,
         items: Res<'_, Items>,
         blocks: Res<'_, Blocks>,
-        player: Single<'_, '_, &GlobalTransform, With<Player>>,
+        player: Single<
+            '_,
+            '_,
+            (&Self, &HotbarSelection, &GlobalTransform),
+            With<LocalPlayer>,
+        >,
         mut light: ResMut<'_, HeldLight>,
     ) {
         // A placeable light source lights with its block's default state; anything else
@@ -34,12 +37,13 @@ impl Inventory {
                     color: registry.light_color(state),
                 })
         };
-        let (main, off) = inventory.hands(&selection);
+        let (inventory, selection, transform) = *player;
+        let (main, off) = inventory.hands(selection);
         let (main, off) = (hand(main), hand(off));
         // Hands without light leave the buffer alone however the player moves.
         let held = if main.level > 0. || off.level > 0. {
             HeldLight {
-                origin: player.translation()
+                origin: transform.translation()
                     + Vec3::Y * (Player::EYE_HEIGHT - Self::HELD_LIGHT_DROP),
                 main,
                 off,

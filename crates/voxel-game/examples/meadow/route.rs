@@ -3,10 +3,9 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use voxel_player::{Look, PhysicsPos, Player};
-use voxel_world::{
-    Generator, ReadVoxels, StreamingQueues, StreamingStats, VoxelReader,
-};
+use voxel_player::{LocalPlayer, Look, PhysicsPos};
+use voxel_scene::StreamingQueues;
+use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelReader};
 use voxel_worldgen::{Biome, WaterBody};
 
 use super::habitat::Habitat;
@@ -130,7 +129,12 @@ impl Route {
         stats: Res<'_, StreamingStats>,
         queues: StreamingQueues<'_, '_>,
         generator: Res<'_, Generator>,
-        mut player: Single<'_, '_, (&mut PhysicsPos, &mut Look), With<Player>>,
+        mut player: Single<
+            '_,
+            '_,
+            (&mut PhysicsPos, &mut Look),
+            With<LocalPlayer>,
+        >,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         if !stats.initial_done {

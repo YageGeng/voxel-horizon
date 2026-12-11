@@ -28,9 +28,11 @@ use voxel_ui::{GameSettings, LocalizedText, Skin};
 use voxel_ysm::pack::ModelText;
 use voxel_ysm::roulette::{ConfigForm, FormKind, Roulette, Slot};
 
-use super::assets::AvatarAssets;
-use super::rig::AvatarRoot;
-use voxel_player::{CameraMode, InventoryMenu, MenuControls, Screen};
+use super::LocalAvatar;
+use super::rig::{AvatarRoot, HasAvatar};
+use voxel_player::{
+    CameraMode, InventoryMenu, LocalPlayer, MenuControls, Screen,
+};
 
 const ROULETTE_SCREEN: Screen = Screen::Modal("roulette");
 
@@ -290,7 +292,7 @@ impl RouletteView<'_, '_> {
 
 /// Whether moving leaves an extra animation playing; Alt+L or the wheel's switch toggles it.
 /// It lasts for the session and is not saved.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+#[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]
 pub struct ExtraLock(pub bool);
 
 /// The open roulette: where in the wheels it is and which config panel shows.
@@ -350,7 +352,7 @@ impl RouletteScreen {
         mode: Res<'_, CameraMode>,
         mut menu: ResMut<'_, InventoryMenu>,
         mut controls: MenuControls<'_, '_>,
-        roots: Query<'_, '_, (), With<AvatarRoot>>,
+        roots: Query<'_, '_, (), (With<AvatarRoot>, With<LocalAvatar>)>,
         mut commands: Commands<'_, '_>,
     ) {
         if !keys.just_pressed(KeyCode::KeyZ) || *mode != CameraMode::Player {
@@ -360,7 +362,7 @@ impl RouletteScreen {
             menu.close(&mut controls);
             return;
         }
-        if !menu.accepts_game_input() || roots.is_empty() {
+        if !menu.accepts_game_input() || roots.single().is_err() {
             return;
         }
         let overlay = GlassScreen::overlay(&mut commands, "Roulette")
@@ -395,10 +397,13 @@ impl RouletteScreen {
     /// Alt+L toggles the lock while playing.
     pub(super) fn lock_hotkey(
         keys: Res<'_, ButtonInput<KeyCode>>,
-        mut lock: ResMut<'_, ExtraLock>,
+        mut locks: Query<'_, '_, &mut ExtraLock, With<LocalPlayer>>,
     ) {
         let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-        if alt && keys.just_pressed(KeyCode::KeyL) {
+        if alt
+            && keys.just_pressed(KeyCode::KeyL)
+            && let Ok(mut lock) = locks.single_mut()
+        {
             lock.0 = !lock.0;
             tracing::info!("extra animation lock {}", lock.0);
         }
@@ -424,11 +429,11 @@ impl RouletteScreen {
         settings: Res<'_, GameSettings>,
         translations: Res<'_, Translations>,
         bodies: Query<'_, '_, Entity, With<RouletteBody>>,
-        roots: Query<'_, '_, &AvatarRoot>,
+        roots: Query<'_, '_, &AvatarRoot, With<LocalAvatar>>,
         mut view: RouletteView<'_, '_>,
     ) {
-        let (Ok(screen), Ok(body), Some(root)) =
-            (screens.single(), bodies.single(), roots.iter().next())
+        let (Ok(screen), Ok(body), Ok(root)) =
+            (screens.single(), bodies.single(), roots.single())
         else {
             return;
         };
@@ -736,15 +741,15 @@ impl RouletteScreen {
         let RouletteContext {
             screens,
             roots,
-            lock,
+            locks,
             config,
             menu,
             controls: menu_controls,
         } = &mut ctx;
-        let (Ok(&control), Ok(mut screen), Some(mut root)) = (
+        let (Ok(&control), Ok(mut screen), Ok(mut root)) = (
             controls.get(event.entity),
             screens.single_mut(),
-            roots.iter_mut().next(),
+            roots.single_mut(),
         ) else {
             return;
         };
@@ -789,7 +794,12 @@ impl RouletteScreen {
                 screen.page = (screen.page + 1).min(pages.saturating_sub(1));
             },
             RouletteControl::Stop => root.animator.stop_extra(),
-            RouletteControl::Lock => lock.0 = !lock.0,
+            RouletteControl::Lock => {
+                if let Ok(mut lock) = locks.single_mut() {
+                    lock.0 = !lock.0;
+                    tracing::info!("extra animation lock {}", lock.0);
+                }
+            },
             RouletteControl::Form(i) => {
                 if let Some(form) = screen.form(roulette, i)
                     && let FormKind::Checkbox = form.kind
@@ -830,13 +840,13 @@ impl RouletteScreen {
         event: On<'_, '_, ValueChange<f32>>,
         controls: Query<'_, '_, &RouletteControl>,
         screens: Query<'_, '_, &Self>,
-        mut roots: Query<'_, '_, &mut AvatarRoot>,
-        mut config: ConfigStore<'_>,
+        mut roots: Query<'_, '_, &mut AvatarRoot, With<LocalAvatar>>,
+        mut config: ConfigStore<'_, '_>,
     ) {
-        let (Ok(&RouletteControl::Form(i)), Ok(screen), Some(mut root)) = (
+        let (Ok(&RouletteControl::Form(i)), Ok(screen), Ok(mut root)) = (
             controls.get(event.source),
             screens.single(),
-            roots.iter_mut().next(),
+            roots.single_mut(),
         ) else {
             return;
         };
@@ -852,17 +862,17 @@ impl RouletteScreen {
     /// Shows the lock, and each form's current value: sliders, switches and the chosen
     /// option.
     pub(super) fn sync(
-        lock: Res<'_, ExtraLock>,
+        locks: Query<'_, '_, &ExtraLock, With<LocalPlayer>>,
         screens: Query<'_, '_, &Self>,
-        roots: Query<'_, '_, &AvatarRoot>,
+        roots: Query<'_, '_, &AvatarRoot, With<LocalAvatar>>,
         mut parts: Query<'_, '_, ControlParts>,
         mut commands: Commands<'_, '_>,
         mut formatted: Local<'_, String>,
     ) {
-        let (Ok(screen), Some(root)) = (screens.single(), roots.iter().next())
-        else {
+        let (Ok(screen), Ok(root)) = (screens.single(), roots.single()) else {
             return;
         };
+        let locked = locks.single().is_ok_and(|lock| lock.0);
         let roulette = &root.pack.roulette;
         let value = |i| {
             let var = &screen.form(roulette, i)?.var;
@@ -871,7 +881,7 @@ impl RouletteScreen {
         for (entity, control, slider, skin, text) in &mut parts {
             match (*control, slider, skin, text) {
                 (RouletteControl::Lock, _, Some(mut skin), _) => {
-                    skin.set_if_neq(Skin::Switch(lock.0));
+                    skin.set_if_neq(Skin::Switch(locked));
                 },
                 (RouletteControl::Form(i), Some(slider), ..) => {
                     if let Some(wanted) = value(i)
@@ -926,11 +936,11 @@ pub(super) struct RouletteContext<'w, 's> {
     /// The open roulette.
     screens: Query<'w, 's, &'static mut RouletteScreen>,
     /// The worn avatar.
-    roots: Query<'w, 's, &'static mut AvatarRoot>,
-    /// The lock.
-    lock: ResMut<'w, ExtraLock>,
+    roots: Query<'w, 's, &'static mut AvatarRoot, With<LocalAvatar>>,
+    /// The local player's lock.
+    locks: Query<'w, 's, &'static mut ExtraLock, With<LocalPlayer>>,
     /// Where config values are saved.
-    config: ConfigStore<'w>,
+    config: ConfigStore<'w, 's>,
     /// The menu, which an animation slot closes.
     menu: ResMut<'w, InventoryMenu>,
     /// The pointer and cursor the menu gives back.
@@ -939,17 +949,17 @@ pub(super) struct RouletteContext<'w, 's> {
 
 /// Where config values are saved: the settings, under the worn model's id.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct ConfigStore<'w> {
-    /// The worn model's rig, for its id.
-    assets: Res<'w, AvatarAssets>,
+pub(super) struct ConfigStore<'w, 's> {
+    /// The model the local player is wearing.
+    worn: Query<'w, 's, &'static HasAvatar, With<LocalPlayer>>,
     /// The settings holding the values.
     settings: ResMut<'w, GameSettings>,
 }
 
-impl ConfigStore<'_> {
+impl ConfigStore<'_, '_> {
     /// Saves the current value of every variable `form` of `root`'s model may change.
     fn save(&mut self, root: &AvatarRoot, form: &ConfigForm) {
-        let Some(rig) = &self.assets.rig else {
+        let Ok(worn) = self.worn.single() else {
             return;
         };
         let values = form.writes().filter_map(|var| {
@@ -958,7 +968,7 @@ impl ConfigStore<'_> {
         self.settings
             .avatar
             .configs
-            .entry(rig.id.clone())
+            .entry(worn.model.clone())
             .or_default()
             .extend(values);
     }
@@ -1131,16 +1141,17 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<GameSettings>()
             .init_resource::<Translations>()
-            .init_resource::<ExtraLock>()
             .init_resource::<InventoryMenu>()
-            .insert_resource(AvatarAssets { rig: None })
             .add_observer(RouletteScreen::activate)
             .add_systems(Update, RouletteScreen::rebuild);
-        app.world_mut().spawn(AvatarRoot {
-            animator: Animator::new(Arc::clone(&pack), 0),
-            pack,
-            bones: Vec::new(),
-        });
+        app.world_mut().spawn((
+            LocalAvatar,
+            AvatarRoot {
+                animator: Animator::new(Arc::clone(&pack), 0),
+                pack,
+                bones: Vec::new(),
+            },
+        ));
         app.world_mut().spawn(RouletteScreen::builder().build());
         app.world_mut().spawn(RouletteBody);
         app.update();

@@ -4,42 +4,49 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Items, Tool};
-use voxel_block::{BlockId, BlockRegistry, Hardness};
+use voxel_block::{BlockId, Hardness};
 use voxel_particles::MiningDebris;
 use voxel_render::{CrackTarget, MiningCracks};
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
-use super::{Clicks, CurrentAim, HeldBlock};
-use crate::{HandSwing, HotbarSelection, Inventory};
+use super::{Clicks, CurrentAim, HeldBlock, RemoteActions, RemoteBlockAction};
+use crate::{HandSwing, HotbarSelection, Inventory, LocalPlayer};
 
 /// Presentation outputs updated alongside eligible input, including taps with no damage stage.
 #[derive(SystemParam)]
-pub(crate) struct MiningFeedback<'w> {
+pub(crate) struct MiningFeedback<'w, 's> {
     cracks: ResMut<'w, MiningCracks>,
-    swing: ResMut<'w, HandSwing>,
+    swing: Single<'w, 's, &'static mut HandSwing, With<LocalPlayer>>,
 }
 
 /// The selected hotbar item; its tool, if any, sets how fast a block breaks and whether it
 /// drops.
 #[derive(SystemParam)]
-pub(crate) struct MiningHand<'w> {
-    inventory: Res<'w, Inventory>,
-    selection: Res<'w, HotbarSelection>,
+pub(crate) struct MiningHand<'w, 's> {
+    player: Single<
+        'w,
+        's,
+        (&'static Inventory, &'static HotbarSelection),
+        With<LocalPlayer>,
+    >,
     items: Res<'w, Items>,
 }
 
-impl MiningHand<'_> {
+impl MiningHand<'_, '_> {
     /// The tool in hand; `None` for an empty hand and for items that are not tools.
     fn tool(&self) -> Option<Tool> {
-        let item = self.inventory.selected(&self.selection)?;
+        let (inventory, selection) = *self.player;
+        let item = inventory.selected(selection)?;
         self.items.0.get(item)?.tool
     }
 }
 
 /// An eligible press stays armed between targets until released or interrupted by UI.
-#[derive(Default, Resource)]
+#[derive(Component, Default)]
 pub(crate) struct Mining {
     armed: bool,
+    /// Suppresses repeat finishes while the completed target still awaits its delta.
+    completed: Option<(IVec3, BlockId)>,
     attempt: Option<Attempt>,
 }
 
@@ -79,7 +86,7 @@ impl MinedBlock {
     pub(crate) fn commit(
         event: On<'_, '_, Self>,
         aim: CurrentAim<'_, '_>,
-        mut held: HeldBlock<'_>,
+        mut held: HeldBlock<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -126,14 +133,16 @@ impl MinedBlock {
 }
 
 impl Mining {
-    /// Discards input and visual progress when leaving the world.
-    pub(crate) fn reset(
-        mut mining: ResMut<'_, Self>,
-        mut feedback: MiningFeedback<'_>,
-    ) {
-        feedback.swing.cancel();
-        *mining = Self::default();
-        feedback.cracks.set_if_neq(MiningCracks::default());
+    /// Withdraws a pending server attempt before dropping its local progress.
+    fn cancel(&mut self, remote: &mut RemoteActions<'_>) {
+        if self.attempt.take().is_some() && remote.remote.is_some() {
+            remote.actions.write(RemoteBlockAction::CancelMining);
+        }
+    }
+
+    /// Clears the world renderer's cracks after the player entity leaves.
+    pub(crate) fn reset(mut cracks: ResMut<'_, MiningCracks>) {
+        cracks.set_if_neq(MiningCracks::default());
     }
 
     /// Reads the current target and requests write access only by emitting a completed attempt.
@@ -142,10 +151,11 @@ impl Mining {
         reason = "the held tool needs its own read-only view: `HeldBlock` borrows the inventory mutably beside `Clicks`"
     )]
     pub(crate) fn update(
-        mut mining: ResMut<'_, Self>,
-        mut feedback: MiningFeedback<'_>,
+        mut mining: Single<'_, '_, &mut Self, With<LocalPlayer>>,
+        mut feedback: MiningFeedback<'_, '_>,
         clicks: Clicks<'_, '_>,
-        hand: MiningHand<'_>,
+        mut remote: RemoteActions<'_>,
+        hand: MiningHand<'_, '_>,
         time: Res<'_, Time<Virtual>>,
         world: VoxelReader<'_, '_>,
         mut commands: Commands<'_, '_>,
@@ -154,13 +164,17 @@ impl Mining {
         let fresh = clicks.mouse.just_pressed(MouseButton::Left);
         if !clicks.active() {
             if mining.armed || feedback.swing.phase(time.elapsed()).is_some() {
-                Self::reset(mining, feedback);
+                feedback.swing.cancel();
+                mining.cancel(&mut remote);
+                **mining = Self::default();
+                Self::reset(feedback.cracks);
             }
             return;
         }
         if !(fresh || held && mining.armed) {
             if mining.armed {
-                *mining = Self::default();
+                mining.cancel(&mut remote);
+                **mining = Self::default();
                 feedback.cracks.set_if_neq(MiningCracks::default());
             }
             return;
@@ -170,7 +184,8 @@ impl Mining {
         }
         // A complete subframe tap can harvest grass but cannot leave a crack on a harder block.
         if fresh {
-            mining.attempt = None;
+            mining.completed = None;
+            mining.cancel(&mut remote);
         }
         mining.armed = held;
         let tool = hand.tool();
@@ -178,10 +193,29 @@ impl Mining {
         let visible = clicks.target.0.and_then(|hit| {
             let state =
                 view.block(hit.cell).filter(|&id| id != BlockId::AIR)?;
+            if mining.completed == Some((hit.cell, state)) {
+                return None;
+            }
+            mining.completed = None;
+            // A target or tool change closes the old server timer before starting its successor.
+            if mining
+                .attempt
+                .as_ref()
+                .is_none_or(|a| a.target != (hit.cell, state, tool))
+            {
+                mining.cancel(&mut remote);
+                if remote.remote.is_some() {
+                    remote.actions.write(RemoteBlockAction::StartMining {
+                        cell: hit.cell,
+                        expected: state,
+                        slot: hand.player.1.index() as u8,
+                    });
+                }
+            }
             match mining.advance(
                 (hit.cell, state, tool),
                 time.elapsed(),
-                || Self::breaking(world.registry(), state, tool),
+                || Tool::breaking(world.registry(), state, tool),
             ) {
                 Damage::InProgress(progress, chips) if held => {
                     if chips {
@@ -201,6 +235,16 @@ impl Mining {
                 },
                 Damage::InProgress(..) => None,
                 Damage::Complete(drops) => {
+                    // Completion consumes the timer. Clearing cracks below must not send a cancel.
+                    mining.attempt = None;
+                    if remote.remote.is_some() {
+                        mining.completed = Some((hit.cell, state));
+                        remote.actions.write(RemoteBlockAction::FinishMining {
+                            cell: hit.cell,
+                            expected: state,
+                        });
+                        return None;
+                    }
                     commands.trigger(MinedBlock {
                         cell: hit.cell,
                         state,
@@ -211,30 +255,9 @@ impl Mining {
             }
         });
         if visible.is_none() {
-            mining.attempt = None;
+            mining.cancel(&mut remote);
         }
         feedback.cracks.set_if_neq(MiningCracks(visible));
-    }
-
-    /// Mining time of `state` with `tool` in hand, and whether the block then drops, like
-    /// Vanilla tool rules. A tool whose tag holds the block mines it at its speed and
-    /// harvests it, unless the block is too hard for the tool's tier; otherwise the block
-    /// mines at hand speed. A block that does not require a tool always drops.
-    fn breaking(
-        registry: &BlockRegistry,
-        state: BlockId,
-        tool: Option<Tool>,
-    ) -> (Duration, bool) {
-        let block = registry.block_of(state);
-        let tool = tool.filter(|tool| registry.has_tag(state, tool.blocks));
-        let harvests = tool.is_some_and(|tool| {
-            !tool
-                .incorrect
-                .is_some_and(|tag| registry.has_tag(state, tag))
-        });
-        let drops = harvests || !block.requires_tool;
-        let speed = tool.map_or(1.0, |tool| tool.speed);
-        (block.hardness.duration(speed, drops), drops)
     }
 
     /// Game time between rounds of chips while a block holds.

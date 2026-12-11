@@ -1,0 +1,39 @@
+[package]
+name = "voxel-server"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-core = { workspace = true }
+voxel-inventory = { workspace = true }
+voxel-net = { workspace = true }
+voxel-physics = { workspace = true }
+voxel-protocol = { workspace = true }
+voxel-state = { workspace = true }
+voxel-world = { workspace = true }
+voxel-ysm = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Infrastructure
+blake3 = { workspace = true }
+clap = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Serialization
+zip = { workspace = true }

@@ -19,7 +19,43 @@ use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::hand::{Gesture, Gestures, Hand};
 use crate::knapping::StartKnapping;
-use crate::{CameraMode, HotbarSelection, Look, PhysicsPos, Player};
+use crate::{
+    CameraMode, HotbarSelection, LocalPlayer, Look, PhysicsPos, Player,
+};
+
+/// Player intent awaiting reliable delivery to the authoritative world.
+#[derive(Message, Clone, Copy, Debug)]
+pub enum RemoteBlockAction {
+    SelectHotbar {
+        slot: u8,
+    },
+    DropHeld {
+        all: bool,
+    },
+    StartMining {
+        cell: IVec3,
+        expected: BlockId,
+        slot: u8,
+    },
+    CancelMining,
+    FinishMining {
+        cell: IVec3,
+        expected: BlockId,
+    },
+    PlaceBlock {
+        hit: RayHit,
+        direction: Vec3,
+        state: BlockId,
+        sneaking: bool,
+    },
+}
+
+/// Routes interaction intents only while the server owns terrain edits.
+#[derive(SystemParam)]
+pub(crate) struct RemoteActions<'w> {
+    remote: Option<Res<'w, voxel_world::RemoteWorld>>,
+    actions: MessageWriter<'w, RemoteBlockAction>,
+}
 
 /// The block under the crosshair.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
@@ -33,7 +69,8 @@ impl Target {
 /// Resolves gameplay aim from the interpolated feet independently of the rendering lens.
 #[derive(SystemParam)]
 pub(crate) struct CurrentAim<'w, 's> {
-    players: Query<'w, 's, (&'static Transform, &'static Look), With<Player>>,
+    players:
+        Query<'w, 's, (&'static Transform, &'static Look), With<LocalPlayer>>,
 }
 
 impl CurrentAim<'_, '_> {
@@ -140,7 +177,7 @@ impl Target {
     /// stone, then tries to place the held block against its face.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
-        mut held: HeldBlock<'_>,
+        mut held: HeldBlock<'_, '_>,
         mut view: PlacementView<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
         mut replaceable: Local<'_, Option<Option<TagId>>>,
@@ -151,6 +188,7 @@ impl Target {
         }
         let Some((hit, direction)) = view.aim.pick(&world.view()) else {
             // At the open sky, two knappable stones start knapping.
+            // The knapping observer routes remote inputs to the authority.
             if held.can_knap() {
                 commands.trigger(StartKnapping);
             }
@@ -159,6 +197,18 @@ impl Target {
         let Some(target) = world.block(hit.cell) else {
             return;
         };
+        // Remote storage is installed only by the authoritative open acknowledgement.
+        if view.remote.remote.is_some()
+            && (world.registry().is_chest(target)
+                || world.registry().is_furnace(target)
+                || world.registry().is_crafting_table(target))
+        {
+            commands.write_message(crate::RemoteContainerAction::Open {
+                cell: hit.cell,
+            });
+            view.gestures.play(Gesture::Interact, Hand::Main);
+            return;
+        }
         let block = if let Some(chest) = world.open_chest(hit.cell) {
             Some(MenuBlock::Chest(chest))
         } else if let Some(furnace) = world.open_furnace(hit.cell) {
@@ -242,6 +292,30 @@ impl Target {
         let clicked = (cell != hit.cell).then_some(hit.face);
         let candidates =
             world.registry().attachments(state, clicked, direction);
+        if view.remote.remote.is_some() {
+            // Choose the same first supported orientation without touching chunks or inventory.
+            let registry = world.registry();
+            if let Some(state) = candidates.into_iter().find(|&id| {
+                registry.support(id).is_none_or(|(side, support)| {
+                    cell.checked_add(side.normal())
+                        .and_then(|at| world.block(at))
+                        .is_none_or(|holder| {
+                            registry
+                                .state(holder)
+                                .is_face_sturdy(side.opposite(), support)
+                        })
+                })
+            }) {
+                view.remote.actions.write(RemoteBlockAction::PlaceBlock {
+                    hit,
+                    direction,
+                    state,
+                    sneaking: clicks.sneaking(),
+                });
+                view.gestures.play(Gesture::Interact, hand);
+            }
+            return;
+        }
         let placed = candidates
             .into_iter()
             .map(|state| {
@@ -270,12 +344,13 @@ impl Target {
 }
 
 /// Physical bodies and the camera direction used to resolve a block placement.
-#[derive(SystemParam)]
+#[derive(SystemParam, typed_builder::TypedBuilder)]
 pub(crate) struct PlacementView<'w, 's> {
     players: Query<'w, 's, &'static PhysicsPos, With<Player>>,
     aim: CurrentAim<'w, 's>,
+    remote: RemoteActions<'w>,
     /// The hand gesture the avatar plays for a placement or a use.
-    gestures: Gestures<'w>,
+    gestures: Gestures<'w, 's>,
 }
 
 impl PlacementView<'_, '_> {
@@ -290,9 +365,9 @@ impl PlacementView<'_, '_> {
 
 /// The selected hotbar stack: the block it places and the tool it wears.
 #[derive(SystemParam)]
-pub(crate) struct HeldBlock<'w> {
-    inventory: ResMut<'w, Inventory>,
-    selection: Res<'w, HotbarSelection>,
+pub(crate) struct HeldBlock<'w, 's> {
+    inventory: Single<'w, 's, &'static mut Inventory, With<LocalPlayer>>,
+    selection: Single<'w, 's, &'static HotbarSelection, With<LocalPlayer>>,
     items: Res<'w, Items>,
     /// Tells the player when a picked-up stone has no room.
     full: MessageWriter<'w, InventoryFull>,
@@ -300,7 +375,7 @@ pub(crate) struct HeldBlock<'w> {
     knapping: Option<Res<'w, KnappingRecipes>>,
 }
 
-impl HeldBlock<'_> {
+impl HeldBlock<'_, '_> {
     /// Whether both hands hold a stone some knapping recipe takes.
     fn can_knap(&self) -> bool {
         self.knapping.as_deref().is_some_and(|recipes| {

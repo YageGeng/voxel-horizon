@@ -1,72 +1,128 @@
 //! Player and camera components.
 
 use bevy::prelude::*;
+use voxel_core::PlayerId;
+
+use crate::{
+    ArmsOverride, HandGesture, HandSwing, HotbarSelection, Inventory, Knapping,
+    Mining, OffHandTaken,
+};
 
 /// The player body; its transform is at the feet.
 #[derive(Clone, Copy, Component, Debug, Default)]
-#[require(Velocity, OnGround, InWater, PhysicsPos, MoveIntent, Look)]
+#[require(
+    Velocity,
+    OnGround,
+    InWater,
+    PhysicsPos,
+    MoveIntent,
+    Look,
+    PlayerIdentity,
+    Inventory,
+    HotbarSelection,
+    HandSwing,
+    HandGesture,
+    ArmsOverride,
+    OffHandTaken,
+    Mining,
+    Knapping
+)]
 pub struct Player;
 
+/// The client-controlled player that owns input, the camera and the HUD.
+#[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]
+#[require(VisualOffset)]
+pub struct LocalPlayer;
+
+/// Render-only displacement left by a correction to the local physics state.
+#[derive(Component, Default)]
+pub struct VisualOffset(pub Vec3);
+
+/// A player's stable identity across world visits.
+#[derive(Clone, Component, Debug, Eq, Hash, PartialEq)]
+pub struct PlayerIdentity(pub PlayerId);
+
+impl Default for PlayerIdentity {
+    /// The identity of a standalone player.
+    fn default() -> Self {
+        Self(PlayerId::local())
+    }
+}
+
+/// The identity assigned to the player controlled by this client.
+#[derive(Clone, Debug, Resource)]
+pub struct LocalIdentity(pub PlayerId);
+
+impl Default for LocalIdentity {
+    /// The identity used for single-player sessions.
+    fn default() -> Self {
+        Self(PlayerId::local())
+    }
+}
+
+// Keep the component API backed by the shared simulation constants.
 impl Player {
     /// Downward acceleration.
-    pub const GRAVITY: f32 = 32.0;
+    pub const GRAVITY: f32 = voxel_physics::PlayerMotion::GRAVITY;
 
     /// Fastest fall speed.
-    pub const TERMINAL_SPEED: f32 = 60.0;
+    pub const TERMINAL_SPEED: f32 = voxel_physics::PlayerMotion::TERMINAL_SPEED;
 
     /// Upward speed at jump start; reaches about 1.27 blocks.
-    pub const JUMP_SPEED: f32 = 9.0;
+    pub const JUMP_SPEED: f32 = voxel_physics::PlayerMotion::JUMP_SPEED;
 
     /// Walking speed.
-    pub const WALK_SPEED: f32 = 4.3;
+    pub const WALK_SPEED: f32 = voxel_physics::PlayerMotion::WALK_SPEED;
 
     /// Sprinting speed.
-    pub const SPRINT_SPEED: f32 = 5.6;
+    pub const SPRINT_SPEED: f32 = voxel_physics::PlayerMotion::SPRINT_SPEED;
 
     /// Maximum obstacle height a grounded player can step onto without jumping.
-    pub const STEP_HEIGHT: f32 = 0.6;
+    pub const STEP_HEIGHT: f32 = voxel_physics::PlayerMotion::STEP_HEIGHT;
 
     /// Horizontal acceleration on the ground.
-    pub const GROUND_ACCEL: f32 = 40.0;
+    pub const GROUND_ACCEL: f32 = voxel_physics::PlayerMotion::GROUND_ACCEL;
 
     /// Horizontal acceleration in the air.
-    pub const AIR_ACCEL: f32 = 8.0;
+    pub const AIR_ACCEL: f32 = voxel_physics::PlayerMotion::AIR_ACCEL;
 
     /// Camera height above the feet.
     pub const EYE_HEIGHT: f32 = 1.62;
 
     /// Half size of the player's collision box (1.8 tall, 0.6 wide).
-    pub const HALF_EXTENTS: Vec3 = Vec3::new(0.3, 0.9, 0.3);
+    pub const HALF_EXTENTS: Vec3 = voxel_physics::PlayerMotion::HALF_EXTENTS;
 
     /// Radians of view rotation per pixel of mouse motion.
     pub const MOUSE_SENSITIVITY: f32 = 0.002;
 
     /// Vanilla 0.8-per-tick water drag as a continuous decay rate: -ln(0.8) × 20 per second.
-    pub const WATER_DRAG: f32 = 4.463;
+    pub const WATER_DRAG: f32 = voxel_physics::PlayerMotion::WATER_DRAG;
 
     /// Steady swimming speed: vanilla moves before its drag, so the 0.02-per-tick stroke on a
     /// 0.98 input settles at 0.098 blocks per tick.
-    pub const SWIM_SPEED: f32 = 1.96;
+    pub const SWIM_SPEED: f32 = voxel_physics::PlayerMotion::SWIM_SPEED;
 
     /// Steady rise while jumping in water: vanilla 0.04 per tick, less its 0.005 gravity,
     /// settles at 0.175 blocks moved per tick.
-    pub const SWIM_UP_SPEED: f32 = 3.5;
+    pub const SWIM_UP_SPEED: f32 = voxel_physics::PlayerMotion::SWIM_UP_SPEED;
 
     /// Steady sinking speed under the vanilla 0.005-per-tick water gravity.
-    pub const SINK_SPEED: f32 = 0.5;
+    pub const SINK_SPEED: f32 = voxel_physics::PlayerMotion::SINK_SPEED;
 
     /// Steady drift of the vanilla 0.014-per-tick current along a full-strength flow, 0.07
     /// blocks moved per tick.
-    pub const CURRENT_SPEED: f32 = 1.4;
+    pub const CURRENT_SPEED: f32 = voxel_physics::PlayerMotion::CURRENT_SPEED;
 
     /// Deepest water a grounded player still jumps out of normally, vanilla 0.4.
-    pub const WADE_DEPTH: f32 = 0.4;
+    pub const WADE_DEPTH: f32 = voxel_physics::PlayerMotion::WADE_DEPTH;
 
     /// How far above a swimmer the way must be clear for a hop onto the shore.
-    pub const SHORE_HOP_HEIGHT: f32 = 0.6;
+    pub const SHORE_HOP_HEIGHT: f32 =
+        voxel_physics::PlayerMotion::SHORE_HOP_HEIGHT;
 
     /// Upward speed of a hop out of water against a wall, vanilla 0.3 per tick.
-    pub const SHORE_HOP_SPEED: f32 = 6.0;
+    pub const SHORE_HOP_SPEED: f32 =
+        voxel_physics::PlayerMotion::SHORE_HOP_SPEED;
 }
 
 /// Velocity in blocks per second.

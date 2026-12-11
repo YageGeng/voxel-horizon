@@ -8,20 +8,22 @@ workspace = true
 
 [dependencies]
 # Internal crates
-voxel-assets = { workspace = true }
+voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
+voxel-core = { workspace = true }
 voxel-inventory = { workspace = true }
 voxel-particles = { workspace = true }
 voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
+voxel-scene = { workspace = true }
 voxel-state = { workspace = true }
 voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["default", "bevy_ui_widgets", "free_camera"] }
 
 # Serialization
 serde = { workspace = true }

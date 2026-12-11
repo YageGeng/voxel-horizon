@@ -6,7 +6,7 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::{CameraMode, Look, MoveIntent, Player};
+use crate::{CameraMode, LocalPlayer, Look, MoveIntent, Player};
 
 /// The actual window change runs after world clicks, so clicking to capture cannot mine a block.
 #[derive(Message)]
@@ -38,7 +38,12 @@ impl MoveIntent {
         motion: Res<'_, AccumulatedMouseMotion>,
         mode: Res<'_, CameraMode>,
         cursor: Query<'_, '_, &CursorOptions, With<PrimaryWindow>>,
-        mut players: Query<'_, '_, (&mut MoveIntent, &mut Look), With<Player>>,
+        mut players: Query<
+            '_,
+            '_,
+            (&mut MoveIntent, &mut Look),
+            With<LocalPlayer>,
+        >,
     ) {
         let active = *mode == CameraMode::Player;
         // Headless runs have no window; treat the cursor as captured there.

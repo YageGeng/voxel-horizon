@@ -1,11 +1,12 @@
 //! On-demand streaming and real frame-time overlay.
 
-use crate::{PhysicsPos, Player};
+use crate::{LocalPlayer, PhysicsPos};
 use bevy::prelude::*;
 use std::time::Duration;
 use voxel_chunk::ChunkPos;
+use voxel_scene::{SectionCensus, StreamingQueues};
 use voxel_ui::theme::{DEBUG_SURFACE, TEXT_ON_DARK, TOAST_EDGE};
-use voxel_world::{Generator, SectionCensus, StreamingQueues};
+use voxel_world::Generator;
 
 /// Owns the wall-time samples accumulated since the last visible refresh.
 #[derive(Component, Default)]
@@ -52,7 +53,7 @@ impl DebugHud {
     pub(crate) fn refresh(
         hud: Single<'_, '_, (&mut Self, &mut Text)>,
         time: Res<'_, Time<Real>>,
-        player: Query<'_, '_, &PhysicsPos, With<Player>>,
+        player: Query<'_, '_, &PhysicsPos, With<LocalPlayer>>,
         generator: Res<'_, Generator>,
         queues: StreamingQueues<'_, '_>,
         mut census: Option<ResMut<'_, SectionCensus>>,

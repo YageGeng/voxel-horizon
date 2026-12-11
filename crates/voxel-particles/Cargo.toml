@@ -8,16 +8,17 @@ workspace = true
 
 [dependencies]
 # Internal crates
-voxel-assets = { workspace = true }
+voxel-assets = { workspace = true, features = ["client"] }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-mesh = { workspace = true }
 voxel-render = { workspace = true }
+voxel-scene = { workspace = true }
 voxel-state = { workspace = true }
 voxel-world = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["default"] }
 bevy_hanabi = { workspace = true }
 
 # Infrastructure

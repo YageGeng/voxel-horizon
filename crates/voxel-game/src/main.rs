@@ -8,13 +8,8 @@ use voxel_world::SaveRoot;
 
 /// Validates launch options before initializing the window or GPU.
 fn main() -> AppExit {
-    let options = match LaunchOptions::parse(std::env::args_os().skip(1)) {
-        Ok(options) => options,
-        Err(message) => {
-            eprintln!("{message}");
-            return AppExit::error();
-        },
-    };
+    // Let clap print help and return its standard exit code before starting Bevy.
+    let options = <LaunchOptions as clap::Parser>::parse();
     let mut app = options
         .into_survival_app((GamePlugin, SavedSettings), SaveRoot::platform());
     // Player models are installed in the data folder, beside the saved worlds.

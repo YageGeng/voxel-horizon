@@ -1,14 +1,10 @@
 //! Active ground stacks and their in-memory streaming lifecycle.
 mod index;
-mod lighting;
 mod merge;
 mod motion;
-mod render;
 mod streaming;
 
 pub(crate) use index::{DropBin, DropIndex};
-use lighting::ItemLight;
-pub use lighting::LightFrom;
 use merge::GroundStacks;
 pub(crate) use merge::MergeSlot;
 
@@ -17,19 +13,21 @@ use voxel_block::Face;
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_inventory::{Container, Item, ItemStack};
 use voxel_physics::SolidQuery;
-use voxel_render::VoxelMaterials;
 use voxel_state::GameState;
 
-use crate::{StreamingSet, lighting::ChunkLightingPlugin};
+use crate::{ChunkMap, StreamingSet};
 use motion::DropMotion;
-pub use render::{ItemModels, ItemPose, ItemRenderer, ItemVisual};
 pub(crate) use streaming::DormantDrops;
 
 /// One collectible stack. Its simulation position is independent of visual rotation and bobbing.
-#[derive(Component, Clone, Copy, Debug)]
-#[require(Transform, Visibility)]
+#[derive(Component, Clone, Copy, Debug, typed_builder::TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+#[require(Transform)]
 #[component(on_insert = DropIndex::inserted, on_discard = DropIndex::discarded)]
 pub struct DroppedItem {
+    /// Session identity travels with dormant stacks when terrain unloads.
+    #[builder(default)]
+    pub replication_id: Option<u64>,
     stack: ItemStack,
     motion: DropMotion,
     pickup_delay: f32,
@@ -42,12 +40,28 @@ impl DroppedItem {
         position: Vec3,
         velocity: Vec3,
     ) -> Option<Self> {
-        (stack.is_valid() && position.is_finite() && velocity.is_finite())
-            .then_some(Self {
-                stack,
-                motion: DropMotion::new(position, velocity),
-                pickup_delay: 0.55,
-            })
+        (stack.is_valid() && position.is_finite() && velocity.is_finite()).then(
+            || {
+                Self::builder()
+                    .stack(stack)
+                    .motion(DropMotion::new(position, velocity))
+                    .pickup_delay(0.55)
+                    .build()
+            },
+        )
+    }
+
+    /// Creates a visual replica and preserves a settled pose for ground-item animation.
+    pub fn mirrored(
+        stack: ItemStack,
+        position: Vec3,
+        velocity: Vec3,
+    ) -> Option<Self> {
+        let mut item = Self::new(stack, position, velocity)?;
+        if velocity == Vec3::ZERO {
+            item.motion.velocity = None;
+        }
+        Some(item)
     }
 
     /// Ejects one item toward the exposed face, with a reproducible sideways impulse.
@@ -99,12 +113,12 @@ impl DroppedItem {
         commands.spawn(self.bundle()).id()
     }
 
-    /// Publishes the simulated and rendered positions together when a stack becomes active.
+    /// Initializes the stack transform at its physical center.
     fn bundle(mut self) -> impl Bundle {
         self.wake(Vec3::ZERO);
         (
             self,
-            self.motion.transform(1., 0.),
+            Transform::from_translation(self.position()),
             DespawnOnExit(GameState::InGame),
         )
     }
@@ -121,7 +135,7 @@ impl DroppedItem {
     }
 
     /// Current velocity, zero at rest.
-    pub(crate) fn velocity(&self) -> Vec3 {
+    pub fn velocity(&self) -> Vec3 {
         self.motion.velocity()
     }
 
@@ -179,53 +193,42 @@ impl DroppedItem {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub struct DropStep;
 
-/// Simulates dropped items with optional rendering for headless worlds.
-pub struct DroppedItemPlugin;
+/// Update phase that synchronizes active drops with streamed terrain.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+pub struct DropSync;
 
-impl Plugin for DroppedItemPlugin {
-    /// Wires fixed physics, chunk streaming and shared item models into the game, with the
-    /// chunk lighting that drops, held items and fragments sample.
+/// Installs dropped-item physics, merging and chunk ownership.
+pub struct DropSimPlugin;
+
+impl Plugin for DropSimPlugin {
+    /// Wires fixed-step physics and chunk streaming without loading item models.
     fn build(&self, app: &mut App) {
-        app.add_plugins(ChunkLightingPlugin)
-            .init_resource::<DropIndex>()
+        app.init_resource::<DropIndex>()
             .init_resource::<GroundStacks>()
             .add_observer(GroundStacks::unregister)
             .init_resource::<DormantDrops>()
             .add_observer(DormantDrops::departed)
-            .init_resource::<ItemModels>()
             .add_systems(
                 OnExit(GameState::InGame),
                 // After the chunks leave, whose departure would queue stacks to park.
-                (DormantDrops::clear, ItemModels::clear)
-                    .after(crate::ChunkMap::leave),
+                DormantDrops::clear.after(ChunkMap::leave),
             )
             .add_systems(
                 FixedUpdate,
                 (DroppedItem::step, GroundStacks::merge)
                     .chain()
                     .in_set(DropStep)
+                    // Ground stacks follow the authoritative simulation.
+                    .run_if(not(resource_exists::<crate::RemoteWorld>))
                     .run_if(any_with_component::<DroppedItem>)
                     .run_if(in_state(GameState::InGame)),
             )
             .add_systems(
                 Update,
-                ItemLight::sample
-                    .after(StreamingSet::Apply)
-                    .after(ItemModels::attach)
-                    .run_if(in_state(GameState::InGame)),
-            )
-            .add_systems(
-                Update,
-                (
-                    // Publish externally replaced positions during the ordinary animation pass.
-                    // The pipe keeps streaming and this snapshot in the same system invocation.
-                    DroppedItem::animate.pipe(DormantDrops::stream),
-                    ItemModels::attach
-                        .run_if(resource_exists::<VoxelMaterials>)
-                        .run_if(resource_exists::<Assets<Mesh>>)
-                        .run_if(resource_exists::<voxel_assets::Items>),
-                )
+                (DroppedItem::sync_positions, DormantDrops::stream)
                     .chain()
+                    .in_set(DropSync)
+                    .run_if(not(resource_exists::<crate::RemoteWorld>))
                     .after(StreamingSet::Collect)
                     .run_if(in_state(GameState::InGame)),
             );

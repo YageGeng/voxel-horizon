@@ -185,6 +185,64 @@ impl PanelEvents {
         None
     }
 
+    /// Converts remote clicks to ordered intents without touching a predicted slot.
+    pub(super) fn remote(
+        &mut self,
+        event: &WindowEvent,
+        primary: Entity,
+        panel: &InventoryPanel<'_, '_>,
+        kind: voxel_inventory::ContainerKind,
+        shift: bool,
+    ) -> Option<voxel_inventory::ContainerOp> {
+        use voxel_inventory::{ContainerOp, ContainerSlot};
+        if !self.active {
+            return None;
+        }
+        match event {
+            WindowEvent::CursorMoved(e) if e.window == primary => {
+                self.position = Some(e.position)
+            },
+            WindowEvent::CursorLeft(e) if e.window == primary => {
+                self.cancel(None)
+            },
+            WindowEvent::WindowResized(e) if e.window == primary => {
+                self.active = false
+            },
+            WindowEvent::WindowScaleFactorChanged(e) if e.window == primary => {
+                self.active = false
+            },
+            WindowEvent::MouseButtonInput(e)
+                if e.window == primary
+                    && e.state.is_pressed()
+                    && matches!(
+                        e.button,
+                        MouseButton::Left | MouseButton::Right
+                    ) =>
+            {
+                return match panel.pointed(self.position?) {
+                    Pointed::Slot(slot) => {
+                        let address = kind.address(slot)?;
+                        Some(if address == ContainerSlot::CraftingOutput {
+                            ContainerOp::Craft { all: shift }
+                        } else if shift {
+                            ContainerOp::QuickMove(address)
+                        } else if e.button == MouseButton::Right {
+                            ContainerOp::Half(address)
+                        } else {
+                            ContainerOp::Click(address)
+                        })
+                    },
+                    Pointed::Outside => Some(ContainerOp::DropCarried {
+                        all: e.button == MouseButton::Left,
+                    }),
+                    Pointed::Frame => None,
+                };
+            },
+            _ => {},
+        }
+        None
+    }
+
     /// Applies a pointer event immediately so later inputs in the same frame see its effects.
     /// Returns how much of the carried stack a click released beyond the panel throws.
     pub(super) fn read(

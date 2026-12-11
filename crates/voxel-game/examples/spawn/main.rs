@@ -28,13 +28,14 @@ use bevy::{
     window::PrimaryWindow,
 };
 use voxel_game::GamePlugin;
-use voxel_player::{Look, PhysicsPos, Player, PlayerSet};
+use voxel_player::{LocalPlayer, Look, PhysicsPos, PlayerSet};
 use voxel_render::{
     AntiAliasing, ColoredLight, Occlusion, ShaderOptions, ShaderProfile,
     ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, WaterReflections,
 };
+use voxel_scene::{FaceCulling, TerrainOrder};
 use voxel_state::WorldSeed;
-use voxel_world::{FaceCulling, Generator, StreamingStats, TerrainOrder};
+use voxel_world::{Generator, StreamingStats};
 
 /// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>`,
 /// `classic`, which renders with shaders off, or `without <effect>`, which turns one effect
@@ -209,7 +210,12 @@ impl Travel {
     fn advance(
         mut state: ResMut<'_, Self>,
         stats: Res<'_, StreamingStats>,
-        mut players: Query<'_, '_, (&mut PhysicsPos, &mut Look), With<Player>>,
+        mut players: Query<
+            '_,
+            '_,
+            (&mut PhysicsPos, &mut Look),
+            With<LocalPlayer>,
+        >,
     ) {
         if !stats.initial_done {
             return;

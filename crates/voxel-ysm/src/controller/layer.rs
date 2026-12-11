@@ -462,6 +462,41 @@ impl Layer {
         );
     }
 
+    /// Places a newly started clip at its network age and skips past timeline events.
+    pub(super) fn seek(&mut self, elapsed: f32) {
+        let Some(play) = &mut self.playing else {
+            return;
+        };
+        if elapsed <= 0. {
+            return;
+        }
+        if let Some((age, _)) = &mut play.blend
+            && play.transition.progress(elapsed).is_some()
+        {
+            *age = elapsed;
+            return;
+        }
+        let blend = match &play.transition {
+            Transition::Instant => 0.,
+            Transition::Linear(length) => *length,
+            Transition::Curve(points) => {
+                points.last().map_or(0., |point| point.0)
+            },
+        };
+        play.blend = None;
+        play.time = (elapsed - blend).max(0.);
+        if play.mode.wraps(play.animation.length)
+            && play.time >= play.animation.length
+        {
+            play.time %= play.animation.length;
+            play.wrapped = true;
+        }
+        play.cursor = play
+            .animation
+            .timeline
+            .partition_point(|(at, _)| *at < play.time);
+    }
+
     /// Drops what plays and what fades at once.
     pub(super) fn reset(&mut self) {
         self.playing = None;

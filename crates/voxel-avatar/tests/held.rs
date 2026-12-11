@@ -16,7 +16,7 @@ use voxel_player::{
     Player, PlayerCamera, PlayerView, TransferAmount,
 };
 use voxel_render::{HandLight, HeldLight, VoxelMaterial, VoxelMaterials};
-use voxel_world::ItemPose;
+use voxel_scene::ItemPose;
 
 /// The hands' poses, each recognisable by its translation.
 fn display() -> ItemDisplay {
@@ -50,7 +50,7 @@ fn scene() -> (App, Entity) {
         common::item(&app, "stone_pickaxe"),
         common::item(&app, "stone"),
     );
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     assert!(bag.collect_one(pick) && bag.collect_one(stone));
     let grip = app.world_mut().spawn(HandGrip(Hand::Main)).id();
     app.update();
@@ -70,7 +70,10 @@ fn held(app: &mut App, grip: Entity) -> Vec<(Item, Transform)> {
 
 /// Selects hotbar slot `index` and advances one frame.
 fn select(app: &mut App, index: usize) {
-    *app.world_mut().resource_mut::<HotbarSelection>() =
+    let player = common::local_player(app.world());
+    *app.world_mut()
+        .get_mut::<HotbarSelection>(player)
+        .expect("local hotbar selection") =
         HotbarSelection::new(index).expect("hotbar slot");
     app.update();
 }
@@ -128,9 +131,7 @@ fn rapid_view_toggles_keep_one_model() {
 #[test]
 fn throwing_the_selected_pickaxe_empties_the_hand() {
     let (mut app, grip) = scene();
-    let thrown = app
-        .world_mut()
-        .resource_mut::<Inventory>()
+    let thrown = common::inventory_mut(&mut app)
         .slots
         .take(0, TransferAmount::Stack);
     assert!(thrown.is_some());
@@ -142,7 +143,7 @@ fn throwing_the_selected_pickaxe_empties_the_hand() {
 #[test]
 fn unknown_held_item_shows_nothing() {
     let (mut app, grip) = scene();
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     bag.slots.take(0, TransferAmount::Stack);
     assert_eq!(bag.slots.insert(ItemStack::new(Item::new(999, 1), 1)), 0);
     app.update();
@@ -161,7 +162,7 @@ fn each_hand_shows_its_item() {
     let off = app.world_mut().spawn(HandGrip(Hand::Off)).id();
     app.update();
     assert!(held(&mut app, off).is_empty(), "an empty off hand");
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     let offhand = Inventory::OFFHAND..Inventory::SLOTS;
     assert_eq!(
         bag.slots.insert_within(offhand, ItemStack::new(stick, 3)),
@@ -192,7 +193,7 @@ fn first_person_grips_take_the_first_person_pose() {
             .id()
     });
     let offhand = Inventory::OFFHAND..Inventory::SLOTS;
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     assert_eq!(
         bag.slots.insert_within(offhand, ItemStack::new(stick, 3)),
         0
@@ -214,7 +215,7 @@ fn emptied_offhand_drops_its_model() {
     let (mut app, main) = scene();
     let stick = common::item(&app, "stick");
     let off = app.world_mut().spawn(HandGrip(Hand::Off)).id();
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     let offhand = Inventory::OFFHAND..Inventory::SLOTS;
     assert_eq!(
         bag.slots.insert_within(offhand, ItemStack::new(stick, 1)),
@@ -222,8 +223,7 @@ fn emptied_offhand_drops_its_model() {
     );
     app.update();
     assert_eq!(held(&mut app, off).len(), 1);
-    app.world_mut()
-        .resource_mut::<Inventory>()
+    common::inventory_mut(&mut app)
         .slots
         .take_one(Inventory::OFFHAND);
     app.update();
@@ -241,7 +241,7 @@ fn held_models_light_from_the_player() {
         .single(world)
         .expect("one player");
     let lights: Vec<_> = world
-        .query::<(&voxel_world::LightFrom, &ChildOf)>()
+        .query::<(&voxel_scene::LightFrom, &ChildOf)>()
         .iter(world)
         .filter(|(_, parent)| parent.parent() == grip)
         .map(|(light, _)| light.0)
@@ -255,7 +255,7 @@ fn knapping(off: u8, recipe: usize) -> (App, Entity) {
     let (mut app, _) = scene();
     app.init_asset::<StandardMaterial>().init_asset::<Image>();
     let flint = common::item(&app, "flint");
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     bag.slots = [
         (0, ItemStack::new(flint, 2)),
         (Inventory::OFFHAND, ItemStack::new(flint, off)),
@@ -320,7 +320,14 @@ fn finished_core_leaves_the_hand() {
     for _ in 0..20 {
         app.update();
     }
-    assert!(!app.world().resource::<voxel_player::Knapping>().is_active());
+    let world = app.world();
+    let player = common::local_player(world);
+    assert!(
+        !world
+            .get::<voxel_player::Knapping>(player)
+            .unwrap()
+            .is_active()
+    );
     assert_eq!(cores(&mut app), 0);
     assert!(held(&mut app, off).is_empty());
 }
@@ -328,7 +335,7 @@ fn finished_core_leaves_the_hand() {
 /// Puts a torch in the main hand: it lands in slot 2 and moves into the selected slot 0.
 fn hold_torch(app: &mut App) {
     let torch = common::item(app, "torch");
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(app);
     assert!(bag.collect_one(torch));
     common::swap_slots(&mut bag, 0, 2);
     app.update();

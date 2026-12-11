@@ -4,7 +4,7 @@ use voxel_physics::{Ray, VoxelCollider};
 use voxel_world::{ReadVoxels, VoxelReader};
 
 use super::PlayerLens;
-use crate::{CameraMode, Player, PlayerView};
+use crate::{CameraMode, LocalPlayer, Player, PlayerView};
 
 /// Camera input and terrain for the single player-controlled lens.
 #[derive(SystemParam)]
@@ -21,7 +21,7 @@ impl FollowCamera<'_, '_> {
     /// Restores eye height in first person or sweeps the entire eye-to-camera segment in third person.
     pub(crate) fn position(
         mut follow: FollowCamera<'_, '_>,
-        players: Query<'_, '_, &Transform, With<Player>>,
+        players: Query<'_, '_, &Transform, (With<Player>, With<LocalPlayer>)>,
         mut cameras: Query<'_, '_, (&mut Transform, &Projection), PlayerLens>,
     ) {
         let spectating = *follow.mode == CameraMode::Spectator;

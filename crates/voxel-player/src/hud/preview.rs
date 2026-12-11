@@ -1,5 +1,7 @@
 //! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
+
 use super::slot::{Displayed, WearBar, WearBars};
+use crate::LocalPlayer;
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
 use crate::{Inventory, ItemStack};
 use bevy::prelude::*;
@@ -65,7 +67,7 @@ impl CarriedPreview {
     )]
     pub(crate) fn refresh(
         menu: Res<'_, InventoryMenu>,
-        inventory: Res<'_, Inventory>,
+        inventory: Single<'_, '_, &Inventory, With<LocalPlayer>>,
         pointer: Res<'_, InventoryPointer>,
         scale: Option<Res<'_, UiScale>>,
         icons: Option<Res<'_, ItemIcons>>,
@@ -157,7 +159,7 @@ impl ItemTooltip {
     )]
     pub(crate) fn refresh(
         panel: InventoryPanel<'_, '_>,
-        inventory: Res<'_, Inventory>,
+        inventory: Single<'_, '_, &Inventory, With<LocalPlayer>>,
         displayed: Query<'_, '_, &Displayed>,
         items: Option<Res<'_, Items>>,
         translations: Res<'_, Translations>,

@@ -211,17 +211,31 @@ fn model_sound_reaches_the_spatial_mixer() {
     )
     .unwrap();
     fs::write(sounds.join("broken.ogg"), b"bad").unwrap();
-    let mut app = app(&dir, "copy");
+    let mut app = app(&dir, "default");
+    // Attach the audible pack to a remote wearer displaced from the listener.
+    let remote = app
+        .world_mut()
+        .spawn((
+            voxel_player::Player,
+            voxel_avatar::AvatarAppearance {
+                model: "copy".into(),
+                texture: String::new(),
+            },
+            Transform::from_xyz(4., 0., 3.),
+            Visibility::Inherited,
+        ))
+        .id();
     app.init_asset::<AudioSource>()
         .add_plugins(VoxelAudioPlugin);
     app.finish();
     app.cleanup();
     settle(&mut app);
     let world = app.world_mut();
-    let (owner, mut root) = world
-        .query::<(Entity, &mut AvatarRoot)>()
-        .single_mut(world)
-        .unwrap();
+    let (owner, _, mut root) = world
+        .query::<(Entity, &ChildOf, &mut AvatarRoot)>()
+        .iter_mut(world)
+        .find(|(_, parent, _)| parent.parent() == remote)
+        .expect("remote model");
     assert_eq!(root.pack().metadata.name, "Copy");
     let program = Program::compile(
         "ysm.play_sound(1,'broken'); ysm.play_sound(2,'问候 A',6); ysm.play_sound(2,'问候 A',6);",
@@ -236,8 +250,23 @@ fn model_sound_reaches_the_spatial_mixer() {
         .single(world)
         .unwrap();
     assert_eq!(parent.parent(), owner);
-    world.entity_mut(owner).despawn();
-    assert!(world.get_entity(voice).is_err());
+    assert_eq!(
+        world
+            .get::<GlobalTransform>(voice)
+            .expect("emitter")
+            .translation(),
+        world
+            .get::<GlobalTransform>(remote)
+            .expect("wearer")
+            .translation()
+    );
+    // A normal appearance swap retires the old root and its active voices together.
+    world
+        .entity_mut(remote)
+        .insert(voxel_avatar::AvatarAppearance::default());
+    settle(&mut app);
+    assert!(app.world().get_entity(owner).is_err());
+    assert!(app.world().get_entity(voice).is_err());
 }
 
 /// A full avatar rejects new voices while allowing named restarts and stops to reuse its slots.

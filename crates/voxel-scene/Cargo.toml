@@ -1,0 +1,33 @@
+[package]
+name = "voxel-scene"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-assets = { workspace = true, features = ["client"] }
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-inventory = { workspace = true }
+voxel-mesh = { workspace = true }
+voxel-render = { workspace = true }
+voxel-state = { workspace = true }
+voxel-world = { workspace = true }
+
+# Engine
+bevy = { workspace = true, features = ["default"] }
+
+# Infrastructure
+tracing = { workspace = true }
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-physics = { workspace = true }
+voxel-worldgen = { workspace = true }
+
+# Serialization
+serde_json = { workspace = true }

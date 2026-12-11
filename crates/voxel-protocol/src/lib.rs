@@ -1,0 +1,69 @@
+//! Multiplayer wire types and transport-independent codecs.
+
+mod appearance;
+pub use appearance::*;
+mod chunk;
+mod frame;
+mod messages;
+
+pub use chunk::*;
+pub use frame::*;
+pub use messages::*;
+pub use voxel_core::PlayerId;
+
+use serde::{Deserialize, Serialize};
+use voxel_block::{BlockId, BlockRegistry};
+
+/// Wire schema selected by every versioned envelope.
+pub const PROTOCOL_VERSION: u32 = 6;
+
+/// Declares a scalar wire identity without permitting accidental ID conversions.
+macro_rules! wire_id {
+    ($name:ident, $scalar:ty, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(
+            Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize,
+        )]
+        pub struct $name(pub $scalar);
+    };
+}
+
+wire_id!(SessionId, u64, "Server-assigned connection session.");
+wire_id!(NetEntityId, u64, "Stable replicated entity identity.");
+wire_id!(
+    ChunkEpoch,
+    u64,
+    "Generation of a client's chunk subscription."
+);
+wire_id!(Tick, u64, "Authoritative simulation tick.");
+wire_id!(InputSeq, u32, "Client pose sequence number.");
+
+/// Fingerprint of the session's block state mapping and available items.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct ContentDigest(pub [u8; 32]);
+
+impl ContentDigest {
+    /// Hashes block states in numeric ID order and items in lexical order.
+    pub fn from_registry(
+        blocks: &BlockRegistry,
+        item_names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        let mut items: Vec<_> = item_names.into_iter().collect();
+        items.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        let mut hash = blake3::Hasher::new();
+        // Counts separate the two namespaces; byte lengths separate adjacent UTF-8 names.
+        hash.update(&(blocks.state_count() as u64).to_le_bytes());
+        for index in 0..blocks.state_count() {
+            let name = blocks.state_name(BlockId(index as u16));
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
+        hash.update(&(items.len() as u64).to_le_bytes());
+        for item in items {
+            let name = item.as_ref();
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
+        Self(*hash.finalize().as_bytes())
+    }
+}

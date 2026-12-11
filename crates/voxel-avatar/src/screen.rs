@@ -15,11 +15,12 @@ use voxel_ui::{
     CycleClick, GameSettings, LocalizedText, OpenAvatarScreen, Skin,
 };
 
-use super::assets::AvatarAssets;
+use super::assets::{AvatarAssets, AvatarRig};
 use super::library::AvatarLibrary;
-use super::rig::AvatarRoot;
+use super::rig::HasAvatar;
 use voxel_player::{
-    CameraMode, InventoryMenu, MenuControls, PlayerView, Screen, ViewToRestore,
+    CameraMode, InventoryMenu, LocalPlayer, MenuControls, PlayerView, Screen,
+    ViewToRestore,
 };
 
 const AVATAR_SCREEN: Screen = Screen::Modal("avatar");
@@ -208,35 +209,40 @@ impl AvatarScreen {
     /// Refreshes the model list and pinned details according to their inputs.
     pub(super) fn rebuild(
         (library, assets): (Res<'_, AvatarLibrary>, Res<'_, AvatarAssets>),
-        translations: Res<'_, Translations>,
-        settings: Res<'_, GameSettings>,
+        (translations, settings): (
+            Res<'_, Translations>,
+            Res<'_, GameSettings>,
+        ),
         bodies: Query<'_, '_, (Entity, Ref<'_, AvatarBody>)>,
-        mut last: Local<'_, (String, String)>,
+        local: Query<'_, '_, &HasAvatar, With<LocalPlayer>>,
+        mut last: Local<'_, (String, String, Option<String>)>,
         mut commands: Commands<'_, '_>,
     ) {
         let Ok((body, list)) = bodies.single() else {
             return;
         };
         let locale = settings.locale(&translations);
-        let texture = &settings.avatar.texture;
-        let (last_locale, last_texture) = &mut *last;
+        let worn = local.single().ok();
+        let texture = worn.map_or("", |worn| worn.texture.as_str());
+        let model = worn.map(|worn| worn.model.as_str());
+        let (last_locale, last_texture, last_model) = &mut *last;
         let list_dirty = list.is_added()
             || library.is_changed()
-            || assets.is_changed()
             || translations.is_changed()
+            || model != last_model.as_deref()
             || locale != last_locale;
 
         // Keep the scrollable rows alive when only the pinned texture control changes.
         if list_dirty {
             locale.clone_into(last_locale);
-            let worn = assets.rig.as_ref().map(|rig| rig.id.as_str());
-            Self::rebuild_list(body, &library, worn, &mut commands);
+            *last_model = model.map(str::to_owned);
+            Self::rebuild_list(body, &library, model, &mut commands);
         }
         if list_dirty || texture != last_texture {
-            last_texture.clone_from(texture);
+            texture.clone_into(last_texture);
             Self::details(
                 &library,
-                &assets,
+                model.and_then(|id| assets.rigs.get(id)),
                 texture,
                 locale,
                 list.details,
@@ -260,6 +266,9 @@ impl AvatarScreen {
                 .entries()
                 .iter()
                 .filter(|entry| entry.pack == group)
+                .map(|entry| (&entry.id, Some(&entry.meta)))
+                // Uncached choices use the advertised ID until their credits arrive.
+                .chain(library.downloadable.iter().filter(|_| group.is_none()).map(|id| (id, None)))
                 .peekable();
             if entries.peek().is_none() {
                 continue;
@@ -277,13 +286,13 @@ impl AvatarScreen {
                     ChildOf(body),
                 ));
             }
-            for entry in entries {
+            for (id, meta) in entries {
                 let row = commands
                     .spawn((
                         PressButton,
-                        AvatarControl::Entry(entry.id.clone()),
-                        Name::new(format!("Avatar entry {}", entry.id)),
-                        Skin::Entry(worn == Some(entry.id.as_str())),
+                        AvatarControl::Entry(id.clone()),
+                        Name::new(format!("Avatar entry {}", id)),
+                        Skin::Entry(worn == Some(id.as_str())),
                         Node {
                             flex_direction: FlexDirection::Column,
                             flex_shrink: 0.,
@@ -295,12 +304,12 @@ impl AvatarScreen {
                         ChildOf(body),
                     ))
                     .id();
-                let (name, color) = match &entry.meta {
-                    Ok(meta) if !meta.metadata.name.is_empty() => {
+                let (name, color) = match meta {
+                    Some(Ok(meta)) if !meta.metadata.name.is_empty() => {
                         (meta.metadata.name.clone(), TEXT_BRIGHT)
                     },
-                    Ok(_) => (entry.id.clone(), TEXT_BRIGHT),
-                    Err(_) => (entry.id.clone(), TEXT_DIM),
+                    Some(Ok(_)) | None => (id.clone(), TEXT_BRIGHT),
+                    Some(Err(_)) => (id.clone(), TEXT_DIM),
                 };
                 commands.spawn((
                     Text::new(name),
@@ -327,18 +336,19 @@ impl AvatarScreen {
                         ChildOf(line),
                     )
                 };
-                if library.loading() == Some(entry.id.as_str()) {
+                if library.local_loading() == Some(id.as_str()) {
                     commands.spawn((LocalizedText("avatar.loading"), small()));
                 }
-                match &entry.meta {
-                    Ok(meta) => {
+                match meta {
+                    Some(Ok(meta)) => {
                         commands.spawn((
                             Text::new(meta.metadata.authors.join(", ")),
                             small(),
                         ));
                     },
                     // Why it cannot be read, where hovering it would show a tooltip.
-                    Err(error) => {
+                    None => {},
+                    Some(Err(error)) => {
                         commands
                             .spawn((LocalizedText("avatar.broken"), small()));
                         commands.spawn((Text::new(error.clone()), small()));
@@ -351,7 +361,7 @@ impl AvatarScreen {
     /// Replaces the pinned card's introduction, credits, texture control and error.
     fn details(
         library: &AvatarLibrary,
-        assets: &AvatarAssets,
+        rig: Option<&AvatarRig>,
         texture: &str,
         locale: &str,
         details: Entity,
@@ -366,7 +376,7 @@ impl AvatarScreen {
                 TextLayout::no_wrap(),
             )
         };
-        if let Some(rig) = &assets.rig {
+        if let Some(rig) = rig {
             let language = rig.pack.languages.select(locale);
             let metadata = rig.pack.metadata.localized(language);
             if !metadata.tips.is_empty() {
@@ -408,7 +418,7 @@ impl AvatarScreen {
                     children![label("avatar.texture")],
                 ))
                 .id();
-            let stem = rig.texture_name(texture);
+            let stem = texture;
             let shown =
                 language.text(&format!("files.player.texture.{stem}"), stem);
             // Leave room for the translated label beside the texture selector.
@@ -439,8 +449,8 @@ impl AvatarScreen {
         event: On<'_, '_, Activate>,
         controls: Query<'_, '_, &AvatarControl>,
         mut library: ResMut<'_, AvatarLibrary>,
-        assets: Res<'_, AvatarAssets>,
-        settings: Res<'_, GameSettings>,
+        local: Query<'_, '_, &HasAvatar, With<LocalPlayer>>,
+        mut settings: ResMut<'_, GameSettings>,
         translations: Res<'_, Translations>,
     ) {
         let Ok(control) = controls.get(event.entity) else {
@@ -448,8 +458,16 @@ impl AvatarScreen {
         };
         match control {
             AvatarControl::Entry(id) => {
-                let worn = assets.rig.as_ref().map(|rig| rig.id.as_str());
-                let busy = library.loading().map_or(worn, Some);
+                // A remote choice requests server approval before downloading or wearing anything.
+                if library.remote_active() {
+                    if settings.avatar.model != *id {
+                        settings.avatar.model.clone_from(id);
+                        settings.avatar.texture.clear();
+                    }
+                    return;
+                }
+                let worn = local.single().ok().map(|worn| worn.model.as_str());
+                let busy = library.local_loading().or(worn);
                 // Choosing what is already worn, or loading, does nothing.
                 if busy != Some(id.as_str()) && !library.request(id) {
                     tracing::warn!("player model {} cannot be chosen", id);
@@ -469,15 +487,17 @@ impl AvatarScreen {
         controls: Query<'_, '_, &AvatarControl>,
         assets: Res<'_, AvatarAssets>,
         mut settings: ResMut<'_, GameSettings>,
-        mut materials: ResMut<'_, Assets<StandardMaterial>>,
-        mut roots: Query<'_, '_, &mut AvatarRoot>,
+        local: Query<'_, '_, &HasAvatar, With<LocalPlayer>>,
     ) {
         if controls.get(event.entity) != Ok(&AvatarControl::Texture) {
             return;
         }
-        let (Some(rig), Some(forward)) =
-            (&assets.rig, event.button.cycle_forward())
+        let (Ok(worn), Some(forward)) =
+            (local.single(), event.button.cycle_forward())
         else {
+            return;
+        };
+        let Some(rig) = assets.rigs.get(&worn.model) else {
             return;
         };
         let names: Vec<&str> =
@@ -489,10 +509,7 @@ impl AvatarScreen {
         let Some(&next) = names.get(next) else {
             return;
         };
-        rig.show_texture(next, &mut materials);
-        for mut root in &mut roots {
-            root.animator_mut().set_texture(next);
-        }
+        // The appearance system propagates this choice to the local body's and arms' handles.
         settings.avatar.texture = next.to_owned();
         tracing::info!("player model texture {}", next);
     }

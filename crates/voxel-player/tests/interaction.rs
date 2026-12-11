@@ -62,11 +62,7 @@ fn standing(app: &mut App, feet: Vec3) {
 /// Supplies one item of the requested kind for a placement attempt.
 fn equip(app: &mut App, name: &str) {
     let item = common::item(app, name);
-    assert!(
-        app.world_mut()
-            .resource_mut::<Inventory>()
-            .collect_one(item)
-    );
+    assert!(common::inventory_mut(app).collect_one(item));
 }
 
 #[test]
@@ -75,7 +71,7 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
     standing(&mut app, Vec3::new(0.5, 0.0, 0.5));
     look(&mut app, 0.0, -1.5);
     app.update();
-    let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
+    let previous_tick = common::inventory_ref(&app).last_changed();
     // A tap and a partial attempt must leave both the floor and the inventory intact.
     let cell = IVec3::new(0, -1, 0);
     let original = block(&mut app, cell);
@@ -95,10 +91,7 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
     app.update();
     left(&mut app, ButtonState::Released);
     app.update();
-    assert_eq!(
-        app.world().resource_ref::<Inventory>().last_changed(),
-        previous_tick
-    );
+    assert_eq!(common::inventory_ref(&app).last_changed(), previous_tick);
     assert_eq!(block(&mut app, IVec3::new(0, -1, 0)), Some(BlockId::AIR));
     let kind = app
         .world()
@@ -109,7 +102,7 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
     for _ in 0..80 {
         app.update();
     }
-    let stack = app.world().resource::<Inventory>().stack(0).unwrap();
+    let stack = common::inventory(&app).stack(0).unwrap();
     assert_eq!((stack.item.id(), stack.count), (kind, 1));
 }
 
@@ -122,18 +115,14 @@ fn placing_inside_player_is_rejected() {
     app.update();
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, IVec3::ZERO), Some(BlockId::AIR));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
     assert_eq!(gesture(&app), None, "a rejected placement does not gesture");
 }
 
 /// The hand gesture under way and the hand making it, if any.
 fn gesture(app: &App) -> Option<(Gesture, Hand)> {
     let now = app.world().resource::<Time<Virtual>>().elapsed();
-    app.world()
-        .resource::<HandGesture>()
+    common::local_component::<HandGesture>(app)
         .phase(now)
         .map(|(kind, hand, _)| (kind, hand))
 }
@@ -146,7 +135,7 @@ fn holding(main: (&str, u8), off: (&str, u8), target: &str) -> App {
         ItemStack::new(common::item(app, name), count)
     };
     let (main, off) = (stack(&app, main), stack(&app, off));
-    app.world_mut().resource_mut::<Inventory>().slots =
+    common::inventory_mut(&mut app).slots =
         [(0, main), (Inventory::OFFHAND, off)].into_iter().collect();
     let target = common::id(&app, target);
     app.world_mut()
@@ -175,7 +164,7 @@ fn offhand_torch_places_when_main_hand_has_a_tool() {
     let mut app = holding(("stone_pickaxe", 1), ("torch", 2), "stone");
     click(&mut app, MouseButton::Right);
     assert_eq!(block_name(&mut app, IVec3::new(3, 1, 0)), "torch");
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(1));
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1), "the pickaxe stays");
     assert_eq!(gesture(&app), Some((Gesture::Place, Hand::Off)));
@@ -187,7 +176,7 @@ fn main_hand_block_wins_over_offhand() {
     let mut app = holding(("log", 2), ("torch", 2), "stone");
     click(&mut app, MouseButton::Right);
     assert_eq!(block_name(&mut app, IVec3::new(3, 1, 0)), "log");
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1));
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
     assert_eq!(gesture(&app), Some((Gesture::Place, Hand::Main)));
@@ -199,7 +188,7 @@ fn failed_main_placement_does_not_fall_back() {
     let mut app = common::player_app(true);
     let log = common::item(&app, "log");
     let torch = common::item(&app, "torch");
-    app.world_mut().resource_mut::<Inventory>().slots = [
+    common::inventory_mut(&mut app).slots = [
         (0, ItemStack::new(log, 1)),
         (Inventory::OFFHAND, ItemStack::new(torch, 2)),
     ]
@@ -210,7 +199,7 @@ fn failed_main_placement_does_not_fall_back() {
     app.update();
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, IVec3::ZERO), Some(BlockId::AIR));
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1));
 }
@@ -221,7 +210,7 @@ fn chest_opens_regardless_of_hands() {
     let mut app = holding(("log", 2), ("torch", 2), "test_chest");
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(0).map(|s| s.count), Some(2));
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
     assert_eq!(gesture(&app), Some((Gesture::Interact, Hand::Main)));
@@ -247,7 +236,7 @@ fn placing_log_on_east_face_sets_axis_x() {
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(placed).name.to_string(), "horizon:log");
     assert_eq!(registry.property(placed, "axis"), Some("x"));
-    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    assert!(common::inventory(&app).stack(0).is_none());
     assert_eq!(
         gesture(&app),
         Some((Gesture::Place, Hand::Main)),
@@ -285,7 +274,7 @@ fn torches_hang_on_clicked_sides_and_stand_on_clicked_tops() {
         [hung, stood].map(|id| registry.property(id, "facing")),
         [Some("east"), Some("up")]
     );
-    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    assert!(common::inventory(&app).stack(0).is_none());
 }
 
 /// Places the held kind against the east face of stone at (2,1,0) while the cell
@@ -373,7 +362,7 @@ fn placement_replaces_the_targeted_plant() {
         assert_eq!(registry.block_of(placed).name.path(), "log", "{plant}");
         assert_eq!(registry.property(placed, "axis"), Some("x"));
         assert_eq!(block(&mut app, cell + IVec3::X), Some(BlockId::AIR));
-        assert!(app.world().resource::<Inventory>().stack(0).is_none());
+        assert!(common::inventory(&app).stack(0).is_none());
     }
 }
 
@@ -386,7 +375,7 @@ fn placement_against_leaves_keeps_the_foliage() {
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(adjacent).name.path(), "log");
     assert_eq!(registry.property(adjacent, "axis"), Some("x"));
-    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    assert!(common::inventory(&app).stack(0).is_none());
 }
 
 /// Replacing a plant still respects the player's body and consumes no item on rejection.
@@ -414,10 +403,7 @@ fn replacing_a_plant_inside_the_player_is_rejected() {
     );
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, IVec3::ZERO), Some(plant));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
 /// A non-solid block outside the tag is not replaced.
@@ -425,10 +411,7 @@ fn replacing_a_plant_inside_the_player_is_rejected() {
 fn untagged_non_solid_block_is_kept() {
     let (app, cell) = place_into("rail", "log");
     assert_eq!(cell, common::id(&app, "rail"));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
 /// A successful world call that writes the same state must not charge the held stack.
@@ -436,10 +419,7 @@ fn untagged_non_solid_block_is_kept() {
 fn identical_placement_keeps_the_item() {
     let (app, cell) = place_into("water", "water");
     assert_eq!(cell, common::id(&app, "water"));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
 /// A default placement can resolve back to the existing connected state after neighbor updates.
@@ -449,10 +429,7 @@ fn identical_connected_placement_keeps_the_item() {
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.property(cell, "west"), Some("true"));
     assert_ne!(cell, common::id(&app, "vine"));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
 /// Targeting the outer face of the last loaded column cannot charge for an unavailable cell.
@@ -482,10 +459,7 @@ fn unloaded_placement_keeps_the_item() {
     );
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, edge + IVec3::X), None);
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
 /// An empty survival hand cannot create a block even when the content pack defines a hotbar.
@@ -525,7 +499,7 @@ fn pickaxe_does_not_place_blocks() {
     assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
-        app.world().resource::<Inventory>().stack(0),
+        common::inventory(&app).stack(0),
         Some(voxel_player::ItemStack::new(pick, 1))
     );
 }
@@ -540,7 +514,7 @@ fn full_inventory_preserves_the_drop() {
         .0
         .block_by_name("log")
         .unwrap();
-    let mut inventory = app.world_mut().resource_mut::<Inventory>();
+    let mut inventory = common::inventory_mut(&mut app);
     for _ in 0..(Inventory::OFFHAND * 64) {
         assert!(inventory.collect_one(Item::new(log, 64)));
     }
@@ -548,7 +522,7 @@ fn full_inventory_preserves_the_drop() {
     standing(&mut app, Vec3::new(0.5, 0., 0.5));
     look(&mut app, 0., -1.5);
     app.update();
-    let previous_tick = app.world().resource_ref::<Inventory>().last_changed();
+    let previous_tick = common::inventory_ref(&app).last_changed();
     left(&mut app, ButtonState::Pressed);
     for _ in 0..97 {
         app.update();
@@ -559,15 +533,9 @@ fn full_inventory_preserves_the_drop() {
     for _ in 0..64 {
         app.update();
     }
-    assert_eq!(
-        app.world().resource_ref::<Inventory>().last_changed(),
-        previous_tick
-    );
+    assert_eq!(common::inventory_ref(&app).last_changed(), previous_tick);
     for _ in 0..64 {
-        app.world_mut()
-            .resource_mut::<Inventory>()
-            .slots
-            .take_one(0);
+        common::inventory_mut(&mut app).slots.take_one(0);
     }
     for _ in 0..64 {
         app.update();
@@ -579,7 +547,7 @@ fn full_inventory_preserves_the_drop() {
         .block_by_name("stone")
         .unwrap();
     assert_eq!(
-        app.world().resource::<Inventory>().stack(0),
+        common::inventory(&app).stack(0),
         Some(voxel_player::ItemStack::new(Item::new(stone, 64), 1))
     );
 }
@@ -589,9 +557,9 @@ fn full_inventory_preserves_the_drop() {
 fn out_of_range_hotbar_selection_cannot_place_from_storage() {
     let mut app = common::player_app(true);
     equip(&mut app, "log");
-    common::swap_slots(&mut app.world_mut().resource_mut::<Inventory>(), 0, 9);
+    common::swap_slots(&mut common::inventory_mut(&mut app), 0, 9);
     let last = HotbarSelection::new(8).expect("last hotbar cell");
-    app.world_mut().insert_resource(last);
+    *common::local_component_mut::<HotbarSelection>(&mut app) = last;
     for index in [9, Inventory::SLOTS, usize::MAX] {
         assert!(HotbarSelection::new(index).is_none());
     }
@@ -607,10 +575,7 @@ fn out_of_range_hotbar_selection_cannot_place_from_storage() {
     app.update();
     click(&mut app, MouseButton::Right);
     assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(9).unwrap().count,
-        1
-    );
+    assert_eq!(common::inventory(&app).stack(9).unwrap().count, 1);
 }
 
 /// A partially accepted stack remains collectible and conserves items across retries.
@@ -623,7 +588,7 @@ fn partially_collected_stack_keeps_the_remainder() {
         .0
         .block_by_name("stone")
         .unwrap();
-    let mut inventory = app.world_mut().resource_mut::<Inventory>();
+    let mut inventory = common::inventory_mut(&mut app);
     for _ in 0..Inventory::OFFHAND {
         assert_eq!(
             inventory
@@ -644,10 +609,7 @@ fn partially_collected_stack_keeps_the_remainder() {
     for _ in 0..90 {
         app.update();
     }
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        64
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 64);
     assert_eq!(
         app.world()
             .get::<voxel_world::DroppedItem>(id)
@@ -657,19 +619,13 @@ fn partially_collected_stack_keeps_the_remainder() {
         7
     );
     for _ in 0..7 {
-        app.world_mut()
-            .resource_mut::<Inventory>()
-            .slots
-            .take_one(0);
+        common::inventory_mut(&mut app).slots.take_one(0);
     }
     for _ in 0..40 {
         app.update();
     }
     assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        64
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 64);
 }
 
 /// A full bag leaves a drop on the ground even when the off hand holds the same item.
@@ -678,7 +634,7 @@ fn pickup_skips_the_offhand() {
     let mut app = common::player_app(true);
     let stone = common::item(&app, "stone");
     let log = common::item(&app, "log");
-    app.world_mut().resource_mut::<Inventory>().slots = (0..Inventory::OFFHAND)
+    common::inventory_mut(&mut app).slots = (0..Inventory::OFFHAND)
         .map(|cell| (cell, voxel_player::ItemStack::new(log, 64)))
         .chain([(Inventory::OFFHAND, voxel_player::ItemStack::new(stone, 1))])
         .collect();
@@ -695,9 +651,7 @@ fn pickup_skips_the_offhand() {
     }
     assert!(app.world().get::<voxel_world::DroppedItem>(id).is_some());
     assert_eq!(
-        app.world()
-            .resource::<Inventory>()
-            .stack(Inventory::OFFHAND),
+        common::inventory(&app).stack(Inventory::OFFHAND),
         Some(voxel_player::ItemStack::new(stone, 1))
     );
 }
@@ -733,15 +687,12 @@ fn distant_and_spectator_drops_wait_for_the_player() {
     app.world_mut()
         .insert_resource(voxel_player::CameraMode::Spectator);
     standing(&mut app, distant.with_y(0.));
-    assert!(app.world().resource::<Inventory>().stack(0).is_none());
+    assert!(common::inventory(&app).stack(0).is_none());
     app.world_mut()
         .insert_resource(voxel_player::CameraMode::Player);
     app.update();
     assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(0).unwrap().count,
-        3
-    );
+    assert_eq!(common::inventory(&app).stack(0).unwrap().count, 3);
 }
 
 /// Pitch from the eyes at (4.5, 0, 0.5) down onto the stone lying at (2, 0, 0).
@@ -763,8 +714,7 @@ fn stone_scene(
             (slot, ItemStack::new(common::item(&app, name), count))
         })
         .collect();
-    app.world_mut().resource_mut::<Inventory>().slots =
-        stacks.into_iter().collect();
+    common::inventory_mut(&mut app).slots = stacks.into_iter().collect();
     if let Some(stone) = stone {
         let stone = common::id(&app, stone);
         app.world_mut()
@@ -790,7 +740,7 @@ fn hold_shift(app: &mut App) {
 /// How many of `name` the bag holds.
 fn count(app: &App, name: &str) -> u32 {
     let item = common::item(app, name);
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(app);
     (0..Inventory::SLOTS)
         .filter_map(|slot| bag.stack(slot))
         .filter(|stack| stack.item == item)
@@ -826,14 +776,14 @@ fn pickup_beats_placing() {
 fn full_bag_pickup_does_nothing() {
     let mut app = stone_scene(&[], Some("rock"), AT_THE_STONE);
     let log = common::item(&app, "log");
-    app.world_mut().resource_mut::<Inventory>().slots = (0..Inventory::OFFHAND)
+    common::inventory_mut(&mut app).slots = (0..Inventory::OFFHAND)
         .map(|slot| (slot, ItemStack::new(log, 64)))
         .collect();
-    let before = app.world().resource::<Inventory>().clone();
+    let before = common::inventory(&app).clone();
     click(&mut app, MouseButton::Right);
     let rock = common::id(&app, "rock");
     assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(rock));
-    assert_eq!(*app.world().resource::<Inventory>(), before);
+    assert_eq!(*common::inventory(&app), before);
     for cell in [IVec3::new(3, 0, 0), IVec3::new(2, 1, 0)] {
         assert_eq!(block(&mut app, cell), Some(BlockId::AIR), "{cell}");
     }
@@ -942,4 +892,53 @@ fn stones_fall_with_their_ground() {
             .any(|drop| drop.stack().item == item),
         "the stone dropped"
     );
+}
+
+/// Real mouse input emits remote intents while preserving both chunk and inventory state.
+#[test]
+fn mirrored_interactions_wait_for_confirmation() {
+    use voxel_player::RemoteBlockAction;
+    let mut app = holding(("log", 2), ("torch", 1), "stone");
+    let cell = IVec3::new(2, 1, 0);
+    let original = block(&mut app, cell).expect("stone");
+    app.insert_resource(voxel_world::RemoteWorld);
+    click(&mut app, MouseButton::Right);
+    let actions: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<RemoteBlockAction>>()
+        .drain()
+        .collect();
+    assert!(
+        matches!(actions.as_slice(), [RemoteBlockAction::PlaceBlock { hit, .. }] if hit.cell == cell)
+    );
+    assert_eq!(gesture(&app), Some((Gesture::Interact, Hand::Main)));
+    assert_eq!(block(&mut app, cell + IVec3::X), Some(BlockId::AIR));
+    assert_eq!(common::inventory(&app).stack(0).expect("held").count, 2);
+
+    click(&mut app, MouseButton::Left);
+    let actions: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<RemoteBlockAction>>()
+        .drain()
+        .collect();
+    assert!(
+        matches!(actions.as_slice(), [RemoteBlockAction::StartMining {cell: start, ..}, RemoteBlockAction::CancelMining] if *start == cell)
+    );
+    left(&mut app, ButtonState::Pressed);
+    let mut finished = 0;
+    for _ in 0..115 {
+        app.update();
+        for action in app
+            .world_mut()
+            .resource_mut::<Messages<RemoteBlockAction>>()
+            .drain()
+        {
+            if matches!(action, RemoteBlockAction::FinishMining {cell: at, expected} if at == cell && expected == original)
+            {
+                finished += 1;
+            }
+        }
+    }
+    assert_eq!(finished, 1);
+    assert_eq!(block(&mut app, cell), Some(original));
 }

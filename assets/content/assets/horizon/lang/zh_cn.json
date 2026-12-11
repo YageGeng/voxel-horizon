@@ -1,4 +1,11 @@
 {
+  "title.multiplayer": "多人游戏",
+  "title.address": "服务器地址",
+  "title.player_name": "玩家名称",
+  "title.connect": "连接",
+  "title.back": "返回",
+  "settings.open_lan": "对局域网开放",
+  "settings.lan_port": "局域网端口：%s",
   "block.horizon.birch_leaves": "白桦树叶",
   "block.horizon.birch_log": "白桦原木",
   "block.horizon.carved_log": "雕纹原木",

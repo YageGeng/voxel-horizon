@@ -34,27 +34,46 @@ trace = ["bevy/trace_tracy"]
 
 [dependencies]
 # Internal crates
-voxel-assets = { workspace = true }
+voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-avatar = { workspace = true }
+voxel-chunk = { workspace = true }
+voxel-inventory = { workspace = true }
+voxel-net = { workspace = true }
 voxel-particles = { workspace = true }
+voxel-physics = { workspace = true }
 voxel-player = { workspace = true }
+voxel-protocol = { workspace = true }
 voxel-render = { workspace = true }
+voxel-scene = { workspace = true }
+voxel-server = { workspace = true }
 voxel-state = { workspace = true }
 voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["default", "bevy_settings", "bevy_ui_widgets", "free_camera"] }
+
+# Math
+fastrand = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 # Infrastructure
+blake3 = { workspace = true }
+clap = { workspace = true }
 tracing = { workspace = true }
+typed-builder = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
 voxel-block = { workspace = true }
-voxel-inventory = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 # Engine
 wgpu-types = { workspace = true }
+
+# Serialization
+zip = { workspace = true }

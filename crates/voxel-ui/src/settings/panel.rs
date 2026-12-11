@@ -114,6 +114,36 @@ impl SettingsView<'_> {
     }
 }
 
+/// Live status of the integrated server shown below the settings buttons.
+#[derive(Component)]
+pub(super) struct LanLabel;
+
+impl SettingsPanel {
+    /// Requests an ephemeral LAN listener for this session.
+    fn open_lan(_: On<'_, '_, Activate>, mut commands: Commands<'_, '_>) {
+        commands.trigger(crate::OpenToLanRequest);
+    }
+
+    /// Refreshes the published port after the simulation thread has bound its socket.
+    pub(super) fn lan_status(
+        status: Res<'_, crate::LanHostStatus>,
+        view: SettingsView<'_>,
+        mut labels: Query<'_, '_, &mut Text, With<LanLabel>>,
+    ) {
+        for mut text in &mut labels {
+            let value = status
+                .addr
+                .map(|addr| {
+                    view.text("settings.lan_port")
+                        .replace("%s", &addr.port().to_string())
+                })
+                .or_else(|| status.error.clone())
+                .unwrap_or_default();
+            text.set_if_neq(Text::new(value));
+        }
+    }
+}
+
 /// Root of the open settings screen.
 #[derive(Component)]
 pub struct SettingsPanel;
@@ -178,6 +208,24 @@ impl SettingsPanel {
                 ChildOf(footer),
             ))
             .id();
+        // Resolve hosting availability here so panel callers need no transport context.
+        commands.queue(move |world: &mut World| {
+            if world.contains_resource::<crate::LanHostStatus>() {
+                let mut commands = world.commands();
+                Skin::button_with(
+                    &mut commands,
+                    Skin::Secondary,
+                    "settings.open_lan",
+                )
+                .insert(ChildOf(buttons))
+                .observe(Self::open_lan);
+                commands.spawn((
+                    LanLabel,
+                    Text::default(),
+                    ChildOf(screen.panel),
+                ));
+            }
+        });
         let leave = leave.then_some(SettingControl::Leave);
         for control in leave.iter().chain([&SettingControl::Done]) {
             let button = control.spawn(commands);

@@ -17,7 +17,8 @@ use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_mesh::CellLights;
 
 use super::{EMPTY, FULL, PageLocation, ParticleTerrain, SIDE};
-use voxel_world::{ChunkData, ChunkIllumination, ChunkMap};
+use voxel_scene::ChunkIllumination;
+use voxel_world::{ChunkData, ChunkMap};
 
 /// The entity and component ticks distinguish loads, unloads, edits and delayed lighting.
 type ChunkStamp = Option<(Entity, Tick, Option<Tick>)>;

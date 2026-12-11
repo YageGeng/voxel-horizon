@@ -1,5 +1,4 @@
-//! The streamed voxel world: chunk entities, background generation and
-//! meshing, and block editing.
+//! Headless terrain streaming, world editing, physics and persistence.
 
 mod block_entity;
 mod components;
@@ -7,24 +6,18 @@ mod config;
 mod connections;
 mod drops;
 mod edit;
-mod eye;
 mod fluid;
 mod furnace;
 mod generate;
-mod light_volume;
-mod lighting;
 mod map;
-mod mesh;
 mod planner;
+mod remote;
 mod save;
-mod sky;
 mod stats;
 mod streaming;
 mod task;
 mod tick;
-mod translucent;
 mod unload;
-mod visibility;
 
 use std::sync::Arc;
 
@@ -40,60 +33,54 @@ pub use block_entity::{
     BlockEntities, BlockEntityId, CHEST_SLOTS, Chests, Furnaces,
 };
 pub use components::{
-    ChunkCoord, ChunkData, ChunkEntity, Edited, GenTask, NeedsMesh, Retries,
-    StreamingAnchor,
+    BlockShapesChanged, ChunkCoord, ChunkData, ChunkEdited, ChunkEntity,
+    ChunkRevision, Edited, GenTask, NeedsMesh, Retries, StreamingAnchor,
 };
 pub use config::StreamingConfig;
-pub use drops::{
-    DropStep, DroppedItem, DroppedItemPlugin, ItemModels, ItemPose,
-    ItemRenderer, ItemVisual, LightFrom,
-};
+pub use drops::{DropSimPlugin, DropStep, DropSync, DroppedItem};
 pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
 };
 pub use generate::Generator;
-pub use lighting::{ChunkIllumination, LightDemand};
 pub use map::{ChunkMap, EditedChunks, WorldFloor};
-pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
 pub use planner::ChunkPlanner;
+pub use remote::{RemoteChunks, RemoteSpawn, RemoteWorld};
 pub use save::{
-    ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedComponents,
-    SavedSlot, SavedStack, Unsaved, WorldSave,
+    CheckpointReady, ItemNames, Level, SaveError, SaveRoot, SaveWorld,
+    SavedComponents, SavedSlot, SavedStack, Unsaved, WorldEntities, WorldSave,
 };
-pub use stats::{StreamingQueues, StreamingStats};
+pub use stats::StreamingStats;
 pub use task::TaskOutcome;
-pub use translucent::{SortTask, TranslucentQuads};
-pub use visibility::{
-    FaceCulling, SectionCensus, SectionCulling, TerrainOrder,
-};
 pub use voxel_worldgen::{WaterBody, WorldgenConfig};
 
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub enum StreamingSet {
-    /// Re-plan around the anchor and unload far chunks.
+    /// Plan the union of all anchors and unload far chunks.
     Plan,
     /// Collect finished generation and fill the free worker slots.
     Dispatch,
     /// Reconcile newly generated and restored chunk data.
     Collect,
-    /// Apply finished meshes and dispatch ready replacements.
+    /// Apply client presentation updates when present.
     Apply,
 }
 
-/// Streams, generates and meshes chunks around [`StreamingAnchor`].
+/// Streams and simulates terrain and dropped items around [`StreamingAnchor`]s.
 pub struct VoxelWorldPlugin;
 
 impl Plugin for VoxelWorldPlugin {
     /// Installs terrain compilation, world lifecycle systems and chunk streaming.
     fn build(&self, app: &mut App) {
-        app.add_plugins(DroppedItemPlugin)
+        if !app.is_plugin_added::<DropSimPlugin>() {
+            app.add_plugins(DropSimPlugin);
+        }
+        app.init_state::<GameState>()
+            .add_message::<ChunkEdited>()
             .init_resource::<StreamingConfig>()
-            .init_resource::<voxel_render::FogSettings>()
             .init_resource::<ChunkMap>()
             .init_resource::<Chests>()
             .init_resource::<Furnaces>()
-            .init_resource::<sky::SkyColumns>()
             .init_resource::<EditedChunks>()
             .init_resource::<FluidTicks>()
             .init_resource::<ChunkPlanner>()
@@ -126,6 +113,7 @@ impl Plugin for VoxelWorldPlugin {
                 (
                     WorldFloor::create,
                     (save::WorldEntities::restore, WorldSave::resume)
+                        .run_if(not(resource_exists::<RemoteWorld>))
                         .run_if(resource_exists::<WorldSave>),
                 )
                     .run_if(resource_exists::<Generator>),
@@ -140,7 +128,9 @@ impl Plugin for VoxelWorldPlugin {
             )
             .add_systems(
                 FixedUpdate,
+                // Only the authoritative world advances block simulation.
                 (FluidTicks::flow, VoxelWorld::run_ticks)
+                    .run_if(not(resource_exists::<RemoteWorld>))
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
             )
@@ -151,6 +141,7 @@ impl Plugin for VoxelWorldPlugin {
                     .chain()
                     .after(StreamingSet::Plan)
                     .run_if(in_state(GameState::InGame))
+                    .run_if(not(resource_exists::<RemoteWorld>))
                     .run_if(resource_exists::<WorldSave>),
             )
             .add_systems(
@@ -159,53 +150,30 @@ impl Plugin for VoxelWorldPlugin {
                 WorldSave::save_on_exit
                     .in_set(bevy::app::OnAppExitSystems)
                     .run_if(in_state(GameState::InGame))
+                    .run_if(not(resource_exists::<RemoteWorld>))
                     .run_if(resource_exists::<WorldSave>),
-            )
-            .add_systems(
-                PostUpdate,
-                VoxelReader::update_eye
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(voxel_render::RenderSet::Exposure)
-                    .run_if(in_state(GameState::InGame)),
             )
             .add_systems(
                 Update,
                 (
                     (ChunkPlanner::plan, ChunkMap::unload)
                         .chain()
-                        .in_set(StreamingSet::Plan),
-                    ChunkPlanner::paint_biomes
-                        .after(ChunkPlanner::plan)
                         .in_set(StreamingSet::Plan)
-                        .run_if(resource_exists::<voxel_render::BiomeMap>),
-                    StreamingConfig::publish_fog,
+                        .run_if(not(resource_exists::<RemoteWorld>)),
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.
                     (GenTask::collect, GenTask::dispatch)
                         .chain()
-                        .in_set(StreamingSet::Dispatch),
+                        .in_set(StreamingSet::Dispatch)
+                        .run_if(not(resource_exists::<RemoteWorld>)),
                     (
                         connections::LoadedConnections::reconcile,
-                        sky::SkyColumns::initialize,
                         NeedsMesh::mark_new_chunks,
                     )
                         .chain()
-                        .in_set(StreamingSet::Collect),
-                    ChunkMap::feed_light_volume
-                        .after(StreamingSet::Apply)
-                        .run_if(
-                            resource_exists::<voxel_render::ColoredLightVolume>,
-                        ),
-                    (
-                        MeshTask::apply,
-                        MeshTask::dispatch,
-                        StreamingStats::report_initial_load,
-                        SortTask::start,
-                        SortTask::apply,
-                        StreamingStats::log,
-                    )
-                        .chain()
-                        .in_set(StreamingSet::Apply),
+                        .in_set(StreamingSet::Collect)
+                        .run_if(not(resource_exists::<RemoteWorld>)),
+                    StreamingStats::log.in_set(StreamingSet::Apply),
                 ),
             );
     }

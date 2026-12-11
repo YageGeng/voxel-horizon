@@ -49,9 +49,14 @@ impl DormantDrops {
     /// Captures the departing coordinate before its chunk entity or data disappears.
     pub(super) fn departed(
         event: On<'_, '_, Remove<ChunkData>>,
+        remote: Option<Res<'_, crate::RemoteWorld>>,
         coords: Query<'_, '_, &ChunkCoord>,
         mut storage: ResMut<'_, Self>,
     ) {
+        // A mirror never parks ground stacks when terrain leaves interest.
+        if remote.is_some() {
+            return;
+        }
         if let Ok(coord) = coords.get(event.entity) {
             storage.departures.insert(coord.0);
         } else {
@@ -140,7 +145,7 @@ impl DormantDrops {
             {
                 item.wake(offset);
                 index.track(id, item.position());
-                // Animation already ran this frame. Publish the new center without interpolating through terrain.
+                // Position sync already ran this frame. Publish the new physical center now.
                 if let Some(mut transform) = transform {
                     transform.translation = item.position();
                 }

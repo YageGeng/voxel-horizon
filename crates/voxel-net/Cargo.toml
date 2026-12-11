@@ -1,0 +1,27 @@
+[package]
+name = "voxel-net"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxel-protocol = { workspace = true }
+
+# Networking
+bytes = { workspace = true }
+quinn = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxel-block = { workspace = true }
+voxel-chunk = { workspace = true }

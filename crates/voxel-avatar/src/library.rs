@@ -1,7 +1,7 @@
 //! The player models on offer, the built-in one first and then those in the model folder,
 //! and loading the chosen one off the main thread.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -12,24 +12,37 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use typed_builder::TypedBuilder;
 use voxel_assets::{PreparedSound, Translations};
+use voxel_player::{LocalPlayer, Player};
 use voxel_ui::{AvatarSettings, GameSettings};
 use voxel_ysm::library::{Entry, EntryMeta, Library, PackInfo, Source};
 use voxel_ysm::pack::{Fallback, Manifest, ModelRead, Pack, PackError};
 
+use super::AvatarAppearance;
 use super::assets::{AvatarAssets, RigStores};
-use super::first_person::FirstPersonArms;
-use super::rig::{AvatarRoot, HasAvatar};
 
 /// The built-in model's folder.
 const BUILTIN_DIR: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/ysm/default");
 
-/// The entities an avatar is made of: the body's root and the first-person arms' holder,
-/// each with its bones below.
-type Worn = Or<(With<AvatarRoot>, With<FirstPersonArms>)>;
-
 /// What a load ends with: the model, or why it cannot be worn.
 type Loaded = Result<LoadedPack, String>;
+
+/// How a completed model load is used.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LoadTarget {
+    /// A saved selection, which falls back to the built-in model if it fails.
+    Startup,
+    /// An explicit request to wear a model on the local player.
+    Local,
+    /// A model referenced by an appearance or needed as a fallback.
+    Cache,
+}
+
+/// The requested model, what will use it, and the task that reads it.
+type ModelLoad = (String, LoadTarget, Task<Loaded>);
+
+/// The player controlled by this client.
+type LocalWearer = (With<Player>, With<LocalPlayer>);
 
 /// A model read, built and decoded off the main thread.
 pub struct LoadedPack {
@@ -139,6 +152,12 @@ pub struct AvatarLibrary {
     /// The models: the built-in one first, then the model folder's.
     #[builder(default)]
     scanned: Library,
+    /// Verified entries take precedence over all local filenames during a network session.
+    #[builder(default)]
+    remote: Option<Library>,
+    /// Advertised choices that can be requested before their bytes are cached.
+    #[builder(default)]
+    pub(super) downloadable: BTreeSet<String>,
     /// Language in which the current catalog should be displayed.
     #[builder(default)]
     locale: String,
@@ -149,8 +168,11 @@ pub struct AvatarLibrary {
     #[builder(default)]
     pending: Option<String>,
     /// The model loading and its task; dropping the task cancels it.
+    #[builder(default, setter(skip))]
+    loading: Option<ModelLoad>,
+    /// Background loads that failed and can be retried after a fresh scan.
     #[builder(default)]
-    loading: Option<(String, Task<Loaded>)>,
+    failed_cache: HashSet<String>,
     /// The last model that failed to load, and why.
     #[builder(default)]
     error: Option<(String, String)>,
@@ -178,6 +200,64 @@ impl AvatarLibrary {
         Self::builder().dir(dir).build()
     }
 
+    /// Indicates that local appearance components are controlled by the server.
+    pub(super) fn remote_active(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Starts or releases an authoritative catalog and invalidates rigs keyed by local names.
+    pub fn set_remote_catalog(
+        world: &mut World,
+        models: Option<BTreeSet<String>>,
+    ) {
+        if !world.contains_resource::<Self>() {
+            if models.is_none() {
+                return;
+            }
+            world.insert_resource(Self::new(None));
+        }
+        let mut library = world.resource_mut::<Self>();
+        if models.is_none() && library.remote.is_none() {
+            return;
+        }
+        library.loading = None;
+        library.pending = None;
+        library.failed_cache.clear();
+        library.remote = models.as_ref().map(|_| {
+            Self::scan(None, library.builtin.clone(), &library.locale)
+        });
+        library.downloadable = models.unwrap_or_default();
+        if let Some(mut assets) = world.get_resource_mut::<AvatarAssets>() {
+            assets.rigs.retain(|id, _| id == AvatarSettings::BUILTIN);
+        }
+    }
+
+    /// Registers the selected model inside an archive whose content digest the caller verified.
+    pub fn register_remote_pack(
+        &mut self,
+        model_id: &str,
+        archive: &Path,
+    ) -> Result<(), String> {
+        let catalog = self.remote.as_mut().ok_or("no remote catalog")?;
+        let filename =
+            model_id.split('/').next().ok_or("empty archive name")?;
+        let mut entry = Library::archive(archive, filename, &self.locale)
+            .entries
+            .into_iter()
+            .find(|entry| entry.id == model_id)
+            .ok_or("model missing from downloaded archive")?;
+        if let Err(error) = &entry.meta {
+            return Err(error.clone());
+        }
+        // A remote archive is indexed independently of the local pack headings.
+        entry.pack = None;
+        catalog.entries.retain(|existing| existing.id != model_id);
+        catalog.entries.push(entry);
+        self.downloadable.remove(model_id);
+        self.failed_cache.remove(model_id);
+        Ok(())
+    }
+
     /// The model folder, if there is one.
     #[must_use]
     pub fn dir(&self) -> Option<&Path> {
@@ -188,6 +268,10 @@ impl AvatarLibrary {
     /// as `zh_cn`); the current list stays until the new one is done.
     pub fn rescan(&mut self, locale: &str) {
         self.select_locale(locale);
+        // The server owns the visible catalog throughout a remote session.
+        if self.remote_active() {
+            return;
+        }
         let (dir, builtin, locale) =
             (self.dir.clone(), self.builtin.clone(), locale.to_owned());
         self.scanning = Some(AsyncComputeTaskPool::get().spawn(async move {
@@ -199,6 +283,9 @@ impl AvatarLibrary {
     fn select_locale(&mut self, locale: &str) {
         if self.locale != locale {
             self.scanned.select_locale(locale);
+            if let Some(remote) = &mut self.remote {
+                remote.select_locale(locale);
+            }
             locale.clone_into(&mut self.locale);
         }
     }
@@ -248,13 +335,13 @@ impl AvatarLibrary {
     /// The models: the built-in one first, then the model folder's in path order.
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
-        &self.scanned.entries
+        &self.remote.as_ref().unwrap_or(&self.scanned).entries
     }
 
     /// The packs entries belong to.
     #[must_use]
     pub fn packs(&self) -> &[PackInfo] {
-        &self.scanned.packs
+        &self.remote.as_ref().unwrap_or(&self.scanned).packs
     }
 
     /// The model loading, or waiting for the first listing to load, if any.
@@ -262,7 +349,16 @@ impl AvatarLibrary {
     pub fn loading(&self) -> Option<&str> {
         self.loading
             .as_ref()
-            .map(|(id, _)| id.as_str())
+            .map(|(id, _, _)| id.as_str())
+            .or(self.pending.as_deref())
+    }
+
+    /// The model explicitly selected by the local client, including its startup choice.
+    pub(super) fn local_loading(&self) -> Option<&str> {
+        self.loading
+            .as_ref()
+            .filter(|(_, target, _)| *target != LoadTarget::Cache)
+            .map(|(id, _, _)| id.as_str())
             .or(self.pending.as_deref())
     }
 
@@ -287,6 +383,11 @@ impl AvatarLibrary {
     /// Starts loading model `id` in the background, abandoning any load in progress; false,
     /// with the error recorded, if the list has no readable model by that id.
     pub fn request(&mut self, id: &str) -> bool {
+        self.request_for(id, LoadTarget::Local)
+    }
+
+    /// Starts loading the model for a local choice or an independent cache fill.
+    fn request_for(&mut self, id: &str, target: LoadTarget) -> bool {
         let entry = self.entries().iter().find(|entry| entry.id == id);
         let source = match entry.map(|entry| (&entry.meta, &entry.source)) {
             Some((Ok(_), source)) => source.clone(),
@@ -300,6 +401,7 @@ impl AvatarLibrary {
             },
         };
         // Models other than the built-in one borrow its animations for what they lack.
+        tracing::debug!("loading player model {}", id);
         let fallback = (id != AvatarSettings::BUILTIN)
             .then(|| (Arc::clone(&self.fallback), self.builtin.clone()));
         let task_id = id.to_owned();
@@ -309,7 +411,7 @@ impl AvatarLibrary {
             });
             LoadedPack::read(&task_id, &source, fallback)
         });
-        self.loading = Some((id.to_owned(), task));
+        self.loading = Some((id.to_owned(), target, task));
         true
     }
 
@@ -362,10 +464,15 @@ impl AvatarLibrary {
         }
         library.scanning = None;
         library.scanned = scanned;
+        library.failed_cache.clear();
         let Some(saved) = library.pending.take() else {
             return;
         };
-        if !library.request(&saved) {
+        // Settings can change while the initial scan runs.
+        let saved = settings
+            .as_deref()
+            .map_or(saved, |settings| settings.avatar.model.clone());
+        if !library.request_for(&saved, LoadTarget::Startup) {
             tracing::warn!(
                 "saved player model {} is unavailable; wearing the built-in one",
                 saved
@@ -380,72 +487,132 @@ impl AvatarLibrary {
         if let Some(settings) = settings {
             settings.avatar.model = AvatarSettings::BUILTIN.to_owned();
         }
-        self.request(AvatarSettings::BUILTIN);
+        self.request_for(AvatarSettings::BUILTIN, LoadTarget::Startup);
     }
 
-    /// Once a load finishes, replaces the worn avatar with the new model, or reports why it
-    /// failed and keeps the current one.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a swap touches the library, the settings, the rig and the old avatar"
-    )]
+    /// Queues a missing rig referenced by a player after the foreground request finishes.
+    pub(super) fn load_appearances(
+        mut library: ResMut<'_, Self>,
+        assets: Res<'_, AvatarAssets>,
+        players: Query<'_, '_, &AvatarAppearance, With<Player>>,
+    ) {
+        if library.loading().is_some() {
+            return;
+        }
+        // Always make the fallback available, including when the saved model is custom.
+        let wanted = std::iter::once(AvatarSettings::BUILTIN)
+            .chain(players.iter().map(|appearance| appearance.model.as_str()));
+        if let Some(id) = wanted
+            .filter(|id| {
+                !assets.rigs.contains_key(*id)
+                    && !library.failed_cache.contains(*id)
+            })
+            .find(|id| {
+                library
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.id == *id && entry.meta.is_ok())
+            })
+        {
+            library
+                .bypass_change_detection()
+                .request_for(id, LoadTarget::Cache);
+        }
+    }
+
+    /// Caches a completed rig and applies explicit local selections to the local appearance.
     pub(super) fn finish(
         mut library: ResMut<'_, Self>,
         mut assets: ResMut<'_, AvatarAssets>,
         mut settings: Option<ResMut<'_, GameSettings>>,
         mut stores: RigStores<'_>,
-        worn: Query<'_, '_, Entity, Worn>,
-        wearers: Query<'_, '_, Entity, With<HasAvatar>>,
+        local: Query<'_, '_, (Entity, Option<&AvatarAppearance>), LocalWearer>,
         mut commands: Commands<'_, '_>,
     ) {
         // Polling is not a change: the model screen redraws only when the load ends.
-        let Some((_, task)) = &mut library.bypass_change_detection().loading
+        let Some((id, _, task)) =
+            &mut library.bypass_change_detection().loading
         else {
             return;
         };
-        let Some(loaded) = check_ready(task) else {
+        let loaded = if assets.rigs.contains_key(id) {
+            Some(Ok(None))
+        } else {
+            check_ready(task).map(|loaded| loaded.map(Some))
+        };
+        let Some(loaded) = loaded else {
             return;
         };
-        let Some((id, _)) = library.loading.take() else {
+        let Some((id, target, _)) =
+            library.bypass_change_detection().loading.take()
+        else {
             return;
         };
         match loaded {
             Ok(loaded) => {
-                let texture = match settings.as_deref_mut() {
-                    Some(settings) if settings.avatar.model == id => {
-                        settings.avatar.texture.clone()
-                    },
-                    // A newly chosen model starts on its own default texture.
-                    Some(settings) => {
-                        settings.avatar.model.clone_from(&id);
-                        settings.avatar.texture.clear();
-                        String::new()
-                    },
-                    None => String::new(),
-                };
-                for entity in &worn {
-                    commands.entity(entity).despawn();
+                if let Some(loaded) = loaded {
+                    tracing::info!("cached avatar rig {}", id);
+                    assets
+                        .rigs
+                        .insert(id.clone(), stores.rig(id.clone(), loaded));
                 }
-                for player in &wearers {
-                    commands.entity(player).remove::<HasAvatar>();
+                if target == LoadTarget::Cache {
+                    return;
                 }
-                tracing::info!("wearing player model {}", id);
-                assets.rig = Some(stores.rig(id, loaded, &texture));
                 library.error = None;
+                // At startup the settings already name the desired model.
+                if target == LoadTarget::Local {
+                    let texture =
+                        if let Some(settings) = settings.as_deref_mut() {
+                            if settings.avatar.model != id {
+                                settings.avatar.model.clone_from(&id);
+                                settings.avatar.texture.clear();
+                            }
+                            settings.avatar.texture.clone()
+                        } else {
+                            local
+                                .single()
+                                .ok()
+                                .and_then(|(_, appearance)| appearance)
+                                .filter(|appearance| appearance.model == id)
+                                .map_or_else(String::new, |appearance| {
+                                    appearance.texture.clone()
+                                })
+                        };
+                    // The server echoes accepted local choices in remote sessions.
+                    if library.remote.is_none()
+                        && let Ok((player, appearance)) = local.single()
+                    {
+                        let selected = AvatarAppearance { model: id, texture };
+                        if appearance != Some(&selected) {
+                            commands.entity(player).insert(selected);
+                        }
+                    }
+                }
             },
             Err(error) => {
                 tracing::warn!("cannot load player model {}: {}", id, error);
-                let fall_back =
-                    assets.rig.is_none() && id != AvatarSettings::BUILTIN;
-                library.error = Some((id, error));
+                // A failed cache load also frees the loader for the next requested rig.
+                library.failed_cache.insert(id.clone());
+                if target == LoadTarget::Cache {
+                    return;
+                }
+                let fall_back = target == LoadTarget::Startup
+                    && id != AvatarSettings::BUILTIN
+                    && settings
+                        .as_deref()
+                        .is_some_and(|settings| settings.avatar.model == id);
                 if fall_back {
                     // The saved model failed at startup: wear the built-in one instead.
                     library.wear_builtin(settings.as_deref_mut());
-                } else if assets.rig.is_none() {
+                } else if id == AvatarSettings::BUILTIN
+                    && assets.rigs.is_empty()
+                {
                     tracing::error!(
                         "the built-in player model cannot be loaded; the player has no avatar"
                     );
                 }
+                library.error = Some((id, error));
             },
         }
     }

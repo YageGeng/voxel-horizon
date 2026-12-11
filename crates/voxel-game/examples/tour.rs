@@ -23,7 +23,7 @@ use voxel_block::Face;
 use voxel_game::GamePlugin;
 use voxel_inventory::{Furnace, FurnaceTimers};
 use voxel_player::{
-    Inventory, InventorySlot, ItemStack, Look, PhysicsPos, Player,
+    Inventory, InventorySlot, ItemStack, LocalPlayer, Look, PhysicsPos, Player,
     SpectatorCamera,
 };
 use voxel_state::GameState;
@@ -115,10 +115,11 @@ struct TourInfo<'w, 's> {
     stats: Option<Res<'w, StreamingStats>>,
     out: Res<'w, OutDir>,
     items: Option<Res<'w, Items>>,
-    inventory: ResMut<'w, Inventory>,
+    inventory: Single<'w, 's, &'static mut Inventory, With<LocalPlayer>>,
     diagnostics: Res<'w, DiagnosticsStore>,
     cursor: Single<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
-    player: Query<'w, 's, (&'static PhysicsPos, &'static Look), With<Player>>,
+    player:
+        Query<'w, 's, (&'static PhysicsPos, &'static Look), With<LocalPlayer>>,
     world: VoxelWorld<'w, 's>,
 }
 

@@ -6,6 +6,7 @@ mod preview;
 mod slot;
 
 use crate::Inventory;
+use crate::LocalPlayer;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, MenuLayout, Slot};
 use bevy::prelude::*;
@@ -39,7 +40,7 @@ pub(crate) struct OffhandSlot;
 impl OffhandSlot {
     /// Shows the cell while the off hand holds a stack and hides it once it empties.
     pub(crate) fn follow(
-        inventory: Res<'_, Inventory>,
+        inventory: Single<'_, '_, &Inventory, With<LocalPlayer>>,
         mut cells: Query<'_, '_, &mut Visibility, With<Self>>,
     ) {
         let shown = inventory.stack(Inventory::OFFHAND).is_some();
@@ -211,20 +212,26 @@ impl InventoryHud {
         commands: &mut Commands<'_, '_>,
         layout: &MenuLayout,
     ) -> Entity {
-        let screen =
-            GlassScreen::spawn(commands, layout.title, layout.title, Val::Auto);
+        let screen = GlassScreen::spawn(
+            commands,
+            layout.kind.title(),
+            layout.kind.title(),
+            Val::Auto,
+        );
         commands.entity(screen.panel).insert(MenuFrame);
-        if layout.furnace {
+        if layout.kind == voxel_inventory::ContainerKind::Furnace {
             FurnaceGauge::row(commands, screen.panel, layout.sections);
         }
         // The crafting row draws the off hand at its start.
         let offhand = layout.offhand();
         // The furnace row draws the furnace's three sections.
-        let mut sections = layout
-            .sections
-            .iter()
-            .enumerate()
-            .skip(if layout.furnace { 3 } else { 0 });
+        let mut sections = layout.sections.iter().enumerate().skip(
+            if layout.kind == voxel_inventory::ContainerKind::Furnace {
+                3
+            } else {
+                0
+            },
+        );
         while let Some((index, section)) = sections.next() {
             if offhand.is_some_and(|slot| slot.section == index) {
                 continue;

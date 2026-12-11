@@ -1,6 +1,6 @@
 //! Loads content folders headlessly and checks the resulting resources.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use bevy::asset::AssetPlugin;
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
@@ -8,11 +8,13 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
-    BlockTextures, Blocks, ContentFailure, Hotbar, ItemIcons, ItemRegistry,
-    Items, Recipes, SoundBank, Translations, VoxelAssetsPlugin,
-    WorldgenSettings,
+    BlockTextures, Blocks, ContentFailure, ContentRules, Hotbar, ItemIcons,
+    ItemRegistry, Items, KnappingRecipes, Recipes, SoundBank, Translations,
+    VoxelAssetsPlugin, WorldgenSettings,
 };
-use voxel_block::{BiomeTint, DisplayTransform, Face, Layer, SupportType};
+use voxel_block::{
+    BiomeTint, BlockId, DisplayTransform, Face, Layer, SupportType,
+};
 use voxel_inventory::{Item, ItemStack};
 use voxel_state::GameState;
 
@@ -61,6 +63,86 @@ fn run_until_settled(app: &mut App) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Both load paths publish identical gameplay rules for the shipped pack.
+#[test]
+fn rules_match_the_full_asset_load() {
+    let mut client = app_for("../../assets");
+    run_until_settled(&mut client);
+    assert_eq!(
+        client.world().resource::<State<GameState>>().get(),
+        &GameState::InGame
+    );
+    let client = client.world();
+
+    let mut headless = World::new();
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+    ContentRules::load_dir(&root)
+        .expect("load the same pack without assets")
+        .insert(&mut headless);
+    assert!(!headless.contains_resource::<AssetServer>());
+    assert!(!headless.contains_resource::<Assets<Image>>());
+    assert!(!headless.contains_resource::<Assets<ShaderBuffer>>());
+    assert!(!headless.contains_resource::<Assets<AudioSource>>());
+
+    let client_blocks = &client.resource::<Blocks>().0;
+    let rules_blocks = &headless.resource::<Blocks>().0;
+    assert_eq!(rules_blocks.state_count(), client_blocks.state_count());
+    for index in 0..client_blocks.state_count() {
+        let id = BlockId(u16::try_from(index).unwrap());
+        let name = client_blocks.state_name(id);
+        let (expected, actual) =
+            (client_blocks.state(id), rules_blocks.state(id));
+        assert_eq!(rules_blocks.state_name(id), name);
+        assert_eq!(actual.collision, expected.collision, "{name} collision");
+        assert_eq!(actual.selection, expected.selection, "{name} selection");
+    }
+
+    let client_items = &client.resource::<Items>().0;
+    let rules_items = &headless.resource::<Items>().0;
+    // A client and a headless server must agree on the handshake digest for the shipped pack.
+    let digest = |blocks: &voxel_block::BlockRegistry, items: &ItemRegistry| {
+        voxel_protocol::ContentDigest::from_registry(
+            blocks,
+            items.iter().map(|entry| entry.name.to_string()),
+        )
+    };
+    assert_eq!(
+        digest(client_blocks, client_items),
+        digest(rules_blocks, rules_items)
+    );
+    assert_eq!(rules_items.iter().count(), client_items.iter().count());
+    for (actual, expected) in rules_items.iter().zip(client_items.iter()) {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.item, expected.item, "{}", expected.name);
+        assert_eq!(actual.block, expected.block, "{}", expected.name);
+        assert_eq!(actual.tool, expected.tool, "{}", expected.name);
+        assert_eq!(rules_items.by_name(&actual.name), Some(expected.item));
+    }
+    assert_eq!(rules_blocks.block_count(), client_blocks.block_count());
+    for index in 0..client_blocks.block_count() {
+        let id = u16::try_from(index).unwrap();
+        assert_eq!(rules_items.block_drop(id), client_items.block_drop(id));
+        assert_eq!(rules_items.block_item(id), client_items.block_item(id));
+    }
+    assert_eq!(
+        headless.resource::<Recipes>().0,
+        client.resource::<Recipes>().0
+    );
+    assert_eq!(
+        headless.resource::<KnappingRecipes>().0,
+        client.resource::<KnappingRecipes>().0
+    );
+    assert_eq!(
+        headless.resource::<Hotbar>().0,
+        client.resource::<Hotbar>().0
+    );
+    assert_eq!(
+        headless.resource::<WorldgenSettings>().0,
+        client.resource::<WorldgenSettings>().0
+    );
 }
 
 #[test]
@@ -119,7 +201,10 @@ fn real_content_reaches_in_game() {
             .default_state(blocks.0.block_by_name(name).unwrap());
         assert!(blocks.0.has_tag(state, replaceable), "{name}");
     }
-    assert_eq!(app.world().resource::<WorldgenSettings>().0, PACK_SETTINGS);
+    assert_eq!(
+        app.world().resource::<WorldgenSettings>().0.as_ref(),
+        PACK_SETTINGS
+    );
     let textures = app.world().resource::<BlockTextures>().clone();
     let image = app
         .world()

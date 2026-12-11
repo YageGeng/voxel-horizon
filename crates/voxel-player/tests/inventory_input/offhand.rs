@@ -22,8 +22,7 @@ fn playing(stacks: &[(usize, ItemStack)]) -> App {
             ..default()
         },
     ));
-    app.world_mut().resource_mut::<Inventory>().slots =
-        stacks.iter().copied().collect();
+    common::inventory_mut(&mut app).slots = stacks.iter().copied().collect();
     app.update();
     app
 }
@@ -93,11 +92,11 @@ fn f_while_carrying_does_nothing() {
         (Inventory::OFFHAND, torches),
     ]);
     click_slot(&mut app, 12, MouseButton::Left);
-    let before = app.world().resource::<Inventory>().clone();
+    let before = common::inventory(&app).clone();
     assert!(before.carried.is_some());
     pointer(&mut app, center(13));
     tap(&mut app, KeyCode::KeyF);
-    assert_eq!(*app.world().resource::<Inventory>(), before);
+    assert_eq!(*common::inventory(&app), before);
 }
 
 /// Shift-clicking the off hand moves it into storage, and no other slot shift-clicks into
@@ -153,14 +152,13 @@ fn hud_offhand_shown(app: &mut App) -> bool {
 fn offhand_hud_follows_the_offhand() {
     let mut app = playing(&[]);
     assert!(!hud_offhand_shown(&mut app));
-    app.world_mut().resource_mut::<Inventory>().slots =
+    common::inventory_mut(&mut app).slots =
         [(Inventory::OFFHAND, ItemStack::new(TORCH, 1))]
             .into_iter()
             .collect();
     app.update();
     assert!(hud_offhand_shown(&mut app));
-    app.world_mut()
-        .resource_mut::<Inventory>()
+    common::inventory_mut(&mut app)
         .slots
         .take_one(Inventory::OFFHAND);
     app.update();

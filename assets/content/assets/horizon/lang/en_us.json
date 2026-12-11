@@ -1,4 +1,11 @@
 {
+  "title.multiplayer": "Multiplayer",
+  "title.address": "Server address",
+  "title.player_name": "Player name",
+  "title.connect": "Connect",
+  "title.back": "Back",
+  "settings.open_lan": "Open to LAN",
+  "settings.lan_port": "LAN port: %s",
   "block.horizon.birch_leaves": "Birch Leaves",
   "block.horizon.birch_log": "Birch Log",
   "block.horizon.carved_log": "Carved Log",

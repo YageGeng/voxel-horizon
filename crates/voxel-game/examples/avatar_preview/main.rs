@@ -29,8 +29,8 @@ use voxel_avatar::{AvatarLibrary, AvatarRoot};
 use voxel_block::BlockId;
 use voxel_game::GamePlugin;
 use voxel_player::{
-    HotbarSelection, Inventory, Item, Look, PhysicsPos, Player, PlayerCamera,
-    PlayerSet, PlayerView,
+    HotbarSelection, Inventory, Item, LocalPlayer, Look, PhysicsPos, Player,
+    PlayerCamera, PlayerSet, PlayerView,
 };
 use voxel_render::CameraEnvironment;
 use voxel_state::{GameState, WorldSeed};
@@ -501,8 +501,8 @@ impl Stage {
     fn build(
         stats: Res<'_, StreamingStats>,
         mut terrain: VoxelWorld<'_, '_>,
-        players: Query<'_, '_, &PhysicsPos, With<Player>>,
-        mut inventory: ResMut<'_, Inventory>,
+        players: Query<'_, '_, &PhysicsPos, With<LocalPlayer>>,
+        mut inventory: Single<'_, '_, &mut Inventory, With<LocalPlayer>>,
         items: Res<'_, Items>,
         mut window: Single<
             '_,
@@ -665,12 +665,17 @@ impl Progress {
         mut progress: ResMut<'_, Self>,
         plan: Res<'_, Plan>,
         stage: Res<'_, Stage>,
-        mut players: Query<'_, '_, (&mut PhysicsPos, &mut Look), With<Player>>,
+        mut players: Query<
+            '_,
+            '_,
+            (&mut PhysicsPos, &mut Look),
+            With<LocalPlayer>,
+        >,
         mut keys: ResMut<'_, ButtonInput<KeyCode>>,
         mut mouse: ResMut<'_, ButtonInput<MouseButton>>,
         mut view: ResMut<'_, PlayerView>,
-        mut selection: ResMut<'_, HotbarSelection>,
-        mut inventory: ResMut<'_, Inventory>,
+        mut selection: Single<'_, '_, &mut HotbarSelection, With<LocalPlayer>>,
+        mut inventory: Single<'_, '_, &mut Inventory, With<LocalPlayer>>,
         mut terrain: VoxelWorld<'_, '_>,
         mut knap: KnapDriver<'_, '_>,
         mut typed: MessageWriter<'_, KeyboardInput>,
@@ -787,7 +792,7 @@ impl Progress {
                 _ => {},
             }
             if let Some(chosen) = HotbarSelection::new(slot) {
-                *selection = chosen;
+                **selection = chosen;
             }
         }
         // Walking starts at once. Strokes are captured at impact: half of the 300 ms
@@ -891,14 +896,21 @@ impl Progress {
     fn drive_avatar(
         progress: Res<'_, Self>,
         plan: Res<'_, Plan>,
-        mut roots: Query<'_, '_, &mut AvatarRoot>,
+        players: Query<'_, '_, Entity, With<LocalPlayer>>,
+        mut roots: Query<'_, '_, (&ChildOf, &mut AvatarRoot)>,
         names: Query<'_, '_, (Entity, &Name)>,
         mut commands: Commands<'_, '_>,
     ) {
         let Some(shot) = plan.shots.get(progress.shot) else {
             return;
         };
-        let Some(mut root) = roots.iter_mut().next() else {
+        let Ok(player) = players.single() else {
+            return;
+        };
+        let Some((_, mut root)) = roots
+            .iter_mut()
+            .find(|(parent, _)| parent.parent() == player)
+        else {
             return;
         };
         let animator = root.animator_mut();
@@ -934,7 +946,7 @@ impl Progress {
             '_,
             '_,
             &Transform,
-            (With<Player>, Without<PreviewCamera>),
+            (With<LocalPlayer>, Without<PreviewCamera>),
         >,
         mut preview: Query<'_, '_, PreviewLens<'_>, PreviewOnly>,
         mut player_cameras: Query<

@@ -16,8 +16,8 @@ use crate::fluid::FluidTicks;
 use crate::{Chests, DroppedItem, Furnaces};
 
 /// Contents of `entities.json`.
-#[derive(Default, Deserialize, Serialize)]
-struct EntitiesFile {
+#[derive(Default, Deserialize, Serialize, TypedBuilder)]
+pub struct EntitiesFile {
     /// Every chest that was ever opened, with its slots.
     #[serde(default)]
     chests: Vec<SavedChest>,
@@ -89,13 +89,19 @@ struct SavedDrop {
 }
 
 /// The state a save writes to `entities.json` and entering the world reads back.
-#[derive(SystemParam)]
-pub(crate) struct WorldEntities<'w, 's> {
-    save: Option<Res<'w, WorldSave>>,
+#[derive(SystemParam, TypedBuilder)]
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
+pub struct WorldEntities<'w, 's> {
+    #[builder(default)]
     items: Option<Res<'w, Items>>,
+    #[builder(default)]
     chests: Option<ResMut<'w, Chests>>,
+    #[builder(default)]
     furnaces: Option<ResMut<'w, Furnaces>>,
+    #[builder(default)]
     ticks: Option<ResMut<'w, FluidTicks>>,
+    // Bevy supplies this private resource during SystemParam initialization.
+    #[builder(default, setter(skip))]
     dormant: Option<ResMut<'w, DormantDrops>>,
     drops: Query<'w, 's, &'static DroppedItem>,
     time: Res<'w, Time<Fixed>>,
@@ -156,23 +162,40 @@ impl WorldEntities<'_, '_> {
                     })
                     .collect()
             });
-        EntitiesFile {
-            chests,
-            furnaces,
-            drops,
-            fluid_ticks,
-        }
+        EntitiesFile::builder()
+            .chests(chests)
+            .furnaces(furnaces)
+            .drops(drops)
+            .fluid_ticks(fluid_ticks)
+            .build()
+    }
+
+    /// Encodes the same world entities used by legacy saves in a coordinated checkpoint.
+    pub fn checkpoint_bytes(
+        &self,
+        names: &ItemNames<'_>,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&self.snapshot(names))
     }
 
     /// Writes `entities.json` whenever the world saves.
     pub(crate) fn save(
         _event: On<'_, '_, SaveWorld>,
+        remote: Option<Res<'_, crate::RemoteWorld>>,
+        save: Option<Res<'_, WorldSave>>,
         entities: WorldEntities<'_, '_>,
     ) {
-        let (Some(save), Some(items)) = (&entities.save, &entities.items)
-        else {
+        // Persistence belongs to the server for mirrored worlds.
+        if remote.is_some() {
+            return;
+        }
+        let (Some(save), Some(items)) = (save, &entities.items) else {
             return;
         };
+        // The server publishes entities with players after settlement.
+        if save.regions.writer.is_some() {
+            return;
+        }
         let file = entities.snapshot(&ItemNames(&items.0));
         let (chests, furnaces, drops, ticks) = (
             file.chests.len(),
@@ -196,21 +219,26 @@ impl WorldEntities<'_, '_> {
 
     /// Puts the saved chests, furnaces, ground stacks and fluid ticks back when a saved world is
     /// entered. Stacks wait parked until their chunks load, like stacks that unloaded.
-    pub(crate) fn restore(mut entities: WorldEntities<'_, '_>) {
-        let (Some(save), Some(items)) = (&entities.save, &entities.items)
-        else {
+    pub(crate) fn restore(
+        mut save: ResMut<'_, WorldSave>,
+        mut entities: WorldEntities<'_, '_>,
+    ) {
+        let Some(items) = &entities.items else {
             return;
         };
-        let file = match save.read_json::<EntitiesFile>(Self::FILE) {
-            Ok(file) => file.unwrap_or_default(),
-            Err(error) => {
-                tracing::error!(
-                    "cannot read {}, entering without chests, furnaces, stacks and fluid ticks: {}",
-                    Self::FILE,
-                    error
-                );
-                return;
-            },
+        // Open already verified and decoded the manifest's immutable entity snapshot.
+        let file = if let Some(file) = save.restored_entities.take() {
+            file
+        } else {
+            match save.read_json::<EntitiesFile>(
+                save.checkpoint.as_ref().map_or(Self::FILE, |c| &c.entities),
+            ) {
+                Ok(file) => file.unwrap_or_default(),
+                Err(error) => {
+                    tracing::error!("cannot restore {}: {}", Self::FILE, error);
+                    return;
+                },
+            }
         };
         let names = ItemNames(&items.0);
         let now = entities.time.elapsed();

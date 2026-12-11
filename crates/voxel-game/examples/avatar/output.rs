@@ -165,7 +165,7 @@ impl Output {
 mod tests {
     use std::fs;
 
-    use crate::{Capture, HandSwing, PlayerView, Target};
+    use crate::{Capture, LocalPlayer, Player, PlayerView, Target};
 
     use super::*;
 
@@ -185,7 +185,6 @@ mod tests {
             app.init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<ButtonInput<MouseButton>>()
                 .init_resource::<Target>()
-                .init_resource::<HandSwing>()
                 .init_resource::<PlayerView>()
                 .init_resource::<Time<Virtual>>()
                 .insert_resource(Output::new(
@@ -199,6 +198,7 @@ mod tests {
                 .insert_resource(Frame(frame))
                 .add_systems(Update, Frame::advance)
                 .add_systems(Last, (Capture::observe, Output::finish).chain());
+            app.world_mut().spawn((Player, LocalPlayer));
             Self { app, directory }
         }
 

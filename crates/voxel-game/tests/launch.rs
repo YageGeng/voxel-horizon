@@ -15,13 +15,11 @@ use std::{
 };
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_game::LaunchOptions;
-use voxel_player::{Inventory, VoxelPlayerPlugin};
+use voxel_player::{Inventory, LocalPlayer, VoxelPlayerPlugin};
+use voxel_scene::{DroppedItemPlugin, FaceCulling, TerrainOrder};
 use voxel_state::{GameState, WorldSeed};
 use voxel_ui::LocalizedText;
-use voxel_world::{
-    ChunkMap, DroppedItemPlugin, FaceCulling, Generator, SaveRoot,
-    TerrainOrder, WorldSave,
-};
+use voxel_world::{ChunkMap, Generator, SaveRoot, WorldSave};
 
 /// The title screen creates a world with the launch seed and an empty inventory.
 #[test]
@@ -90,7 +88,12 @@ fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
         GameState::InGame
     );
     assert_eq!(app.world().resource::<WorldSave>().level().seed, 42);
-    assert_eq!(*app.world().resource::<Inventory>(), Inventory::default());
+    let world = app.world_mut();
+    let inventory = world
+        .query_filtered::<&Inventory, With<LocalPlayer>>()
+        .single(world)
+        .expect("local player spawned");
+    assert_eq!(*inventory, Inventory::default());
     std::fs::remove_dir_all(dir).expect("remove the temporary world");
 }
 

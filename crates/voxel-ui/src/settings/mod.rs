@@ -289,6 +289,7 @@ impl Plugin for SettingsUi {
             .add_systems(
                 PostUpdate,
                 (
+                    SettingsPanel::lan_status.run_if(any_with_component::<panel::LanLabel>).run_if(resource_exists::<crate::LanHostStatus>),
                     SettingsPanel::sync
                         .run_if(any_with_component::<controls::SettingControl>),
                     (

@@ -4,9 +4,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState::{Pressed, Released};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_player::{
-    CameraMode, Inventory, InventorySlot, Item, ItemStack, Look, Player,
-};
+use voxel_player::{CameraMode, InventorySlot, Item, ItemStack, Look, Player};
 use voxel_world::{DroppedItem, VoxelWorld};
 
 /// Where the scene's player stands.
@@ -24,7 +22,7 @@ fn scene() -> App {
         },
     ));
     common::place_player(&mut app, SPOT);
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     bag.slots.insert(ItemStack::new(Item::new(1, 64), 1));
     bag.slots.insert(ItemStack::new(Item::new(2, 64), 8));
     app
@@ -53,7 +51,7 @@ fn drops(app: &mut App) -> Vec<DroppedItem> {
 
 /// Opens the modal with slot two moved to storage and a presented grid.
 fn open_storage(app: &mut App) {
-    common::swap_slots(&mut app.world_mut().resource_mut::<Inventory>(), 1, 10);
+    common::swap_slots(&mut common::inventory_mut(app), 1, 10);
     key(app, KeyCode::KeyE, Pressed);
     app.update();
     key(app, KeyCode::KeyE, Released);
@@ -79,10 +77,7 @@ fn throws_one_then_the_selected_stack() {
         // A later modifier in the same frame cannot turn a single throw into an entire stack.
         key(&mut app, ctrl, Pressed);
         app.update();
-        assert_eq!(
-            app.world().resource::<Inventory>().stack(1).unwrap().count,
-            7
-        );
+        assert_eq!(common::inventory(&app).stack(1).unwrap().count, 7);
         let first = drops(&mut app);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].stack(), ItemStack::new(Item::new(2, 64), 1));
@@ -97,7 +92,7 @@ fn throws_one_then_the_selected_stack() {
         key(&mut app, KeyCode::KeyQ, Pressed);
         key(&mut app, ctrl, Released);
         app.update();
-        let bag = app.world().resource::<Inventory>();
+        let bag = common::inventory(&app);
         assert!(bag.stack(1).is_none());
         assert_eq!(bag.stack(0).unwrap().count, 1);
         let mut counts: Vec<_> =
@@ -122,16 +117,13 @@ fn inventory_throws_at_the_key_event_position() {
     key(&mut app, KeyCode::KeyQ, Pressed);
     pointer(&mut app, center(0) / 2.);
     app.update();
-    assert_eq!(
-        app.world().resource::<Inventory>().stack(10).unwrap().count,
-        7
-    );
+    assert_eq!(common::inventory(&app).stack(10).unwrap().count, 7);
     key(&mut app, KeyCode::KeyQ, Released);
     pointer(&mut app, center(10) / 2.);
     key(&mut app, KeyCode::ControlRight, Pressed);
     key(&mut app, KeyCode::KeyQ, Pressed);
     app.update();
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.stack(0).unwrap().count, 1);
     assert!(bag.stack(10).is_none());
     assert_eq!(
@@ -154,13 +146,13 @@ fn clicks_beyond_the_panel_throw_the_carried_stack() {
     for (mouse, carried) in
         [(MouseButton::Right, Some(7)), (MouseButton::Left, None)]
     {
-        let held = app.world().resource::<Inventory>().carried;
+        let held = common::inventory(&app).carried;
         button(&mut app, mouse, Pressed);
         app.update();
-        assert_eq!(app.world().resource::<Inventory>().carried, held);
+        assert_eq!(common::inventory(&app).carried, held);
         button(&mut app, mouse, Released);
         app.update();
-        let bag = app.world().resource::<Inventory>();
+        let bag = common::inventory(&app);
         assert_eq!(bag.carried.map(|stack| stack.count), carried);
     }
     let mut thrown: Vec<_> =
@@ -192,7 +184,7 @@ fn clicks_between_slots_keep_the_carried_stack() {
         button(&mut app, mouse, Released);
         app.update();
     }
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.carried, Some(ItemStack::new(Item::new(2, 64), 8)));
     assert!(drops(&mut app).is_empty());
 }
@@ -202,7 +194,7 @@ fn clicks_between_slots_keep_the_carried_stack() {
 fn invalid_panel_throws_leave_inventory_untouched() {
     let mut app = scene();
     open_storage(&mut app);
-    let previous = app.world().resource_ref::<Inventory>().last_changed();
+    let previous = common::inventory_ref(&app).last_changed();
     for pos in [Vec2::splat(500.), center(11)] {
         pointer(&mut app, pos);
         key(&mut app, KeyCode::KeyQ, Pressed);
@@ -210,10 +202,7 @@ fn invalid_panel_throws_leave_inventory_untouched() {
         key(&mut app, KeyCode::KeyQ, Released);
         app.update();
     }
-    assert_eq!(
-        app.world().resource_ref::<Inventory>().last_changed(),
-        previous
-    );
+    assert_eq!(common::inventory_ref(&app).last_changed(), previous);
     click_slot(&mut app, 10, MouseButton::Left);
     for pos in [center(10), center(0)] {
         pointer(&mut app, pos);
@@ -222,7 +211,7 @@ fn invalid_panel_throws_leave_inventory_untouched() {
         key(&mut app, KeyCode::KeyQ, Released);
         app.update();
     }
-    let bag = app.world().resource::<Inventory>();
+    let bag = common::inventory(&app);
     assert_eq!(bag.carried, Some(ItemStack::new(Item::new(2, 64), 8)));
     assert_eq!(bag.stack(0), Some(ItemStack::new(Item::new(1, 64), 1)));
     assert!(drops(&mut app).is_empty());
@@ -234,11 +223,11 @@ fn closing_with_a_full_bag_throws_the_carried_stack() {
     let mut app = scene();
     open_storage(&mut app);
     click_slot(&mut app, 10, MouseButton::Left);
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     while bag.collect_one(Item::new(3, 64)) {}
     key(&mut app, KeyCode::KeyE, Pressed);
     app.update();
-    assert_eq!(app.world().resource::<Inventory>().carried, None);
+    assert_eq!(common::inventory(&app).carried, None);
     let thrown: Vec<_> = drops(&mut app).iter().map(|d| d.stack()).collect();
     assert_eq!(thrown, [ItemStack::new(Item::new(2, 64), 8)]);
 }
@@ -256,7 +245,7 @@ fn wall_throw_round_trips_a_full_inventory() {
         })
         .unwrap();
     common::place_player(&mut app, Vec3::new(4.5, 0., 6.301));
-    let mut bag = app.world_mut().resource_mut::<Inventory>();
+    let mut bag = common::inventory_mut(&mut app);
     while bag.collect_one(Item::new(2, 64)) {}
     assert_eq!(bag.stack(1).unwrap().count, 64);
     key(&mut app, KeyCode::Digit2, Pressed);
@@ -268,7 +257,7 @@ fn wall_throw_round_trips_a_full_inventory() {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].stack(), ItemStack::new(Item::new(2, 64), 64));
         assert!(items[0].position().z >= 6.149);
-        assert!(app.world().resource::<Inventory>().stack(1).is_none());
+        assert!(common::inventory(&app).stack(1).is_none());
         app.update();
     }
     assert!(
@@ -280,7 +269,7 @@ fn wall_throw_round_trips_a_full_inventory() {
     }
     assert!(drops(&mut app).is_empty());
     assert_eq!(
-        app.world().resource::<Inventory>().stack(1),
+        common::inventory(&app).stack(1),
         Some(ItemStack::new(Item::new(2, 64), 64))
     );
 }
@@ -289,7 +278,7 @@ fn wall_throw_round_trips_a_full_inventory() {
 #[test]
 fn unavailable_world_throws_do_not_charge_the_slot() {
     let mut app = scene();
-    let previous = app.world().resource_ref::<Inventory>().last_changed();
+    let previous = common::inventory_ref(&app).last_changed();
     for state in ["spectator", "free_cursor", "obstructed", "unloaded"] {
         let window = super::primary(&mut app);
         *app.world_mut().resource_mut::<CameraMode>() = if state == "spectator"
@@ -324,7 +313,7 @@ fn unavailable_world_throws_do_not_charge_the_slot() {
         app.update();
         assert!(drops(&mut app).is_empty(), "{state}");
         assert_eq!(
-            app.world().resource_ref::<Inventory>().last_changed(),
+            common::inventory_ref(&app).last_changed(),
             previous,
             "{state}"
         );
@@ -348,14 +337,13 @@ fn throw_modifiers_do_not_survive_the_world() {
         app.update();
     }
     reenter(&mut app);
-    app.world_mut()
-        .resource_mut::<Inventory>()
+    common::inventory_mut(&mut app)
         .slots
         .insert(ItemStack::new(Item::new(2, 64), 3));
     key(&mut app, KeyCode::KeyQ, Pressed);
     app.update();
     assert_eq!(
-        app.world().resource::<Inventory>().stack(0),
+        common::inventory(&app).stack(0),
         Some(ItemStack::new(Item::new(2, 64), 2))
     );
 }
@@ -406,10 +394,9 @@ fn throws_follow_hotbar_selection_order() {
                 item,
                 "wheel={wheel}, select_first={select_first}"
             );
-            assert!(app.world().resource::<Inventory>().stack(slot).is_none());
+            assert!(common::inventory(&app).stack(slot).is_none());
             assert_eq!(
-                app.world()
-                    .resource::<voxel_player::HotbarSelection>()
+                common::local_component::<voxel_player::HotbarSelection>(&app)
                     .index(),
                 1
             );
@@ -452,10 +439,7 @@ fn throws_follow_cursor_capture_order() {
                 usize::from(expected),
                 "capture={capture}, change_first={change_first}"
             );
-            assert_eq!(
-                app.world().resource::<Inventory>().stack(0).is_none(),
-                expected
-            );
+            assert_eq!(common::inventory(&app).stack(0).is_none(), expected);
             assert_eq!(
                 app.world().get::<CursorOptions>(window).unwrap().grab_mode
                     != CursorGrabMode::None,
@@ -480,8 +464,7 @@ fn ctrl_held_during_loading_applies_to_the_first_throw() {
             app.update();
         }
         reenter(&mut app);
-        app.world_mut()
-            .resource_mut::<Inventory>()
+        common::inventory_mut(&mut app)
             .slots
             .insert(ItemStack::new(Item::new(2, 64), 8));
         key(&mut app, KeyCode::KeyQ, Pressed);
@@ -489,7 +472,7 @@ fn ctrl_held_during_loading_applies_to_the_first_throw() {
         let stacks = drops(&mut app);
         assert_eq!(stacks.len(), 1);
         assert_eq!(stacks[0].stack().count, 8, "{ctrl:?}");
-        assert!(app.world().resource::<Inventory>().stack(0).is_none());
+        assert!(common::inventory(&app).stack(0).is_none());
     }
 }
 
@@ -522,4 +505,36 @@ fn capturing_click_does_not_mine_the_target() {
     let items = drops(&mut app);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].stack(), ItemStack::new(Item::new(1, 64), 1));
+}
+
+/// A captured number key and Ctrl-Q preserve order on the remote intent stream without charging the mirror.
+#[test]
+fn remote_throw_forwards_ordered_hotbar_intents() {
+    use voxel_player::RemoteBlockAction;
+    let mut app = scene();
+    app.insert_resource(voxel_world::RemoteWorld);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    key(&mut app, KeyCode::KeyQ, Pressed);
+    app.update();
+    let events: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<RemoteBlockAction>>()
+        .drain()
+        .collect();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            RemoteBlockAction::SelectHotbar { slot: 1 },
+            RemoteBlockAction::DropHeld { all: true }
+        ]
+    ));
+    assert_eq!(
+        common::inventory(&app)
+            .stack(1)
+            .expect("original stack")
+            .count,
+        8
+    );
+    assert!(drops(&mut app).is_empty());
 }

@@ -149,9 +149,7 @@ fn hovered_stacks_show_their_translated_name() {
         .0
         .block_by_name("log")
         .unwrap();
-    app.world_mut()
-        .resource_mut::<Inventory>()
-        .collect_one(Item::new(log, 64));
+    common::inventory_mut(&mut app).collect_one(Item::new(log, 64));
     tap(&mut app, KeyCode::KeyE);
     layout(&mut app);
     let tooltip = named(&mut app, "Item name").unwrap();

@@ -8,12 +8,12 @@ workspace = true
 
 [dependencies]
 # Internal crates
-voxel-assets = { workspace = true }
+voxel-assets = { workspace = true, features = ["client"] }
 voxel-core = { workspace = true }
 voxel-state = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["default"] }
 rodio = { workspace = true }
 sofar = { workspace = true }
 

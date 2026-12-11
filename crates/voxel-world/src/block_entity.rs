@@ -8,7 +8,7 @@ use voxel_inventory::{Container, Furnace, ItemStack};
 use crate::{DroppedItem, drops::DropIndex};
 
 /// Slots owned by each standard single chest.
-pub const CHEST_SLOTS: usize = 27;
+pub use voxel_inventory::CHEST_SLOTS;
 
 /// The inventories of placed chests.
 pub type Chests = BlockEntities<Container<CHEST_SLOTS>>;
@@ -24,6 +24,11 @@ pub struct BlockEntityId {
 }
 
 impl BlockEntityId {
+    /// Returns the installation identity used by remote viewers.
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+
     /// Returns the position at which this instance can be accessed.
     #[must_use]
     pub const fn cell(self) -> IVec3 {
@@ -62,6 +67,27 @@ impl<T: AsRef<[Option<ItemStack>]> + Default + Send + Sync + 'static>
     pub fn get_mut(&mut self, id: BlockEntityId) -> Option<&mut T> {
         let (current, storage) = self.entries.get_mut(&id.cell)?;
         (*current == id.generation).then_some(storage)
+    }
+
+    /// Replaces a remote baseline under the identity allocated by its authority.
+    pub fn mirror(
+        &mut self,
+        cell: IVec3,
+        generation: u64,
+        value: T,
+    ) -> BlockEntityId {
+        self.generation = self.generation.max(generation);
+        self.entries.insert(cell, (generation, value));
+        BlockEntityId { cell, generation }
+    }
+
+    /// Discards a closed remote baseline only if it still names this installation.
+    pub fn forget_mirror(&mut self, cell: IVec3, generation: u64) {
+        if let Entry::Occupied(entry) = self.entries.entry(cell)
+            && entry.get().0 == generation
+        {
+            entry.remove();
+        }
     }
 
     /// Reuses an opened instance or allocates the first storage at this cell.

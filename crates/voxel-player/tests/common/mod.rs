@@ -604,16 +604,62 @@ pub fn player_app_prepared(
     app.insert_resource(Blocks(registry));
     app.insert_resource(translations());
     app.init_resource::<ChunkMap>();
-    app.add_plugins((
-        voxel_world::DroppedItemPlugin,
-        voxel_ui::SettingsUi,
-        VoxelPlayerPlugin,
-    ));
+    if !app.is_plugin_added::<voxel_scene::DroppedItemPlugin>() {
+        app.add_plugins(voxel_scene::DroppedItemPlugin);
+    }
+    app.add_plugins((voxel_ui::SettingsUi, VoxelPlayerPlugin));
     app.insert_state(GameState::InGame);
     if with_floor {
         load_floor(&mut app);
     }
     app
+}
+
+/// The entity that receives this client's input.
+pub fn local_player(world: &World) -> Entity {
+    QueryState::<Entity, With<voxel_player::LocalPlayer>>::try_new(world)
+        .expect("local player component registered")
+        .single(world)
+        .expect("one local player")
+}
+
+/// Reads a component from the local player.
+pub fn local_component<C: Component>(app: &App) -> &C {
+    let world = app.world();
+    world
+        .get::<C>(local_player(world))
+        .expect("local player component")
+}
+
+/// Mutably borrows a component from the local player.
+pub fn local_component_mut<
+    C: Component<Mutability = bevy::ecs::component::Mutable>,
+>(
+    app: &mut App,
+) -> Mut<'_, C> {
+    let player = local_player(app.world());
+    app.world_mut()
+        .get_mut::<C>(player)
+        .expect("local player component")
+}
+
+/// The local player's inventory.
+pub fn inventory(app: &App) -> &Inventory {
+    local_component(app)
+}
+
+/// The local player's inventory with its change-detection ticks.
+pub fn inventory_ref(app: &App) -> Ref<'_, Inventory> {
+    let world = app.world();
+    world
+        .entity(local_player(world))
+        .get_ref()
+        .expect("player inventory")
+}
+
+/// The local player's inventory for staging an input test.
+pub fn inventory_mut(app: &mut App) -> Mut<'_, Inventory> {
+    local_component_mut(app)
 }
 
 /// Loads a level stone floor and a clear chunk above it, using the active content pack.
@@ -641,7 +687,8 @@ pub fn load_floor(app: &mut App) {
 /// Teleports the player's feet to `pos`.
 pub fn place_player(app: &mut App, pos: Vec3) {
     let world = app.world_mut();
-    let mut q = world.query_filtered::<&mut PhysicsPos, With<Player>>();
+    let mut q = world
+        .query_filtered::<&mut PhysicsPos, With<voxel_player::LocalPlayer>>();
     for mut p in q.iter_mut(world) {
         p.prev = pos;
         p.curr = pos;
@@ -666,7 +713,8 @@ pub fn swap_slots(inventory: &mut Inventory, a: usize, b: usize) {
 /// Current feet position.
 pub fn feet(app: &mut App) -> Vec3 {
     let world = app.world_mut();
-    let mut q = world.query_filtered::<&PhysicsPos, With<Player>>();
+    let mut q =
+        world.query_filtered::<&PhysicsPos, With<voxel_player::LocalPlayer>>();
     q.iter(world).next().expect("player exists").curr
 }
 
@@ -674,7 +722,8 @@ pub fn feet(app: &mut App) -> Vec3 {
 pub fn look_at(app: &mut App, at: Vec3) {
     let dir = (at - feet(app) - Vec3::Y * Player::EYE_HEIGHT).normalize();
     let world = app.world_mut();
-    let mut q = world.query_filtered::<&mut Look, With<Player>>();
+    let mut q =
+        world.query_filtered::<&mut Look, With<voxel_player::LocalPlayer>>();
     for mut look in q.iter_mut(world) {
         look.yaw = (-dir.x).atan2(-dir.z);
         look.pitch = dir.y.asin();

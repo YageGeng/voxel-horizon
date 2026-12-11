@@ -1,4 +1,4 @@
-//! The player in `player.json`: where they stand and look, and what they carry.
+//! Each player in `players/<id>.json`: where they stand and look, and what they carry.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -7,9 +7,9 @@ use typed_builder::TypedBuilder;
 use voxel_assets::Items;
 use voxel_world::{ItemNames, SaveWorld, SavedSlot, SavedStack, WorldSave};
 
-use crate::spawn::{SpawnSite, StarterChest};
 use crate::{
-    HotbarSelection, Inventory, Look, PhysicsPos, Player, PlayerView, Velocity,
+    HotbarSelection, Inventory, Knapping, LocalIdentity, LocalPlayer, Look,
+    PhysicsPos, Player, PlayerIdentity, PlayerView, Velocity, ViewToRestore,
 };
 
 /// The player as saved. As a resource, it places a returning player at spawn.
@@ -40,39 +40,31 @@ pub(crate) struct SavedPlayer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[builder(default)]
     crafting: Vec<SavedSlot>,
-    /// The world's spawn cell, around which the starter chest is placed.
-    spawn: [i32; 3],
-    /// Whether the starter chest still waits for its terrain.
-    #[serde(default)]
-    starter_chest: bool,
 }
 
-/// What the player's save writes and entering a world restores.
+type PlayerSnapshot<'a> = (
+    Entity,
+    &'a PlayerIdentity,
+    &'a PhysicsPos,
+    &'a Velocity,
+    &'a Look,
+    &'a Inventory,
+    &'a HotbarSelection,
+    &'a Knapping,
+    Has<LocalPlayer>,
+);
+
+/// Live player state and the content and camera context needed to save it.
 #[derive(SystemParam)]
 pub(crate) struct PlayerRecord<'w, 's> {
     save: Option<Res<'w, WorldSave>>,
     items: Option<Res<'w, Items>>,
-    player: Query<
-        'w,
-        's,
-        (&'static PhysicsPos, &'static Velocity, &'static Look),
-        With<Player>,
-    >,
-    inventory: ResMut<'w, Inventory>,
-    hotbar: ResMut<'w, HotbarSelection>,
-    view: ResMut<'w, PlayerView>,
-    /// While knapping holds the eyes, the save keeps the view from before.
-    knapping: Option<Res<'w, crate::Knapping>>,
-    /// While a screen holds the camera, the save keeps the view from before.
-    restore: Res<'w, crate::ViewToRestore>,
-    spawn: Option<Res<'w, SpawnSite>>,
-    starter: Option<Res<'w, StarterChest>>,
+    players: Query<'w, 's, PlayerSnapshot<'static>, With<Player>>,
+    view: Res<'w, PlayerView>,
+    restore: Res<'w, ViewToRestore>,
 }
 
 impl SavedPlayer {
-    /// File name inside the world's folder.
-    const FILE: &str = "player.json";
-
     /// Where the returning player's feet go.
     pub(crate) fn position(&self) -> Vec3 {
         Vec3::from_array(self.position)
@@ -89,107 +81,108 @@ impl SavedPlayer {
         )
     }
 
-    /// Writes `player.json` whenever the world saves, once the player exists.
+    /// Restores the player's inventory and validates the selected hotbar slot.
+    pub(crate) fn possessions(
+        &self,
+        names: &ItemNames<'_>,
+    ) -> (Inventory, HotbarSelection) {
+        let bag = Inventory {
+            slots: names.load_slots(&self.inventory),
+            carried: self.carried.as_ref().and_then(|stack| names.load(stack)),
+            crafting: names.load_slots(&self.crafting),
+        };
+        (bag, HotbarSelection::new(self.hotbar).unwrap_or_default())
+    }
+
+    /// Writes each player's record when the world saves.
     pub(crate) fn save(
         _event: On<'_, '_, SaveWorld>,
         record: PlayerRecord<'_, '_>,
     ) {
-        let (Some(save), Some(items), Some(spawn)) =
-            (&record.save, &record.items, &record.spawn)
-        else {
-            return;
-        };
-        let Ok((pos, velocity, look)) = record.player.single() else {
-            tracing::debug!("no player to save yet");
+        let (Some(save), Some(items)) = (&record.save, &record.items) else {
             return;
         };
         let names = ItemNames(&items.0);
-        let (view, pitch) = record
-            .knapping
-            .as_deref()
-            .and_then(crate::Knapping::view_to_save)
-            .unwrap_or((record.restore.0.unwrap_or(*record.view), look.pitch));
-        // Knapping progress is transient. Reloading abandons the flake, but an
-        // autosave must leave the live session free to finish or cancel once.
-        let slots = &record.inventory.slots;
-        let inventory = match record.knapping.as_deref() {
-            Some(state @ crate::Knapping::Striking(..)) => {
-                let mut snapshot = slots.clone();
-                state.settle_core(&mut snapshot);
+        for (entity, id, pos, velocity, look, bag, hotbar, knapping, local) in
+            &record.players
+        {
+            // Only the local player's record follows the client camera. Knapping stores
+            // the pitch from before it took over the eyes.
+            let view = if local {
+                record.restore.0.unwrap_or(*record.view)
+            } else {
+                PlayerView::First
+            };
+            let (view, pitch) = knapping
+                .view_to_save()
+                .map_or((view, look.pitch), |(before, pitch)| {
+                    (if local { before } else { view }, pitch)
+                });
+            // Reload abandons an unfinished flake. Settle a copy so autosave leaves the
+            // live session free to finish or cancel once.
+            let inventory = if matches!(knapping, Knapping::Striking(..)) {
+                let mut snapshot = bag.slots.clone();
+                knapping.settle_core(&mut snapshot);
                 names.save_slots(&snapshot)
-            },
-            _ => names.save_slots(slots),
-        };
-        let saved = Self::builder()
-            .position(pos.curr.to_array())
-            .velocity(velocity.0.to_array())
-            .yaw(look.yaw)
-            .pitch(pitch)
-            .rear_view(view == PlayerView::Rear)
-            .hotbar(record.hotbar.index())
-            .inventory(inventory)
-            .carried(
-                record.inventory.carried.and_then(|stack| names.save(stack)),
-            )
-            .crafting(names.save_slots(&record.inventory.crafting))
-            .spawn(spawn.0.to_array())
-            .starter_chest(record.starter.is_some())
-            .build();
-        match save.write_json(Self::FILE, &saved) {
-            Ok(()) => tracing::info!("saved the player at {}", pos.curr),
-            Err(error) => {
-                tracing::error!("cannot write {}: {}", Self::FILE, error);
-            },
+            } else {
+                names.save_slots(&bag.slots)
+            };
+            let saved = Self::builder()
+                .position(pos.curr.to_array())
+                .velocity(velocity.0.to_array())
+                .yaw(look.yaw)
+                .pitch(pitch)
+                .rear_view(view == PlayerView::Rear)
+                .hotbar(hotbar.index())
+                .inventory(inventory)
+                .carried(bag.carried.and_then(|stack| names.save(stack)))
+                .crafting(names.save_slots(&bag.crafting))
+                .build();
+            match save.write_player(&id.0, &saved) {
+                Ok(()) => tracing::debug!(
+                    "saved player {} at {}",
+                    id.0.as_str(),
+                    pos.curr
+                ),
+                Err(error) => tracing::error!(
+                    "cannot save player {} on entity {}: {}",
+                    id.0.as_str(),
+                    entity,
+                    error
+                ),
+            }
         }
     }
 
-    /// On entering a world, puts a saved player's belongings, view and spawn back and
-    /// keeps the placement for spawning. A new player starts empty-handed.
+    /// Loads the local player's record for the spawn system and restores its camera preference.
     pub(crate) fn restore(
         mut commands: Commands<'_, '_>,
-        mut record: PlayerRecord<'_, '_>,
+        save: Option<Res<'_, WorldSave>>,
+        local_id: Res<'_, LocalIdentity>,
+        mut view: ResMut<'_, PlayerView>,
     ) {
-        let Some(items) = record.items.as_ref().map(|items| &items.0) else {
+        *view = PlayerView::default();
+        let Some(save) = save else {
             return;
         };
-        let saved = match record
-            .save
-            .as_deref()
-            .map(|save| save.read_json::<Self>(Self::FILE))
-        {
-            Some(Ok(saved)) => saved,
-            Some(Err(error)) => {
+        let saved = match save.read_player::<Self>(&local_id.0) {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return,
+            Err(error) => {
                 tracing::error!(
-                    "cannot read {}, starting as a new player: {}",
-                    Self::FILE,
+                    "cannot read player {}, starting as a new player: {}",
+                    local_id.0.as_str(),
                     error
                 );
-                None
+                return;
             },
-            None => None,
         };
-        let Some(saved) = saved else {
-            // The view chosen in a previous world does not carry over.
-            *record.view = PlayerView::default();
-            return;
-        };
-        let names = ItemNames(items);
-        record.inventory.slots = names.load_slots(&saved.inventory);
-        record.inventory.carried =
-            saved.carried.as_ref().and_then(|stack| names.load(stack));
-        record.inventory.crafting = names.load_slots(&saved.crafting);
-        *record.hotbar = HotbarSelection::new(saved.hotbar).unwrap_or_default();
-        *record.view = if saved.rear_view {
-            PlayerView::Rear
-        } else {
-            PlayerView::First
-        };
-        // A pending starter chest searches the spawn again, which finds the same cell.
-        if !saved.starter_chest {
-            commands.insert_resource(SpawnSite(IVec3::from_array(saved.spawn)));
+        if saved.rear_view {
+            *view = PlayerView::Rear;
         }
         tracing::info!(
-            "restored the player at {:?} with {} inventory stacks",
+            "restored player {} at {:?} with {} inventory stacks",
+            local_id.0.as_str(),
             saved.position,
             saved.inventory.len()
         );

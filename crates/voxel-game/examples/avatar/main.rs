@@ -17,8 +17,8 @@ use bevy::{
 use voxel_assets::Items;
 use voxel_game::GamePlugin;
 use voxel_player::{
-    HandSwing, Inventory, Look, OnGround, PhysicsPos, Player, PlayerCamera,
-    PlayerSet, PlayerView, Target, Velocity,
+    HandSwing, Inventory, LocalPlayer, Look, OnGround, PhysicsPos, Player,
+    PlayerCamera, PlayerSet, PlayerView, Target, Velocity,
 };
 use voxel_render::CameraEnvironment;
 use voxel_state::WorldSeed;
@@ -85,7 +85,7 @@ struct Scene<'w, 's> {
         'w,
         's,
         (&'static mut PhysicsPos, &'static mut Look),
-        With<Player>,
+        With<LocalPlayer>,
     >,
     window: Single<
         'w,
@@ -93,7 +93,7 @@ struct Scene<'w, 's> {
         (&'static mut Window, &'static mut CursorOptions),
         With<PrimaryWindow>,
     >,
-    inventory: ResMut<'w, Inventory>,
+    inventory: Single<'w, 's, &'static mut Inventory, With<LocalPlayer>>,
     items: Res<'w, Items>,
 }
 
@@ -213,7 +213,7 @@ impl Frame {
     /// back at the wall for the strikes.
     fn aim(
         frame: Res<'_, Frame>,
-        mut looks: Query<'_, '_, &mut Look, With<Player>>,
+        mut looks: Query<'_, '_, &mut Look, With<LocalPlayer>>,
     ) {
         let (yaw, pitch) = match frame.0 {
             34 => (std::f32::consts::PI - 49f32.to_radians(), -0.22),
@@ -298,7 +298,7 @@ impl Frame {
 struct Capture<'w, 's> {
     target: Res<'w, Target>,
     view: Res<'w, PlayerView>,
-    swing: Res<'w, HandSwing>,
+    swing: Single<'w, 's, &'static HandSwing, With<LocalPlayer>>,
     time: Res<'w, Time<Virtual>>,
     camera: Query<
         'w,
@@ -306,8 +306,12 @@ struct Capture<'w, 's> {
         (&'static Transform, &'static CameraEnvironment),
         With<PlayerCamera>,
     >,
-    movement:
-        Query<'w, 's, (&'static Velocity, &'static OnGround), With<Player>>,
+    movement: Query<
+        'w,
+        's,
+        (&'static Velocity, &'static OnGround),
+        With<LocalPlayer>,
+    >,
 }
 
 impl Capture<'_, '_> {

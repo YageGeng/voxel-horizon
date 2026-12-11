@@ -10,8 +10,9 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::{ContentFailure, VoxelAssetsPlugin};
 use voxel_player::VoxelPlayerPlugin;
+use voxel_scene::DroppedItemPlugin;
 use voxel_state::{GameState, WorldSeed};
-use voxel_world::{ChunkMap, DroppedItemPlugin, Generator};
+use voxel_world::{ChunkMap, Generator};
 
 /// Loads real block models, tags and items and allows gameplay input without a window backend.
 pub fn player_app(seed: WorldSeed) -> App {

@@ -11,10 +11,10 @@ use voxel_block::{BlockId, Face, TextureRef};
 use voxel_inventory::KnappingPattern;
 use voxel_particles::MiningDebris;
 use voxel_render::ItemSurface;
-use voxel_world::LightFrom;
+use voxel_scene::LightFrom;
 
 use super::{CellRemoved, Knapping};
-use crate::{Player, PlayerCamera};
+use crate::{LocalPlayer, PlayerCamera};
 
 /// The flake being worked while striking, held in front of the eyes.
 #[derive(Component)]
@@ -177,17 +177,20 @@ impl KnapCore {
         reason = "the flake reads the session, the pack, the camera and its assets"
     )]
     pub(super) fn follow(
-        state: Res<'_, Knapping>,
+        player: Option<Single<'_, '_, (Entity, &Knapping), With<LocalPlayer>>>,
         recipes: Option<Res<'_, KnappingRecipes>>,
         items: Option<Res<'_, Items>>,
         blocks: Option<Res<'_, Blocks>>,
         cameras: Query<'_, '_, Entity, With<PlayerCamera>>,
-        players: Query<'_, '_, Entity, With<Player>>,
         mut cores: Query<'_, '_, (Entity, &mut Self, &Mesh3d)>,
         mut assets: CoreAssets<'_, '_>,
         mut commands: Commands<'_, '_>,
     ) {
-        let Some((session, work, recipe)) = state.work(recipes.as_deref())
+        let Some((player, (session, work, recipe))) =
+            player.and_then(|player| {
+                let (entity, state) = *player;
+                Some((entity, state.work(recipes.as_deref())?))
+            })
         else {
             for (core, ..) in &cores {
                 commands.entity(core).despawn();
@@ -206,10 +209,9 @@ impl KnapCore {
         let Ok(camera) = cameras.single() else {
             return;
         };
-        let (Ok(player), Some(item)) = (
-            players.single(),
-            items.as_deref().and_then(|items| items.0.get(session.core)),
-        ) else {
+        let Some(item) =
+            items.as_deref().and_then(|items| items.0.get(session.core))
+        else {
             return;
         };
         let Some(face) = item.model.faces.first() else {

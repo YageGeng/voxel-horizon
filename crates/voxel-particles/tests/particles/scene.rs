@@ -26,10 +26,11 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_particles::{Debris, MiningDebris, WorldParticlePlugin};
 use voxel_render::VoxelRenderPlugin;
+use voxel_scene::VoxelScenePlugin;
 use voxel_state::{AfterLoading, GameState};
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, StreamingAnchor,
-    StreamingConfig, VoxelWorld, VoxelWorldPlugin,
+    StreamingConfig, VoxelWorld,
 };
 
 /// The only visible surfaces belong to particle batches; the chunks still drive lighting and physics.
@@ -66,7 +67,7 @@ impl Scene {
                 .disable::<WinitPlugin>()
                 .disable::<PipelinedRenderingPlugin>(),
         )
-        .add_plugins((VoxelAssetsPlugin, VoxelRenderPlugin, VoxelWorldPlugin, WorldParticlePlugin))
+        .add_plugins((VoxelAssetsPlugin, VoxelRenderPlugin, VoxelScenePlugin, WorldParticlePlugin))
         .insert_resource(AfterLoading(GameState::Title))
         .insert_resource(StreamingConfig::builder().radius(0).max_in_flight(0).build())
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(1)))

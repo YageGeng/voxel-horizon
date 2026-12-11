@@ -9,7 +9,7 @@ use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 use voxel_block::BlockId;
 use voxel_particles::{Debris, MiningDebris, WorldParticlePlugin};
-use voxel_player::{HotbarSelection, Inventory, Item, Target};
+use voxel_player::{HotbarSelection, Item, Target};
 use voxel_render::MiningCracks;
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
@@ -79,12 +79,12 @@ impl Scene {
     /// Puts the pickaxe in the first hotbar slot and holds hotbar slot `slot`.
     fn hold(&mut self, slot: usize) {
         let pickaxe = common::item(&self.0, "stone_pickaxe");
-        let mut inventory = self.0.world_mut().resource_mut::<Inventory>();
+        let mut inventory = common::inventory_mut(&mut self.0);
         if inventory.stack(0).is_none() {
             assert!(inventory.collect_one(pickaxe));
         }
-        self.0
-            .insert_resource(HotbarSelection::new(slot).expect("hotbar slot"));
+        *common::local_component_mut::<HotbarSelection>(&mut self.0) =
+            HotbarSelection::new(slot).expect("hotbar slot");
     }
 
     /// Items of the dropped stacks in the world.
@@ -202,13 +202,7 @@ fn a_wooden_pickaxe_mines_iron_ore_without_a_drop() {
     let hz = 16;
     let mut scene = Scene::new(hz);
     let wooden = common::item(&scene.0, "wooden_pickaxe");
-    assert!(
-        scene
-            .0
-            .world_mut()
-            .resource_mut::<Inventory>()
-            .collect_one(wooden)
-    );
+    assert!(common::inventory_mut(&mut scene.0).collect_one(wooden));
     scene.hold(0);
     let ore = scene.place(FRONT, "iron_ore");
     scene.press();
@@ -238,18 +232,13 @@ fn mining_wears_the_pickaxe_until_it_breaks() {
         }
         scene.release();
         assert_eq!(scene.block(FRONT), BlockId::AIR, "{kind} never broke");
-        let inventory = scene.0.world().resource::<Inventory>();
+        let inventory = common::inventory(&scene.0);
         inventory.stack(0).map(|stack| stack.components.damage)
     };
     assert_eq!(mine(&mut scene, "dirt"), Some(1));
     assert_eq!(mine(&mut scene, "tall_grass"), Some(1));
     assert_eq!(mine(&mut scene, "stone"), Some(2));
-    let worn = scene
-        .0
-        .world_mut()
-        .resource_mut::<Inventory>()
-        .slots
-        .wear(0, 128);
+    let worn = common::inventory_mut(&mut scene.0).slots.wear(0, 128);
     assert!(!worn, "130 of 131 uses leave one");
     assert_eq!(mine(&mut scene, "stone"), None);
 }
@@ -415,11 +404,7 @@ fn a_new_occluder_on_the_deadline_protects_the_old_target() {
         .block_by_name("log")
         .unwrap();
     assert!(
-        scene
-            .0
-            .world_mut()
-            .resource_mut::<voxel_player::Inventory>()
-            .collect_one(Item::new(log, 64))
+        common::inventory_mut(&mut scene.0).collect_one(Item::new(log, 64))
     );
     scene.press();
     scene.frames(95);
@@ -456,8 +441,7 @@ fn third_person_keeps_the_eye_ray_and_mining_deadline() {
     scene.press();
     scene.frames(24);
     let phase = |app: &App| {
-        app.world()
-            .resource::<voxel_player::HandSwing>()
+        common::local_component::<voxel_player::HandSwing>(app)
             .phase(app.world().resource::<Time<Virtual>>().elapsed())
             .unwrap()
     };
@@ -497,8 +481,7 @@ fn tap_swings_without_a_target_and_settles() {
     }
     scene.frames(1);
     let swinging = |app: &App| {
-        app.world()
-            .resource::<voxel_player::HandSwing>()
+        common::local_component::<voxel_player::HandSwing>(app)
             .phase(app.world().resource::<Time<Virtual>>().elapsed())
             .is_some()
     };
@@ -530,8 +513,7 @@ fn focus_loss_cancels_the_hand_until_a_new_press() {
     scene.place(FRONT, "stone");
     scene.press();
     let swinging = |app: &App| {
-        app.world()
-            .resource::<HandSwing>()
+        common::local_component::<HandSwing>(app)
             .phase(app.world().resource::<Time<Virtual>>().elapsed())
             .is_some()
     };
@@ -585,8 +567,7 @@ fn rapid_double_tap_finishes_two_strokes() {
     }
     scene.frames(6);
     let phase = |app: &App| {
-        app.world()
-            .resource::<voxel_player::HandSwing>()
+        common::local_component::<voxel_player::HandSwing>(app)
             .phase(app.world().resource::<Time<Virtual>>().elapsed())
     };
     assert!(phase(&scene.0).is_some());

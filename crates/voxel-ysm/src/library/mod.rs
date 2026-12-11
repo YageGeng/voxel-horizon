@@ -102,6 +102,26 @@ pub struct Library {
 }
 
 impl Library {
+    /// Indexes one archive using its original filename, even in a content-addressed cache.
+    pub fn archive(path: &Path, filename: &str, locale: &str) -> Self {
+        let mut scan = Scan {
+            root: path.parent().unwrap_or(path),
+            locale,
+            library: Self::default(),
+        };
+        scan.zip(path, None);
+        for entry in &mut scan.library.entries {
+            let suffix =
+                entry.id.split_once('/').map_or("", |(_, inner)| inner);
+            entry.id = if suffix.is_empty() {
+                filename.to_owned()
+            } else {
+                format!("{filename}/{suffix}")
+            };
+        }
+        scan.library
+    }
+
     /// Finds every model and pack in `dir`, naming packs in language `locale` (such as
     /// `zh_cn`). Entries that cannot be read are skipped.
     #[must_use]
