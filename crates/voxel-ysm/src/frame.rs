@@ -12,6 +12,14 @@ pub(crate) trait YsmFrame {
     /// A Bedrock rotation in degrees as radians with X and Y negated.
     fn bedrock_rotation(self) -> Vec3;
 
+    /// The Bedrock point in pixels of a point in YSM's frame: [`Self::bedrock_point`]
+    /// undone.
+    fn to_bedrock_point(self) -> Vec3;
+
+    /// The Bedrock rotation in degrees of a rotation in YSM's frame:
+    /// [`Self::bedrock_rotation`] undone.
+    fn to_bedrock_rotation(self) -> Vec3;
+
     /// The quaternion of a rotation in YSM's frame.
     fn euler_quat(self) -> Quat;
 
@@ -30,6 +38,18 @@ impl YsmFrame for Vec3 {
             -self.x.to_radians(),
             -self.y.to_radians(),
             self.z.to_radians(),
+        )
+    }
+
+    fn to_bedrock_point(self) -> Vec3 {
+        Vec3::new(-self.x, self.y, self.z) * 16.
+    }
+
+    fn to_bedrock_rotation(self) -> Vec3 {
+        Vec3::new(
+            -self.x.to_degrees(),
+            -self.y.to_degrees(),
+            self.z.to_degrees(),
         )
     }
 

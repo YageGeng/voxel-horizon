@@ -1,0 +1,61 @@
+//! Loads every model in a model folder as the game would, filling missing animations from
+//! the built-in model, and prints what each load reports, for checking community packs
+//! against this runtime.
+//!
+//! `cargo run -p voxel-ysm --example ysm_report -- <model-folder>`
+
+use std::path::{Path, PathBuf};
+
+use voxel_ysm::library::{Entry, Library};
+use voxel_ysm::pack::{Fallback, Manifest, Pack, PackError};
+
+/// The built-in model, whose animations complete the others'.
+const BUILTIN: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/ysm/default");
+
+/// Builds the model `entry` names, as the game does.
+fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
+    let manifest = Manifest::parse(&entry.source.manifest()?)?;
+    let files = entry.source.read(&manifest.files())?;
+    let (pack, diagnostics) = Pack::build(manifest, &files, Some(fallback))?;
+    let animations = pack.animations.names().count();
+    let bones = pack.main.skeleton.bones.len();
+    let mut report = format!("ok: {bones} bones, {animations} animations");
+    if let Some(summary) = diagnostics.summary() {
+        report.push_str("\n    ");
+        report.push_str(&summary);
+    }
+    Ok(report)
+}
+
+/// Reports on every model in the folder named by the first argument.
+fn main() {
+    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: ysm_report <model-folder>");
+        std::process::exit(2);
+    };
+    let fallback = Fallback::read_dir(Path::new(BUILTIN))
+        .expect("the built-in model's animations");
+    let library = Library::scan(&dir, "zh_cn");
+    println!(
+        "{} models in {} packs under {}",
+        library.entries.len(),
+        library.packs.len(),
+        dir.display()
+    );
+    for entry in &library.entries {
+        let pack = entry
+            .pack
+            .and_then(|pack| library.packs.get(pack))
+            .map_or(String::new(), |pack| format!(" [{}]", pack.name));
+        let (name, report) = match &entry.meta {
+            Err(error) => ("", format!("unreadable index: {error}")),
+            Ok(meta) => (
+                meta.metadata.name.as_str(),
+                build(entry, &fallback)
+                    .unwrap_or_else(|error| format!("cannot load: {error}")),
+            ),
+        };
+        println!("{}{pack} {name}\n    {report}", entry.id);
+    }
+}

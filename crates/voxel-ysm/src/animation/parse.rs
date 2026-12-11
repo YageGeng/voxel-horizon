@@ -232,7 +232,12 @@ impl Reader<'_, '_> {
         place: &Place<'_>,
         time: f32,
     ) -> Option<Program> {
-        match Program::compile(src, self.ctx.layout, self.ctx.unknown) {
+        match Program::compile_for(
+            src,
+            self.ctx.layout,
+            self.ctx.unknown,
+            Some(self.skeleton),
+        ) {
             Ok(program) => Some(program),
             Err(error) => {
                 // Formatted only here: nearly every expression compiles.

@@ -28,10 +28,11 @@ pub(super) enum Kind {
     End,
 }
 
-/// Operators and punctuation, longest first so `??` wins over `?`.
-const SYMBOLS: [&str; 26] = [
+/// Operators and punctuation, longest first so `??` wins over `?`. A `.` reaches this list
+/// only outside numbers (`.5`) and names (`v.a.b`): a member, as in `ysm.bone_rot('a').x`.
+const SYMBOLS: [&str; 27] = [
     "??", "==", "!=", "<=", ">=", "&&", "||", "->", "(", ")", "{", "}", "[",
-    "]", ",", ";", "?", ":", "=", "<", ">", "!", "+", "-", "*", "/",
+    "]", ",", ";", "?", ":", "=", "<", ">", "!", "+", "-", "*", "/", ".",
 ];
 
 impl Token {

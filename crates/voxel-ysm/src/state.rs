@@ -1,6 +1,7 @@
 //! What an entity looks like to its animations this frame: the numbers behind `query.*`,
 //! `ysm.*` and `ctrl.*`.
 
+use glam::{Vec2, Vec3};
 use typed_builder::TypedBuilder;
 
 /// The entity's state for one frame, in YSM's units: speeds in blocks per second, angles in
@@ -64,6 +65,22 @@ pub struct EntityState {
     /// The main hand is swinging.
     #[builder(default)]
     pub swinging: bool,
+    /// Where the feet are in the world, in blocks.
+    #[builder(default)]
+    pub position: Vec3,
+    /// How far the entity moved this frame, in blocks.
+    #[builder(default)]
+    pub position_delta: Vec3,
+    /// This frame's horizontal movement along the view, as unit components: x to the right,
+    /// y forward; zero while standing.
+    #[builder(default)]
+    pub input: Vec2,
+    /// The view's yaw in degrees, in the same convention as `body_yaw`.
+    #[builder(default)]
+    pub view_yaw: f32,
+    /// The world's game ticks since its first sunrise.
+    #[builder(default)]
+    pub time_stamp: f32,
 }
 
 /// Horizontal speed in blocks per second above which the entity counts as moving.

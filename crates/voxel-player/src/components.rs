@@ -123,6 +123,58 @@ impl Look {
     pub fn direction(self) -> Vec3 {
         self.rotation() * Vec3::NEG_Z
     }
+
+    /// `displacement`'s horizontal part along this view as unit components, x to the
+    /// right and y forward (the convention of [`MoveIntent::wish`]); zero when it is under
+    /// 1e-4 blocks, as YSM's movement input.
+    #[must_use]
+    pub(crate) fn relative_input(self, displacement: Vec3) -> Vec2 {
+        let local = Quat::from_rotation_y(-self.yaw) * displacement;
+        let input = Vec2::new(local.x, -local.z);
+        if input.length() < 1e-4 {
+            Vec2::ZERO
+        } else {
+            input.normalize()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use super::*;
+
+    /// Movement is split along the view: forward and right are positive, standing is zero.
+    #[test]
+    fn input_is_relative_to_the_view() {
+        let near =
+            |a: Vec2, b: Vec2| assert!((a - b).length() < 1e-4, "{a} != {b}");
+        near(
+            Look::default().relative_input(Vec3::new(0., 0., -0.1)),
+            Vec2::new(0., 1.),
+        );
+        near(
+            Look::default().relative_input(Vec3::new(0.1, 0., 0.)),
+            Vec2::new(1., 0.),
+        );
+        near(
+            Look {
+                yaw: FRAC_PI_2,
+                pitch: 0.,
+            }
+            .relative_input(Vec3::new(-0.1, 0., 0.)),
+            Vec2::new(0., 1.),
+        );
+        near(
+            Look { yaw: 1., pitch: 0. }.relative_input(Vec3::new(0., 0.5, 0.)),
+            Vec2::ZERO,
+        );
+        near(
+            Look { yaw: 1., pitch: 0. }.relative_input(Vec3::ZERO),
+            Vec2::ZERO,
+        );
+    }
 }
 
 /// Perspective of the player-controlled camera, retained during spectator mode.

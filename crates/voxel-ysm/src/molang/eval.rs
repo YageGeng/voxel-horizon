@@ -1,9 +1,11 @@
 //! Tree-walking evaluation with YSM 2.x semantics.
 
+use glam::Vec3;
+
 use super::Env;
 use super::Value;
 use super::builtin::Function;
-use super::parser::{BinOp, Expr, Stmt, Target};
+use super::parser::{BinOp, BoneQuery, Expr, Stmt, Target};
 
 /// The most arguments any builtin function reads.
 const MAX_ARGS: usize = 3;
@@ -72,8 +74,13 @@ impl<'e, 'a> Machine<'e, 'a> {
                 .get(usize::from(*slot))
                 .cloned()
                 .unwrap_or_default(),
-            Expr::Builtin(builtin) => Value::Number(builtin.read(self.env)),
+            Expr::Builtin(builtin) => builtin.value(self.env),
             Expr::Call(function, args) => self.call(*function, args)?,
+            Expr::Member(value, axis) => match self.eval(value)? {
+                Value::Vector(vector) => Value::from(vector[*axis]),
+                _ => Value::Unset,
+            },
+            Expr::Bone(query, bone) => self.bone(*query, *bone),
             Expr::System(kind, slot, args) => {
                 let [input, params @ ..] = self.args::<4>(args)?;
                 Value::from(
@@ -166,16 +173,58 @@ impl<'e, 'a> Machine<'e, 'a> {
                 Value::from(values.get(1).copied().unwrap_or(0.))
             },
             Function::Inert => Value::Number(0.),
+            Function::Position => {
+                Self::axis(self.env.state.position, values[0])
+            },
+            Function::PositionDelta => {
+                Self::axis(self.env.state.position_delta, values[0])
+            },
         })
     }
 
-    /// `lhs op rhs`. Strings compare as text; everything else as numbers.
+    /// What `query` reads of bone `bone` in the committed pose.
+    fn bone(&self, query: BoneQuery, bone: Option<u16>) -> Value {
+        let read = self
+            .env
+            .bones
+            .zip(bone)
+            .and_then(|(view, bone)| view.read(query, bone));
+        match (read, query) {
+            (Some(vector), _) => Value::Vector(vector),
+            // As in YSM: a missing bone has no rotation, and no position or scale at all.
+            (None, BoneQuery::Rotation) => Value::Vector(Vec3::ZERO),
+            (None, BoneQuery::Position | BoneQuery::Scale) => Value::Unset,
+        }
+    }
+
+    /// Component `axis` (truncated, as YSM does) of `vector`; axes other than 0, 1 and 2
+    /// have no value.
+    fn axis(vector: Vec3, axis: f32) -> Value {
+        let axis = axis.trunc();
+        if !(0. ..=2.).contains(&axis) {
+            return Value::Unset;
+        }
+        #[expect(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "the axis is 0, 1 or 2"
+        )]
+        Value::from(vector[axis as usize])
+    }
+
+    /// `lhs op rhs`. Strings compare as text, vectors by component; everything else as
+    /// numbers.
     #[expect(clippy::float_cmp, reason = "Molang compares numbers exactly")]
     fn binary(&self, op: BinOp, lhs: &Value, rhs: &Value) -> Value {
-        if let (Value::Text(a), Value::Text(b)) = (lhs, rhs) {
+        let same = match (lhs, rhs) {
+            (Value::Text(a), Value::Text(b)) => Some(a == b),
+            (Value::Vector(a), Value::Vector(b)) => Some(a == b),
+            _ => None,
+        };
+        if let Some(same) = same {
             match op {
-                BinOp::Eq => return Value::from(a == b),
-                BinOp::Ne => return Value::from(a != b),
+                BinOp::Eq => return Value::from(same),
+                BinOp::Ne => return Value::from(!same),
                 _ => {},
             }
         }

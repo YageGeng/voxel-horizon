@@ -191,15 +191,13 @@ impl AvatarAssets {
         let Some(rig) = &assets.rig else {
             return;
         };
-        let configs = settings
-            .as_deref()
-            .and_then(|settings| settings.avatar.configs.get(&rig.id));
+        let saved = settings.as_deref().map(|settings| &settings.avatar);
         for (player, look) in &players {
             let camera = cameras
                 .iter()
                 .find(|(_, parent)| parent.parent() == player)
                 .map(|(camera, _)| camera);
-            rig.spawn(&mut commands, player, camera, look.yaw, configs);
+            rig.spawn(&mut commands, player, camera, look.yaw, saved);
             commands.entity(player).insert(HasAvatar);
             tracing::info!("attached avatar {} to player {}", rig.id, player);
         }

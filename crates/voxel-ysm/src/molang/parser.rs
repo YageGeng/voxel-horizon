@@ -8,6 +8,7 @@ use super::builtin::{Builtin, Function};
 use super::lexer::{Kind, Token};
 use super::system::SystemKind;
 use super::{MolangError, Value, VariableLayout};
+use crate::geometry::Skeleton;
 
 /// A statement.
 #[derive(Clone, Debug)]
@@ -54,6 +55,10 @@ pub(super) enum Expr {
     Temp(u16),
     Builtin(Builtin),
     Call(Function, Vec<Expr>),
+    /// Component 0, 1 or 2 (`.x`, `.y`, `.z`) of a vector; anything else gives unset.
+    Member(Box<Expr>, usize),
+    /// A bone query on bone number `Some(n)` of the model, or on a bone it lacks.
+    Bone(BoneQuery, Option<u16>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -97,7 +102,9 @@ impl Expr {
             Self::Const(_)
             | Self::Var(_)
             | Self::Temp(_)
-            | Self::Builtin(_) => {},
+            | Self::Builtin(_)
+            | Self::Bone(..) => {},
+            Self::Member(inner, _) => inner.assigned(out),
             Self::Call(_, args) | Self::System(_, _, args) => {
                 args.iter().for_each(|arg| arg.assigned(out));
             },
@@ -141,6 +148,20 @@ pub(super) struct Parser<'a> {
     /// This program's `t.*` slots.
     #[builder(default)]
     temps: HashMap<String, u16>,
+    /// The model's skeleton, which `ysm.bone_*` names resolve against.
+    #[builder(default)]
+    skeleton: Option<&'a Skeleton>,
+}
+
+/// What a `ysm.bone_*` call reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BoneQuery {
+    /// `ysm.bone_rot`: rest plus animated rotation, in degrees.
+    Rotation,
+    /// `ysm.bone_pos`: the animated position offset, in pixels.
+    Position,
+    /// `ysm.bone_scale`: the animated scale.
+    Scale,
 }
 
 impl<'a> Parser<'a> {
@@ -149,12 +170,14 @@ impl<'a> Parser<'a> {
         tokens: Vec<Token>,
         layout: &'a mut VariableLayout,
         unknown: &'a mut BTreeSet<String>,
+        skeleton: Option<&'a Skeleton>,
     ) -> Self {
         Self::builder()
             .tokens(tokens)
             .pos(0)
             .layout(layout)
             .unknown(unknown)
+            .skeleton(skeleton)
             .build()
     }
 
@@ -285,6 +308,7 @@ impl<'a> Parser<'a> {
                 "*" | "/" => (9, 10),
                 "->" => (11, 12),
                 "[" => (12, 0),
+                "." => (13, 0),
                 _ => break,
             };
             if l_bp < min_bp {
@@ -323,6 +347,19 @@ impl<'a> Parser<'a> {
                 "->" => {
                     self.expr(r_bp)?;
                     Expr::Const(Value::Unset)
+                },
+                "." => {
+                    let Kind::Name(member) = self.peek().clone() else {
+                        return Err(self.error("a member name"));
+                    };
+                    self.pos += 1;
+                    match ["x", "y", "z"]
+                        .iter()
+                        .position(|axis| *axis == member)
+                    {
+                        Some(axis) => Expr::Member(Box::new(lhs), axis),
+                        None => Expr::Const(Value::Unset),
+                    }
                 },
                 // Arrays are not supported: indexing reads unset.
                 "[" => {
@@ -453,6 +490,21 @@ impl<'a> Parser<'a> {
         // Context queries and user functions come with later sub-projects.
         if name.starts_with("c.") || name.starts_with("fn.") {
             return unset;
+        }
+        if let Some(query) = match name.as_str() {
+            "ysm.bone_rot" => Some(BoneQuery::Rotation),
+            "ysm.bone_pos" => Some(BoneQuery::Position),
+            "ysm.bone_scale" => Some(BoneQuery::Scale),
+            _ => None,
+        } {
+            // Resolved now, so a frame reads the pose by index.
+            let index = match args.as_deref() {
+                Some([Expr::Const(Value::Text(bone))]) => {
+                    self.skeleton.and_then(|skeleton| skeleton.find(bone))
+                },
+                _ => None,
+            };
+            return Ok(Expr::Bone(query, index));
         }
         let kind = match name.as_str() {
             "ysm.first_order" => Some(SystemKind::First),

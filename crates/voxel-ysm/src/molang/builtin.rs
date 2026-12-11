@@ -1,7 +1,15 @@
 //! The `query.*`, `ysm.*`, `ctrl.*` and `math.*` names this runtime answers.
 
-use super::Env;
+use std::sync::Arc;
+
+use super::{Env, Value};
 use crate::{EntityState, MainState};
+
+/// Game ticks in a second.
+const TICKS: f32 = 20.;
+
+/// Health and food of a player at full strength: this game has neither yet.
+const FULL: f32 = 20.;
 
 /// A value read from the entity's state or the animation being sampled.
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +21,8 @@ pub(super) enum Builtin {
     /// `ctrl.<state>`: 1 while the main state is this one; `None` for states this game never
     /// enters.
     Ctrl(Option<MainState>),
+    /// `ysm.texture_name`: the texture shown.
+    Texture,
 }
 
 impl Builtin {
@@ -25,9 +35,10 @@ impl Builtin {
         }
         let read: fn(&EntityState) -> f32 = match name {
             "q.anim_time" => return Some(Self::AnimTime),
+            "ysm.texture_name" => return Some(Self::Texture),
             "q.life_time" => |s| s.life_time,
             "q.delta_time" | "ysm.time_delta" => |s| s.delta_time,
-            "q.ground_speed" => |s| s.ground_speed,
+            "q.ground_speed" | "ysm.ground_speed2" => |s| s.ground_speed,
             "q.vertical_speed" => |s| s.vertical_speed,
             "q.yaw_speed" => |s| s.yaw_speed,
             "q.time_of_day" => |s| s.time_of_day,
@@ -46,6 +57,24 @@ impl Builtin {
             "ysm.has_offhand" => |s| f32::from(s.has_offhand),
             "ysm.swinging" => |s| f32::from(s.swinging),
             "ysm.is_player" => |_| 1.,
+            "q.eye_target_y_rotation" => |s| s.view_yaw,
+            "q.eye_target_x_rotation" => |s| s.head_pitch,
+            "q.time_stamp" => |s| s.time_stamp,
+            "ysm.input_horizontal" => |s| s.input.x,
+            "ysm.input_vertical" => |s| s.input.y,
+            // YSM blinks for the last 5 ticks of every 90.
+            "ysm.is_close_eyes" => {
+                |s| f32::from((s.life_time * TICKS).rem_euclid(90.) > 85.)
+            },
+            // No hunger, health, armour or sneaking in this game yet.
+            "ysm.food_level" | "q.health" | "q.max_health" => |_| FULL,
+            "ysm.armor_value"
+            | "ysm.has_helmet"
+            | "ysm.has_chest_plate"
+            | "ysm.has_leggings"
+            | "ysm.has_boots"
+            | "ysm.has_elytra"
+            | "q.is_sneaking" => |_| 0.,
             // No elytra in this game.
             "ysm.elytra_rot_x" | "ysm.elytra_rot_y" | "ysm.elytra_rot_z" => {
                 |_| 0.
@@ -55,12 +84,15 @@ impl Builtin {
         Some(Self::State(read))
     }
 
-    /// The value in `env`: its entity's state, main state or sampled time.
-    pub(super) fn read(self, env: &Env<'_>) -> f32 {
+    /// The value in `env`: its entity's state, main state, sampled time or texture.
+    pub(super) fn value(self, env: &Env<'_>) -> Value {
         match self {
-            Self::AnimTime => env.anim_time,
-            Self::State(read) => read(env.state),
-            Self::Ctrl(ctrl) => f32::from(ctrl == Some(env.main)),
+            Self::AnimTime => Value::Number(env.anim_time),
+            Self::State(read) => Value::Number(read(env.state)),
+            Self::Ctrl(ctrl) => Value::from(ctrl == Some(env.main)),
+            Self::Texture => env
+                .texture
+                .map_or(Value::Unset, |name| Value::Text(Arc::clone(name))),
         }
     }
 }
@@ -74,8 +106,13 @@ pub(super) enum Function {
     /// can be told apart, so the input (the second argument) passes through, as on a
     /// system's first frame.
     Passthrough,
-    /// A side effect this runtime does not perform (particles, sounds, bone queries): 0.
+    /// A side effect this runtime does not perform (particles, sounds, bone colours), or
+    /// a test that never holds here (`q.is_item_name_any`: no vanilla items): 0.
     Inert,
+    /// `q.position(axis)`: the entity's position on axis 0, 1 or 2.
+    Position,
+    /// `q.position_delta(axis)`: how far it moved this frame on axis 0, 1 or 2.
+    PositionDelta,
 }
 
 /// The `math.*` functions.
@@ -118,6 +155,9 @@ impl Function {
         }
         match name {
             "ysm.first_order" | "ysm.second_order" => Some(Self::Passthrough),
+            "q.position" => Some(Self::Position),
+            "q.position_delta" => Some(Self::PositionDelta),
+            "q.is_item_name_any" => Some(Self::Inert),
             "ysm.particle"
             | "ysm.abs_particle"
             | "ysm.play_sound"
@@ -127,9 +167,6 @@ impl Function {
             | "ysm.bone_color"
             | "ysm.bone_glow"
             | "ysm.bone_transparency"
-            | "ysm.bone_pos"
-            | "ysm.bone_rot"
-            | "ysm.bone_scale"
             | "ysm.bone_pivot_abs" => Some(Self::Inert),
             _ => None,
         }

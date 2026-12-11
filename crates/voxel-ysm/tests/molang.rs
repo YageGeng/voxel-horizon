@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use glam::{Vec2, Vec3};
 use voxel_ysm::molang::{Env, MolangError, Program, VariableLayout, Variables};
 use voxel_ysm::{EntityState, MainState};
 
@@ -302,4 +303,74 @@ fn same_name_with_other_inputs_stays_apart() {
         };
         assert_eq!(mirrored, -plain);
     }
+}
+
+/// A component of a value that is not a vector reads 0; dotted names stay variables.
+#[test]
+fn members_of_non_vectors() {
+    assert_eq!(run("v.a = 3; (v.a).x", false), 0.0);
+    assert_eq!(run("v.a.x = 4; v.a.x", false), 4.0);
+    assert_eq!(run("(v.a).w ?? 6", false), 6.0);
+}
+
+/// Bone queries compile without a skeleton and read as missing bones.
+#[test]
+fn bones_without_a_skeleton() {
+    let (value, unknown) = eval(
+        "ysm.bone_rot('a') .x + 7",
+        &EntityState::default(),
+        MainState::Idle,
+        false,
+    );
+    assert_eq!(value, 7.0);
+    assert!(unknown.is_empty(), "{unknown:?}");
+    assert_eq!(run("ysm.bone_pos('a').y ?? 5", false), 5.0);
+}
+
+/// States this game lacks read sensible constants, and computed queries read the state.
+#[test]
+fn survival_constants_and_computed_queries() {
+    let state = EntityState::builder()
+        .position(Vec3::new(1., 2., 3.))
+        .position_delta(Vec3::new(0.1, 0., 0.))
+        .input(Vec2::new(-1., 0.5))
+        .view_yaw(45.)
+        .head_pitch(-10.)
+        .time_stamp(1234.)
+        .life_time(86. / 20.)
+        .ground_speed(3.)
+        .build();
+    let read = |src: &str| eval(src, &state, MainState::Idle, false);
+    for (src, want) in [
+        ("ysm.food_level", 20.),
+        ("q.health", 20.),
+        ("q.max_health", 20.),
+        ("ysm.armor_value", 0.),
+        (
+            "ysm.has_helmet + ysm.has_chest_plate + ysm.has_leggings + ysm.has_boots + ysm.has_elytra",
+            0.,
+        ),
+        ("q.is_sneaking", 0.),
+        ("q.is_item_name_any('mainhand', 'minecraft:bow')", 0.),
+        ("q.position(1)", 2.),
+        ("q.position_delta(0)", 0.1),
+        ("q.position(3) ?? 9", 9.),
+        ("q.position(1.7)", 2.),
+        ("ysm.input_horizontal", -1.),
+        ("ysm.input_vertical", 0.5),
+        ("q.eye_target_y_rotation", 45.),
+        ("q.eye_target_x_rotation", -10.),
+        ("q.time_stamp", 1234.),
+        ("ysm.is_close_eyes", 1.),
+        ("ysm.ground_speed2", 3.),
+    ] {
+        let (value, unknown) = read(src);
+        assert!((value - want).abs() < 1e-5, "{src}: {value}");
+        assert!(unknown.is_empty(), "{src}: {unknown:?}");
+    }
+    let open = EntityState::builder().life_time(1.).build();
+    assert_eq!(
+        eval("ysm.is_close_eyes", &open, MainState::Idle, false).0,
+        0.
+    );
 }

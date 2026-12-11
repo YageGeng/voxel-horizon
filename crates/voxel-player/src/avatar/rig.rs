@@ -1,7 +1,6 @@
 //! The avatar's bones: one entity per bone under a root on the player's feet, skinned by one
 //! mesh, posed every frame by the pack's controllers.
 
-use std::collections::BTreeMap;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use super::context::{AvatarContext, BodyYaw, PlayerParts};
 use super::first_person::{FIRST_PERSON_SCALE, FirstPersonArms, Limb};
 use super::state::HeldHands;
 use super::{FirstPersonGrip, Hand, HandGrip};
-use crate::Player;
+use crate::{AvatarSettings, Player};
 
 /// Marks a player that wears an avatar.
 #[derive(Clone, Copy, Component, Debug, Default)]
@@ -188,7 +187,7 @@ impl AvatarRig {
         player: Entity,
         camera: Option<Entity>,
         yaw: f32,
-        configs: Option<&BTreeMap<String, f32>>,
+        saved: Option<&AvatarSettings>,
     ) {
         let properties = &self.pack.properties;
         let root = commands
@@ -210,9 +209,13 @@ impl AvatarRig {
             Arc::clone(&self.pack),
             u64::from(player.index_u32()),
         );
+        let configs = saved.and_then(|saved| saved.configs.get(&self.id));
         for (name, value) in configs.into_iter().flatten() {
             animator.set_variable(name, *value);
         }
+        animator.set_texture(
+            self.texture_name(saved.map_or("", |saved| &saved.texture)),
+        );
         commands.entity(root).insert((
             AvatarRoot {
                 pack: Arc::clone(&self.pack),
@@ -282,7 +285,7 @@ impl AvatarRoot {
             let Ok(parts) = players.get(parent.parent()) else {
                 continue;
             };
-            let (_, _, velocity, _, look) = parts;
+            let (_, _, velocity, _, look, _) = parts;
             body.follow(look.yaw, velocity.0, dt);
             transform.rotation = Quat::from_rotation_y(body.yaw);
             let state = context.state(parts, *body);

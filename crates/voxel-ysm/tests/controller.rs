@@ -522,3 +522,67 @@ fn variables_by_name() {
     rig.animator.run(&program);
     assert_eq!(rig.animator.variable("v.a"), Some(3.));
 }
+
+/// `ysm.bone_rot`, `bone_pos` and `bone_scale` read the previous frame's pose in the units
+/// keyframes use, and missing bones read zero or nothing.
+#[test]
+fn bone_queries_read_the_previous_pose() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"bones":{
+            "Head":{"rotation":[30,0,0],"position":[0,2,0],"scale":[1.5,1.5,1.5]},
+            "Body":{"rotation":["ysm.bone_rot('head').x",0,0]},
+            "RightArm":{"rotation":["-ysm.bone_pos('Head').y * 10",0,0]},
+            "Head2":{"rotation":["ysm.bone_scale('Head').x * 10 + ysm.bone_rot('Nope').x",0,0]}}}}"#,
+    );
+    rig.step(0.01);
+    near(rig.pitch("Body"), 0.);
+    rig.run(0.1);
+    near(rig.pitch("Body"), 30.);
+    near(rig.pitch("RightArm"), -20.);
+    near(rig.pitch("Head2"), 15.);
+}
+
+/// The arms' programs read the arm model's pose, not the body's.
+#[test]
+fn arm_bone_queries_read_the_arm_pose() {
+    let pack = pack_with_arm(
+        &format!(r#"{{"idle":{}}}"#, hold("Head", 30.)),
+        Some(
+            r#"{"parallel0":{"loop":true,"bones":{"RightArm":{"rotation":["ysm.bone_rot('Head').x + 5",0,0]}}}}"#,
+        ),
+    );
+    let mut animator = Animator::new(Arc::clone(&pack), 1);
+    let (state, hand) = (
+        EntityState::builder().on_ground(true).build(),
+        HandInput::default(),
+    );
+    let input = FrameInput::builder()
+        .state(&state)
+        .main_hand(&hand)
+        .off_hand(&hand)
+        .dt(0.01)
+        .build();
+    for _ in 0..10 {
+        animator.update(&input);
+        animator.update_arm(&input);
+    }
+    let arm = &pack.arm.as_ref().expect("an arm model").skeleton;
+    let bone = arm.find("RightArm").expect("the arm bone");
+    let pose = animator.update_arm(&input).expect("an arm pose");
+    // The arm skeleton has no `Head`, so the query reads a missing bone: 0 + 5.
+    near(-pose.bone(bone).rotation.x.to_degrees(), 5.);
+}
+
+/// `ysm.texture_name` follows the texture set on the animator.
+#[test]
+fn texture_name_follows_the_shown_texture() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"bones":{"Head":{"rotation":["ysm.texture_name == 'pink' ? 20 : 10",0,0]}}}}"#,
+    );
+    rig.run(0.1);
+    near(rig.pitch("Head"), 10.);
+    rig.animator.set_texture("pink");
+    assert_eq!(rig.animator.texture(), "pink");
+    rig.run(0.1);
+    near(rig.pitch("Head"), 20.);
+}

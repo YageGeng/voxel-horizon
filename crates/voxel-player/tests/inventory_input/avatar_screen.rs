@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{capture, click_named, common, named, tap};
 use common::{press, settle};
-use voxel_player::{AvatarLibrary, GameSettings, PlayerView};
+use voxel_player::{AvatarLibrary, AvatarRoot, GameSettings, PlayerView};
 
 /// A player wearing the built-in model, with `copy` and a broken `bad` in the model folder
 /// of test `name`, and a captured cursor.
@@ -126,4 +126,26 @@ fn reopening_keeps_the_view() {
     assert!(named(&mut app, "Avatar screen").is_some(), "open again");
     tap(&mut app, KeyCode::Escape);
     assert_eq!(view(&app), PlayerView::Rear);
+}
+
+/// Changing the texture on the screen reaches the animations' `ysm.texture_name`.
+#[test]
+fn texture_change_reaches_the_animator() {
+    let (mut app, window) = avatar_scene("screen-texture-name");
+    tap(&mut app, KeyCode::KeyY);
+    click_named(&mut app, window, "Avatar texture", PointerButton::Primary);
+    app.update();
+    let chosen = app
+        .world()
+        .resource::<GameSettings>()
+        .avatar
+        .texture
+        .clone();
+    assert!(!chosen.is_empty());
+    let world = app.world_mut();
+    let root = world
+        .query::<&AvatarRoot>()
+        .single(world)
+        .expect("one avatar");
+    assert_eq!(root.animator().texture(), chosen);
 }

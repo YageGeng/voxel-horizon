@@ -14,7 +14,7 @@ use super::state::Classifier;
 use super::{ArmsOverride, ExtraLock, Hand, KnapArms};
 use crate::{
     CameraMode, HotbarSelection, InWater, Inventory, Look, MoveIntent,
-    OnGround, PlayerView, Velocity,
+    OnGround, PhysicsPos, PlayerView, Velocity,
 };
 
 /// Horizontal speed in blocks per second above which the body counts as moving.
@@ -92,6 +92,7 @@ pub(super) type PlayerParts = (
     &'static Velocity,
     &'static MoveIntent,
     &'static Look,
+    &'static PhysicsPos,
 );
 
 /// Everything besides the player's components that the animations read.
@@ -137,12 +138,13 @@ impl AvatarContext<'_> {
     /// This frame's state of a player made of `parts` whose body has turned to `body`.
     pub(super) fn state(
         &self,
-        (ground, water, velocity, intent, look): (
+        (ground, water, velocity, intent, look, position): (
             &OnGround,
             &InWater,
             &Velocity,
             &MoveIntent,
             &Look,
+            &PhysicsPos,
         ),
         body: BodyYaw,
     ) -> EntityState {
@@ -150,7 +152,9 @@ impl AvatarContext<'_> {
         let speed = velocity.0.xz().length();
         let moving = speed > MOVING;
         let swing = self.stroke(Hand::Main);
-        let tick = self.day.as_ref().map_or(0, |day| day.ticks % DAY_TICKS);
+        let ticks = self.day.as_ref().map_or(0, |day| day.ticks);
+        let tick = ticks % DAY_TICKS;
+        let moved = velocity.0 * dt;
         EntityState::builder()
             .life_time(self.time.elapsed_secs())
             .delta_time(dt)
@@ -172,6 +176,11 @@ impl AvatarContext<'_> {
             .has_mainhand(self.held(Hand::Main).is_some())
             .has_offhand(self.held(Hand::Off).is_some())
             .swinging(swing.is_some())
+            .position(position.curr)
+            .position_delta(moved)
+            .input(look.relative_input(moved))
+            .view_yaw(look.yaw.to_degrees())
+            .time_stamp(ticks as f32)
             .build()
     }
 

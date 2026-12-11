@@ -9,7 +9,7 @@ use std::sync::Arc;
 use typed_builder::TypedBuilder;
 
 use crate::animation::AnimationSet;
-use crate::molang::{Env, Program, Variables};
+use crate::molang::{BoneView, Env, Program, Variables};
 use crate::pack::Pack;
 use crate::pose::Pose;
 use crate::{EntityState, MainState};
@@ -90,6 +90,9 @@ pub struct Animator {
     pack: Arc<Pack>,
     /// The body's `v.*` values.
     vars: Variables,
+    /// The name of the texture shown, for `ysm.texture_name`.
+    #[builder(default)]
+    texture: Arc<str>,
     /// The first-person arms' `v.*` values.
     arm_vars: Variables,
     /// The entity's random source.
@@ -213,6 +216,17 @@ impl Animator {
         self.extra.stop();
     }
 
+    /// Shows texture `name` to the animations as `ysm.texture_name`.
+    pub fn set_texture(&mut self, name: &str) {
+        self.texture = Arc::from(name);
+    }
+
+    /// The name of the texture the animations see.
+    #[must_use]
+    pub fn texture(&self) -> &str {
+        &self.texture
+    }
+
     /// The extra animation playing, if any.
     #[must_use]
     pub fn extra_playing(&self) -> Option<&str> {
@@ -250,6 +264,7 @@ impl Animator {
                 .anim_time(0.)
                 .rng(&mut self.rng)
                 .legacy_division(self.pack.properties.legacy)
+                .texture(&self.texture)
                 .build();
             program.eval(&mut env);
         }
@@ -294,6 +309,11 @@ impl Animator {
             .anim_time(0.)
             .rng(&mut self.rng)
             .legacy_division(self.pack.properties.legacy)
+            .texture(&self.texture)
+            .bones(BoneView {
+                skeleton: &self.pack.main.skeleton,
+                pose: &self.committed,
+            })
             .build();
         let mut frame = Frame {
             env: &mut env,
@@ -360,8 +380,10 @@ impl Animator {
     /// Runs the first-person arms' parallel layers for one frame; `None` without an arm
     /// model.
     pub fn update_arm(&mut self, input: &FrameInput<'_>) -> Option<&Pose> {
-        let bones = self.pack.arm.as_ref()?.skeleton.bones.len();
+        let arm = self.pack.arm.as_ref()?;
+        let bones = arm.skeleton.bones.len();
         self.arm_vars.begin(input.dt);
+        self.arm_committed.clone_from(&self.arm_pose);
         let mut env = Env::builder()
             .vars(&mut self.arm_vars)
             .state(input.state)
@@ -369,8 +391,12 @@ impl Animator {
             .anim_time(0.)
             .rng(&mut self.rng)
             .legacy_division(self.pack.properties.legacy)
+            .texture(&self.texture)
+            .bones(BoneView {
+                skeleton: &arm.skeleton,
+                pose: &self.arm_committed,
+            })
             .build();
-        self.arm_committed.clone_from(&self.arm_pose);
         let mut frame = Frame {
             env: &mut env,
             dt: input.dt,

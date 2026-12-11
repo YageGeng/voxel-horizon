@@ -10,8 +10,11 @@ mod system;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use glam::Vec3;
 use typed_builder::TypedBuilder;
 
+use crate::geometry::Skeleton;
+use crate::pose::Pose;
 use crate::{EntityState, MainState};
 use parser::{Expr, Parser, Stmt};
 use system::Systems;
@@ -27,6 +30,8 @@ pub enum Value {
     Number(f32),
     /// A single-quoted string.
     Text(Arc<str>),
+    /// A vector, such as a bone's rotation; `.x`, `.y` and `.z` read its components.
+    Vector(Vec3),
 }
 
 impl Value {
@@ -35,7 +40,7 @@ impl Value {
     pub fn number(&self) -> f32 {
         match self {
             Self::Number(n) => *n,
-            Self::Unset | Self::Text(_) => 0.,
+            Self::Unset | Self::Text(_) | Self::Vector(_) => 0.,
         }
     }
 
@@ -46,6 +51,7 @@ impl Value {
             Self::Unset => false,
             Self::Number(n) => *n != 0.,
             Self::Text(text) => !text.is_empty(),
+            Self::Vector(_) => true,
         }
     }
 }
@@ -186,6 +192,39 @@ pub struct Env<'a> {
     pub rng: &'a mut fastrand::Rng,
     /// YSM 2.x division: `x / 0` is 0 (models whose `origin_ver` is below 3).
     pub legacy_division: bool,
+    /// The model's bones as last committed, for `ysm.bone_*`; without them every bone
+    /// reads as missing.
+    #[builder(default, setter(strip_option))]
+    pub bones: Option<BoneView<'a>>,
+    /// The name of the texture shown, for `ysm.texture_name`.
+    #[builder(default, setter(strip_option))]
+    pub texture: Option<&'a Arc<str>>,
+}
+
+/// A skeleton and a pose of it, which `ysm.bone_rot`, `bone_pos` and `bone_scale` read.
+#[derive(Clone, Copy, Debug)]
+pub struct BoneView<'a> {
+    /// The bones' rest transforms.
+    pub skeleton: &'a Skeleton,
+    /// Each bone's offset from rest: the previous frame's.
+    pub pose: &'a Pose,
+}
+
+impl BoneView<'_> {
+    /// What `query` reads of bone `bone`, in the units keyframes are written in; `None`
+    /// for a bone the skeleton lacks.
+    fn read(self, query: parser::BoneQuery, bone: u16) -> Option<Vec3> {
+        use crate::frame::YsmFrame as _;
+        let rest = self.skeleton.bones.get(usize::from(bone))?;
+        let offset = self.pose.bone(bone);
+        Some(match query {
+            parser::BoneQuery::Rotation => {
+                (rest.rotation + offset.rotation).to_bedrock_rotation()
+            },
+            parser::BoneQuery::Position => offset.position.to_bedrock_point(),
+            parser::BoneQuery::Scale => offset.scale,
+        })
+    }
 }
 
 /// Source that does not compile.
@@ -224,8 +263,20 @@ impl Program {
         layout: &mut VariableLayout,
         unknown: &mut BTreeSet<String>,
     ) -> Result<Self, MolangError> {
+        Self::compile_for(src, layout, unknown, None)
+    }
+
+    /// [`Self::compile`] for a program of a model with `skeleton`, whose `ysm.bone_*` calls
+    /// name its bones; without one every bone reads as missing.
+    pub(crate) fn compile_for(
+        src: &str,
+        layout: &mut VariableLayout,
+        unknown: &mut BTreeSet<String>,
+        skeleton: Option<&Skeleton>,
+    ) -> Result<Self, MolangError> {
         let tokens = lexer::Token::tokenize(src)?;
-        let (body, temps) = Parser::new(tokens, layout, unknown).program()?;
+        let (body, temps) =
+            Parser::new(tokens, layout, unknown, skeleton).program()?;
         Ok(Self { body, temps })
     }
 

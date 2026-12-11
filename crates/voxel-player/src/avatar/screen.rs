@@ -10,6 +10,7 @@ use voxel_assets::Translations;
 
 use super::assets::AvatarAssets;
 use super::library::AvatarLibrary;
+use super::rig::AvatarRoot;
 use crate::menu::{InventoryMenu, MenuControls, Screen};
 use crate::settings::{CycleClick, Skin};
 use crate::theme::{ACCENT, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, WARNING};
@@ -382,6 +383,7 @@ impl AvatarScreen {
         assets: Res<'_, AvatarAssets>,
         mut settings: ResMut<'_, GameSettings>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
+        mut roots: Query<'_, '_, &mut AvatarRoot>,
     ) {
         if controls.get(event.entity) != Ok(&AvatarControl::Texture) {
             return;
@@ -401,6 +403,9 @@ impl AvatarScreen {
             return;
         };
         rig.show_texture(next, &mut materials);
+        for mut root in &mut roots {
+            root.animator_mut().set_texture(next);
+        }
         settings.avatar.texture = next.to_owned();
         tracing::info!("player model texture {}", next);
     }
