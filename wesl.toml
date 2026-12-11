@@ -5,5 +5,6 @@ root = "assets/shaders"
 [dependencies]
 bevy_pbr = { path = "target/wesl/bevy_pbr" }
 bevy_render = { path = "target/wesl/bevy_render" }
+bevy_ui_render = { path = "target/wesl/bevy_ui_render" }
 constants = { path = "target/wesl/constants" }
 voxel_render = { path = "target/wesl/voxel_render" }

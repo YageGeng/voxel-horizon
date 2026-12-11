@@ -9,7 +9,9 @@ use crate::Inventory;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, MenuLayout, Slot};
 use crate::settings::LocalizedText;
-use crate::theme::{ACCENT, GlassScreen, TEXT_BRIGHT, TEXT_DIM, glass, popup};
+use crate::theme::{
+    DIVIDER, GlassScreen, TEXT_DIM, TEXT_ON_DARK, TEXT_SHADOW, hud_bar, popup,
+};
 use bevy::prelude::*;
 use voxel_assets::GameState;
 use voxel_inventory::{MenuSlot, Section, SectionKind};
@@ -58,8 +60,9 @@ impl InventoryHud {
             .spawn((
                 Text::default(),
                 Pickable::IGNORE,
-                TextFont::from_font_size(16.),
-                TextShadow::default(),
+                TextFont::from_font_size(15.),
+                TextColor(TEXT_ON_DARK),
+                TEXT_SHADOW,
                 Node {
                     position_type: PositionType::Absolute,
                     right: px(1),
@@ -78,30 +81,35 @@ impl InventoryHud {
                 DespawnOnExit(GameState::InGame),
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: px(5),
+                    bottom: px(10),
                     width: percent(100),
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
             ))
             .id();
-        // The hotbar's glass frame, which the off-hand cell shares.
+        // Anchor both frames to the same edge while only the hotbar affects centering.
+        let anchor = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Relative,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                ChildOf(root),
+            ))
+            .id();
+        // Both groups of HUD slots share the same frame and spacing.
         let frame = Node {
-            padding: UiRect::all(px(4)),
+            padding: UiRect::all(px(5)),
+            column_gap: px(4),
             border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(6)),
+            border_radius: BorderRadius::all(px(8)),
             ..default()
         };
         let bar = commands
-            .spawn((
-                Node {
-                    column_gap: px(3),
-                    ..frame.clone()
-                },
-                glass(12.),
-            ))
+            .spawn((frame.clone(), hud_bar(), ChildOf(anchor)))
             .id();
-        commands.entity(root).add_child(bar);
         for index in 0..Inventory::HOTBAR {
             let slot =
                 InventorySlot::spawn(&mut commands, Slot::Player(index), None);
@@ -116,11 +124,12 @@ impl InventoryHud {
                 Node {
                     position_type: PositionType::Absolute,
                     right: percent(100),
+                    top: px(0),
                     margin: UiRect::right(px(8)),
                     ..frame
                 },
-                glass(12.),
-                ChildOf(bar),
+                hud_bar(),
+                ChildOf(anchor),
             ))
             .id();
         let slot = InventorySlot::spawn(
@@ -141,14 +150,13 @@ impl InventoryHud {
                 },
             ))
             .id();
-        // Four ticks around an open center and a cyan dot, outlined dark so they read on snow
-        // and sky alike: left, top, width and height from the screen center.
-        for (left, top, width, height, color) in [
-            (-9., -1., 6., 2., TEXT_BRIGHT),
-            (3., -1., 6., 2., TEXT_BRIGHT),
-            (-1., -9., 2., 6., TEXT_BRIGHT),
-            (-1., 3., 2., 6., TEXT_BRIGHT),
-            (-1., -1., 2., 2., ACCENT),
+        // Dark outlines keep the four ticks and center dot legible over snow and sky.
+        for (left, top, width, height) in [
+            (-9., -1., 6., 2.),
+            (3., -1., 6., 2.),
+            (-1., -9., 2., 6.),
+            (-1., 3., 2., 6.),
+            (-1., -1., 2., 2.),
         ] {
             commands.spawn((
                 Node {
@@ -159,9 +167,9 @@ impl InventoryHud {
                     height: px(height),
                     ..default()
                 },
-                BackgroundColor(color),
+                BackgroundColor(Color::srgba(0.98, 0.99, 1.0, 0.90)),
                 BoxShadow::new(
-                    Color::srgba(0., 0., 0., 0.5),
+                    Color::srgba(0., 0., 0., 0.55),
                     px(0),
                     px(0),
                     px(1),
@@ -187,9 +195,9 @@ impl InventoryHud {
                 LocalizedText("hud.inventory_full"),
                 TextFont::from_font_size(15.),
                 Node {
-                    padding: UiRect::axes(px(10), px(4)),
+                    padding: UiRect::axes(px(10), px(5)),
                     border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 popup(),
@@ -197,9 +205,8 @@ impl InventoryHud {
         ));
     }
 
-    /// Builds `layout`'s screen on demand on the shared glass screen: each section a grid
-    /// under its heading, a crafting result in one row with its grid and an arrow, and a
-    /// furnace's slots in one row with its flame and progress arrow, like vanilla screens.
+    /// Builds `layout`'s mist-grey panel on demand, with each grid under its heading.
+    /// Crafting and furnace sections place their inputs, arrows and outputs in one row.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,
         layout: &MenuLayout,
@@ -240,6 +247,7 @@ impl InventoryHud {
                     Node {
                         align_items: AlignItems::Center,
                         column_gap: px(14),
+                        margin: UiRect::bottom(px(12)),
                         ..default()
                     },
                     ChildOf(screen.panel),
@@ -252,6 +260,18 @@ impl InventoryHud {
                     Some(slot),
                 );
                 commands.entity(row).add_child(cell);
+                // Separate the off hand from the crafting inputs.
+                commands.spawn((
+                    Pickable::IGNORE,
+                    Node {
+                        width: px(1),
+                        height: px(40),
+                        margin: UiRect::horizontal(px(2)),
+                        ..default()
+                    },
+                    BackgroundColor(DIVIDER),
+                    ChildOf(row),
+                ));
             }
             // The grid's section follows its result.
             if let Some((grid, cells)) = sections.next() {

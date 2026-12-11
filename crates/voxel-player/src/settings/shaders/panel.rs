@@ -12,11 +12,13 @@ use voxel_render::{AutoProfile, OptionDomain, OptionValue, ShaderOption};
 
 use super::present::{ShaderCategory, ShaderPresentation};
 use crate::menu::SettingsPage;
-use crate::settings::controls::{CycleClick, SettingControl};
+use crate::settings::controls::{CycleClick, SettingControl, ValueLabel};
 use crate::settings::panel::SettingsView;
 use crate::settings::skin::Skin;
 use crate::settings::{GameSettings, LocalizedText};
-use crate::theme::{ACCENT, EDGE, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM};
+use crate::theme::{
+    ACCENT, DIVIDER, EDGE, FIELD, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM,
+};
 
 /// Root of the open shader settings screen, holding the shown tab.
 #[derive(Component)]
@@ -64,7 +66,7 @@ type Pressable = (
 
 impl ShaderPanel {
     /// Width of the tab column.
-    const TABS: f32 = 160.;
+    const TABS: f32 = 156.;
     /// Suffix marking a value that differs from the picked preset.
     const EDITED: &str = " •";
 
@@ -75,7 +77,7 @@ impl ShaderPanel {
             commands,
             "Shader settings screen",
             "settings.shader.screen",
-            px(760),
+            px(800),
         );
         commands.entity(screen.overlay).insert(Self {
             tab: ShaderCategory::Lighting,
@@ -104,21 +106,23 @@ impl ShaderPanel {
             ))
             .id();
         for category in ShaderCategory::ALL {
+            let active = category == ShaderCategory::Lighting;
             commands.spawn((
                 PressButton,
                 ShaderTab(category),
-                Skin::Field,
+                Skin::Tab(active),
                 Name::new(format!("{category:?} tab")),
                 Node {
-                    width: Val::Auto,
-                    justify_content: JustifyContent::Start,
-                    ..Skin::field()
+                    padding: UiRect::axes(px(12), px(7)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(6)),
+                    ..default()
                 },
                 ChildOf(tabs),
                 children![(
                     LocalizedText(category.key()),
                     TextFont::from_font_size(14.),
-                    TextColor(TEXT_BRIGHT),
+                    TextColor(if active { TEXT_BRIGHT } else { TEXT_DIM }),
                     Pickable::IGNORE,
                 )],
             ));
@@ -128,6 +132,8 @@ impl ShaderPanel {
                 Node {
                     flex_grow: 1.,
                     flex_direction: FlexDirection::Column,
+                    // Reserve enough room for the tallest tab so the panel stays centered.
+                    min_height: px(324),
                     ..default()
                 },
                 ChildOf(body),
@@ -140,32 +146,76 @@ impl ShaderPanel {
         screen.overlay
     }
 
-    /// The shaders switch and the preset box, shared with the main settings, and the reset
-    /// button.
+    /// Groups the master switch separately from the preset and reset actions.
     fn header(commands: &mut Commands<'_, '_>, panel: Entity) {
-        let shaders = SettingControl::Shaders.spawn(commands);
-        let preset = SettingControl::ShaderPreset.spawn(commands);
-        let reset = Skin::button(commands, "settings.shader.reset")
-            .insert((ShaderReset, Name::new("Shader reset")))
-            .id();
-        commands
+        let toolbar = commands
             .spawn((
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
                     column_gap: px(12),
+                    padding: UiRect::axes(px(12), px(8)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
+                BackgroundColor(FIELD),
+                BorderColor::all(EDGE),
                 ChildOf(panel),
+            ))
+            .id();
+
+        // The main settings align controls in a wide column. The toolbar uses the
+        // switch's intrinsic width and a shorter preset field to fit both groups.
+        let shaders = Skin::switch_inline(
+            commands,
+            (SettingControl::Shaders, Name::new("Shaders setting")),
+        );
+        commands
+            .spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(10),
+                    ..default()
+                },
+                ChildOf(toolbar),
                 children![(
                     LocalizedText("settings.shader"),
-                    TextFont::from_font_size(15.),
-                    TextColor(TEXT),
-                    // The wide inputs beside it must not squeeze the name into a column.
+                    TextFont::from_font_size(14.),
+                    TextColor(TEXT_BRIGHT),
                     TextLayout::no_wrap(),
                 )],
             ))
-            .add_children(&[shaders, preset, reset]);
+            .add_child(shaders);
+
+        let preset = Skin::cycle_sized(
+            commands,
+            (
+                SettingControl::ShaderPreset,
+                Name::new("ShaderPreset setting"),
+            ),
+            ValueLabel(SettingControl::ShaderPreset),
+            210.,
+        );
+        let reset = Skin::button_sized(
+            commands,
+            Skin::Secondary,
+            "settings.shader.reset",
+            96.,
+            32.,
+        )
+        .insert((ShaderReset, Name::new("Shader reset")))
+        .id();
+        commands
+            .spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(10),
+                    ..default()
+                },
+                ChildOf(toolbar),
+            ))
+            .add_children(&[preset, reset]);
     }
 
     /// One option's row: its name and the input its domain calls for.
@@ -197,8 +247,8 @@ impl ShaderPanel {
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
-                    padding: UiRect::axes(px(10), px(2)),
-                    border_radius: BorderRadius::all(px(4)),
+                    padding: UiRect::axes(px(10), px(3)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 ChildOf(rows),
@@ -219,7 +269,7 @@ impl ShaderPanel {
                 margin: UiRect::vertical(px(6)),
                 ..default()
             },
-            BackgroundColor(EDGE),
+            BackgroundColor(DIVIDER),
             ChildOf(panel),
         ));
         let back = Skin::button(commands, "settings.done")
@@ -264,7 +314,14 @@ impl ShaderPanel {
         let frozen = !settings.shaders.enabled;
         if let Some(&ShaderTab(category)) = tab {
             for mut panel in &mut panels {
-                panel.tab = category;
+                if panel.tab != category {
+                    tracing::debug!(
+                        "shader settings category changed from {:?} to {:?}",
+                        panel.tab,
+                        category
+                    );
+                    panel.tab = category;
+                }
             }
         } else if let Some(&ShaderControl(option)) = control
             && !frozen
@@ -334,14 +391,29 @@ impl ShaderPanel {
             .edit(auto.0, option, OptionValue::Number(event.value));
     }
 
-    /// Shows only the current tab's rows.
+    /// Shows only the current category's rows and updates the selected tab and its label.
     pub(in crate::settings) fn show_tab(
         panels: Query<'_, '_, Ref<'_, Self>>,
         mut rows: Query<'_, '_, (&ShaderRow, &mut Node)>,
+        mut tabs: Query<'_, '_, (&ShaderTab, &Children, &mut Skin)>,
+        mut labels: Query<'_, '_, &mut TextColor>,
     ) {
         let Some(panel) = panels.iter().find(|panel| panel.is_changed()) else {
             return;
         };
+        for (tab, children, mut skin) in &mut tabs {
+            let active = tab.0 == panel.tab;
+            skin.set_if_neq(Skin::Tab(active));
+            if let Some(&label) = children.first()
+                && let Ok(mut color) = labels.get_mut(label)
+            {
+                color.set_if_neq(TextColor(if active {
+                    TEXT_BRIGHT
+                } else {
+                    TEXT_DIM
+                }));
+            }
+        }
         for (row, mut node) in &mut rows {
             let display = if row.0.category() == panel.tab {
                 Display::Flex

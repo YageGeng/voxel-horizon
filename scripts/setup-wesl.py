@@ -13,6 +13,7 @@ BEVY_IMPORTS = {
     "bevy_render": (),
     "bevy_core_pipeline": ("bevy_render", "constants"),
     "bevy_pbr": ("bevy_render", "bevy_core_pipeline", "constants"),
+    "bevy_ui_render": ("bevy_render",),
 }
 
 
@@ -87,7 +88,7 @@ def configure(workspace: Path, metadata: dict) -> int:
         "assets/shaders",
         {
             dep: f"target/wesl/{dep}"
-            for dep in ("bevy_pbr", "bevy_render", "constants", "voxel_render")
+            for dep in ("bevy_pbr", "bevy_render", "bevy_ui_render", "constants", "voxel_render")
         },
     )
     for path, content in manifests.items():

@@ -28,10 +28,11 @@ class SetupWeslTests(unittest.TestCase):
         graph = {
             "game": ["bevy"],
             "bevy": ["bevy_internal"],
-            "bevy_internal": ["bevy_render", "bevy_core_pipeline", "bevy_pbr"],
+            "bevy_internal": ["bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_ui_render"],
             "bevy_render": [],
             "bevy_core_pipeline": [],
             "bevy_pbr": [],
+            "bevy_ui_render": [],
         }
         packages, nodes = [], []
         for name, deps in graph.items():
@@ -95,7 +96,7 @@ class SetupWeslTests(unittest.TestCase):
         (self.root / "new/bevy_pbr/src").rmdir()
         with self.assertRaises(OSError):
             self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 6)
         for link in self.output.glob("*/shaders"):
             self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "old"))
 
@@ -116,11 +117,11 @@ class SetupWeslTests(unittest.TestCase):
 
         with patch.object(Path, "replace", fail_second), self.assertRaisesRegex(OSError, "injected"):
             self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 6)
         for link in self.output.glob("*/shaders"):
             self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "old"))
         self.configure(self.root, data)
-        self.assertEqual(len(list(self.output.glob("*/shaders"))), 5)
+        self.assertEqual(len(list(self.output.glob("*/shaders"))), 6)
         for link in self.output.glob("*/shaders"):
             self.assertTrue(link.resolve() == self.local_shaders or link.resolve().is_relative_to(self.root / "new"))
 

@@ -138,9 +138,9 @@ impl ItemTooltip {
                 position_type: PositionType::Absolute,
                 left: px(0),
                 top: px(0),
-                padding: UiRect::axes(px(8), px(4)),
+                padding: UiRect::axes(px(10), px(5)),
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(3)),
+                border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
             popup(),

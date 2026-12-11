@@ -94,6 +94,43 @@ fn texture_cycles() {
     assert_eq!(texture(&app), "default");
 }
 
+/// Cycling the texture refreshes its displayed label while preserving the scrollable rows.
+#[test]
+fn texture_cycle_preserves_model_rows() {
+    let (mut app, window) = avatar_scene("screen-texture-rows");
+    app.world_mut().resource_mut::<GameSettings>().language = "en_us".into();
+    tap(&mut app, KeyCode::KeyY);
+    // Opening starts an asynchronous scan, which legitimately replaces the rows once.
+    common::listed(&mut app);
+    let rows = |app: &mut App| {
+        [
+            "Avatar entry default",
+            "Avatar entry copy",
+            "Avatar entry bad",
+        ]
+        .map(|name| named(app, name).expect("model row exists"))
+    };
+    let original_rows = rows(&mut app);
+
+    for (button, expected) in [
+        (PointerButton::Primary, "Blue"),
+        (PointerButton::Secondary, "Default"),
+    ] {
+        click_named(&mut app, window, "Avatar texture", button);
+        let cycle =
+            named(&mut app, "Avatar texture").expect("texture control exists");
+        let world = app.world();
+        let label = world
+            .get::<Children>(cycle)
+            .expect("texture control has a label")
+            .iter()
+            .find_map(|child| world.get::<Text>(child))
+            .expect("texture label exists");
+        assert_eq!(label.0, expected);
+        assert_eq!(rows(&mut app), original_rows);
+    }
+}
+
 /// The settings screen's player model button opens the model screen.
 #[test]
 fn settings_button_opens_it() {

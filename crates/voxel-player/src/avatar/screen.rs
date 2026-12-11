@@ -5,7 +5,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button as PressButton};
+use bevy::ui_widgets::{Activate, Button as PressButton, ScrollArea};
 use voxel_assets::Translations;
 
 use super::assets::AvatarAssets;
@@ -13,7 +13,10 @@ use super::library::AvatarLibrary;
 use super::rig::AvatarRoot;
 use crate::menu::{InventoryMenu, MenuControls, Screen};
 use crate::settings::{CycleClick, Skin};
-use crate::theme::{ACCENT, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, WARNING};
+use crate::theme::{
+    ACCENT, DIVIDER, EDGE, FIELD, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM,
+    WARNING,
+};
 use crate::{
     CameraMode, GameSettings, LocalizedText, PlayerView, ViewToRestore,
 };
@@ -26,9 +29,15 @@ pub(crate) struct OpenAvatarScreen;
 #[derive(Component)]
 pub(super) struct AvatarScreen;
 
-/// The part of the screen that follows the models and the choice: rebuilt when they change.
+/// The scrollable list of installed models.
 #[derive(Component)]
-pub(super) struct AvatarBody;
+pub(super) struct AvatarBody {
+    details: Entity,
+}
+
+/// The worn model's details and texture control, pinned below the model list.
+#[derive(Component)]
+struct AvatarDetails;
 
 /// An input on the model screen.
 #[derive(Clone, Component, Debug, Eq, PartialEq)]
@@ -85,7 +94,7 @@ impl AvatarScreen {
             &mut ctx.commands,
             "Avatar screen",
             "avatar.title",
-            px(400),
+            px(440),
         );
         // No backdrop and the panel at the left, so the model shows on the right.
         ctx.commands.entity(screen.overlay).insert((
@@ -96,22 +105,55 @@ impl AvatarScreen {
                 height: percent(100),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::FlexStart,
-                padding: UiRect::left(px(32)),
+                padding: UiRect::left(px(28)),
                 ..default()
             },
             BackgroundColor(Color::NONE),
         ));
+        let list = ctx
+            .commands
+            .spawn((
+                ScrollArea,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    max_height: vh(42),
+                    overflow: Overflow {
+                        x: OverflowAxis::Clip,
+                        y: OverflowAxis::Scroll,
+                    },
+                    ..default()
+                },
+                ChildOf(screen.panel),
+            ))
+            .id();
         ctx.commands.spawn((
-            AvatarBody,
             Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(2),
-                max_height: vh(70),
-                overflow: Overflow::scroll_y(),
+                height: px(1),
+                margin: UiRect::vertical(px(10)),
                 ..default()
             },
+            BackgroundColor(DIVIDER),
             ChildOf(screen.panel),
         ));
+        let details = ctx
+            .commands
+            .spawn((
+                AvatarDetails,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(6),
+                    padding: UiRect::axes(px(12), px(10)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(8)),
+                    ..default()
+                },
+                BackgroundColor(FIELD),
+                BorderColor::all(EDGE),
+                ChildOf(screen.panel),
+            ))
+            .id();
+        ctx.commands.entity(list).insert(AvatarBody { details });
         let footer = ctx
             .commands
             .spawn((
@@ -123,15 +165,21 @@ impl AvatarScreen {
                 ChildOf(screen.panel),
             ))
             .id();
-        for (control, key, name) in [
-            (AvatarControl::Refresh, "avatar.refresh", "Avatar refresh"),
+        for (control, skin, key, name) in [
+            (
+                AvatarControl::Refresh,
+                Skin::Secondary,
+                "avatar.refresh",
+                "Avatar refresh",
+            ),
             (
                 AvatarControl::OpenFolder,
+                Skin::Ghost,
                 "avatar.open_folder",
                 "Avatar open folder",
             ),
         ] {
-            let button = Skin::button(&mut ctx.commands, key)
+            let button = Skin::button_with(&mut ctx.commands, skin, key)
                 .insert((control, Name::new(name)))
                 .id();
             ctx.commands.entity(footer).add_child(button);
@@ -158,30 +206,63 @@ impl AvatarScreen {
         }
     }
 
-    /// Lists the models by pack, then the worn model's credits, texture and the last error.
+    /// Refreshes the model list and pinned details according to their inputs.
     pub(super) fn rebuild(
-        library: Res<'_, AvatarLibrary>,
+        (library, assets): (Res<'_, AvatarLibrary>, Res<'_, AvatarAssets>),
         translations: Res<'_, Translations>,
-        assets: Res<'_, AvatarAssets>,
         settings: Res<'_, GameSettings>,
-        bodies: Query<'_, '_, Entity, With<AvatarBody>>,
+        bodies: Query<'_, '_, (Entity, Ref<'_, AvatarBody>)>,
+        mut last: Local<'_, (String, String)>,
         mut commands: Commands<'_, '_>,
     ) {
-        let Ok(body) = bodies.single() else {
+        let Ok((body, list)) = bodies.single() else {
             return;
         };
         let locale = settings.locale(&translations);
+        let texture = &settings.avatar.texture;
+        let (last_locale, last_texture) = &mut *last;
+        let list_dirty = list.is_added()
+            || library.is_changed()
+            || assets.is_changed()
+            || translations.is_changed()
+            || locale != last_locale;
+
+        // Keep the scrollable rows alive when only the pinned texture control changes.
+        if list_dirty {
+            locale.clone_into(last_locale);
+            let worn = assets.rig.as_ref().map(|rig| rig.id.as_str());
+            Self::rebuild_list(body, &library, worn, &mut commands);
+        }
+        if list_dirty || texture != last_texture {
+            last_texture.clone_from(texture);
+            Self::details(
+                &library,
+                &assets,
+                texture,
+                locale,
+                list.details,
+                &mut commands,
+            );
+        }
+    }
+
+    /// Replaces the scrollable rows, grouping them by pack and marking the worn model.
+    fn rebuild_list(
+        body: Entity,
+        library: &AvatarLibrary,
+        worn: Option<&str>,
+        commands: &mut Commands<'_, '_>,
+    ) {
         commands.entity(body).despawn_children();
-        let worn = assets.rig.as_ref().map(|rig| rig.id.as_str());
         let groups =
             std::iter::once(None).chain((0..library.packs().len()).map(Some));
         for group in groups {
-            let entries: Vec<_> = library
+            let mut entries = library
                 .entries()
                 .iter()
                 .filter(|entry| entry.pack == group)
-                .collect();
-            if entries.is_empty() {
+                .peekable();
+            if entries.peek().is_none() {
                 continue;
             }
             if let Some(pack) = group.and_then(|pack| library.packs().get(pack))
@@ -206,9 +287,10 @@ impl AvatarScreen {
                         Skin::Entry(worn == Some(entry.id.as_str())),
                         Node {
                             flex_direction: FlexDirection::Column,
-                            padding: UiRect::axes(px(10), px(4)),
-                            border: UiRect::left(px(2)),
-                            border_radius: BorderRadius::all(px(4)),
+                            flex_shrink: 0.,
+                            padding: UiRect::axes(px(12), px(6)),
+                            border: UiRect::all(px(1)),
+                            border_radius: BorderRadius::all(px(6)),
                             ..default()
                         },
                         ChildOf(body),
@@ -265,63 +347,54 @@ impl AvatarScreen {
                 }
             }
         }
-        Self::details(
-            &library,
-            &assets,
-            &settings,
-            locale,
-            body,
-            &mut commands,
-        );
     }
 
-    /// Appends the worn model's tips, credits and texture box, and the last error, to `body`.
+    /// Replaces the pinned card's introduction, credits, texture control and error.
     fn details(
         library: &AvatarLibrary,
         assets: &AvatarAssets,
-        settings: &GameSettings,
+        texture: &str,
         locale: &str,
-        body: Entity,
+        details: Entity,
         commands: &mut Commands<'_, '_>,
     ) {
+        commands.entity(details).despawn_children();
         let label = |key| {
             (
                 LocalizedText(key),
-                TextFont::from_font_size(13.),
-                TextColor(TEXT),
+                TextFont::from_font_size(12.),
+                TextColor(TEXT_DIM),
+                TextLayout::no_wrap(),
             )
         };
         if let Some(rig) = &assets.rig {
             let language = rig.pack.languages.select(locale);
             let metadata = rig.pack.metadata.localized(language);
-            commands.spawn((
-                Text::new(metadata.tips),
-                TextFont::from_font_size(13.),
-                TextColor(TEXT_DIM),
-                Node {
-                    margin: UiRect::top(px(10)),
-                    ..default()
-                },
-                ChildOf(body),
-            ));
+            if !metadata.tips.is_empty() {
+                commands.spawn((
+                    Text::new(metadata.tips),
+                    TextFont::from_font_size(13.),
+                    TextColor(TEXT),
+                    TextLayout::new(Justify::Left, LineBreak::WordOrCharacter),
+                    ChildOf(details),
+                ));
+            }
             for (key, value) in [
                 ("avatar.authors", metadata.authors.join(", ")),
                 ("avatar.license", metadata.license),
             ] {
+                // Shape each label and value together so both wrap across the card.
                 commands.spawn((
-                    Node {
-                        column_gap: px(8),
-                        ..default()
-                    },
-                    ChildOf(body),
-                    children![
-                        label(key),
-                        (
-                            Text::new(value),
-                            TextFont::from_font_size(13.),
-                            TextColor(TEXT_BRIGHT),
-                        ),
-                    ],
+                    LocalizedText(key),
+                    TextFont::from_font_size(12.),
+                    TextColor(TEXT_DIM),
+                    TextLayout::new(Justify::Left, LineBreak::WordOrCharacter),
+                    ChildOf(details),
+                    children![(
+                        TextSpan::new(format!("  {value}")),
+                        TextFont::from_font_size(12.),
+                        TextColor(TEXT_BRIGHT),
+                    )],
                 ));
             }
             let row = commands
@@ -332,17 +405,19 @@ impl AvatarScreen {
                         margin: UiRect::top(px(6)),
                         ..default()
                     },
-                    ChildOf(body),
+                    ChildOf(details),
                     children![label("avatar.texture")],
                 ))
                 .id();
-            let stem = rig.texture_name(&settings.avatar.texture);
+            let stem = rig.texture_name(texture);
             let shown =
                 language.text(&format!("files.player.texture.{stem}"), stem);
-            let cycle = Skin::cycle(
+            // Leave room for the translated label beside the texture selector.
+            let cycle = Skin::cycle_sized(
                 commands,
                 (AvatarControl::Texture, Name::new("Avatar texture")),
                 Text::new(shown),
+                200.,
             );
             commands.entity(row).add_child(cycle);
         }
@@ -355,7 +430,7 @@ impl AvatarScreen {
                     margin: UiRect::top(px(6)),
                     ..default()
                 },
-                ChildOf(body),
+                ChildOf(details),
             ));
         }
     }

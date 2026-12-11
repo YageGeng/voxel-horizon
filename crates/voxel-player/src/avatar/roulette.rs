@@ -2,7 +2,19 @@
 //! buttons, eight slots a page clockwise from the top, with stop and lock in the middle; a
 //! config button opens its panel of sliders, switches and options beside the wheel.
 
+use std::f32::consts::TAU;
+use std::fmt::Write;
+
+use bevy::ecs::system::SystemParam;
+use bevy::picking::events::{
+    PointerClick, PointerEvent, PointerMove, PointerOut, PointerOver,
+};
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::shader::ShaderRef;
+use bevy::ui::ComputedUiTargetCamera;
+use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use bevy::ui_widgets::{
     Activate, Button as PressButton, SliderValue, ValueChange,
 };
@@ -15,20 +27,265 @@ use super::assets::AvatarAssets;
 use super::rig::AvatarRoot;
 use crate::menu::{InventoryMenu, MenuControls, Screen};
 use crate::settings::Skin;
-use crate::theme::{ACCENT, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, glass};
+use crate::theme::{
+    ACCENT, DIVIDER, EDGE_STRONG, FIELD_HOVER, GlassScreen, PANEL,
+    SURFACE_RAISED, TEXT, TEXT_BRIGHT, TEXT_DIM, panel,
+};
 use crate::{CameraMode, GameSettings, LocalizedText};
 
 /// Slots on one page of a wheel.
 const PAGE: usize = 8;
 
 /// Side of the square the wheel is drawn in, in pixels.
-const WHEEL: f32 = 380.;
+const WHEEL: f32 = 420.;
+
+/// Inner and outer sector radii, as fractions of the wheel's side.
+const INNER_RATIO: f32 = 0.225;
+const OUTER_RATIO: f32 = 0.49;
 
 /// Distance from the wheel's centre to each slot's centre.
-const RADIUS: f32 = 140.;
+const LABEL_RADIUS: f32 = 150.;
 
-/// A slot's size.
+/// A slot label's size.
 const SLOT: Vec2 = Vec2::new(112., 44.);
+
+/// The colors and sector state read by the wheel's fragment shader.
+#[derive(AsBindGroup, Asset, Clone, Debug, TypePath, TypedBuilder)]
+pub(super) struct RouletteWheelMaterial {
+    #[uniform(0)]
+    base_color: LinearRgba,
+    #[uniform(0)]
+    hover_color: LinearRgba,
+    #[uniform(0)]
+    active_color: LinearRgba,
+    #[uniform(0)]
+    hub_color: LinearRgba,
+    #[uniform(0)]
+    border_color: LinearRgba,
+    #[uniform(0)]
+    accent_color: LinearRgba,
+    /// Sector count, hovered sector, active sector, and inner radius ratio.
+    #[uniform(0)]
+    params: Vec4,
+}
+
+impl UiMaterial for RouletteWheelMaterial {
+    /// Loads the pixel-space wheel shader through Bevy's UI material pipeline.
+    fn fragment_shader() -> ShaderRef {
+        "shaders/roulette_wheel.wesl".into()
+    }
+}
+
+/// The sector count of a single wheel page.
+#[derive(Component)]
+struct RouletteWheel {
+    count: usize,
+}
+
+/// The layout data needed to map pointer positions to a wheel.
+type WheelTarget<'a> = (
+    &'a RouletteWheel,
+    &'a ComputedNode,
+    &'a UiGlobalTransform,
+    &'a ComputedUiTargetCamera,
+);
+
+/// The hit target and its optional rendering material.
+type WheelHoverTarget<'a> = (
+    WheelTarget<'a>,
+    Option<&'a MaterialNode<RouletteWheelMaterial>>,
+);
+
+impl RouletteWheel {
+    /// Finds the sector at a wheel-local offset in physical pixels.
+    fn sector_at(delta: Vec2, count: usize, wheel_size: f32) -> Option<usize> {
+        let radius = delta.length();
+        if count == 0
+            || wheel_size <= 0.
+            || !(wheel_size * INNER_RATIO..=wheel_size * OUTER_RATIO)
+                .contains(&radius)
+        {
+            return None;
+        }
+        // Match the shader's clockwise angle and half-sector shift around the top.
+        let angle = delta.x.atan2(-delta.y).rem_euclid(TAU);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "one page has at most eight sectors"
+        )]
+        let step = TAU / count as f32;
+        let shifted = (angle + 0.5 * step).rem_euclid(TAU);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the shifted angle yields a nonnegative sector index"
+        )]
+        let index = (shifted / step).floor() as usize;
+        Some(index % count)
+    }
+
+    /// Converts pointer coordinates into the UI camera's physical viewport space.
+    fn pointer_sector(
+        (wheel, node, transform, target): WheelTarget<'_>,
+        position: Vec2,
+        cameras: &Query<'_, '_, &Camera>,
+    ) -> Option<usize> {
+        let position = target
+            .get()
+            .and_then(|entity| cameras.get(entity).ok())
+            .map_or(position, |camera| {
+                let scale = camera.target_scaling_factor().unwrap_or(1.);
+                let origin = camera
+                    .physical_viewport_rect()
+                    .map_or(Vec2::ZERO, |viewport| viewport.min.as_vec2());
+                position * scale - origin
+            });
+        let offset = node.normalize_point(*transform, position)? * node.size();
+        Self::sector_at(offset, wheel.count, node.size().min_element())
+    }
+
+    /// Highlights a wedge as the pointer enters or moves across the wheel.
+    fn hover<E: PointerEvent>(
+        event: On<'_, '_, E>,
+        targets: Query<'_, '_, WheelHoverTarget<'static>>,
+        cameras: Query<'_, '_, &Camera>,
+        materials: Option<ResMut<'_, Assets<RouletteWheelMaterial>>>,
+    ) {
+        if let Ok((target, Some(node))) =
+            targets.get(event.event().event_target())
+            && let Some(mut materials) = materials
+        {
+            let sector = Self::pointer_sector(
+                target,
+                event.pointer().position,
+                &cameras,
+            );
+            Self::set_hover(node, &mut materials, sector);
+        }
+    }
+
+    /// Clears the highlight when the pointer leaves the wheel's picking surface.
+    fn out(
+        event: On<'_, '_, PointerOut>,
+        wheels: Query<
+            '_,
+            '_,
+            Option<&MaterialNode<RouletteWheelMaterial>>,
+            With<Self>,
+        >,
+        materials: Option<ResMut<'_, Assets<RouletteWheelMaterial>>>,
+    ) {
+        if let Ok(Some(node)) = wheels.get(event.entity)
+            && let Some(mut materials) = materials
+        {
+            Self::set_hover(node, &mut materials, None);
+        }
+    }
+
+    /// Updates the material only when the hovered sector changes.
+    fn set_hover(
+        node: &MaterialNode<RouletteWheelMaterial>,
+        materials: &mut Assets<RouletteWheelMaterial>,
+        sector: Option<usize>,
+    ) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "one page has at most eight sectors"
+        )]
+        let index = sector.map_or(-1., |index| index as f32);
+        // Bevy emits a modified event only when this guard is mutably dereferenced.
+        if let Some(mut material) = materials.get_mut(&node.0)
+            && (material.params.y - index).abs() > 0.5
+        {
+            material.params.y = index;
+        }
+    }
+
+    /// Routes primary sector clicks through the same action as a direct slot activation.
+    fn click(
+        event: On<'_, '_, PointerClick>,
+        targets: Query<'_, '_, (WheelTarget<'static>, &Children)>,
+        cameras: Query<'_, '_, &Camera>,
+        controls: Query<'_, '_, &RouletteControl>,
+        mut commands: Commands<'_, '_>,
+    ) {
+        if event.button == PointerButton::Primary
+            && let Ok((target, children)) = targets.get(event.entity)
+            && let Some(index) =
+                Self::pointer_sector(target, event.pointer.position, &cameras)
+            && let Some(entity) = children.iter().find(|&entity| {
+                controls.get(entity) == Ok(&RouletteControl::Slot(index))
+            })
+        {
+            tracing::debug!("activated animation roulette sector {}", index);
+            commands.trigger(Activate { entity });
+        }
+    }
+}
+
+/// Commands and material assets used to draw a roulette page.
+#[derive(SystemParam)]
+pub(super) struct RouletteView<'w, 's> {
+    commands: Commands<'w, 's>,
+    materials: Option<ResMut<'w, Assets<RouletteWheelMaterial>>>,
+}
+
+impl RouletteView<'_, '_> {
+    /// Spawns the wheel surface and connects the pointer observers.
+    fn wheel(
+        &mut self,
+        body: Entity,
+        count: usize,
+        paged: bool,
+        active: Option<usize>,
+    ) -> Entity {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "one page has at most eight sectors"
+        )]
+        let material = self.materials.as_deref_mut().map(|materials| {
+            materials.add(
+                RouletteWheelMaterial::builder()
+                    .base_color(PANEL.into())
+                    .hover_color(SURFACE_RAISED.into())
+                    .active_color(FIELD_HOVER.into())
+                    .hub_color(PANEL.into())
+                    .border_color(EDGE_STRONG.into())
+                    .accent_color(ACCENT.into())
+                    .params(Vec4::new(
+                        count as f32,
+                        -1.,
+                        active.map_or(-1., |index| index as f32),
+                        INNER_RATIO,
+                    ))
+                    .build(),
+            )
+        });
+        let mut wheel = self.commands.spawn((
+            Name::new("Roulette wheel"),
+            Node {
+                width: px(WHEEL),
+                height: px(WHEEL),
+                flex_shrink: 0.,
+                // Absolute page arrows need clearance beside the config panel.
+                margin: UiRect::horizontal(px(if paged { 48. } else { 0. })),
+                ..default()
+            },
+            RouletteWheel { count },
+            Pickable::default(),
+            ChildOf(body),
+        ));
+        if let Some(material) = material {
+            wheel.insert(MaterialNode(material));
+        }
+        wheel
+            .observe(RouletteWheel::hover::<PointerOver>)
+            .observe(RouletteWheel::hover::<PointerMove>)
+            .observe(RouletteWheel::out)
+            .observe(RouletteWheel::click)
+            .id()
+    }
+}
 
 /// Whether moving leaves an extra animation playing; Alt+L or the wheel's switch toggles it.
 /// It lasts for the session and is not saved.
@@ -167,7 +424,7 @@ impl RouletteScreen {
         translations: Res<'_, Translations>,
         bodies: Query<'_, '_, Entity, With<RouletteBody>>,
         roots: Query<'_, '_, &AvatarRoot>,
-        mut commands: Commands<'_, '_>,
+        mut view: RouletteView<'_, '_>,
     ) {
         let (Ok(screen), Ok(body), Some(root)) =
             (screens.single(), bodies.single(), roots.iter().next())
@@ -177,35 +434,31 @@ impl RouletteScreen {
         let locale = settings.locale(&translations);
         let language = root.pack.languages.select(locale);
         let back = translations.text(locale, "roulette.back");
-        commands.entity(body).despawn_children();
+        view.commands.entity(body).despawn_children();
         let roulette = &root.pack.roulette;
         let slots = screen.slots(roulette);
         let pages = slots.len().div_ceil(PAGE).max(1);
         let page = screen.page.min(pages - 1);
-        let wheel = commands
-            .spawn((
-                Node {
-                    width: px(WHEEL),
-                    height: px(WHEEL),
-                    border_radius: BorderRadius::MAX,
-                    border: UiRect::all(px(1)),
-                    ..default()
-                },
-                glass(24.),
-                ChildOf(body),
-            ))
-            .id();
-        let shown = slots.iter().skip(page * PAGE).take(PAGE);
-        for (n, slot) in shown.enumerate() {
+        let shown = slots.chunks(PAGE).nth(page).unwrap_or_default();
+        let count = shown.len();
+        // Only a slot in the current wheel and page can own the active highlight.
+        let active = screen.panel.as_ref().and_then(|(origin, slot)| {
+            (origin == &screen.wheel)
+                .then(|| shown.iter().position(|shown| shown == slot))
+                .flatten()
+        });
+        let wheel = view.wheel(body, count, pages > 1, active);
+        let commands = &mut view.commands;
+        for (n, slot) in shown.iter().enumerate() {
             let text = roulette.slot_text(
                 screen.wheel.as_deref(),
                 slot,
                 language,
                 back,
             );
-            Self::slot(&mut commands, wheel, n, slot, text);
+            Self::slot(commands, wheel, n, count, slot, text);
         }
-        Self::centre(&mut commands, wheel);
+        Self::centre(commands, wheel);
         if pages > 1 {
             for (control, side, text, name) in [
                 (RouletteControl::Prev, -1., "‹", "Roulette prev"),
@@ -244,7 +497,7 @@ impl RouletteScreen {
                 slot.button_id().and_then(|id| roulette.buttons.get(id))
         {
             Self::panel(
-                &mut commands,
+                commands,
                 body,
                 roulette.slot_text(origin.as_deref(), slot, language, back),
                 &button.forms,
@@ -253,25 +506,28 @@ impl RouletteScreen {
         }
     }
 
-    /// Spawns slot `n` of the page on `wheel`, clockwise from the top.
+    /// Centers slot `n`'s label in its sector and leaves picking to the wheel.
     fn slot(
         commands: &mut Commands<'_, '_>,
         wheel: Entity,
         n: usize,
+        count: usize,
         slot: &Slot,
         text: &str,
     ) {
-        #[expect(clippy::cast_precision_loss, reason = "n is below eight")]
-        let angle = n as f32 * std::f32::consts::TAU / PAGE as f32;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "one page has at most eight sectors"
+        )]
+        let angle = n as f32 * TAU / count as f32;
         let centre = Vec2::splat(WHEEL / 2.)
-            + Vec2::new(angle.sin(), -angle.cos()) * RADIUS;
+            + Vec2::new(angle.sin(), -angle.cos()) * LABEL_RADIUS;
         let corner = centre - SLOT / 2.;
         let row = commands
             .spawn((
-                PressButton,
                 RouletteControl::Slot(n),
                 Name::new(format!("Roulette slot {n}")),
-                Skin::Field,
+                Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(corner.x),
@@ -281,8 +537,6 @@ impl RouletteScreen {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     padding: UiRect::horizontal(px(6)),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 ChildOf(wheel),
@@ -303,7 +557,7 @@ impl RouletteScreen {
             Slot::Button { .. } | Slot::ButtonAlias { .. } => {
                 (text.to_owned(), ACCENT)
             },
-            Slot::Return => (text.to_owned(), TEXT),
+            Slot::Return => (text.to_owned(), TEXT_DIM),
         };
         commands.spawn((Text::new(name), label(color)));
     }
@@ -314,9 +568,9 @@ impl RouletteScreen {
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(WHEEL / 2. - 80.),
-                    top: px(WHEEL / 2. - 40.),
-                    width: px(160),
+                    left: px(WHEEL / 2. - 70.),
+                    top: px(WHEEL / 2. - 32.),
+                    width: px(140),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: px(8),
@@ -325,9 +579,15 @@ impl RouletteScreen {
                 ChildOf(wheel),
             ))
             .id();
-        let stop = Skin::button(commands, "roulette.stop")
-            .insert((RouletteControl::Stop, Name::new("Roulette stop")))
-            .id();
+        let stop = Skin::button_sized(
+            commands,
+            Skin::Secondary,
+            "roulette.stop",
+            88.,
+            28.,
+        )
+        .insert((RouletteControl::Stop, Name::new("Roulette stop")))
+        .id();
         let lock = commands
             .spawn((
                 Node {
@@ -342,12 +602,10 @@ impl RouletteScreen {
                 )],
             ))
             .id();
-        let switch = Skin::switch(
+        let switch = Skin::switch_inline(
             commands,
             (RouletteControl::Lock, Name::new("Roulette lock")),
         );
-        // The settings' wrapper lines switches up in a wide column; here it hugs the switch.
-        commands.entity(switch).insert(Node::default());
         commands.entity(lock).add_child(switch);
         commands.entity(centre).add_children(&[stop, lock]);
     }
@@ -364,21 +622,31 @@ impl RouletteScreen {
             .spawn((
                 Name::new("Config panel"),
                 Node {
-                    width: px(340),
+                    width: px(360),
                     flex_direction: FlexDirection::Column,
                     row_gap: px(6),
                     padding: UiRect::all(px(16)),
                     border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(6)),
+                    border_radius: BorderRadius::all(px(10)),
                     ..default()
                 },
-                glass(24.),
+                panel(),
                 ChildOf(body),
-                children![(
-                    Text::new(name.to_owned()),
-                    TextFont::from_font_size(17.),
-                    TextColor(TEXT_BRIGHT),
-                )],
+                children![
+                    (
+                        Text::new(name.to_owned()),
+                        TextFont::from_font_size(17.),
+                        TextColor(TEXT_BRIGHT),
+                    ),
+                    (
+                        Node {
+                            height: px(1),
+                            margin: UiRect::vertical(px(4)),
+                            ..default()
+                        },
+                        BackgroundColor(DIVIDER),
+                    ),
+                ],
             ))
             .id();
         for (i, form) in forms.iter().enumerate() {
@@ -435,7 +703,7 @@ impl RouletteScreen {
                                 Node {
                                     padding: UiRect::axes(px(10), px(4)),
                                     border: UiRect::all(px(1)),
-                                    border_radius: BorderRadius::all(px(4)),
+                                    border_radius: BorderRadius::all(px(6)),
                                     ..default()
                                 },
                                 ChildOf(row),
@@ -588,6 +856,7 @@ impl RouletteScreen {
         roots: Query<'_, '_, &AvatarRoot>,
         mut parts: Query<'_, '_, ControlParts>,
         mut commands: Commands<'_, '_>,
+        mut formatted: Local<'_, String>,
     ) {
         let (Ok(screen), Some(root)) = (screens.single(), roots.iter().next())
         else {
@@ -626,9 +895,11 @@ impl RouletteScreen {
                 },
                 (RouletteControl::Value(i), _, _, Some(mut text)) => {
                     if let Some(value) = value(i) {
-                        let shown = format!("{value:.2}");
-                        if text.0 != shown {
-                            text.0 = shown;
+                        // Reuse one buffer across labels and frames; writing into a String is infallible.
+                        formatted.clear();
+                        let _ = write!(&mut *formatted, "{value:.2}");
+                        if text.0 != *formatted {
+                            text.0.clone_from(&formatted);
                         }
                     }
                 },
@@ -695,11 +966,140 @@ impl ConfigStore<'_> {
 #[cfg(test)]
 mod tests {
     use std::{path::Path, sync::Arc};
+
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::Pointer;
+    use bevy::picking::pointer::{Location, PointerId};
     use voxel_ysm::{controller::Animator, pack::Pack, roulette::ConfigButton};
 
     use super::*;
 
-    /// Reordering parsed slots and inserting new actions preserves the visible text and click target.
+    /// Rejects the hub, transparent corners and empty pages while including both ring edges.
+    #[test]
+    fn sector_at_checks_the_annulus() {
+        let inner = INNER_RATIO * WHEEL;
+        let outer = OUTER_RATIO * WHEEL;
+        for radius in [0., inner - 1., outer + 1.] {
+            assert_eq!(
+                RouletteWheel::sector_at(Vec2::new(0., -radius), 8, WHEEL),
+                None
+            );
+        }
+        for radius in [inner, outer] {
+            assert_eq!(
+                RouletteWheel::sector_at(Vec2::new(0., -radius), 8, WHEEL),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            RouletteWheel::sector_at(Vec2::splat(WHEEL / 2.), 8, WHEEL),
+            None
+        );
+        assert_eq!(
+            RouletteWheel::sector_at(Vec2::Y * LABEL_RADIUS, 0, WHEEL),
+            None
+        );
+    }
+
+    /// Numbers sectors clockwise and centers the first one across the angle wrap.
+    #[test]
+    fn sector_at_uses_the_page_count_and_clockwise_angles() {
+        for (direction, sector) in
+            [(-Vec2::Y, 0), (Vec2::X, 1), (Vec2::Y, 2), (-Vec2::X, 3)]
+        {
+            assert_eq!(
+                RouletteWheel::sector_at(direction * LABEL_RADIUS, 4, WHEEL),
+                Some(sector)
+            );
+            assert_eq!(
+                RouletteWheel::sector_at(direction * LABEL_RADIUS, 1, WHEEL),
+                Some(0)
+            );
+        }
+        for (degrees, sector) in [(-23_f32, 7), (-22., 0), (22., 0), (23., 1)] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let point = Vec2::new(sin, -cos) * LABEL_RADIUS;
+            assert_eq!(RouletteWheel::sector_at(point, 8, WHEEL), Some(sector));
+        }
+    }
+
+    /// Moving over a wedge highlights it, and a primary click activates its label anchor.
+    #[test]
+    fn wheel_routes_pointer_events() {
+        let mut app = App::new();
+        app.init_resource::<Assets<RouletteWheelMaterial>>()
+            .add_systems(Startup, |mut view: RouletteView<'_, '_>| {
+                let body = view.commands.spawn_empty().id();
+                let wheel = view.wheel(body, 4, false, None);
+                view.commands.entity(wheel).insert((
+                    ComputedNode { size: Vec2::splat(WHEEL), ..default() },
+                    UiGlobalTransform::from_translation(Vec2::splat(WHEEL)),
+                ));
+                view.commands.spawn((RouletteControl::Slot(1), ChildOf(wheel)))
+                    .observe(|event: On<'_, '_, Activate>, mut commands: Commands<'_, '_>| {
+                        commands.entity(event.entity).insert(Name::new("Activated"));
+                    });
+            });
+        app.update();
+        let world = app.world_mut();
+        let (wheel, material) = world
+            .query::<(Entity, &MaterialNode<RouletteWheelMaterial>)>()
+            .single(world)
+            .map(|(wheel, material)| (wheel, material.0.clone()))
+            .expect("one wheel");
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: NormalizedRenderTarget::None {
+                    width: 840,
+                    height: 840,
+                },
+                position: Vec2::splat(WHEEL) + Vec2::X * 180.,
+            },
+        );
+        let hit = HitData::new(wheel, 0., None, None);
+        world.trigger(PointerMove {
+            entity: wheel,
+            pointer: pointer.clone(),
+            hit: hit.clone(),
+            delta: Vec2::X,
+        });
+        let hover = |world: &World| {
+            world
+                .resource::<Assets<RouletteWheelMaterial>>()
+                .get(&material)
+                .expect("wheel material")
+                .params
+                .y
+        };
+        assert!((hover(world) - 1.).abs() < f32::EPSILON);
+        world.trigger(PointerOut {
+            entity: wheel,
+            pointer: pointer.clone(),
+            hit: hit.clone(),
+        });
+        assert!((hover(world) + 1.).abs() < f32::EPSILON);
+        world.trigger(PointerClick {
+            entity: wheel,
+            pointer,
+            hit,
+            button: PointerButton::Primary,
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        // Apply the queued activation and its observer's entity update.
+        world.flush();
+        assert!(
+            world
+                .query::<(&RouletteControl, &Name)>()
+                .iter(world)
+                .any(|(control, name)| *control == RouletteControl::Slot(1)
+                    && name.as_str() == "Activated")
+        );
+    }
+
+    /// Reordering slots and inserting new actions preserves their labels and click targets.
     #[test]
     fn reordered_and_manual_slots_render_and_open_their_own_panel() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -6,7 +6,7 @@ use voxel_world::Furnaces;
 
 use super::InventoryHud;
 use crate::menu::{InventoryMenu, MenuBlock};
-use crate::theme::{ACCENT, RAIL, TEXT_DIM};
+use crate::theme::{ACCENT, EDGE, RAIL, TEXT_DIM};
 
 /// What part of the open furnace's state a node fills.
 #[derive(Component, Clone, Copy, Debug)]
@@ -19,7 +19,7 @@ pub(crate) enum FurnaceGauge {
 
 impl FurnaceGauge {
     /// Color of the burning flame.
-    const FIRE: Color = Color::srgb(1.0, 0.6, 0.2);
+    const FIRE: Color = Color::srgb(0.86, 0.45, 0.16);
 
     /// Appends the furnace's row to `parent`: the ingredient over the flame over the fuel,
     /// the progress arrow and the result, from the first three of `sections`.
@@ -58,15 +58,18 @@ impl FurnaceGauge {
         commands.spawn((
             Pickable::IGNORE,
             Node {
-                width: px(14),
-                height: px(14),
-                border_radius: BorderRadius::all(px(2)),
+                width: px(16),
+                height: px(16),
+                // Keep 14 pixels inside the border for the stepped fuel gauge.
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(4)),
                 justify_content: JustifyContent::FlexEnd,
                 flex_direction: FlexDirection::Column,
                 overflow: Overflow::clip(),
                 ..default()
             },
             BackgroundColor(RAIL),
+            BorderColor::all(EDGE),
             ChildOf(column),
             children![(
                 Self::Flame,

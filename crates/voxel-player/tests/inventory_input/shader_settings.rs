@@ -138,6 +138,33 @@ fn tabs_switch_the_visible_rows() {
     assert_eq!(shown_rows(&mut app), 9);
 }
 
+/// Switching categories transfers the selected border and label color in the same update.
+#[test]
+fn active_tab_highlight_follows_the_category() {
+    let (mut app, _) = shader_screen();
+    let style = |app: &mut App, name: &str| {
+        let tab = named(app, name).expect("named shader tab");
+        let world = app.world();
+        let label = world
+            .get::<Children>(tab)
+            .and_then(|children| children.first())
+            .copied()
+            .expect("tab label");
+        (
+            *world.get::<BorderColor>(tab).expect("tab border"),
+            *world.get::<TextColor>(label).expect("tab label color"),
+        )
+    };
+
+    let selected = style(&mut app, "Lighting tab");
+    let idle = style(&mut app, "Post tab");
+    assert_ne!(selected.0, idle.0);
+    assert_ne!(selected.1, idle.1);
+    press(&mut app, "Post tab");
+    assert_eq!(style(&mut app, "Post tab"), selected);
+    assert_eq!(style(&mut app, "Lighting tab"), idle);
+}
+
 /// The lighting tab holds the shadow options and the light the voxel shaders add.
 #[test]
 fn lighting_tab_shows_nine_rows() {

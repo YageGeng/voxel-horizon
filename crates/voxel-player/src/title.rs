@@ -16,7 +16,7 @@ use voxel_assets::{Blocks, GameState, Generator, Translations, WorldSeed};
 use voxel_world::{Level, SaveError, SaveRoot, WorldSave};
 
 use crate::settings::{GameSettings, LocalizedText, Skin};
-use crate::theme::{ACCENT, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, WARNING};
+use crate::theme::{GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, WARNING};
 
 /// The page the title screen shows; every change rebuilds the screen, except choosing a
 /// world, which only repaints the rows so the list keeps its scroll position.
@@ -121,7 +121,7 @@ impl TitleMenu<'_, '_> {
             Camera2d,
             Camera {
                 clear_color: ClearColorConfig::Custom(Color::srgb(
-                    0.02, 0.04, 0.07,
+                    0.76, 0.80, 0.84,
                 )),
                 ..default()
             },
@@ -355,7 +355,7 @@ impl TitleBuilder<'_, '_, '_> {
         self.translations.text(self.locale, key)
     }
 
-    /// A screen headed by the game's name above a glass panel titled `title`.
+    /// Places the game's name above a mist-grey panel titled `title`.
     fn screen(&mut self, title: &'static str, width: f32) -> GlassScreen {
         let screen =
             GlassScreen::spawn(self.commands, "Title screen", title, px(width));
@@ -363,12 +363,8 @@ impl TitleBuilder<'_, '_, '_> {
             .commands
             .spawn((
                 Text::new("VOXEL HORIZON"),
-                TextFont::from_font_size(44.),
+                TextFont::from_font_size(38.),
                 TextColor(TEXT_BRIGHT),
-                TextShadow {
-                    offset: Vec2::ZERO,
-                    color: ACCENT.with_alpha(0.6),
-                },
             ))
             .id();
         self.commands
@@ -376,6 +372,22 @@ impl TitleBuilder<'_, '_, '_> {
             .insert((
                 TitleScreen,
                 DespawnOnExit(GameState::Title),
+                // Replace the modal scrim so the full-screen mist colors come through.
+                BackgroundColor(Color::NONE),
+                BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                    ColorStop::new(
+                        Color::srgb_u8(0xCD, 0xD6, 0xDE),
+                        percent(0),
+                    ),
+                    ColorStop::new(
+                        Color::srgb_u8(0xB4, 0xBF, 0xC9),
+                        percent(50),
+                    ),
+                    ColorStop::new(
+                        Color::srgb_u8(0x98, 0xA4, 0xAE),
+                        percent(100),
+                    ),
+                ])),
                 Node {
                     position_type: PositionType::Absolute,
                     width: percent(100),
@@ -407,26 +419,39 @@ impl TitleBuilder<'_, '_, '_> {
         }
     }
 
-    /// A row of buttons closing `panel`, each with its action and label key.
+    /// Adds left and right action groups to the page footer.
     fn buttons(
         &mut self,
         panel: Entity,
-        buttons: &[(TitleAction, &'static str)],
+        groups: [&[(TitleAction, Skin, &'static str)]; 2],
     ) {
         let row = self
             .commands
             .spawn((
                 Node {
-                    justify_content: JustifyContent::FlexEnd,
-                    column_gap: px(10),
-                    margin: UiRect::vertical(px(12)),
+                    justify_content: JustifyContent::SpaceBetween,
+                    margin: UiRect::top(px(12)),
                     ..default()
                 },
                 ChildOf(panel),
             ))
             .id();
-        for &(action, key) in buttons {
-            Skin::button(self.commands, key).insert((action, ChildOf(row)));
+        // An empty left group keeps form actions aligned to the right.
+        for buttons in groups {
+            let group = self
+                .commands
+                .spawn((
+                    Node {
+                        column_gap: px(10),
+                        ..default()
+                    },
+                    ChildOf(row),
+                ))
+                .id();
+            for &(action, skin, key) in buttons {
+                Skin::button_with(self.commands, skin, key)
+                    .insert((action, ChildOf(group)));
+            }
         }
     }
 
@@ -449,14 +474,14 @@ impl TitleBuilder<'_, '_, '_> {
         chosen: usize,
         problem: Option<&str>,
     ) {
-        let screen = self.screen("title.worlds", 620.);
+        let screen = self.screen("title.worlds", 640.);
         let list = self
             .commands
             .spawn((
                 WorldList,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(2),
+                    row_gap: px(6),
                     min_height: px(120),
                     max_height: vh(45),
                     overflow: Overflow::scroll_y(),
@@ -494,16 +519,16 @@ impl TitleBuilder<'_, '_, '_> {
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.,
                     row_gap: px(2),
-                    padding: UiRect::axes(px(12), px(7)),
+                    padding: UiRect::axes(px(14), px(9)),
                     border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 ChildOf(list),
                 children![
                     (
                         Text::new(name),
-                        TextFont::from_font_size(16.),
+                        TextFont::from_font_size(15.),
                         TextColor(TEXT_BRIGHT),
                         Pickable::IGNORE,
                     ),
@@ -529,13 +554,14 @@ impl TitleBuilder<'_, '_, '_> {
             ));
         }
         self.problem(screen.panel, problem);
-        let mut buttons = vec![(TitleAction::New, "title.new")];
+        let mut left = vec![(TitleAction::New, Skin::Secondary, "title.new")];
+        let mut right = vec![(TitleAction::Quit, Skin::Ghost, "title.quit")];
         if !worlds.is_empty() {
-            buttons.insert(0, (TitleAction::Play, "title.play"));
-            buttons.push((TitleAction::Delete, "title.delete"));
+            left.insert(0, (TitleAction::Play, Skin::Primary, "title.play"));
+            right
+                .insert(0, (TitleAction::Delete, Skin::Danger, "title.delete"));
         }
-        buttons.push((TitleAction::Quit, "title.quit"));
-        self.buttons(screen.panel, &buttons);
+        self.buttons(screen.panel, [&left, &right]);
     }
 
     /// A labelled text field on `panel` holding `value`, with an optional hint below.
@@ -567,13 +593,16 @@ impl TitleBuilder<'_, '_, '_> {
             TextLayout::no_wrap(),
             TextFont::from_font_size(16.),
             TextColor(TEXT_BRIGHT),
-            TextCursorStyle::default(),
+            TextCursorStyle {
+                color: TEXT_BRIGHT,
+                ..default()
+            },
             Skin::Field,
             Node {
                 width: percent(100),
                 padding: UiRect::axes(px(10), px(6)),
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(4)),
+                border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
             ChildOf(panel),
@@ -608,16 +637,19 @@ impl TitleBuilder<'_, '_, '_> {
         self.problem(screen.panel, problem);
         self.buttons(
             screen.panel,
-            &[
-                (TitleAction::Create, "title.create"),
-                (TitleAction::Back, "title.cancel"),
+            [
+                &[],
+                &[
+                    (TitleAction::Back, Skin::Ghost, "title.cancel"),
+                    (TitleAction::Create, Skin::Primary, "title.create"),
+                ],
             ],
         );
     }
 
     /// Asks whether to delete the world called `name`.
     fn delete(&mut self, name: &str) {
-        let screen = self.screen("title.delete_world", 520.);
+        let screen = self.screen("title.delete_world", 500.);
         let warning = self.text("title.delete_warning").replace("%s", name);
         self.commands.spawn((
             LocalizedText("title.delete_question"),
@@ -637,9 +669,12 @@ impl TitleBuilder<'_, '_, '_> {
         ));
         self.buttons(
             screen.panel,
-            &[
-                (TitleAction::ConfirmDelete, "title.delete"),
-                (TitleAction::Back, "title.cancel"),
+            [
+                &[],
+                &[
+                    (TitleAction::Back, Skin::Secondary, "title.cancel"),
+                    (TitleAction::ConfirmDelete, Skin::Danger, "title.delete"),
+                ],
             ],
         );
     }

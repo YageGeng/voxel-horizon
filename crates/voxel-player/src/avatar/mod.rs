@@ -14,7 +14,9 @@ mod screen;
 mod sound;
 mod state;
 
+use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
+use bevy::ui_render::UiMaterialPlugin;
 
 use crate::Player;
 use assets::AvatarAssets;
@@ -25,7 +27,7 @@ pub(crate) use motion::Gestures;
 pub use motion::{Gesture, HandGesture, HandSwing};
 pub use rig::AvatarRoot;
 pub use roulette::ExtraLock;
-use roulette::RouletteScreen;
+use roulette::{RouletteScreen, RouletteWheelMaterial};
 use screen::AvatarScreen;
 pub(crate) use screen::OpenAvatarScreen;
 
@@ -81,6 +83,14 @@ impl Plugin for AvatarPlugin {
     /// Registers the hand's swing and gesture clocks and the held model even in headless
     /// gameplay tests; the model, its animation and its view need a renderer.
     fn build(&self, app: &mut App) {
+        // UiMaterialPlugin loads Bevy's shared UI shader as soon as it builds.
+        if app.is_plugin_added::<AssetPlugin>()
+            && app.world().contains_resource::<Assets<Shader>>()
+        {
+            app.add_plugins(
+                UiMaterialPlugin::<RouletteWheelMaterial>::default(),
+            );
+        }
         app.init_resource::<HandSwing>()
             .init_resource::<ArmsOverride>()
             .init_resource::<OffHandTaken>()
@@ -158,6 +168,7 @@ impl Plugin for AvatarPlugin {
                                         >,
                                     )
                                     .or_eager(
+                                        // The screen checks which settings affect its rows or details.
                                         resource_changed::<crate::GameSettings>,
                                     )
                                     .or_eager(

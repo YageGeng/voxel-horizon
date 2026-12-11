@@ -282,6 +282,7 @@ impl LocalizedText {
 pub(crate) struct SettingsUi;
 
 impl Plugin for SettingsUi {
+    /// Registers settings input handlers and synchronizes UI state before layout.
     fn build(&self, app: &mut App) {
         app.register_type::<GameSettings>()
             // The renderer sets the adapter's preset; apps without it show high for automatic.
@@ -305,7 +306,6 @@ impl Plugin for SettingsUi {
                         resource_changed::<GameSettings>
                             .or_eager(any_match_filter::<Added<PlayerCamera>>),
                     ),
-                    skin::Skin::paint.run_if(any_with_component::<Skin>),
                     ShaderPanel::describe
                         .run_if(any_with_component::<ShaderPanel>),
                     options::OptionList::bind
@@ -330,6 +330,8 @@ impl Plugin for SettingsUi {
                         .run_if(any_match_filter::<Changed<SliderValue>>),
                     skin::Gauge::place_knobs
                         .run_if(any_match_filter::<Changed<skin::Skin>>),
+                    // Paint after panel sync so new selections show in the same frame.
+                    skin::Skin::paint.run_if(any_with_component::<Skin>),
                     LocalizedText::refresh,
                 )
                     .chain()

@@ -1,4 +1,4 @@
-//! The settings screen: a glass panel of grouped preferences that apply as they change.
+//! A translucent mist-grey settings panel with grouped preferences that apply as they change.
 
 use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
@@ -13,7 +13,7 @@ use super::options::{Choice, OptionList, OptionLists};
 use super::skin::Skin;
 use super::{GameSettings, LocalizedText, ShaderPreset};
 use crate::menu::{CloseInventory, SettingsPage};
-use crate::theme::{EDGE, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM};
+use crate::theme::{DIVIDER, GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM};
 
 /// What a pressed entity may be: a control or a list entry.
 type Pressable = (Option<&'static SettingControl>, Option<&'static Choice>);
@@ -128,22 +128,32 @@ impl SettingsPanel {
             commands,
             "Settings screen",
             "settings.title",
-            px(580),
+            px(620),
         );
         commands.entity(screen.overlay).insert(Self);
         for (heading, controls) in SettingControl::SECTIONS {
             screen.heading(commands, heading);
+            let section = commands
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        ..default()
+                    },
+                    ChildOf(screen.panel),
+                ))
+                .id();
             for &control in controls {
-                Self::row(commands, screen.panel, control);
+                Self::row(commands, section, control);
             }
         }
         commands.spawn((
             Node {
                 height: px(1),
-                margin: UiRect::vertical(px(6)),
+                margin: UiRect::new(px(0), px(0), px(8), px(8)),
                 ..default()
             },
-            BackgroundColor(EDGE),
+            BackgroundColor(DIVIDER),
             ChildOf(screen.panel),
         ));
         let footer = commands
@@ -190,8 +200,8 @@ impl SettingsPanel {
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
-                    padding: UiRect::axes(px(10), px(2)),
-                    border_radius: BorderRadius::all(px(4)),
+                    padding: UiRect::axes(px(12), px(3)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 ChildOf(panel),

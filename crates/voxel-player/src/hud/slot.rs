@@ -1,5 +1,7 @@
 //! Shared inventory slot rendering for the hotbar and open panel.
-use crate::theme::{ACCENT, EDGE, FIELD, FIELD_HOVER, TEXT_DIM};
+use crate::theme::{
+    EDGE, EDGE_SELECTED, FIELD, FIELD_HOVER, SURFACE_RAISED, TEXT_DIM,
+};
 use crate::{
     HotbarSelection, Inventory, ItemStack,
     menu::{InventoryMenu, Slot, SlotStores},
@@ -95,10 +97,10 @@ impl InventorySlot {
                 Node {
                     width: Val::VMin(9.),
                     height: Val::VMin(9.),
-                    max_width: px(42),
-                    max_height: px(42),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(3)),
+                    max_width: px(44),
+                    max_height: px(44),
+                    border: UiRect::all(px(2)),
+                    border_radius: BorderRadius::all(px(5)),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()
@@ -112,7 +114,7 @@ impl InventorySlot {
             let digit = commands
                 .spawn((
                     Text::new((index + 1).to_string()),
-                    TextFont::from_font_size(11.),
+                    TextFont::from_font_size(10.),
                     TextColor(TEXT_DIM),
                     Node {
                         position_type: PositionType::Absolute,
@@ -128,13 +130,12 @@ impl InventorySlot {
         cell
     }
 
-    /// Outline of a cell, in accent when a left drag spreads into it or it is the selected
-    /// hotbar slot.
+    /// Outlines the selected hotbar slot and any left-drag targets.
     fn edge(marked: bool) -> BorderColor {
-        BorderColor::all(if marked { ACCENT } else { EDGE })
+        BorderColor::all(if marked { EDGE_SELECTED } else { EDGE })
     }
 
-    /// Face of a cell, lit under the pointer in the panel or when selected on the HUD.
+    /// Face of a recessed well, brightened when hovered in a panel.
     fn face(lit: bool) -> BackgroundColor {
         BackgroundColor(if lit { FIELD_HOVER } else { FIELD })
     }
@@ -178,9 +179,14 @@ impl InventorySlot {
                 slot.slot == Slot::Player(selected.index())
             };
             edge.set_if_neq(Self::edge(marked));
-            // The pointer lights panel cells; the selection lights the HUD's.
+            // Panel cell faces follow the pointer; HUD slot faces follow hotbar selection.
             if slot.menu.is_none() {
-                face.set_if_neq(Self::face(marked));
+                let background = if marked {
+                    BackgroundColor(SURFACE_RAISED)
+                } else {
+                    Self::face(false)
+                };
+                face.set_if_neq(background);
             }
             let stack = planned.or_else(|| stores.stack(slot.slot, block));
             if !displayed.is_added() && displayed.0 == stack {

@@ -6,7 +6,7 @@ use bevy::ui_widgets::Button as PressButton;
 
 use super::skin::Skin;
 use super::{GameSettings, LocalizedText};
-use crate::theme::{ACCENT, TEXT_BRIGHT};
+use crate::theme::{TEXT_BRIGHT, TEXT_DIM};
 
 /// An input on the settings screen, naming the preference it edits.
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
@@ -135,8 +135,13 @@ impl SettingControl {
             (Self::ShaderScreen | Self::AvatarScreen, None) => {
                 self.open(commands, name)
             },
-            (Self::Done | Self::Leave, None) => {
+            (Self::Done, None) => {
                 Skin::button(commands, self.key()).insert((self, name)).id()
+            },
+            (Self::Leave, None) => {
+                Skin::button_with(commands, Skin::Ghost, self.key())
+                    .insert((self, name))
+                    .id()
             },
             (_, None) => self.select(commands, name),
         }
@@ -197,7 +202,7 @@ impl SettingControl {
                             },
                             ..default()
                         },
-                        BorderColor::all(ACCENT),
+                        BorderColor::all(TEXT_DIM),
                         UiTransform::from_rotation(Rot2::degrees(45.)),
                         Pickable::IGNORE,
                     ),

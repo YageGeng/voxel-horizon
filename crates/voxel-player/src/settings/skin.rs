@@ -12,8 +12,11 @@ use bevy::ui_widgets::{
 
 use super::LocalizedText;
 use crate::theme::{
-    ACCENT, ACCENT_FILL, ACCENT_HOVER, EDGE, FIELD, FIELD_HOVER, GLOW, RAIL,
-    ROW_HOVER, TEXT_BRIGHT,
+    ACCENT, ACCENT_HOVER, DANGER_EDGE, DANGER_FILL, DANGER_HOVER, EDGE,
+    EDGE_SELECTED, EDGE_STRONG, FIELD, FIELD_HOVER, GHOST_FILL, GHOST_HOVER,
+    PRIMARY_FILL, PRIMARY_HOVER, RAIL, ROW_HOVER, SHADOW_THUMB, SURFACE_HOVER,
+    SURFACE_RAISED, SWITCH_OFF, SWITCH_OFF_HOVER, TEXT, TEXT_BRIGHT,
+    TEXT_ON_DARK, WARNING,
 };
 
 /// Width of every control, so their left edges line up.
@@ -22,10 +25,10 @@ pub(super) const CONTROL: f32 = 300.;
 pub(super) const TRACK: f32 = 210.;
 /// Slider thumb width; the thumb travels the track minus its own width.
 pub(super) const THUMB: f32 = 14.;
-/// Switch knob offset when off and when on, inside the 42-pixel track.
+/// Switch knob offset when off and when on, inside the 44-pixel track.
 pub(super) const KNOB: (f32, f32) = (2., 24.);
 
-/// A surface of a menu screen that lights up under the pointer or when chosen.
+/// A surface of a menu screen that responds to hover or selection.
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
 #[require(Hovered, BackgroundColor, BorderColor)]
 pub(crate) enum Skin {
@@ -37,10 +40,18 @@ pub(crate) enum Skin {
     Switch(bool),
     /// The screen's main action.
     Primary,
+    /// A secondary action on a raised surface.
+    Secondary,
+    /// An action with destructive consequences.
+    Danger,
+    /// A low-emphasis action such as cancel or quit.
+    Ghost,
     /// One entry of an open list.
     Choice,
     /// One entry of a list with a lasting choice, such as a saved world; `true` when chosen.
     Entry(bool),
+    /// A category tab; `true` when showing that category.
+    Tab(bool),
 }
 
 impl Skin {
@@ -48,14 +59,30 @@ impl Skin {
     fn colors(self, hovered: bool) -> (Color, Color) {
         let lit = |on: Color, off: Color| if hovered { on } else { off };
         match self {
-            Self::Row => (lit(ROW_HOVER, Color::NONE), Color::NONE),
-            Self::Field => (lit(FIELD_HOVER, FIELD), lit(ACCENT, EDGE)),
-            Self::Choice => (lit(FIELD_HOVER, Color::NONE), Color::NONE),
-            Self::Switch(true) => (lit(ACCENT_HOVER, ACCENT_FILL), ACCENT),
-            Self::Switch(false) => (lit(FIELD_HOVER, FIELD), lit(ACCENT, EDGE)),
-            Self::Primary => (lit(ACCENT_HOVER, ACCENT_FILL), ACCENT),
-            Self::Entry(true) => (FIELD_HOVER, ACCENT),
-            Self::Entry(false) => (lit(ROW_HOVER, Color::NONE), Color::NONE),
+            Self::Row | Self::Choice | Self::Tab(false) => {
+                (lit(ROW_HOVER, Color::NONE), Color::NONE)
+            },
+            Self::Field | Self::Secondary => (
+                lit(SURFACE_HOVER, SURFACE_RAISED),
+                lit(EDGE_SELECTED, EDGE_STRONG),
+            ),
+            Self::Switch(true) => (lit(ACCENT_HOVER, ACCENT), ACCENT_HOVER),
+            Self::Switch(false) => (
+                lit(SWITCH_OFF_HOVER, SWITCH_OFF),
+                lit(EDGE_SELECTED, EDGE_STRONG),
+            ),
+            Self::Primary => (lit(PRIMARY_HOVER, PRIMARY_FILL), EDGE_SELECTED),
+            Self::Danger => {
+                (lit(DANGER_HOVER, DANGER_FILL), lit(WARNING, DANGER_EDGE))
+            },
+            Self::Ghost => {
+                (lit(GHOST_HOVER, GHOST_FILL), lit(EDGE_STRONG, EDGE))
+            },
+            Self::Entry(true) => (SURFACE_RAISED, EDGE_SELECTED),
+            Self::Entry(false) => {
+                (lit(FIELD_HOVER, FIELD), lit(EDGE_STRONG, EDGE))
+            },
+            Self::Tab(true) => (SURFACE_RAISED, EDGE_STRONG),
         }
     }
 
@@ -65,26 +92,51 @@ impl Skin {
         commands: &'a mut Commands<'_, '_>,
         key: &'static str,
     ) -> EntityCommands<'a> {
+        Self::button_with(commands, Self::Primary, key)
+    }
+
+    /// Spawns a translated action with the fill and label color of its skin.
+    pub(crate) fn button_with<'a>(
+        commands: &'a mut Commands<'_, '_>,
+        skin: Self,
+        key: &'static str,
+    ) -> EntityCommands<'a> {
+        Self::button_sized(commands, skin, key, 112., 32.)
+    }
+
+    /// Spawns a translated action with a custom minimum width and fixed height.
+    pub(crate) fn button_sized<'a>(
+        commands: &'a mut Commands<'_, '_>,
+        skin: Self,
+        key: &'static str,
+        min_width: f32,
+        height: f32,
+    ) -> EntityCommands<'a> {
+        let text = match skin {
+            Self::Primary => TEXT_ON_DARK,
+            Self::Danger => WARNING,
+            Self::Ghost => TEXT,
+            _ => TEXT_BRIGHT,
+        };
         commands.spawn((
             PressButton,
-            Self::Primary,
+            skin,
             Node {
-                min_width: px(132),
-                height: px(30),
-                // A full row of buttons overflows rather than wrapping a label.
+                min_width: px(min_width),
+                height: px(height),
+                // Keep labels and horizontal padding intact in button groups.
                 flex_shrink: 0.,
                 padding: UiRect::horizontal(px(16)),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(4)),
+                border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
-            BoxShadow::new(GLOW, px(0), px(0), px(0), px(12)),
             children![(
                 LocalizedText(key),
-                TextFont::from_font_size(15.),
-                TextColor(TEXT_BRIGHT),
+                TextFont::from_font_size(14.),
+                TextColor(text),
                 Pickable::IGNORE,
             )],
         ))
@@ -112,7 +164,7 @@ impl Skin {
         }
     }
 
-    /// A rail lit up to a glowing thumb over `start..=end` in `step`s, with the value beside it.
+    /// An accent rail filled up to a white thumb over `start..=end` in `step`s, with the value beside it.
     /// `input` marks the slider for its panel and `value` the label showing its value.
     pub(crate) fn slider(
         commands: &mut Commands<'_, '_>,
@@ -127,7 +179,7 @@ impl Skin {
             left: px(0),
             top: px(7),
             height: px(4),
-            border_radius: BorderRadius::all(px(2)),
+            border_radius: BorderRadius::MAX,
             ..default()
         };
         let slider = commands
@@ -160,7 +212,6 @@ impl Skin {
                         Pickable::IGNORE,
                         rail,
                         BackgroundColor(ACCENT),
-                        BoxShadow::new(GLOW, px(0), px(0), px(0), px(6)),
                     ),
                     (
                         SliderThumb,
@@ -174,9 +225,15 @@ impl Skin {
                             border_radius: BorderRadius::MAX,
                             ..default()
                         },
-                        BackgroundColor(TEXT_BRIGHT),
-                        BorderColor::all(ACCENT),
-                        BoxShadow::new(GLOW, px(0), px(0), px(2), px(8)),
+                        BackgroundColor(Color::WHITE),
+                        BorderColor::all(EDGE_SELECTED),
+                        BoxShadow::new(
+                            SHADOW_THUMB,
+                            px(0),
+                            px(1),
+                            px(0),
+                            px(3)
+                        ),
                     ),
                 ],
             ))
@@ -195,13 +252,27 @@ impl Skin {
             .id()
     }
 
-    /// A pill switch whose knob slides right and lights up when on; `input` marks it for its
-    /// panel, which keeps its [`Skin::Switch`] state current.
+    /// Left-aligns a pill switch in the same column as the wider controls.
     pub(crate) fn switch(
         commands: &mut Commands<'_, '_>,
         input: impl Bundle,
     ) -> Entity {
-        let switch = commands
+        let switch = Self::switch_inline(commands, input);
+        commands
+            .spawn(Node {
+                width: px(CONTROL),
+                ..default()
+            })
+            .add_child(switch)
+            .id()
+    }
+
+    /// Spawns a pill switch at its intrinsic size and attaches `input` to the switch itself.
+    pub(crate) fn switch_inline(
+        commands: &mut Commands<'_, '_>,
+        input: impl Bundle,
+    ) -> Entity {
+        commands
             .spawn((
                 PressButton,
                 input,
@@ -225,17 +296,9 @@ impl Skin {
                         border_radius: BorderRadius::MAX,
                         ..default()
                     },
-                    BackgroundColor(TEXT_BRIGHT),
+                    BackgroundColor(Color::WHITE),
                 )],
             ))
-            .id();
-        // Left-aligned in the control column like the wider inputs.
-        commands
-            .spawn(Node {
-                width: px(CONTROL),
-                ..default()
-            })
-            .add_child(switch)
             .id()
     }
 
@@ -243,12 +306,12 @@ impl Skin {
     pub(super) fn field() -> Node {
         Node {
             width: px(CONTROL),
-            height: px(28),
+            height: px(30),
             padding: UiRect::horizontal(px(10)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(4)),
+            border_radius: BorderRadius::all(px(6)),
             ..default()
         }
     }
@@ -261,11 +324,24 @@ impl Skin {
         input: impl Bundle,
         value: impl Bundle,
     ) -> Entity {
+        Self::cycle_sized(commands, input, value, CONTROL)
+    }
+
+    /// Spawns a cycle box at a custom width while keeping the shared field styling.
+    pub(crate) fn cycle_sized(
+        commands: &mut Commands<'_, '_>,
+        input: impl Bundle,
+        value: impl Bundle,
+        width: f32,
+    ) -> Entity {
         commands
             .spawn((
                 input,
                 Skin::Field,
-                Self::field(),
+                Node {
+                    width: px(width),
+                    ..Self::field()
+                },
                 children![(
                     value,
                     TextFont::from_font_size(14.),
@@ -291,10 +367,14 @@ pub(super) enum Gauge {
 type SliderParts = Or<(With<SliderThumb>, With<Gauge>)>;
 
 impl Gauge {
-    /// Moves every slider's thumb to its value and lights its rail up to the thumb's center,
-    /// on any screen.
+    /// Moves thumbs and lights rails for newly spawned sliders and sliders whose value changed.
     pub(super) fn place_sliders(
-        sliders: Query<'_, '_, (&SliderValue, &SliderRange)>,
+        sliders: Query<
+            '_,
+            '_,
+            (&SliderValue, &SliderRange),
+            Changed<SliderValue>,
+        >,
         mut parts: Query<
             '_,
             '_,

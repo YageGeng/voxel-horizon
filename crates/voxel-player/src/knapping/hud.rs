@@ -7,8 +7,10 @@ use voxel_assets::{GameState, Items, KnappingRecipes, Translations};
 
 use super::Knapping;
 use crate::interaction::Clicks;
-use crate::settings::LocalizedText;
-use crate::theme::{EDGE, FIELD, GlassScreen, TEXT, TEXT_DIM, glass};
+use crate::settings::{LocalizedText, Skin};
+use crate::theme::{
+    GlassScreen, TEXT_BRIGHT, TEXT_ON_DARK, TEXT_SHADOW, popup,
+};
 use crate::{GameSettings, HotbarSelection, Inventory};
 
 /// Root of the knapping screen, which stays for the whole session.
@@ -74,19 +76,18 @@ impl KnappingPanel {
                 .spawn((
                     PressButton,
                     KnapChoice(*index),
+                    Skin::Field,
                     Name::new(format!("Knapping recipe {index}")),
                     Node {
-                        width: px(96),
+                        width: px(104),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
                         row_gap: px(4),
-                        padding: UiRect::all(px(6)),
+                        padding: UiRect::all(px(10)),
                         border: UiRect::all(px(1)),
-                        border_radius: BorderRadius::all(px(4)),
+                        border_radius: BorderRadius::all(px(8)),
                         ..default()
                     },
-                    BackgroundColor(FIELD),
-                    BorderColor::all(EDGE),
                     ChildOf(row),
                 ))
                 .id();
@@ -105,7 +106,7 @@ impl KnappingPanel {
             commands.spawn((
                 Text::new(name.clone()),
                 TextFont::from_font_size(13.),
-                TextColor(TEXT),
+                TextColor(TEXT_BRIGHT),
                 Pickable::IGNORE,
                 ChildOf(button),
             ));
@@ -129,13 +130,13 @@ impl KnappingPanel {
                 ..default()
             },
             UiTransform::from_translation(Val2::percent(-50., 0.)),
-            glass(12.),
+            popup(),
             ChildOf(root),
             children![(
                 KnapProgress::default(),
                 Text::default(),
                 TextFont::from_font_size(15.),
-                TextColor(TEXT),
+                TextColor(TEXT_ON_DARK),
             )],
         ));
     }
@@ -163,12 +164,8 @@ impl KnappingHint {
             UiTransform::from_translation(Val2::percent(-50., 0.)),
             LocalizedText("knapping.hint"),
             TextFont::from_font_size(14.),
-            TextColor(TEXT_DIM),
-            // Bevy's default 4 px offset reads as a second line of text at this size.
-            TextShadow {
-                offset: Vec2::ONE,
-                ..default()
-            },
+            TextColor(TEXT_ON_DARK),
+            TEXT_SHADOW,
         ));
     }
 

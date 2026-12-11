@@ -63,9 +63,9 @@ impl ViewNotice {
                 Self::label(*mode, *view),
                 TextFont::from_font_size(15.),
                 Node {
-                    padding: UiRect::axes(px(10), px(4)),
+                    padding: UiRect::axes(px(10), px(5)),
                     border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(4)),
+                    border_radius: BorderRadius::all(px(6)),
                     ..default()
                 },
                 popup(),

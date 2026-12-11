@@ -9,7 +9,7 @@ use voxel_assets::Translations;
 use super::GameSettings;
 use super::controls::SettingControl;
 use super::skin::{CONTROL, Skin};
-use crate::theme::{ACCENT, EDGE, GLOW, POPUP, TEXT};
+use crate::theme::{ACCENT, EDGE_STRONG, POPUP, SHADOW_BAR, TEXT};
 
 /// Height of one entry, fixed so a scroll offset maps straight to an entry index.
 const ENTRY: f32 = 26.;
@@ -55,7 +55,7 @@ impl OptionList {
                 display: Display::None,
                 position_type: PositionType::Absolute,
                 // Lines up with the control inside the row's padding.
-                right: px(10),
+                right: px(12),
                 bottom: percent(100),
                 width: px(CONTROL),
                 max_height: px(HEIGHT),
@@ -66,12 +66,12 @@ impl OptionList {
                 },
                 padding: UiRect::all(px(4)),
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(4)),
+                border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
             BackgroundColor(POPUP),
-            BorderColor::all(EDGE),
-            BoxShadow::new(GLOW, px(0), px(0), px(0), px(14)),
+            BorderColor::all(EDGE_STRONG),
+            BoxShadow::new(SHADOW_BAR, px(0), px(4), px(0), px(16)),
             ChildOf(row),
         ));
     }

@@ -1,5 +1,6 @@
 //! On-demand streaming and real frame-time overlay.
 
+use crate::theme::{DEBUG_SURFACE, TEXT_ON_DARK, TOAST_EDGE};
 use crate::{PhysicsPos, Player};
 use bevy::prelude::*;
 use std::time::Duration;
@@ -30,13 +31,17 @@ impl DebugHud {
         commands.spawn((
             Self::default(),
             Text::default(),
-            TextFont::from_font_size(16.),
-            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.78)),
+            TextFont::from_font_size(14.),
+            TextColor(TEXT_ON_DARK),
+            BackgroundColor(DEBUG_SURFACE),
+            BorderColor::all(TOAST_EDGE.with_alpha(0.12)),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(12),
                 top: px(12),
-                padding: UiRect::axes(px(10), px(6)),
+                padding: UiRect::axes(px(12), px(8)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
             DespawnOnExit(voxel_assets::GameState::InGame),
