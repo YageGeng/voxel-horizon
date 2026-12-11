@@ -48,7 +48,7 @@ impl HandInput {
 
 /// A named animation a controller can be asked to play.
 #[derive(Clone, Debug)]
-pub(super) struct Found {
+pub(crate) struct Found {
     /// Its name.
     name: String,
     /// The animation.
@@ -82,6 +82,15 @@ pub(super) enum Side {
 }
 
 impl Side {
+    /// This hand's entry of a per-hand pair (main, off).
+    pub(super) fn of<T>(self, pair: &[T; 2]) -> &T {
+        let [main, off] = pair;
+        match self {
+            Self::Main => main,
+            Self::Off => off,
+        }
+    }
+
     /// The prefix of the hold animations.
     fn hold(self) -> &'static str {
         match self {

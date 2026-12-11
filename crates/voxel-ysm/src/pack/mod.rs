@@ -14,6 +14,7 @@ use typed_builder::TypedBuilder;
 use crate::animation::{
     AnimationError, AnimationSet, BadExpression, CompileCtx,
 };
+use crate::controller::{Controllers, TableReader};
 use crate::geometry::{Geometry, GeometryError};
 use crate::library::{LibraryError, Source};
 use crate::molang::VariableLayout;
@@ -101,23 +102,40 @@ impl Manifest {
         source: &Source,
     ) -> Result<(Self, HashMap<String, Vec<u8>>), PackError> {
         let manifest = Self::parse(&source.manifest()?)?;
-        let json: Vec<String> = manifest
-            .files()
+        let scripts: Vec<String> = manifest
+            .files_in(source)?
             .into_iter()
-            .filter(|file| file.ends_with(".json"))
+            .filter(|file| file.ends_with(".json") || file.ends_with(".molang"))
             .collect();
-        let files = source.read(&json)?;
+        let files = source.read(&scripts)?;
         Ok((manifest, files))
     }
 
+    /// Every file of the model at `source` that building it reads: [`Self::files`] and
+    /// its `functions/*.molang` files.
+    pub fn files_in(
+        &self,
+        source: &Source,
+    ) -> Result<Vec<String>, LibraryError> {
+        let mut files = self.files();
+        files.extend(
+            source
+                .list("functions")?
+                .into_iter()
+                .filter(|file| file.ends_with(".molang")),
+        );
+        Ok(files)
+    }
+
     /// The player files the index names, relative to the pack root: models, then
-    /// animations, then textures.
+    /// animations, then controllers, then textures.
     #[must_use]
     pub fn files(&self) -> Vec<String> {
         let player = &self.0.files.player;
         let paths = player.model.values().chain(player.animation.values());
         paths
             .filter_map(Json::as_str)
+            .chain(player.controllers())
             .chain(player.textures())
             .map(str::to_owned)
             .collect()
@@ -250,6 +268,8 @@ pub struct Diagnostics {
     pub unknown: BTreeSet<String>,
     /// Roulette slots and config forms left out, and why.
     pub roulette: Vec<String>,
+    /// Controllers, states, animations and functions left out, and why.
+    pub controllers: Vec<String>,
 }
 
 impl Diagnostics {
@@ -259,6 +279,7 @@ impl Diagnostics {
         if self.bad.is_empty()
             && self.unknown.is_empty()
             && self.roulette.is_empty()
+            && self.controllers.is_empty()
         {
             return None;
         }
@@ -297,6 +318,14 @@ impl Diagnostics {
                 self.roulette.join(", ")
             );
         }
+        if !self.controllers.is_empty() {
+            let separator = if summary.is_empty() { "" } else { "; " };
+            let _ = write!(
+                summary,
+                "{separator}controllers: {}",
+                self.controllers.join(", ")
+            );
+        }
         Some(summary)
     }
 }
@@ -321,6 +350,9 @@ pub struct Pack {
     pub textures: Vec<String>,
     /// The extra-animation roulette.
     pub roulette: Roulette,
+    /// The model's own controllers.
+    #[builder(default)]
+    pub controllers: Controllers,
     /// Slots of every `v.*` variable the programs use.
     pub layout: VariableLayout,
 }
@@ -419,6 +451,31 @@ impl Pack {
                 }
             }
         }
+        let controller_files: Vec<(&str, &[u8])> = player
+            .controllers()
+            .filter_map(|path| {
+                let bytes = files.get(path);
+                if bytes.is_none() {
+                    diagnostics
+                        .controllers
+                        .push(format!("controller file {path} is missing"));
+                }
+                Some((path, bytes?.as_slice()))
+            })
+            .collect();
+        let controllers = TableReader::builder()
+            .animations(&animations)
+            .skeleton(&main.skeleton)
+            .layout(&mut layout)
+            .unknown(&mut diagnostics.unknown)
+            .report(&mut diagnostics.controllers)
+            .build()
+            .read(
+                controller_files,
+                files
+                    .iter()
+                    .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+            );
         let roulette = RouletteReader {
             layout: &mut layout,
             unknown: &mut diagnostics.unknown,
@@ -439,6 +496,7 @@ impl Pack {
             .arm_animations(arm_animations)
             .textures(textures)
             .roulette(roulette)
+            .controllers(controllers)
             .layout(layout)
             .build();
         Ok((pack, diagnostics))

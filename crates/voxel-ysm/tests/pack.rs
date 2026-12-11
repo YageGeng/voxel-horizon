@@ -292,3 +292,75 @@ fn shipped_default_has_its_roulette() {
         );
     }
 }
+
+/// A pack with a `Head` bone, animations `idle` and `walking`, controllers `controllers`
+/// (the contents of `c.json`, listed in the index) and the function files `functions`
+/// (model path, source).
+fn with_controllers(
+    controllers: &str,
+    functions: &[(&str, &str)],
+) -> (Pack, Diagnostics) {
+    let manifest = r#"{"spec":2,"files":{"player":{"model":{"main":"main.json"},
+        "animation":{"main":"main.animation.json"},"texture":["skin.png"],
+        "animation_controllers":["c.json"]}}}"#;
+    let mut files = HashMap::from([
+        ("main.json".to_owned(), geometry(&["Head"])),
+        (
+            "main.animation.json".to_owned(),
+            turns("Head", &[("idle", 10.), ("walking", 30.)]),
+        ),
+        ("c.json".to_owned(), controllers.as_bytes().to_vec()),
+    ]);
+    for (path, source) in functions {
+        files.insert((*path).to_owned(), source.as_bytes().to_vec());
+    }
+    let manifest = Manifest::parse(manifest.as_bytes()).expect("manifest");
+    assert!(manifest.files().contains(&"c.json".to_owned()));
+    Pack::build(manifest, &files, None).expect("builds")
+}
+
+/// Controllers attach to slots by name; unmatched ones and broken references are reported.
+#[test]
+fn controllers_attach_to_slots() {
+    let controllers = r##"{"format_version":"1.10.0","animation_controllers":{
+        "player.post_main":{"states":{
+            "default":{"animations":["idle"],"transitions":[{"walking":"q.ground_speed > 1"}]},
+            "walking":{"animations":["walking","nope"]},
+            "via":{"transitions":[{"ysm-entry-sub":"1"}]},
+            "ysm-entry-sub":{}}},
+        "player.post_main.sub":{"states":{"default":{"animations":["idle"]}}},
+        "#player.post_main2":{"states":{"default":{}}},
+        "player.parallel_5":{}}}"##;
+    let functions = [(
+        "functions/x@player_ctrl_pre_main.molang",
+        "return ctrl.state_continue;",
+    )];
+    let (pack, diagnostics) = with_controllers(controllers, &functions);
+    let names: Vec<_> = pack
+        .controllers
+        .slots
+        .iter()
+        .map(|s| s.key.name.as_str())
+        .collect();
+    assert_eq!(names, ["pre_main", "post_main", "parallel_5"]);
+    let slot = |n: usize| pack.controllers.slots.get(n).expect("a slot");
+    let post = slot(1).bedrock.as_ref().expect("bedrock post_main");
+    assert_eq!(post.initial, Some(0));
+    assert!(slot(0).coded.is_some());
+    assert!(
+        slot(2)
+            .bedrock
+            .as_ref()
+            .is_some_and(|c| c.initial.is_none())
+    );
+    let report = diagnostics.controllers.join("\n");
+    assert!(report.contains("#player.post_main2"), "{report}");
+    assert!(
+        report.contains("nope"),
+        "the missing animation is named: {report}"
+    );
+    assert!(
+        !report.contains("player.post_main.sub"),
+        "a referenced child is not unmatched: {report}"
+    );
+}

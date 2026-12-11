@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Env, Value};
+use super::{CtrlView, Env, Value};
 use crate::{EntityState, MainState};
 
 /// Game ticks in a second.
@@ -23,11 +23,22 @@ pub(super) enum Builtin {
     Ctrl(Option<MainState>),
     /// `ysm.texture_name`: the texture shown.
     Texture,
+    /// A flag of the running controller's playback.
+    Playback(fn(&CtrlView) -> bool),
 }
 
 impl Builtin {
     /// The builtin value called `name` (lowercased, `query.` already shortened to `q.`).
     pub(super) fn resolve(name: &str) -> Option<Self> {
+        let ctrl: Option<fn(&CtrlView) -> bool> = match name {
+            "q.all_animations_finished" => Some(|c| c.all_finished),
+            "q.any_animation_finished" => Some(|c| c.any_finished),
+            "ctrl.playing_extra_animation" => Some(|c| c.extra_playing),
+            _ => None,
+        };
+        if let Some(read) = ctrl {
+            return Some(Self::Playback(read));
+        }
         if let Some(state) = name.strip_prefix("ctrl.") {
             return MainState::CONTROLLER_NAMES
                 .contains(&state)
@@ -90,6 +101,7 @@ impl Builtin {
             Self::AnimTime => Value::Number(env.anim_time),
             Self::State(read) => Value::Number(read(env.state)),
             Self::Ctrl(ctrl) => Value::from(ctrl == Some(env.main)),
+            Self::Playback(read) => Value::from(read(&env.ctrl)),
             Self::Texture => env
                 .texture
                 .map_or(Value::Unset, |name| Value::Text(Arc::clone(name))),

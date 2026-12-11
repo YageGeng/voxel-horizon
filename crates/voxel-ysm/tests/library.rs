@@ -252,3 +252,34 @@ fn symlinked_folders_are_not_followed() {
     std::os::unix::fs::symlink(&dir, dir.join("again")).unwrap();
     assert_eq!(ids(&Library::scan(&dir, "en_us")), ["m"]);
 }
+
+/// Folders and zips list a model folder's files, sorted; a missing folder lists nothing.
+#[test]
+fn listing_reads_folders_and_zips() {
+    let dir = temp("list");
+    model_folder(&dir.join("f"), "F");
+    fs::create_dir_all(dir.join("f/functions")).unwrap();
+    fs::write(dir.join("f/functions/b.molang"), "1").unwrap();
+    fs::write(dir.join("f/functions/a@player_ctrl_main.molang"), "1").unwrap();
+    let json = manifest("Z");
+    zip(
+        &dir.join("z.zip"),
+        &[
+            ("z/ysm.json", json.as_bytes()),
+            ("z/functions/b.molang", b"1"),
+            ("z/functions/a@player_ctrl_main.molang", b"1"),
+            ("z/functions/deep/c.molang", b"1"),
+        ],
+    );
+    let want = ["functions/a@player_ctrl_main.molang", "functions/b.molang"];
+    for source in [
+        Source::Folder(dir.join("f")),
+        Source::Zip {
+            archive: dir.join("z.zip"),
+            root: "z/".to_owned(),
+        },
+    ] {
+        assert_eq!(source.list("functions").expect("lists"), want);
+        assert!(source.list("nothing").expect("lists").is_empty());
+    }
+}

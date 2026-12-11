@@ -107,6 +107,51 @@ impl Source {
         Ok(files.remove(name).unwrap_or_default())
     }
 
+    /// The files directly in folder `dir` of the model, as model-relative paths, sorted;
+    /// none when there is no such folder.
+    pub fn list(&self, dir: &str) -> Result<Vec<String>, LibraryError> {
+        let prefix = format!("{dir}/");
+        let mut files: Vec<String> = match self {
+            Self::Folder(root) => match std::fs::read_dir(root.join(dir)) {
+                Ok(entries) => entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.file_type().is_ok_and(|kind| kind.is_file())
+                    })
+                    .map(|entry| {
+                        format!(
+                            "{prefix}{}",
+                            entry.file_name().to_string_lossy()
+                        )
+                    })
+                    .collect(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Vec::new()
+                },
+                Err(source) => {
+                    return Err(LibraryError::Io {
+                        file: prefix,
+                        source,
+                    });
+                },
+            },
+            Self::Zip { archive, root } => {
+                let zip = Self::open(archive)?;
+                let inside = format!("{root}{prefix}");
+                zip.file_names()
+                    .filter_map(|name| {
+                        let name = name.ok()?;
+                        let file = name.strip_prefix(&inside)?;
+                        (!file.is_empty() && !file.contains('/'))
+                            .then(|| format!("{prefix}{file}"))
+                    })
+                    .collect()
+            },
+        };
+        files.sort_unstable();
+        Ok(files)
+    }
+
     /// Reads the model's `ysm.json`.
     pub fn manifest(&self) -> Result<Vec<u8>, LibraryError> {
         let mut files = self.read(&[MANIFEST.to_owned()])?;

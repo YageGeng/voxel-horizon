@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use voxel_ysm::controller::{Animator, FrameInput, HandInput};
 use voxel_ysm::molang::Program;
-use voxel_ysm::pack::{Manifest, Pack};
+use voxel_ysm::pack::{Fallback, Manifest, Pack};
 use voxel_ysm::{EntityState, MainState};
 
 /// A pack whose skeleton is `Body`, `RightArm` and `Head` with child `Head2`, animated by
@@ -75,7 +75,58 @@ struct Rig {
 impl Rig {
     /// A rig over `animations`, standing idle with empty hands.
     fn new(animations: &str) -> Self {
-        let pack = pack(animations);
+        Self::of(pack(animations))
+    }
+
+    /// A rig over `animations`, the controllers `controllers` (the JSON object under
+    /// `"animation_controllers"`), the function files `functions` (model path, source) and
+    /// animations completed from `fallback`.
+    fn with_controllers(
+        animations: &str,
+        controllers: &str,
+        functions: &[(&str, &str)],
+        fallback: Option<&Fallback>,
+    ) -> Self {
+        let manifest = br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
+            "files":{"player":{"model":{"main":"main.json"},
+            "animation":{"main":"main.animation.json"},"texture":["skin.png"],
+            "animation_controllers":["c.json"]}}}"#;
+        let geometry = br#"{"format_version":"1.12.0","minecraft:geometry":[{
+            "description":{"texture_width":64,"texture_height":64},
+            "bones":[{"name":"Body","pivot":[0,12,0]},
+                     {"name":"RightArm","pivot":[-5,22,0]},
+                     {"name":"Head","pivot":[0,24,0]},
+                     {"name":"Head2","parent":"Head","pivot":[0,28,0]}]}]}"#;
+        let mut files = HashMap::from([
+            ("main.json".to_owned(), geometry.to_vec()),
+            (
+                "main.animation.json".to_owned(),
+                format!(r#"{{"format_version":"1.8.0","animations":{animations}}}"#)
+                    .into_bytes(),
+            ),
+            (
+                "c.json".to_owned(),
+                format!(
+                    r#"{{"format_version":"1.10.0","animation_controllers":{controllers}}}"#
+                )
+                .into_bytes(),
+            ),
+        ]);
+        for (path, source) in functions {
+            files.insert((*path).to_owned(), source.as_bytes().to_vec());
+        }
+        let (pack, diagnostics) = Pack::build(
+            Manifest::parse(manifest).expect("manifest"),
+            &files,
+            fallback,
+        )
+        .expect("builds");
+        assert_eq!(diagnostics.summary(), None);
+        Self::of(Arc::new(pack))
+    }
+
+    /// A rig over `pack`, standing idle with empty hands.
+    fn of(pack: Arc<Pack>) -> Self {
         Self {
             animator: Animator::new(Arc::clone(&pack), 1),
             pack,
@@ -585,4 +636,500 @@ fn texture_name_follows_the_shown_texture() {
     assert_eq!(rig.animator.texture(), "pink");
     rig.run(0.1);
     near(rig.pitch("Head"), 20.);
+}
+
+/// Controller names map to slots exactly as YSM matches them, and slots sort in run order.
+#[test]
+fn slot_names_and_order() {
+    use voxel_ysm::controller::slot::{Group, SlotKey};
+    let key = |name: &str| SlotKey::parse(name).map(|k| (k.group, k.name));
+    assert_eq!(
+        key("player.post_main"),
+        Some((Group::PostMain, "post_main".into()))
+    );
+    assert_eq!(
+        key("player.post_main_car_hood"),
+        Some((Group::PostMain, "post_main_car_hood".into()))
+    );
+    assert_eq!(
+        key("player.parallel_5"),
+        Some((Group::Parallel, "parallel_5".into()))
+    );
+    assert_eq!(key("player.main"), Some((Group::Main, "main".into())));
+    for ignored in [
+        "#player.post_main2",
+        "player.post_main2",
+        "controller.animation.player.parallel_0",
+        "player.walk",
+        "player.post_main.sub",
+    ] {
+        assert_eq!(key(ignored), None, "{ignored}");
+    }
+    assert_eq!(
+        SlotKey::of_event("player_ctrl_pre_main").map(|k| k.group),
+        Some(Group::PreMain)
+    );
+    let mut keys: Vec<_> = [
+        "player.parallel_1",
+        "player.post_main_b",
+        "player.main",
+        "player.post_main_a",
+        "player.pre_parallel_0",
+    ]
+    .into_iter()
+    .filter_map(SlotKey::parse)
+    .collect();
+    keys.sort();
+    let names: Vec<_> = keys.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "pre_parallel_0",
+            "main",
+            "post_main_a",
+            "post_main_b",
+            "parallel_1"
+        ]
+    );
+}
+
+/// A Bedrock controller of `states` for slot `slot`, starting in `default`.
+fn controller(slot: &str, states: &str) -> String {
+    format!(r#"{{"player.{slot}":{{"states":{states}}}}}"#)
+}
+
+/// A post_main controller walks between states in declared order and plays each state's
+/// animations over what main wrote.
+#[test]
+fn bedrock_states_follow_transitions() {
+    let animations = format!(
+        r#"{{"idle":{},"lean":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 30.)
+    );
+    let states = r#"{"default":{"transitions":[{"moving":"q.ground_speed > 1"}]},
+        "moving":{"animations":["lean"],"transitions":[{"default":"q.ground_speed < 1"}]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 10.);
+    rig.walk(3.);
+    rig.run(0.5);
+    near(rig.pitch("Head"), 30.);
+    rig.walk(0.);
+    rig.run(0.5);
+    near(rig.pitch("Head"), 10.);
+}
+
+/// Leaving a state runs its on_exit before the next state's on_entry.
+#[test]
+fn bedrock_entry_and_exit_order() {
+    let animations = format!(r#"{{"idle":{}}}"#, hold("Head", 10.));
+    let states = r#"{"default":{"on_exit":["v.log = v.log * 10 + 1;"],"transitions":[{"b":"1"}]},
+        "b":{"animations":["idle"],"on_entry":["v.log = v.log * 10 + 2;"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.step(0.01);
+    assert_eq!(rig.animator.variable("v.log"), Some(12.));
+}
+
+/// Empty states that lead back to one already passed stop before repeating it.
+#[test]
+fn empty_state_cycle_stops() {
+    let animations = format!(r#"{{"idle":{}}}"#, hold("Head", 10.));
+    let states = r#"{"default":{"on_entry":["v.a = v.a + 1;"],"transitions":[{"b":"1"}]},
+        "b":{"on_entry":["v.b = v.b + 1;"],"transitions":[{"default":"1"}]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.step(0.01);
+    assert_eq!(rig.animator.variable("v.a"), Some(1.));
+    assert_eq!(rig.animator.variable("v.b"), Some(1.));
+}
+
+/// A false condition mutes its animation without stopping its clock.
+#[test]
+fn false_condition_mutes() {
+    let animations = format!(
+        r#"{{"idle":{},"turn":{{"loop":"hold_on_last_frame","animation_length":1,
+        "bones":{{"Head":{{"rotation":{{"0.0":[0,0,0],"1.0":[90,0,0]}}}}}}}}}}"#,
+        hold("Head", 10.)
+    );
+    let states = r#"{"default":{"animations":[{"turn":"v.on"}]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.run(0.5);
+    near(rig.pitch("Head"), 10.);
+    rig.animator.set_variable("v.on", 1.);
+    rig.step(0.);
+    near(rig.pitch("Head"), 45.);
+}
+
+/// Animations of one state add where they overlap; a bone only one of them writes replaces
+/// what the slots before wrote.
+#[test]
+fn state_animations_add() {
+    let animations = format!(
+        r#"{{"idle":{},"a":{},"b":{{"loop":true,"bones":{{"Head":{{"rotation":[20,0,0]}},
+        "Head2":{{"rotation":[40,0,0]}}}}}}}}"#,
+        r#"{"loop":true,"bones":{"Head":{"rotation":[5,0,0]},"Head2":{"rotation":[5,0,0]}}}"#,
+        hold("Head", 10.)
+    );
+    let states = r#"{"default":{"animations":["a","b"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 30.);
+    near(rig.pitch("Head2"), 40.);
+}
+
+/// A keyframed blend_transition follows the old pose's weight; a number blends linearly;
+/// none switches at once.
+#[test]
+fn blend_transition_curves() {
+    let animations = format!(
+        r#"{{"idle":{},"tilt":{}}}"#,
+        hold("Head", 0.),
+        hold("Head", 40.)
+    );
+    let at = |blend: &str| {
+        let states = format!(
+            r#"{{"default":{{"transitions":[{{"go":"v.go"}}]}},
+            "go":{{"animations":["tilt"]{blend}}}}}"#
+        );
+        let mut rig = Rig::with_controllers(
+            &animations,
+            &controller("post_main", &states),
+            &[],
+            None,
+        );
+        rig.run(0.1);
+        rig.animator.set_variable("v.go", 1.);
+        rig.run(0.1);
+        rig.pitch("Head")
+    };
+    near(
+        at(r#","blend_transition":{"0.0":1,"0.1":0.5,"0.2":0}"#),
+        20.,
+    );
+    near(at(r#","blend_transition":0.2"#), 20.);
+    near(at(""), 40.);
+}
+
+/// ysm-builtin hands the slot to the built-in main; ysm-entry runs a child controller.
+#[test]
+fn builtin_and_entry_states() {
+    let animations = format!(
+        r#"{{"idle":{},"child":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 50.)
+    );
+    let controllers = r#"{"player.main":{"initial_state":"ysm-builtin","states":{
+            "ysm-builtin":{"transitions":[{"ysm-entry-sub":"v.sub"}]},
+            "ysm-entry-sub":{"transitions":[{"ysm-builtin":"!v.sub"}]}}},
+        "player.main.sub":{"states":{"default":{"animations":["child"]}}}}"#;
+    let mut rig = Rig::with_controllers(&animations, controllers, &[], None);
+    rig.run(0.3);
+    near(rig.pitch("Head"), 10.);
+    rig.animator.set_variable("v.sub", 1.);
+    rig.run(0.3);
+    near(rig.pitch("Head"), 50.);
+}
+
+/// all_animations_finished turns true once the state's animations have played through.
+#[test]
+fn animations_finished_queries() {
+    let animations = format!(
+        r#"{{"idle":{},"flick":{{"animation_length":0.2,"bones":{{"Head":{{"rotation":[30,0,0]}}}}}},
+        "after":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 60.)
+    );
+    let states = r#"{"default":{"animations":["flick"],
+            "transitions":[{"after":"q.all_animations_finished"}]},
+        "after":{"animations":["after"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.step(0.01);
+    near(rig.pitch("Head"), 30.);
+    rig.run(0.35);
+    near(rig.pitch("Head"), 60.);
+}
+
+/// A controller may play an animation the model only has from the built-in model.
+#[test]
+fn bedrock_plays_completed_animations() {
+    let animations = format!(r#"{{"idle":{}}}"#, hold("Head", 10.));
+    let fallback = Fallback {
+        body: vec![(
+            "fb.animation.json".to_owned(),
+            format!(
+                r#"{{"format_version":"1.8.0","animations":{{"walk_slow":{}}}}}"#,
+                hold("Head", 35.)
+            )
+            .into_bytes(),
+        )],
+        ..Fallback::default()
+    };
+    let states = r#"{"default":{"animations":["walk_slow"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        Some(&fallback),
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 35.);
+}
+
+/// The roulette's extra animation still stands in for a main slot a controller drives.
+#[test]
+fn extra_plays_over_a_main_controller() {
+    let animations = format!(
+        r#"{{"idle":{},"extra1":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 50.)
+    );
+    let states = r#"{"default":{"animations":["idle"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("main", states),
+        &[],
+        None,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 10.);
+    assert!(rig.animator.play_extra("extra1"));
+    rig.run(0.3);
+    near(rig.pitch("Head"), 50.);
+}
+
+/// A ramp turning `Head` from 0 to 90 degrees over a second, then holding.
+fn ramp() -> &'static str {
+    r#"{"loop":"hold_on_last_frame","animation_length":1,
+        "bones":{"Head":{"rotation":{"0.0":[0,0,0],"1.0":[90,0,0]}}}}"#
+}
+
+/// A rig whose `functions/f@player_ctrl_<slot>.molang` is `source`.
+fn coded(animations: &str, slot: &str, source: &str) -> Rig {
+    let path = format!("functions/f@player_ctrl_{slot}.molang");
+    Rig::with_controllers(animations, "{}", &[(path.as_str(), source)], None)
+}
+
+/// A function controller's return code plays, stops, pauses or hands the slot on.
+#[test]
+fn coded_controller_returns() {
+    let animations = format!(
+        r#"{{"idle":{},"lean":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 40.)
+    );
+    let mut rig = coded(
+        &animations,
+        "post_main",
+        "ctrl.set_animation('lean'); return v.code;",
+    );
+    let mut with = |code: f32, seconds: f32| {
+        rig.animator.set_variable("v.code", code);
+        rig.run(seconds);
+        rig.pitch("Head")
+    };
+    near(with(2., 0.3), 40.);
+    near(with(4., 0.01), 10.);
+    near(with(2., 0.01), 40.);
+    near(with(3., 0.3), 10.);
+    near(with(5., 0.3), 10.);
+}
+
+/// Asking for the same animation every frame keeps it going; indicate_reload restarts it.
+#[test]
+fn coded_same_animation_keeps_playing() {
+    let animations =
+        format!(r#"{{"idle":{},"turn":{}}}"#, hold("Head", 0.), ramp());
+    let source = "ctrl.set_beginning_transition_length(0); ctrl.set_animation('turn'); \
+                  return ctrl.state_continue;";
+    let mut rig = coded(&animations, "post_main", source);
+    rig.run(0.5);
+    near(rig.pitch("Head"), 45.);
+    let reloading = format!("ctrl.indicate_reload(); {source}");
+    let mut rig = coded(&animations, "post_main", &reloading);
+    rig.run(0.5);
+    assert!(rig.pitch("Head") < 2., "{}", rig.pitch("Head"));
+}
+
+/// The beginning transition length blends the next animation in.
+#[test]
+fn coded_transition_length() {
+    let animations = format!(
+        r#"{{"idle":{},"tilt":{}}}"#,
+        hold("Head", 0.),
+        hold("Head", 40.)
+    );
+    let mut rig = coded(
+        &animations,
+        "post_main",
+        "ctrl.set_beginning_transition_length(0.2); ctrl.set_animation('tilt'); \
+         return ctrl.state_continue;",
+    );
+    rig.run(0.1);
+    near(rig.pitch("Head"), 20.);
+}
+
+/// Controller actions outside a controller's own program change nothing.
+#[test]
+fn actions_outside_a_slot_do_nothing() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"timeline":{"0.0":"ctrl.set_animation('lean');"},
+            "bones":{"Head":{"rotation":[10,0,0]}}},
+            "lean":{"loop":true,"bones":{"Head":{"rotation":[40,0,0]}}}}"#,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 10.);
+}
+
+/// A model whose walk is empty walks through its pre_main function.
+#[test]
+fn coded_walk_replaces_empty_walk() {
+    let animations = format!(
+        r#"{{"idle":{},"walk":{{"loop":true}},"real_walk":{}}}"#,
+        hold("RightArm", 0.),
+        hold("RightArm", 25.)
+    );
+    let mut rig = coded(
+        &animations,
+        "pre_main",
+        "ctrl.walk ? { ctrl.set_animation('real_walk'); return ctrl.state_continue; };",
+    );
+    rig.walk(3.);
+    rig.run(0.3);
+    near(rig.pitch("RightArm"), 25.);
+    rig.walk(0.);
+    rig.run(0.3);
+    near(rig.pitch("RightArm"), 0.);
+}
+
+/// blend_weight scales an animation's output toward zero.
+#[test]
+fn blend_weight_scales_output() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"blend_weight":"v.w","bones":{"Head":{"rotation":[40,0,0]}}},
+            "parallel0":{"loop":true,"blend_weight":0.25,
+                "bones":{"Head2":{"rotation":[40,0,0]}}}}"#,
+    );
+    rig.animator.set_variable("v.w", 0.5);
+    rig.run(0.3);
+    near(rig.pitch("Head"), 20.);
+    near(rig.pitch("Head2"), 10.);
+    rig.animator.set_variable("v.w", 0.);
+    rig.run(0.1);
+    near(rig.pitch("Head"), 0.);
+}
+
+/// Two animations of a state blending in on one bone count the pose they left once.
+#[test]
+fn state_blend_counts_the_old_pose_once() {
+    let animations = format!(
+        r#"{{"idle":{},"a":{},"b":{}}}"#,
+        hold("Head", 10.),
+        hold("Head", 10.),
+        hold("Head", 20.)
+    );
+    let states = r#"{"default":{"transitions":[{"go":"v.go"}]},
+        "go":{"animations":["a","b"],"blend_transition":0.2}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.run(0.1);
+    rig.animator.set_variable("v.go", 1.);
+    rig.run(0.1);
+    near(rig.pitch("Head"), 20.);
+    rig.run(0.3);
+    near(rig.pitch("Head"), 30.);
+}
+
+/// A ysm-builtin state's blend applies when it hands over, not to every later change of
+/// the built-in animation.
+#[test]
+fn builtin_state_blends_only_its_handover() {
+    let animations = format!(
+        r#"{{"idle":{},"walk":{}}}"#,
+        hold("Head", 0.),
+        hold("Head", 40.)
+    );
+    let controllers = r#"{"player.main":{"initial_state":"ysm-builtin","states":{
+        "ysm-builtin":{}}}}"#;
+    let mut rig = Rig::with_controllers(&animations, controllers, &[], None);
+    rig.run(0.3);
+    rig.walk(3.);
+    rig.run(0.05);
+    near(rig.pitch("Head"), 20.);
+}
+
+/// A function driving a parallel slot replaces what is below instead of adding to it.
+#[test]
+fn coded_parallel_overrides() {
+    let animations = format!(
+        r#"{{"idle":{},"parallel0":{},"lean":{}}}"#,
+        hold("Head", 5.),
+        hold("Head2", 10.),
+        hold("Head", 40.)
+    );
+    let mut rig = coded(
+        &animations,
+        "parallel_0",
+        "ctrl.set_beginning_transition_length(0); ctrl.set_animation('lean'); \
+         return ctrl.state_continue;",
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head"), 40.);
+}
+
+/// The roulette's extra animation replaces a controller-driven main slot outright.
+#[test]
+fn extra_replaces_a_main_controller() {
+    let animations = format!(
+        r#"{{"idle":{},"pose":{{"loop":true,"bones":{{"Head":{{"rotation":[10,0,0]}},
+        "Head2":{{"rotation":[30,0,0]}}}}}},"extra1":{}}}"#,
+        hold("Head", 0.),
+        hold("Head", 50.)
+    );
+    let states = r#"{"default":{"animations":["pose"]}}"#;
+    let mut rig = Rig::with_controllers(
+        &animations,
+        &controller("main", states),
+        &[],
+        None,
+    );
+    rig.run(0.3);
+    near(rig.pitch("Head2"), 30.);
+    assert!(rig.animator.play_extra("extra1"));
+    rig.run(0.3);
+    near(rig.pitch("Head"), 50.);
+    near(rig.pitch("Head2"), 0.);
 }

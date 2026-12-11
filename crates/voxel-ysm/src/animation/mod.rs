@@ -51,6 +51,10 @@ pub struct Animation {
     pub tracks: Vec<BoneTrack>,
     /// Programs run when playback passes their time, in time order.
     pub timeline: Vec<(f32, Arc<Program>)>,
+    /// How much of its pose it gives, each frame: rotation and position scaled by it, scale
+    /// moved from 1 toward its own by it; all of it without one.
+    #[builder(default)]
+    pub blend_weight: Option<Scalar>,
 }
 
 impl LoopMode {

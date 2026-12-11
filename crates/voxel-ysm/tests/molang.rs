@@ -374,3 +374,44 @@ fn survival_constants_and_computed_queries() {
         0.
     );
 }
+
+/// ctrl.hold, use and swing test what a hand holds by item id, category or emptiness.
+#[test]
+fn hand_tests_match_items_and_categories() {
+    use voxel_ysm::controller::HandInput;
+    let main = HandInput::builder()
+        .item(Some("horizon:flint_pickaxe".to_owned()))
+        .category(Some("pickaxe".to_owned()))
+        .build();
+    let off = HandInput::default();
+    let state = EntityState::default();
+    for (src, want) in [
+        ("ctrl.hold('mainhand', '$horizon:flint_pickaxe')", 1.),
+        ("ctrl.hold('MainHand', ':pickaxe')", 1.),
+        ("ctrl.hold('offhand', 'empty')", 1.),
+        ("ctrl.hold('mainhand', 'empty')", 0.),
+        ("ctrl.hold('mainhand', '#minecraft:tools')", 0.),
+        ("ctrl.swing('mainhand', ':pickaxe')", 0.),
+        ("ctrl.armor('chest', 'x')", 0.),
+        ("ctrl.tac_hold_gun", 0.),
+        ("ctrl.state_continue + ctrl.play_once", 13.),
+    ] {
+        let mut layout = VariableLayout::default();
+        let mut unknown = BTreeSet::new();
+        let program =
+            Program::compile(src, &mut layout, &mut unknown).expect("compiles");
+        let mut vars = Variables::new(&layout);
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut env = Env::builder()
+            .vars(&mut vars)
+            .state(&state)
+            .main(MainState::Idle)
+            .anim_time(0.)
+            .rng(&mut rng)
+            .legacy_division(false)
+            .hands([&main, &off])
+            .build();
+        assert_eq!(program.eval(&mut env), want, "{src}");
+        assert!(unknown.is_empty(), "{src}: {unknown:?}");
+    }
+}

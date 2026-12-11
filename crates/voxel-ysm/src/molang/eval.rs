@@ -1,11 +1,14 @@
 //! Tree-walking evaluation with YSM 2.x semantics.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 
 use super::Env;
 use super::Value;
 use super::builtin::Function;
-use super::parser::{BinOp, BoneQuery, Expr, Stmt, Target};
+use super::parser::{Action, BinOp, BoneQuery, Expr, Stmt, Target};
+use crate::animation::LoopMode;
 
 /// The most arguments any builtin function reads.
 const MAX_ARGS: usize = 3;
@@ -81,6 +84,28 @@ impl<'e, 'a> Machine<'e, 'a> {
                 _ => Value::Unset,
             },
             Expr::Bone(query, bone) => self.bone(*query, *bone),
+            Expr::Action(action, args) => {
+                let [first, second] = self.args::<2>(args)?;
+                if let Some(actions) = &mut self.env.actions {
+                    match action {
+                        Action::SetAnimation(name) => {
+                            let mode = (args.len() > 1)
+                                .then(|| Self::loop_mode(second))
+                                .flatten();
+                            actions.animation = Some((Arc::clone(name), mode));
+                        },
+                        Action::IndicateReload => actions.reload = true,
+                        Action::Reset => actions.reset = true,
+                        Action::Transition => actions.transition = Some(first),
+                    }
+                }
+                Value::Number(0.)
+            },
+            Expr::HandTest(test) => {
+                Value::from(self.env.hands.is_some_and(|[main, off]| {
+                    test.passes(if test.off { off } else { main })
+                }))
+            },
             Expr::System(kind, slot, args) => {
                 let [input, params @ ..] = self.args::<4>(args)?;
                 Value::from(
@@ -180,6 +205,19 @@ impl<'e, 'a> Machine<'e, 'a> {
                 Self::axis(self.env.state.position_delta, values[0])
             },
         })
+    }
+
+    /// The loop mode `ctrl.loop`, `ctrl.play_once` or `ctrl.hold_on_last_frame` (10, 11,
+    /// 12) names; `None` for anything else.
+    fn loop_mode(code: f32) -> Option<LoopMode> {
+        [
+            (10., LoopMode::Loop),
+            (11., LoopMode::Once),
+            (12., LoopMode::Hold),
+        ]
+        .into_iter()
+        .find(|(n, _)| (code - n).abs() < 0.5)
+        .map(|(_, mode)| mode)
     }
 
     /// What `query` reads of bone `bone` in the committed pose.

@@ -44,7 +44,7 @@ impl LoadedPack {
     fn read(id: &str, source: &Source, fallback: Option<&Fallback>) -> Loaded {
         let build = || -> Result<_, PackError> {
             let manifest = Manifest::parse(&source.manifest()?)?;
-            let files = source.read(&manifest.files())?;
+            let files = source.read(&manifest.files_in(source)?)?;
             let names = manifest.texture_names();
             let (pack, diagnostics) = Pack::build(manifest, &files, fallback)?;
             Ok((pack, diagnostics, files, names))

@@ -13,6 +13,8 @@ use std::sync::Arc;
 use glam::Vec3;
 use typed_builder::TypedBuilder;
 
+use crate::animation::LoopMode;
+use crate::controller::HandInput;
 use crate::geometry::Skeleton;
 use crate::pose::Pose;
 use crate::{EntityState, MainState};
@@ -199,6 +201,46 @@ pub struct Env<'a> {
     /// The name of the texture shown, for `ysm.texture_name`.
     #[builder(default, setter(strip_option))]
     pub texture: Option<&'a Arc<str>>,
+    /// What the controller being run sees of its own playback.
+    #[builder(default)]
+    pub ctrl: CtrlView,
+    /// What a controller function asks of its slot; `None` outside one, where `ctrl.*`
+    /// actions do nothing.
+    #[builder(default)]
+    pub actions: Option<Actions>,
+    /// What each hand (main, off) holds and does, for `ctrl.hold`, `ctrl.use` and
+    /// `ctrl.swing`.
+    #[builder(default, setter(strip_option))]
+    pub hands: Option<[&'a HandInput; 2]>,
+}
+
+/// What a controller function asked of its slot this frame.
+#[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
+pub struct Actions {
+    /// `ctrl.set_animation`: the animation and the loop mode in place of its own.
+    #[builder(default)]
+    pub animation: Option<(Arc<str>, Option<LoopMode>)>,
+    /// `ctrl.indicate_reload`: start the animation over even if it plays.
+    #[builder(default)]
+    pub reload: bool,
+    /// `ctrl.reset`: drop what plays at once, without a fade.
+    #[builder(default)]
+    pub reset: bool,
+    /// `ctrl.set_beginning_transition_length`: seconds the next animation blends in.
+    #[builder(default)]
+    pub transition: Option<f32>,
+}
+
+/// What a controller's programs read of its playback: `q.all_animations_finished`,
+/// `q.any_animation_finished` and `ctrl.playing_extra_animation`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CtrlView {
+    /// Every animation it plays has played through.
+    pub all_finished: bool,
+    /// Some animation it plays has played through.
+    pub any_finished: bool,
+    /// The roulette's extra animation plays.
+    pub extra_playing: bool,
 }
 
 /// A skeleton and a pose of it, which `ysm.bone_rot`, `bone_pos` and `bone_scale` read.

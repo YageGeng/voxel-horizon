@@ -1,9 +1,14 @@
 //! YSM's built-in controller chain for players: pre-parallel layers, the main state, each
 //! hand's hold, the swing, the use and parallel layers, then the head turns to the view.
 
+mod bedrock;
+mod coded;
 mod layer;
 mod select;
+pub mod slot;
+mod table;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use typed_builder::TypedBuilder;
@@ -13,12 +18,17 @@ use crate::molang::{BoneView, Env, Program, Variables};
 use crate::pack::Pack;
 use crate::pose::Pose;
 use crate::{EntityState, MainState};
-use layer::{Frame, Layer, Want};
+use bedrock::BedrockRun;
+use coded::CodedRun;
+use layer::{Frame, Layer, Transition, Want};
 pub use select::HandInput;
 use select::{Found, HandAnimations, Side};
+use slot::{Builtin, Choice, Group, Slot, SlotKey};
+pub(crate) use table::TableReader;
+pub use table::{BedrockController, ControllerSlot, Controllers};
 
 /// Seconds the main, hold and use controllers take to blend a new animation in.
-const BLEND_IN: f32 = 0.1;
+pub(super) const BLEND_IN: f32 = 0.1;
 
 /// Ground speed above which an unlocked extra animation stops, in blocks per second.
 const EXTRA_INTERRUPT_SPEED: f32 = 0.1;
@@ -42,41 +52,6 @@ pub struct FrameInput<'a> {
     pub extra_locked: bool,
 }
 
-/// A layer that always plays one animation: a `parallel` or `pre_parallel` slot.
-struct Parallel {
-    /// The animation it plays.
-    found: Found,
-    /// Its controller.
-    layer: Layer,
-}
-
-impl Parallel {
-    /// The slots `<prefix>0`..`<prefix>7` that `set` fills with something to play;
-    /// `additive` layers add their rotation to the layers below.
-    fn all(set: &AnimationSet, prefix: &str, additive: bool) -> Vec<Self> {
-        (0..8)
-            .filter_map(|n| set.get_key_value(&format!("{prefix}{n}")))
-            .filter(|(_, a)| !a.tracks.is_empty() || !a.timeline.is_empty())
-            .map(|found| Self {
-                found: Found::from(found),
-                layer: Layer::new(0., additive, false),
-            })
-            .collect()
-    }
-
-    /// Plays each of `parallels` for one frame.
-    fn tick_all(
-        parallels: &mut [Self],
-        frame: &mut Frame<'_, '_>,
-        work: &mut Pose,
-    ) {
-        for parallel in parallels {
-            let want = Want::found(Some(parallel.found.parts()), false);
-            parallel.layer.tick(want, false, frame, work);
-        }
-    }
-}
-
 /// One entity's animation state: its variables, its controllers and its poses.
 #[derive(TypedBuilder)]
 // Built only by `Animator::new`; its fields are crate-private types.
@@ -97,26 +72,16 @@ pub struct Animator {
     arm_vars: Variables,
     /// The entity's random source.
     rng: fastrand::Rng,
-    /// The body's `pre_parallel` layers.
-    pre_parallel: Vec<Parallel>,
+    /// The body's slots, in the order they run.
+    slots: Vec<Slot>,
     /// The animation of each main state: its own, else `idle`.
     mains: Vec<(MainState, Found)>,
-    /// The main controller.
-    main: Layer,
-    /// The roulette's extra animation, which stands in for the main controller.
+    /// The roulette's extra animation, which stands in for the main slot's.
     extra: Layer,
     /// Each hand's animations (main, off).
     hands: [HandAnimations; 2],
-    /// Each hand's hold (main, off).
-    holds: [Layer; 2],
-    /// Either hand's swing.
-    swing: Layer,
-    /// The main hand's use.
-    use_main: Layer,
-    /// The body's `parallel` layers.
-    parallel: Vec<Parallel>,
-    /// The first-person arms' `parallel` layers.
-    arm_parallel: Vec<Parallel>,
+    /// The first-person arms' `parallel` slots.
+    arm_slots: Vec<Slot>,
     /// The bones the view turns.
     head: Vec<u16>,
     /// This frame's main state.
@@ -142,11 +107,7 @@ impl Animator {
             .vars(Variables::new(&pack.layout))
             .arm_vars(Variables::new(&pack.layout))
             .rng(fastrand::Rng::with_seed(seed))
-            .pre_parallel(Parallel::all(
-                &pack.animations,
-                "pre_parallel",
-                false,
-            ))
+            .slots(Self::slots(&pack))
             .mains(
                 MainState::ALL
                     .into_iter()
@@ -160,17 +121,12 @@ impl Animator {
                     })
                     .collect(),
             )
-            .main(Layer::new(BLEND_IN, false, true))
-            .extra(Layer::new(BLEND_IN, false, false))
+            .extra(Layer::new(Transition::Linear(BLEND_IN), false, false))
             .hands([hand(Side::Main), hand(Side::Off)])
-            .holds([
-                Layer::new(BLEND_IN, false, false),
-                Layer::new(BLEND_IN, false, false),
-            ])
-            .swing(Layer::new(0., false, false))
-            .use_main(Layer::new(BLEND_IN, false, true))
-            .parallel(Parallel::all(&pack.animations, "parallel", true))
-            .arm_parallel(Parallel::all(&pack.arm_animations, "parallel", true))
+            .arm_slots(Self::parallel_slots(
+                &pack.arm_animations,
+                Group::Parallel,
+            ))
             .head(pack.main.skeleton.head_group())
             .main_state(MainState::Idle)
             .committed(Pose::default())
@@ -180,6 +136,97 @@ impl Animator {
             .strokes([None; 2])
             .pack(pack)
             .build()
+    }
+
+    /// The body's slots in the order they run: YSM's own, and those the model's
+    /// controllers drive, which take over the built-in ones of the same name.
+    fn slots(pack: &Pack) -> Vec<Slot> {
+        let mut slots: BTreeMap<SlotKey, Slot> =
+            Self::builtin_slots(&pack.animations)
+                .into_iter()
+                .map(|slot| (slot.key.clone(), slot))
+                .collect();
+        for controller in &pack.controllers.slots {
+            let slot =
+                slots.entry(controller.key.clone()).or_insert_with(|| {
+                    Slot::bare(
+                        controller.key.clone(),
+                        Transition::Linear(BLEND_IN),
+                    )
+                });
+            slot.bedrock = controller
+                .bedrock
+                .as_ref()
+                .map(|bedrock| BedrockRun::new(Arc::clone(bedrock)));
+            slot.coded = controller
+                .coded
+                .as_ref()
+                .map(|program| CodedRun::new(Arc::clone(program)));
+        }
+        slots.into_values().collect()
+    }
+
+    /// The slots YSM drives itself, in the order they run: `pre_parallelN` animations,
+    /// main, each hand's hold (off hand first, so the main hand wins shared bones), swing,
+    /// use, and `parallelN` animations.
+    fn builtin_slots(set: &AnimationSet) -> Vec<Slot> {
+        let fixed = |group, builtin, transition, force_loop| {
+            Slot::builder()
+                .key(SlotKey::fixed(group))
+                .builtin(Some(builtin))
+                .layer(Layer::new(transition, false, force_loop))
+                .build()
+        };
+        let blend = || Transition::Linear(BLEND_IN);
+        let mut slots = Self::parallel_slots(set, Group::PreParallel);
+        slots.extend([
+            fixed(Group::Main, Builtin::Main, blend(), true),
+            fixed(Group::HoldOffhand, Builtin::Hold(Side::Off), blend(), false),
+            fixed(
+                Group::HoldMainhand,
+                Builtin::Hold(Side::Main),
+                blend(),
+                false,
+            ),
+            fixed(Group::Swing, Builtin::Swing, Transition::Instant, false),
+            fixed(Group::Use, Builtin::Use, blend(), true),
+        ]);
+        slots.extend(Self::parallel_slots(set, Group::Parallel));
+        slots
+    }
+
+    /// A slot for each animation `<prefix>0`..`<prefix>7` of `set` that has something to
+    /// play, where the prefix is `parallel` or `pre_parallel` by `group`; only `parallel`
+    /// adds its rotation to the slots before it.
+    fn parallel_slots(set: &AnimationSet, group: Group) -> Vec<Slot> {
+        let prefix = if group == Group::Parallel {
+            "parallel"
+        } else {
+            "pre_parallel"
+        };
+        (0..8)
+            .filter_map(|n| {
+                let found = set.get_key_value(&format!("{prefix}{n}"))?;
+                let (_, animation) = found;
+                (!animation.tracks.is_empty() || !animation.timeline.is_empty())
+                    .then(|| {
+                        Slot::builder()
+                            .key(SlotKey {
+                                group,
+                                name: format!("{prefix}_{n}"),
+                            })
+                            .builtin(Some(Builtin::Parallel(Found::from(
+                                found,
+                            ))))
+                            .layer(Layer::new(
+                                Transition::Instant,
+                                group == Group::Parallel,
+                                false,
+                            ))
+                            .build()
+                    })
+            })
+            .collect()
     }
 
     /// This frame's main state.
@@ -207,7 +254,7 @@ impl Animator {
         else {
             return false;
         };
-        self.extra.start(name, animation, &self.committed);
+        self.extra.start(name, animation, &self.committed, None);
         true
     }
 
@@ -314,6 +361,7 @@ impl Animator {
                 skeleton: &self.pack.main.skeleton,
                 pose: &self.committed,
             })
+            .hands([input.main_hand, input.off_hand])
             .build();
         let mut frame = Frame {
             env: &mut env,
@@ -322,45 +370,43 @@ impl Animator {
         };
         let work = &mut self.pose;
         work.reset(self.pack.main.skeleton.bones.len());
-        Parallel::tick_all(&mut self.pre_parallel, &mut frame, work);
         let main = self
             .mains
             .iter()
             .find(|(state, _)| *state == main_state)
             .map(|(_, found)| found.parts());
-        // An extra animation pauses the main one; once it ends the main one carries on.
-        self.main
-            .tick(Want::found(main, false), extra, &mut frame, work);
-        self.extra.tick(Want::Keep, false, &mut frame, work);
-        // The off hand holds first, so the main hand's hold wins shared bones.
-        for i in [1, 0] {
-            let (Some(layer), Some(animations), Some(hand)) =
-                (self.holds.get_mut(i), self.hands.get(i), hands.get(i))
-            else {
-                continue;
-            };
-            let found = animations.hold.as_ref().map(Found::parts);
-            let paused = hand.stroke.is_some() || hand.using;
-            layer.tick(Want::found(found, false), paused, &mut frame, work);
-        }
         // The hand that started a stroke this frame picks the swing; the main hand wins ties.
         let [main_hand, off_hand] = &self.hands;
         let swing = if main_restart {
-            Want::found(main_hand.swing.as_ref().map(Found::parts), true)
+            Some(main_hand.swing.as_ref().map(Found::parts))
         } else if off_restart {
-            Want::found(off_hand.swing.as_ref().map(Found::parts), true)
+            Some(off_hand.swing.as_ref().map(Found::parts))
         } else {
-            Want::Keep
+            None
         };
-        self.swing.tick(swing, false, &mut frame, work);
         let using = input
             .main_hand
             .using
             .then(|| main_hand.using.as_ref().map(Found::parts))
             .flatten();
-        self.use_main
-            .tick(Want::found(using, false), false, &mut frame, work);
-        Parallel::tick_all(&mut self.parallel, &mut frame, work);
+        let choice = Choice::builder()
+            .main(main)
+            .extra(extra)
+            .hands(&self.hands)
+            .inputs(hands)
+            .swing(swing)
+            .using(using)
+            .controllers(&self.pack.controllers.all)
+            .animations(&self.pack.animations)
+            .build();
+        frame.env.ctrl.extra_playing = extra;
+        for slot in &mut self.slots {
+            slot.tick(&choice, &mut frame, work);
+            // An extra animation pauses the main one; once it ends the main one carries on.
+            if slot.key.group == Group::Main {
+                self.extra.tick(Want::Keep, false, &mut frame, work, None);
+            }
+        }
         self.committed.clone_from(work);
         let pitch = input.state.head_pitch.to_radians();
         let yaw = input
@@ -396,6 +442,7 @@ impl Animator {
                 skeleton: &arm.skeleton,
                 pose: &self.arm_committed,
             })
+            .hands([input.main_hand, input.off_hand])
             .build();
         let mut frame = Frame {
             env: &mut env,
@@ -403,11 +450,15 @@ impl Animator {
             committed: &self.arm_committed,
         };
         self.arm_pose.reset(bones);
-        Parallel::tick_all(
-            &mut self.arm_parallel,
-            &mut frame,
-            &mut self.arm_pose,
-        );
+        let choice = Choice::builder()
+            .hands(&self.hands)
+            .inputs([input.main_hand, input.off_hand])
+            .controllers(&[])
+            .animations(&self.pack.arm_animations)
+            .build();
+        for slot in &mut self.arm_slots {
+            slot.tick(&choice, &mut frame, &mut self.arm_pose);
+        }
         Some(&self.arm_pose)
     }
 }

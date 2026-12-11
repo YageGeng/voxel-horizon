@@ -104,9 +104,17 @@ pub(super) struct PlayerFile {
     /// Textures: paths, or objects whose `uv` is the path.
     #[serde(default)]
     pub texture: Vec<Json>,
+    /// Bedrock animation controller files, in the order they load.
+    #[serde(default)]
+    pub animation_controllers: Vec<Json>,
 }
 
 impl PlayerFile {
+    /// The controller file paths.
+    pub fn controllers(&self) -> impl Iterator<Item = &str> {
+        self.animation_controllers.iter().filter_map(Json::as_str)
+    }
+
     /// The texture paths: each entry's string, or its object's `uv`.
     pub fn textures(&self) -> impl Iterator<Item = &str> {
         self.texture.iter().filter_map(|entry| {

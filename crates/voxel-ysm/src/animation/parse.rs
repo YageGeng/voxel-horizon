@@ -113,11 +113,20 @@ impl Reader<'_, '_> {
             _ => f32::INFINITY,
         };
         let timeline = self.timeline(name, body.get("timeline"));
+        let weight_place = Place {
+            animation: name,
+            target: "blend_weight",
+            channel: "",
+        };
+        let blend_weight = body
+            .get("blend_weight")
+            .map(|weight| self.scalar(weight, &weight_place, 0.));
         Animation::builder()
             .length(length)
             .mode(mode)
             .tracks(tracks)
             .timeline(timeline)
+            .blend_weight(blend_weight)
             .build()
     }
 

@@ -16,11 +16,28 @@ const BUILTIN: &str =
 /// Builds the model `entry` names, as the game does.
 fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
     let manifest = Manifest::parse(&entry.source.manifest()?)?;
-    let files = entry.source.read(&manifest.files())?;
+    let files = entry.source.read(&manifest.files_in(&entry.source)?)?;
     let (pack, diagnostics) = Pack::build(manifest, &files, Some(fallback))?;
     let animations = pack.animations.names().count();
     let bones = pack.main.skeleton.bones.len();
     let mut report = format!("ok: {bones} bones, {animations} animations");
+    let slots: Vec<String> = pack
+        .controllers
+        .slots
+        .iter()
+        .map(|slot| {
+            let by = match (&slot.bedrock, &slot.coded) {
+                (Some(_), Some(_)) => "bedrock+function",
+                (Some(_), None) => "bedrock",
+                _ => "function",
+            };
+            format!("{}({by})", slot.key.name)
+        })
+        .collect();
+    if !slots.is_empty() {
+        report.push_str("\n    controller slots: ");
+        report.push_str(&slots.join(", "));
+    }
     if let Some(summary) = diagnostics.summary() {
         report.push_str("\n    ");
         report.push_str(&summary);

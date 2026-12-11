@@ -1,0 +1,411 @@
+//! A model's own controllers: its Bedrock controller files and `@player_ctrl_<slot>`
+//! function files, read into a table of the slots they drive.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use serde_json::Value as Json;
+use typed_builder::TypedBuilder;
+
+use super::layer::Transition;
+use super::select::Found;
+use super::slot::SlotKey;
+use crate::animation::AnimationSet;
+use crate::geometry::Skeleton;
+use crate::molang::{Program, VariableLayout};
+
+/// The state a Bedrock controller starts in when it names none.
+const DEFAULT_STATE: &str = "default";
+
+/// A state that hands its slot back to the next controller for the frame.
+const BUILTIN_STATE: &str = "ysm-builtin";
+
+/// The prefix of a state that runs a child controller.
+const ENTRY_STATE: &str = "ysm-entry-";
+
+/// The model's controllers, by slot.
+#[derive(Clone, Debug, Default)]
+pub struct Controllers {
+    /// The slots the model drives, in the order they run.
+    pub slots: Vec<ControllerSlot>,
+    /// Every Bedrock controller read, which child states refer to by index.
+    pub(crate) all: Vec<Arc<BedrockController>>,
+}
+
+/// One slot the model drives, and with what.
+#[derive(Clone, Debug)]
+pub struct ControllerSlot {
+    /// Which slot.
+    pub key: SlotKey,
+    /// The Bedrock controller of that name, which wins over the function.
+    pub bedrock: Option<Arc<BedrockController>>,
+    /// The `@player_ctrl_<slot>` function.
+    pub coded: Option<Arc<Program>>,
+}
+
+/// A Bedrock controller: a state machine whose states play animations.
+#[derive(Debug)]
+pub struct BedrockController {
+    /// The state it starts in; `None` when its initial state is missing, so it plays
+    /// nothing yet still holds its slot.
+    pub initial: Option<usize>,
+    /// Its states.
+    pub(crate) states: Vec<State>,
+}
+
+/// One state of a Bedrock controller.
+#[derive(Debug, TypedBuilder)]
+pub(crate) struct State {
+    /// What it plays, each under an optional condition.
+    pub animations: Vec<StateAnimation>,
+    /// Conditions and the states they lead to, in declared order.
+    pub transitions: Vec<(Program, usize)>,
+    /// Runs when the state is entered.
+    pub on_entry: Vec<Program>,
+    /// Runs when the state is left.
+    pub on_exit: Vec<Program>,
+    /// How its animations blend in.
+    pub blend: Transition,
+    /// Whether it is an ordinary state, hands back to the next controller, or runs a
+    /// child.
+    pub kind: StateKind,
+}
+
+/// One animation of a state.
+#[derive(Debug)]
+pub(crate) struct StateAnimation {
+    /// The animation; `None` when the model lacks it.
+    pub found: Option<Found>,
+    /// Plays only while this holds; always without one.
+    pub condition: Option<Program>,
+}
+
+/// What kind of state a state is.
+#[derive(Debug)]
+pub(crate) enum StateKind {
+    /// Plays its animations.
+    Plain,
+    /// `ysm-builtin`: hands the slot to the next controller.
+    Builtin,
+    /// `ysm-entry-<child>`: runs the controller `<parent>.<child>`, by index into
+    /// [`Controllers::all`]; `None` when there is none.
+    Entry(Option<usize>),
+}
+
+/// Reads controllers, compiling their Molang against the model's variables.
+#[derive(TypedBuilder)]
+pub(crate) struct TableReader<'a> {
+    /// The model's animations, completed.
+    animations: &'a AnimationSet,
+    /// The body's bones, which `ysm.bone_*` names.
+    skeleton: &'a Skeleton,
+    /// The model's variable slots.
+    layout: &'a mut VariableLayout,
+    /// Builtin names nothing answers.
+    unknown: &'a mut BTreeSet<String>,
+    /// What was left out, and why.
+    report: &'a mut Vec<String>,
+}
+
+impl TableReader<'_> {
+    /// The table of the controller files `files` (path and contents, in the order the
+    /// index lists them; a later controller replaces an earlier one of the same name) and
+    /// the function files among `functions` (model path and source).
+    pub(crate) fn read<'f>(
+        mut self,
+        files: impl IntoIterator<Item = (&'f str, &'f [u8])>,
+        functions: impl IntoIterator<Item = (&'f str, &'f [u8])>,
+    ) -> Controllers {
+        let mut declared: BTreeMap<String, &Json> = BTreeMap::new();
+        let parsed: Vec<(&str, Json)> = files
+            .into_iter()
+            .filter_map(|(path, bytes)| match serde_json::from_slice(bytes) {
+                Ok(json) => Some((path, json)),
+                Err(error) => {
+                    self.report
+                        .push(format!("controller file {path}: {error}"));
+                    None
+                },
+            })
+            .collect();
+        for (_, json) in &parsed {
+            let controllers = json
+                .get("animation_controllers")
+                .and_then(Json::as_object)
+                .into_iter()
+                .flatten();
+            for (name, controller) in controllers {
+                declared.insert(name.clone(), controller);
+            }
+        }
+        let index: HashMap<&str, usize> = declared
+            .keys()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
+        let mut children = BTreeSet::new();
+        let all: Vec<Arc<BedrockController>> = declared
+            .iter()
+            .map(|(name, json)| {
+                Arc::new(self.controller(name, json, &index, &mut children))
+            })
+            .collect();
+        let mut slots: BTreeMap<SlotKey, ControllerSlot> = BTreeMap::new();
+        for ((name, _), controller) in declared.iter().zip(&all) {
+            match SlotKey::parse(name) {
+                Some(key) => {
+                    slots
+                        .entry(key.clone())
+                        .or_insert_with(|| ControllerSlot::empty(key))
+                        .bedrock = Some(Arc::clone(controller));
+                },
+                None if children.contains(name.as_str()) => {},
+                None => self
+                    .report
+                    .push(format!("controller {name} drives no slot")),
+            }
+        }
+        self.functions(functions, &mut slots);
+        Controllers {
+            slots: slots.into_values().collect(),
+            all,
+        }
+    }
+
+    /// Adds the `@player_ctrl_<slot>` functions among `functions` to `slots`: the first
+    /// file by path wins an event.
+    fn functions<'f>(
+        &mut self,
+        functions: impl IntoIterator<Item = (&'f str, &'f [u8])>,
+        slots: &mut BTreeMap<SlotKey, ControllerSlot>,
+    ) {
+        let mut functions: Vec<_> = functions
+            .into_iter()
+            .filter(|(path, _)| {
+                path.starts_with("functions/") && path.ends_with(".molang")
+            })
+            .collect();
+        functions.sort_unstable_by_key(|(path, _)| *path);
+        let mut taken = BTreeSet::new();
+        for (path, bytes) in functions {
+            let stem = path
+                .trim_start_matches("functions/")
+                .trim_end_matches(".molang");
+            let Some((_, event)) = stem.split_once('@') else {
+                self.report.push(format!(
+                    "function {path}: fn.* functions are not supported"
+                ));
+                continue;
+            };
+            let event = event.to_lowercase();
+            let Some(key) = SlotKey::of_event(&event) else {
+                self.report.push(format!(
+                    "function {path}: event {event} is not a controller slot"
+                ));
+                continue;
+            };
+            if !taken.insert(key.clone()) {
+                self.report.push(format!(
+                    "function {path} repeats the controller of slot {}",
+                    key.name
+                ));
+                continue;
+            }
+            let source = String::from_utf8_lossy(bytes);
+            let Some(program) = self.compile(&source, path) else {
+                continue;
+            };
+            slots
+                .entry(key.clone())
+                .or_insert_with(|| ControllerSlot::empty(key))
+                .coded = Some(Arc::new(program));
+        }
+    }
+
+    /// Reads the controller `name` from `json`; child states look their controllers up
+    /// in `index` and are recorded in `children`.
+    fn controller<'n>(
+        &mut self,
+        name: &str,
+        json: &Json,
+        index: &HashMap<&'n str, usize>,
+        children: &mut BTreeSet<&'n str>,
+    ) -> BedrockController {
+        let states_json = json.get("states").and_then(Json::as_object);
+        let names: Vec<&str> = states_json
+            .into_iter()
+            .flatten()
+            .map(|(state, _)| state.as_str())
+            .collect();
+        let position = |state: &str| names.iter().position(|n| *n == state);
+        let initial_name = json
+            .get("initial_state")
+            .and_then(Json::as_str)
+            .unwrap_or(DEFAULT_STATE);
+        let initial = position(initial_name);
+        // An empty controller is how a model switches a slot off; only a missing named
+        // state is a mistake.
+        if initial.is_none() && !names.is_empty() {
+            self.report
+                .push(format!("controller {name} has no state {initial_name}"));
+        }
+        let states = states_json
+            .into_iter()
+            .flatten()
+            .map(|(state, body)| {
+                let place = format!("controller {name} state {state}");
+                let kind = if state == BUILTIN_STATE {
+                    StateKind::Builtin
+                } else if let Some(child) = state.strip_prefix(ENTRY_STATE) {
+                    let full = format!("{name}.{child}");
+                    let found = index.get_key_value(full.as_str());
+                    if found.is_none() {
+                        self.report
+                            .push(format!("{place}: no controller {full}"));
+                    }
+                    StateKind::Entry(found.map(|(child, i)| {
+                        children.insert(*child);
+                        *i
+                    }))
+                } else {
+                    StateKind::Plain
+                };
+                let transitions = body
+                    .get("transitions")
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Json::as_object)
+                    .flatten()
+                    .filter_map(|(target, condition)| {
+                        let Some(to) = position(target) else {
+                            self.report
+                                .push(format!("{place}: no state {target}"));
+                            return None;
+                        };
+                        let program = self.condition(condition, &place)?;
+                        Some((program, to))
+                    })
+                    .collect();
+                State::builder()
+                    .animations(self.animations(body, &place))
+                    .transitions(transitions)
+                    .on_entry(self.scripts(body.get("on_entry"), &place))
+                    .on_exit(self.scripts(body.get("on_exit"), &place))
+                    .blend(Self::blend(body.get("blend_transition")))
+                    .kind(kind)
+                    .build()
+            })
+            .collect();
+        BedrockController { initial, states }
+    }
+
+    /// The animations of a state `body`: names, or single-entry objects of name and
+    /// condition.
+    fn animations(&mut self, body: &Json, place: &str) -> Vec<StateAnimation> {
+        let entries = body
+            .get("animations")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten();
+        entries
+            .filter_map(|entry| match entry {
+                Json::String(name) => Some((name.as_str(), None)),
+                Json::Object(map) => map
+                    .iter()
+                    .next()
+                    .map(|(name, condition)| (name.as_str(), Some(condition))),
+                _ => None,
+            })
+            .map(|(name, condition)| {
+                let found =
+                    self.animations.get_key_value(name).map(Found::from);
+                if found.is_none() {
+                    self.report.push(format!("{place}: no animation {name}"));
+                }
+                let condition =
+                    condition.and_then(|c| self.condition(c, place));
+                StateAnimation { found, condition }
+            })
+            .collect()
+    }
+
+    /// A condition: an expression, or a boolean or number literal; blank is true.
+    fn condition(&mut self, condition: &Json, place: &str) -> Option<Program> {
+        let source = match condition {
+            Json::String(source) if !source.trim().is_empty() => source.clone(),
+            Json::Bool(value) => value.to_string(),
+            Json::Number(number) => number.to_string(),
+            _ => "1".to_owned(),
+        };
+        self.compile(&source, place)
+    }
+
+    /// The scripts of `on_entry` or `on_exit`: one program per string.
+    fn scripts(&mut self, json: Option<&Json>, place: &str) -> Vec<Program> {
+        json.and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .filter_map(|source| self.compile(source, place))
+            .collect()
+    }
+
+    /// A `blend_transition`: seconds, or (seconds, old pose weight) points.
+    fn blend(json: Option<&Json>) -> Transition {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "transition times and weights are small"
+        )]
+        match json {
+            Some(Json::Number(seconds)) => {
+                let seconds = seconds.as_f64().unwrap_or(0.) as f32;
+                if seconds > 0. {
+                    Transition::Linear(seconds)
+                } else {
+                    Transition::Instant
+                }
+            },
+            Some(Json::Object(points)) => {
+                let mut points: Vec<(f32, f32)> = points
+                    .iter()
+                    .filter_map(|(time, weight)| {
+                        Some((time.parse().ok()?, weight.as_f64()? as f32))
+                    })
+                    .collect();
+                points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if points.len() < 2 {
+                    Transition::Instant
+                } else {
+                    Transition::Curve(points.into())
+                }
+            },
+            _ => Transition::Instant,
+        }
+    }
+
+    /// Compiles `source`, reporting a failure at `place`.
+    fn compile(&mut self, source: &str, place: &str) -> Option<Program> {
+        Program::compile_for(
+            source,
+            self.layout,
+            self.unknown,
+            Some(self.skeleton),
+        )
+        .inspect_err(|error| {
+            self.report.push(format!("{place}: `{source}`: {error}"));
+        })
+        .ok()
+    }
+}
+
+impl ControllerSlot {
+    /// A slot `key` driven by nothing yet.
+    fn empty(key: SlotKey) -> Self {
+        Self {
+            key,
+            bedrock: None,
+            coded: None,
+        }
+    }
+}

@@ -18,7 +18,7 @@ pub enum Scalar {
 
 impl Scalar {
     /// The value now.
-    fn value(&self, env: &mut Env<'_>) -> f32 {
+    pub(crate) fn value(&self, env: &mut Env<'_>) -> f32 {
         match self {
             Self::Const(n) => *n,
             Self::Expr(program) => program.eval(env),

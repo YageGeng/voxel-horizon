@@ -1,6 +1,7 @@
 //! Pratt parser from tokens to the resolved expression tree.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use typed_builder::TypedBuilder;
 
@@ -8,6 +9,7 @@ use super::builtin::{Builtin, Function};
 use super::lexer::{Kind, Token};
 use super::system::SystemKind;
 use super::{MolangError, Value, VariableLayout};
+use crate::controller::HandInput;
 use crate::geometry::Skeleton;
 
 /// A statement.
@@ -59,6 +61,11 @@ pub(super) enum Expr {
     Member(Box<Expr>, usize),
     /// A bone query on bone number `Some(n)` of the model, or on a bone it lacks.
     Bone(BoneQuery, Option<u16>),
+    /// A controller action, with its arguments (the name literal first for
+    /// `ctrl.set_animation`).
+    Action(Action, Vec<Expr>),
+    /// `ctrl.hold`, `ctrl.use` or `ctrl.swing` on what a hand holds.
+    HandTest(HandTest),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -103,7 +110,11 @@ impl Expr {
             | Self::Var(_)
             | Self::Temp(_)
             | Self::Builtin(_)
-            | Self::Bone(..) => {},
+            | Self::Bone(..)
+            | Self::HandTest(_) => {},
+            Self::Action(_, args) => {
+                args.iter().for_each(|arg| arg.assigned(out));
+            },
             Self::Member(inner, _) => inner.assigned(out),
             Self::Call(_, args) | Self::System(_, _, args) => {
                 args.iter().for_each(|arg| arg.assigned(out));
@@ -151,6 +162,76 @@ pub(super) struct Parser<'a> {
     /// The model's skeleton, which `ysm.bone_*` names resolve against.
     #[builder(default)]
     skeleton: Option<&'a Skeleton>,
+}
+
+/// What a controller action does.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Action {
+    /// `ctrl.set_animation(name[, mode])`.
+    SetAnimation(Arc<str>),
+    /// `ctrl.indicate_reload()`.
+    IndicateReload,
+    /// `ctrl.reset()`.
+    Reset,
+    /// `ctrl.set_beginning_transition_length(seconds)`.
+    Transition,
+}
+
+/// A test of what a hand holds: `ctrl.hold`, `ctrl.use` or `ctrl.swing`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HandTest {
+    /// Which test.
+    pub verb: Verb,
+    /// Whether it tests the off hand rather than the main one.
+    pub off: bool,
+    /// What the item must be.
+    pub filter: Filter,
+}
+
+/// What a hand test asks of the hand besides its item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Verb {
+    /// Holds it.
+    Hold,
+    /// Uses it.
+    Use,
+    /// Swings it.
+    Swing,
+}
+
+/// The item a hand test matches.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Filter {
+    /// `$id`: this item.
+    Item(String),
+    /// `:category` (or a bare name): an item of this animation category.
+    Category(String),
+    /// `empty`: nothing.
+    Empty,
+    /// `#tag`: never, as this game has no item tags.
+    Never,
+}
+
+impl HandTest {
+    /// Whether `hand` passes the test.
+    pub(super) fn passes(&self, hand: &HandInput) -> bool {
+        let doing = match self.verb {
+            Verb::Hold => true,
+            Verb::Use => hand.using,
+            Verb::Swing => hand.stroke.is_some(),
+        };
+        doing
+            && match &self.filter {
+                Filter::Item(item) => {
+                    hand.item.as_deref() == Some(item.as_str())
+                },
+                Filter::Category(category) => {
+                    hand.category.as_deref() == Some(category.as_str())
+                },
+                Filter::Empty => hand.item.is_none(),
+                Filter::Never => false,
+            }
+    }
 }
 
 /// What a `ysm.bone_*` call reads.
@@ -435,6 +516,84 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The controller name `ctrl.<name>` with call arguments `args`: an action, a hand
+    /// test, a constant, or 0 for other mods' tests; `None` for main states and the rest.
+    fn controller(
+        &mut self,
+        name: &str,
+        args: &mut Option<Vec<Expr>>,
+    ) -> Option<Expr> {
+        let number = |n: f32| Some(Expr::Const(Value::Number(n)));
+        let action = match name {
+            "set_animation" => {
+                let Some(Expr::Const(Value::Text(animation))) =
+                    args.as_ref().and_then(|args| args.first())
+                else {
+                    self.unknown.insert(format!("ctrl.{name}"));
+                    return number(0.);
+                };
+                Action::SetAnimation(Arc::clone(animation))
+            },
+            "indicate_reload" => Action::IndicateReload,
+            "reset" => Action::Reset,
+            "set_beginning_transition_length" => Action::Transition,
+            "hold" | "use" | "swing" => {
+                return Some(Self::hand_test(name, args.as_deref()));
+            },
+            "state_continue" => return number(2.),
+            "state_stop" => return number(3.),
+            "state_pause" => return number(4.),
+            "state_bypass" => return number(5.),
+            "loop" => return number(10.),
+            "play_once" => return number(11.),
+            "hold_on_last_frame" => return number(12.),
+            // No armour, and none of these mods, in this game.
+            "armor"
+            | "tac_hold_gun"
+            | "parcool_state"
+            | "carryon_is_princess"
+            | "slashblade_animation"
+            | "bcombat_attack_animation" => return number(0.),
+            _ => return None,
+        };
+        Some(Expr::Action(action, args.take().unwrap_or_default()))
+    }
+
+    /// `ctrl.<verb>(hand, filter)` with literal arguments; 0 otherwise.
+    fn hand_test(verb: &str, args: Option<&[Expr]>) -> Expr {
+        let verb = match verb {
+            "use" => Verb::Use,
+            "swing" => Verb::Swing,
+            _ => Verb::Hold,
+        };
+        let Some(
+            [
+                Expr::Const(Value::Text(hand)),
+                Expr::Const(Value::Text(filter)),
+            ],
+        ) = args
+        else {
+            return Expr::Const(Value::Number(0.));
+        };
+        let off = match hand.to_ascii_lowercase().as_str() {
+            "mainhand" => false,
+            "offhand" => true,
+            _ => return Expr::Const(Value::Number(0.)),
+        };
+        let filter = if let Some(item) = filter.strip_prefix('$') {
+            Filter::Item(item.to_owned())
+        } else if let Some(category) = filter.strip_prefix(':') {
+            Filter::Category(category.to_owned())
+        } else if filter.starts_with('#') {
+            Filter::Never
+        } else if &**filter == "empty" {
+            Filter::Empty
+        } else {
+            Filter::Category(filter.to_string())
+        };
+        Expr::HandTest(HandTest { verb, off, filter })
+    }
+
     /// Resolves `name`, with its call arguments if a `(` follows.
     fn name(&mut self, name: String) -> Result<Expr, MolangError> {
         // Long scope prefixes shortened: `query.` → `q.`, `variable.` → `v.`, `temp.` →
@@ -452,7 +611,7 @@ impl<'a> Parser<'a> {
                 name.strip_prefix(long).map(|rest| format!("{short}{rest}"))
             })
             .unwrap_or(name);
-        let args = if self.eat("(") {
+        let mut args = if self.eat("(") {
             Some(self.arguments()?)
         } else {
             None
@@ -479,6 +638,11 @@ impl<'a> Parser<'a> {
             // Without arrays there is nothing to iterate.
             "for_each" => return unset,
             _ => {},
+        }
+        if let Some(ctrl) = name.strip_prefix("ctrl.")
+            && let Some(expr) = self.controller(ctrl, &mut args)
+        {
+            return Ok(expr);
         }
         if name.starts_with("v.") {
             return Ok(Expr::Var(self.layout.slot(&name)));
