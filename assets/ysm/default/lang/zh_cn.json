@@ -1,0 +1,16 @@
+{
+  "metadata.name": "默认模型",
+  "metadata.tips": "由 voxel-horizon 修改的默认模型",
+  "properties.extra_animation.extra0": "设置",
+  "properties.extra_animation.extra1": "挥手",
+  "properties.extra_animation.extra2": "伸展",
+  "properties.extra_animation.extra3": "捂脸",
+  "properties.extra_animation.extra4": "托腮",
+  "properties.extra_animation.extra5": "摆姿势",
+  "properties.extra_animation.extra6": "转手臂",
+  "properties.extra_animation.extra7": "跳舞",
+  "properties.extra_animation_buttons.extra_config.config_forms.0.title": "头饰",
+  "properties.extra_animation_buttons.extra_config.config_forms.0.description": "显示或隐藏红色蝴蝶结。",
+  "files.player.texture.default": "默认",
+  "files.player.texture.blue": "蓝色"
+}

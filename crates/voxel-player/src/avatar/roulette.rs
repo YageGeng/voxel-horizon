@@ -7,6 +7,8 @@ use bevy::ui_widgets::{
     Activate, Button as PressButton, SliderValue, ValueChange,
 };
 use typed_builder::TypedBuilder;
+use voxel_assets::Translations;
+use voxel_ysm::pack::ModelText;
 use voxel_ysm::roulette::{ConfigForm, FormKind, Roulette, Slot};
 
 use super::assets::AvatarAssets;
@@ -47,7 +49,7 @@ pub(super) struct RouletteScreen {
     page: usize,
     /// The config button whose panel shows.
     #[builder(default)]
-    panel: Option<String>,
+    panel: Option<(Option<String>, Slot)>,
 }
 
 /// The part of the roulette rebuilt when it changes page, wheel or panel.
@@ -144,9 +146,25 @@ impl RouletteScreen {
         }
     }
 
+    /// A language change redraws an open wheel even when its page and controls stay put.
+    pub(super) fn locale_changed(
+        settings: Res<'_, GameSettings>,
+        translations: Res<'_, Translations>,
+        mut last: Local<'_, String>,
+    ) -> bool {
+        let locale = settings.locale(&translations);
+        if locale == *last {
+            return false;
+        }
+        locale.clone_into(&mut last);
+        true
+    }
+
     /// Draws the page of the wheel shown, and the config panel if one is open.
     pub(super) fn rebuild(
-        screens: Query<'_, '_, &Self, Changed<Self>>,
+        screens: Query<'_, '_, &Self>,
+        settings: Res<'_, GameSettings>,
+        translations: Res<'_, Translations>,
         bodies: Query<'_, '_, Entity, With<RouletteBody>>,
         roots: Query<'_, '_, &AvatarRoot>,
         mut commands: Commands<'_, '_>,
@@ -156,6 +174,9 @@ impl RouletteScreen {
         else {
             return;
         };
+        let locale = settings.locale(&translations);
+        let language = root.pack.languages.select(locale);
+        let back = translations.text(locale, "roulette.back");
         commands.entity(body).despawn_children();
         let roulette = &root.pack.roulette;
         let slots = screen.slots(roulette);
@@ -176,7 +197,13 @@ impl RouletteScreen {
             .id();
         let shown = slots.iter().skip(page * PAGE).take(PAGE);
         for (n, slot) in shown.enumerate() {
-            Self::slot(&mut commands, wheel, n, slot, roulette);
+            let text = roulette.slot_text(
+                screen.wheel.as_deref(),
+                slot,
+                language,
+                back,
+            );
+            Self::slot(&mut commands, wheel, n, slot, text);
         }
         Self::centre(&mut commands, wheel);
         if pages > 1 {
@@ -212,12 +239,17 @@ impl RouletteScreen {
                 ));
             }
         }
-        let button = screen
-            .panel
-            .as_ref()
-            .and_then(|id| roulette.buttons.get(id));
-        if let Some(button) = button {
-            Self::panel(&mut commands, body, &button.name, &button.forms);
+        if let Some((origin, slot)) = &screen.panel
+            && let Some(button) =
+                slot.button_id().and_then(|id| roulette.buttons.get(id))
+        {
+            Self::panel(
+                &mut commands,
+                body,
+                roulette.slot_text(origin.as_deref(), slot, language, back),
+                &button.forms,
+                language,
+            );
         }
     }
 
@@ -227,7 +259,7 @@ impl RouletteScreen {
         wheel: Entity,
         n: usize,
         slot: &Slot,
-        roulette: &Roulette,
+        text: &str,
     ) {
         #[expect(clippy::cast_precision_loss, reason = "n is below eight")]
         let angle = n as f32 * std::f32::consts::TAU / PAGE as f32;
@@ -265,24 +297,15 @@ impl RouletteScreen {
                 ChildOf(row),
             )
         };
-        match slot {
-            Slot::Animation { label: text, .. } => {
-                commands.spawn((Text::new(text.clone()), label(TEXT_BRIGHT)));
+        let (name, color) = match slot {
+            Slot::Animation { .. } => (text.to_owned(), TEXT_BRIGHT),
+            Slot::Wheel { .. } => (format!("{text} ›"), ACCENT),
+            Slot::Button { .. } | Slot::ButtonAlias { .. } => {
+                (text.to_owned(), ACCENT)
             },
-            Slot::Wheel { label: text, .. } => {
-                commands.spawn((Text::new(format!("{text} ›")), label(ACCENT)));
-            },
-            Slot::Button { id } => {
-                let name = roulette
-                    .buttons
-                    .get(id)
-                    .map_or_else(|| id.clone(), |button| button.name.clone());
-                commands.spawn((Text::new(name), label(ACCENT)));
-            },
-            Slot::Return => {
-                commands.spawn((LocalizedText("roulette.back"), label(TEXT)));
-            },
-        }
+            Slot::Return => (text.to_owned(), TEXT),
+        };
+        commands.spawn((Text::new(name), label(color)));
     }
 
     /// Spawns the stop button and the lock switch in the middle of `wheel`.
@@ -335,6 +358,7 @@ impl RouletteScreen {
         body: Entity,
         name: &str,
         forms: &[ConfigForm],
+        language: ModelText<'_>,
     ) {
         let panel = commands
             .spawn((
@@ -358,8 +382,12 @@ impl RouletteScreen {
             ))
             .id();
         for (i, form) in forms.iter().enumerate() {
+            let key = &form.language_key;
+            let title = language.text(&format!("{key}.title"), &form.title);
+            let description =
+                language.text(&format!("{key}.description"), &form.description);
             commands.spawn((
-                Text::new(form.title.clone()),
+                Text::new(title),
                 TextFont::from_font_size(14.),
                 TextColor(TEXT),
                 Node {
@@ -368,59 +396,63 @@ impl RouletteScreen {
                 },
                 ChildOf(panel),
             ));
-            if !form.description.is_empty() {
+            if !description.is_empty() {
                 commands.spawn((
-                    Text::new(form.description.clone()),
+                    Text::new(description),
                     TextFont::from_font_size(12.),
                     TextColor(TEXT_DIM),
                     ChildOf(panel),
                 ));
             }
             let name = Name::new(format!("Config form {i}"));
-            let input = match &form.kind {
-                FormKind::Range { step, min, max } => Skin::slider(
-                    commands,
-                    (RouletteControl::Form(i), name),
-                    RouletteControl::Value(i),
-                    *min..=*max,
-                    *step,
-                ),
-                FormKind::Checkbox => {
-                    Skin::switch(commands, (RouletteControl::Form(i), name))
-                },
-                FormKind::Radio { options, .. } => {
-                    let row = commands
-                        .spawn(Node {
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: px(6),
-                            row_gap: px(6),
-                            ..default()
-                        })
-                        .id();
-                    for (j, (label, _)) in options.iter().enumerate() {
-                        commands.spawn((
-                            PressButton,
-                            RouletteControl::Option(i, j),
-                            Name::new(format!("Config option {i} {j}")),
-                            Skin::Entry(false),
-                            Node {
-                                padding: UiRect::axes(px(10), px(4)),
-                                border: UiRect::all(px(1)),
-                                border_radius: BorderRadius::all(px(4)),
+            let input =
+                match &form.kind {
+                    FormKind::Range { step, min, max } => Skin::slider(
+                        commands,
+                        (RouletteControl::Form(i), name),
+                        RouletteControl::Value(i),
+                        *min..=*max,
+                        *step,
+                    ),
+                    FormKind::Checkbox => {
+                        Skin::switch(commands, (RouletteControl::Form(i), name))
+                    },
+                    FormKind::Radio { options, .. } => {
+                        let row = commands
+                            .spawn(Node {
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: px(6),
+                                row_gap: px(6),
                                 ..default()
-                            },
-                            ChildOf(row),
-                            children![(
-                                Text::new(label.clone()),
-                                TextFont::from_font_size(13.),
-                                TextColor(TEXT_BRIGHT),
-                                Pickable::IGNORE,
-                            )],
-                        ));
-                    }
-                    row
-                },
-            };
+                            })
+                            .id();
+                        for (j, (label, _)) in options.iter().enumerate() {
+                            commands.spawn((
+                                PressButton,
+                                RouletteControl::Option(i, j),
+                                Name::new(format!("Config option {i} {j}")),
+                                Skin::Entry(false),
+                                Node {
+                                    padding: UiRect::axes(px(10), px(4)),
+                                    border: UiRect::all(px(1)),
+                                    border_radius: BorderRadius::all(px(4)),
+                                    ..default()
+                                },
+                                ChildOf(row),
+                                children![(
+                                    Text::new(language.text(
+                                        &format!("{key}.labels.{j}"),
+                                        label
+                                    )),
+                                    TextFont::from_font_size(13.),
+                                    TextColor(TEXT_BRIGHT),
+                                    Pickable::IGNORE,
+                                )],
+                            ));
+                        }
+                        row
+                    },
+                };
             commands.entity(panel).add_child(input);
         }
     }
@@ -471,8 +503,11 @@ impl RouletteScreen {
                         screen.wheel = screen.parents.pop().flatten();
                         screen.page = 0;
                     },
-                    Some(Slot::Button { id }) => {
-                        screen.panel = Some(id.clone());
+                    Some(
+                        slot @ (Slot::Button { .. } | Slot::ButtonAlias { .. }),
+                    ) => {
+                        screen.panel =
+                            Some((screen.wheel.clone(), slot.clone()));
                     },
                     None => {},
                 }
@@ -516,7 +551,8 @@ impl RouletteScreen {
         roulette: &'r Roulette,
         i: usize,
     ) -> Option<&'r ConfigForm> {
-        let button = roulette.buttons.get(self.panel.as_ref()?)?;
+        let button =
+            roulette.buttons.get(self.panel.as_ref()?.1.button_id()?)?;
         button.forms.get(i)
     }
 
@@ -653,5 +689,89 @@ impl ConfigStore<'_> {
             .entry(rig.id.clone())
             .or_default()
             .extend(values);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc};
+    use voxel_ysm::{controller::Animator, pack::Pack, roulette::ConfigButton};
+
+    use super::*;
+
+    /// Reordering parsed slots and inserting new actions preserves the visible text and click target.
+    #[test]
+    fn reordered_and_manual_slots_render_and_open_their_own_panel() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/ysm/default");
+        let (mut pack, _) = Pack::read_dir(&dir).unwrap();
+        pack.roulette.root.swap(0, 1);
+        pack.roulette.root.insert(
+            0,
+            Slot::Button {
+                id: "manual".into(),
+            },
+        );
+        pack.roulette.buttons.insert(
+            "manual".into(),
+            ConfigButton {
+                name: "Manual panel".into(),
+                forms: Vec::new(),
+            },
+        );
+        pack.roulette.root.insert(
+            1,
+            Slot::Animation {
+                name: "manual_wave".into(),
+                label: "Manual wave".into(),
+            },
+        );
+        let pack = Arc::new(pack);
+        let mut app = App::new();
+        app.init_resource::<GameSettings>()
+            .init_resource::<Translations>()
+            .init_resource::<ExtraLock>()
+            .init_resource::<InventoryMenu>()
+            .insert_resource(AvatarAssets { rig: None })
+            .add_observer(RouletteScreen::activate)
+            .add_systems(Update, RouletteScreen::rebuild);
+        app.world_mut().spawn(AvatarRoot {
+            animator: Animator::new(Arc::clone(&pack), 0),
+            pack,
+            bones: Vec::new(),
+        });
+        app.world_mut().spawn(RouletteScreen::builder().build());
+        app.world_mut().spawn(RouletteBody);
+        app.update();
+        let world = app.world_mut();
+        let mut controls =
+            world.query::<(Entity, &RouletteControl, &Children)>();
+        let mut seen = [false; 4];
+        let mut button = None;
+        for (entity, control, children) in controls.iter(world) {
+            if let RouletteControl::Slot(i @ 0..=3) = *control {
+                seen[i] = true;
+                let label = world.get::<Text>(children[0]).unwrap();
+                assert_eq!(
+                    label.0,
+                    ["Manual panel", "Manual wave", "Wave", "Settings"][i]
+                );
+                if i == 0 {
+                    button = Some(entity);
+                }
+            }
+        }
+        assert_eq!(seen, [true; 4]);
+        world.trigger(Activate {
+            entity: button.expect("manual slot has a clickable entity"),
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut panels = world.query::<(&Name, &Children)>();
+        let (_, children) = panels
+            .iter(world)
+            .find(|(name, _)| name.as_str() == "Config panel")
+            .unwrap();
+        assert_eq!(world.get::<Text>(children[0]).unwrap().0, "Manual panel");
     }
 }

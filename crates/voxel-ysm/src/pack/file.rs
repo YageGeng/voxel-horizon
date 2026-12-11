@@ -91,6 +91,9 @@ impl PropertiesFile {
 pub(super) struct FilesFile {
     /// The player model.
     pub player: PlayerFile,
+    /// Optional model-relative directory of locale JSON files.
+    #[serde(default)]
+    pub language_path: Json,
 }
 
 /// The player model's files.

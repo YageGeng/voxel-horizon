@@ -161,6 +161,7 @@ impl AvatarScreen {
     /// Lists the models by pack, then the worn model's credits, texture and the last error.
     pub(super) fn rebuild(
         library: Res<'_, AvatarLibrary>,
+        translations: Res<'_, Translations>,
         assets: Res<'_, AvatarAssets>,
         settings: Res<'_, GameSettings>,
         bodies: Query<'_, '_, Entity, With<AvatarBody>>,
@@ -169,6 +170,7 @@ impl AvatarScreen {
         let Ok(body) = bodies.single() else {
             return;
         };
+        let locale = settings.locale(&translations);
         commands.entity(body).despawn_children();
         let worn = assets.rig.as_ref().map(|rig| rig.id.as_str());
         let groups =
@@ -263,7 +265,14 @@ impl AvatarScreen {
                 }
             }
         }
-        Self::details(&library, &assets, &settings, body, &mut commands);
+        Self::details(
+            &library,
+            &assets,
+            &settings,
+            locale,
+            body,
+            &mut commands,
+        );
     }
 
     /// Appends the worn model's tips, credits and texture box, and the last error, to `body`.
@@ -271,6 +280,7 @@ impl AvatarScreen {
         library: &AvatarLibrary,
         assets: &AvatarAssets,
         settings: &GameSettings,
+        locale: &str,
         body: Entity,
         commands: &mut Commands<'_, '_>,
     ) {
@@ -282,9 +292,10 @@ impl AvatarScreen {
             )
         };
         if let Some(rig) = &assets.rig {
-            let metadata = &rig.pack.metadata;
+            let language = rig.pack.languages.select(locale);
+            let metadata = rig.pack.metadata.localized(language);
             commands.spawn((
-                Text::new(metadata.tips.clone()),
+                Text::new(metadata.tips),
                 TextFont::from_font_size(13.),
                 TextColor(TEXT_DIM),
                 Node {
@@ -295,7 +306,7 @@ impl AvatarScreen {
             ));
             for (key, value) in [
                 ("avatar.authors", metadata.authors.join(", ")),
-                ("avatar.license", metadata.license.clone()),
+                ("avatar.license", metadata.license),
             ] {
                 commands.spawn((
                     Node {
@@ -325,7 +336,9 @@ impl AvatarScreen {
                     children![label("avatar.texture")],
                 ))
                 .id();
-            let shown = rig.texture_name(&settings.avatar.texture).to_owned();
+            let stem = rig.texture_name(&settings.avatar.texture);
+            let shown =
+                language.text(&format!("files.player.texture.{stem}"), stem);
             let cycle = Skin::cycle(
                 commands,
                 (AvatarControl::Texture, Name::new("Avatar texture")),

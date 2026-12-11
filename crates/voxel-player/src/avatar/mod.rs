@@ -136,14 +136,26 @@ impl Plugin for AvatarPlugin {
                             .run_if(crate::menu::InventoryMenu::gameplay),
                         RouletteScreen::close_on_swap
                             .run_if(any_match_filter::<Added<AvatarRoot>>),
-                        (RouletteScreen::rebuild, RouletteScreen::sync)
+                        (
+                            RouletteScreen::rebuild.run_if(
+                                any_match_filter::<Changed<RouletteScreen>>
+                                    .or_eager(RouletteScreen::locale_changed),
+                            ),
+                            RouletteScreen::sync,
+                        )
                             .chain()
                             .run_if(any_with_component::<RouletteScreen>),
                         AvatarScreen::rebuild
+                            .after(AvatarLibrary::listed)
                             .run_if(any_with_component::<screen::AvatarBody>)
                             .run_if(
                                 resource_changed::<AvatarLibrary>
                                     .or_eager(resource_changed::<AvatarAssets>)
+                                    .or_eager(
+                                        resource_changed::<
+                                            voxel_assets::Translations,
+                                        >,
+                                    )
                                     .or_eager(
                                         resource_changed::<crate::GameSettings>,
                                     )
@@ -159,6 +171,14 @@ impl Plugin for AvatarPlugin {
                 .add_systems(
                     Update,
                     (
+                        AvatarLibrary::sync_locale.run_if(
+                            resource_exists_and_changed::<crate::GameSettings>
+                                .or_eager(
+                                    resource_exists_and_changed::<
+                                        voxel_assets::Translations,
+                                    >,
+                                ),
+                        ),
                         AvatarLibrary::listed.run_if(AvatarLibrary::listing),
                         // Borrows the asset stores only while a model loads.
                         AvatarLibrary::finish.run_if(AvatarLibrary::busy),

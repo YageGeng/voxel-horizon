@@ -3,6 +3,10 @@
 //! and plain folders share this code.
 
 mod file;
+mod language;
+
+pub(crate) use language::DisplayFields;
+pub use language::{Languages, ModelText};
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -102,18 +106,45 @@ impl Manifest {
         source: &Source,
     ) -> Result<(Self, HashMap<String, Vec<u8>>), PackError> {
         let manifest = Self::parse(&source.manifest()?)?;
-        let scripts: Vec<String> = manifest
-            .files_in(source)?
-            .into_iter()
-            .filter(|file| file.ends_with(".json") || file.ends_with(".molang"))
-            .collect();
-        let files = source.read(&scripts)?;
+        let files = manifest.read_source(source, false)?;
         Ok((manifest, files))
     }
 
-    /// Every file of the model at `source` that building it reads: [`Self::files`] less
-    /// the controller files it lacks, which [`Pack::build`] reports instead of failing the
-    /// model, and its `functions/*.molang` files.
+    /// The directory of language files, restricted to paths within this model.
+    pub(crate) fn language_dir(&self) -> Option<&str> {
+        let dir = match &self.0.files.language_path {
+            Json::Null => "lang",
+            Json::String(path) => path.trim_end_matches('/'),
+            _ => {
+                tracing::warn!("ignoring non-string model language directory");
+                return None;
+            },
+        };
+        if dir.is_empty() || !Source::inside(dir) {
+            tracing::warn!("ignoring invalid model language directory {dir:?}");
+            return None;
+        }
+        Some(dir)
+    }
+
+    /// Reads a model's required files and any readable translations. JSON-only callers can
+    /// omit binary textures; an unreadable optional dictionary never blocks the rig.
+    pub fn read_source(
+        &self,
+        source: &Source,
+        with_textures: bool,
+    ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
+        let mut required = self.files_in(source)?;
+        if !with_textures {
+            required.retain(|file| {
+                file.ends_with(".json") || file.ends_with(".molang")
+            });
+        }
+        source.read_assets(&required, Some(self))
+    }
+
+    /// Lists declared assets and scripts for a strict batch read. Missing controllers
+    /// are reported by the builder; language dictionaries are optional in `read_source`.
     pub fn files_in(
         &self,
         source: &Source,
@@ -160,15 +191,17 @@ impl Manifest {
                 .or_else(|| value.get(key).and_then(Json::as_str))
                 .map(str::to_owned)
         };
+        let (author_indices, authors) = file
+            .authors
+            .iter()
+            .enumerate()
+            .filter_map(|(i, author)| Some((i, text(author, "name")?)))
+            .unzip();
         Metadata::builder()
             .name(file.name.clone())
             .tips(file.tips.clone())
-            .authors(
-                file.authors
-                    .iter()
-                    .filter_map(|author| text(author, "name"))
-                    .collect(),
-            )
+            .authors(authors)
+            .author_indices(author_indices)
             .license(text(&file.license, "type").unwrap_or_default())
             .build()
     }
@@ -247,8 +280,35 @@ pub struct Metadata {
     pub tips: String,
     /// Author names.
     pub authors: Vec<String>,
+    /// Original positions of readable author names in the manifest.
+    #[builder(default)]
+    pub author_indices: Vec<usize>,
     /// The licence's name.
     pub license: String,
+}
+
+impl Metadata {
+    /// Resolves the fields shown by the selector, retaining each author's manifest index.
+    #[must_use]
+    pub fn localized(&self, text: ModelText<'_>) -> Self {
+        let authors = self
+            .authors
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let index = self.author_indices.get(i).copied().unwrap_or(i);
+                text.text(&format!("metadata.authors.{index}.name"), name)
+                    .to_owned()
+            })
+            .collect();
+        Self::builder()
+            .name(text.text("metadata.name", &self.name).to_owned())
+            .tips(text.text("metadata.tips", &self.tips).to_owned())
+            .authors(authors)
+            .license(self.license.clone())
+            .author_indices(self.author_indices.clone())
+            .build()
+    }
 }
 
 /// Model settings that change how it is drawn and evaluated.
@@ -341,6 +401,9 @@ impl Diagnostics {
 /// A loaded player model.
 #[derive(Debug, TypedBuilder)]
 pub struct Pack {
+    /// Display translations supplied with this model.
+    #[builder(default)]
+    pub languages: Languages,
     /// Who made it.
     pub metadata: Metadata,
     /// How it is drawn and evaluated.
@@ -375,6 +438,7 @@ impl Pack {
         fallback: Option<&Fallback>,
     ) -> Result<(Self, Diagnostics), PackError> {
         let metadata = manifest.metadata();
+        let languages = Languages::from_files(&manifest, files);
         let Manifest(index) = manifest;
         let read = |file: &str| {
             files.get(file).ok_or_else(|| PackError::MissingFile {
@@ -496,6 +560,7 @@ impl Pack {
         );
         let textures = player.textures().map(str::to_owned).collect();
         let pack = Self::builder()
+            .languages(languages)
             .metadata(metadata)
             .properties(properties)
             .main(main)

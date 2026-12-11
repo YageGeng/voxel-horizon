@@ -44,7 +44,7 @@ impl LoadedPack {
     fn read(id: &str, source: &Source, fallback: Option<&Fallback>) -> Loaded {
         let build = || -> Result<_, PackError> {
             let manifest = Manifest::parse(&source.manifest()?)?;
-            let files = source.read(&manifest.files_in(source)?)?;
+            let files = manifest.read_source(source, true)?;
             let names = manifest.texture_names();
             let (pack, diagnostics) = Pack::build(manifest, &files, fallback)?;
             Ok((pack, diagnostics, files, names))
@@ -118,9 +118,12 @@ pub struct AvatarLibrary {
     /// The models: the built-in one first, then the model folder's.
     #[builder(default)]
     scanned: Library,
+    /// Language in which the current catalog should be displayed.
+    #[builder(default)]
+    locale: String,
     /// A listing in progress, which replaces `scanned` when done.
     #[builder(default)]
-    scanning: Option<Task<Library>>,
+    scanning: Option<Task<(Library, String)>>,
     /// A model asked for before the first listing finished: the saved one at startup.
     #[builder(default)]
     pending: Option<String>,
@@ -163,11 +166,34 @@ impl AvatarLibrary {
     /// Lists the models again in the background, naming packs in language `locale` (such
     /// as `zh_cn`); the current list stays until the new one is done.
     pub fn rescan(&mut self, locale: &str) {
+        self.select_locale(locale);
         let (dir, builtin, locale) =
             (self.dir.clone(), self.builtin.clone(), locale.to_owned());
         self.scanning = Some(AsyncComputeTaskPool::get().spawn(async move {
-            Self::scan(dir.as_deref(), builtin, &locale)
+            (Self::scan(dir.as_deref(), builtin, &locale), locale)
         }));
+    }
+
+    /// Switches the catalog language immediately, including while a refresh is pending.
+    fn select_locale(&mut self, locale: &str) {
+        if self.locale != locale {
+            self.scanned.select_locale(locale);
+            locale.clone_into(&mut self.locale);
+        }
+    }
+
+    /// Updates the visible catalog before a completed scan is applied or an open menu draws.
+    pub(super) fn sync_locale(
+        mut library: ResMut<'_, Self>,
+        settings: Option<Res<'_, GameSettings>>,
+        translations: Option<Res<'_, Translations>>,
+    ) {
+        if let (Some(settings), Some(translations)) = (settings, translations) {
+            let locale = settings.locale(&translations);
+            if locale != library.locale {
+                library.select_locale(locale);
+            }
+        }
     }
 
     /// Whether a listing is in progress.
@@ -186,7 +212,7 @@ impl AvatarLibrary {
             0,
             Entry::builder()
                 .id(AvatarSettings::BUILTIN.to_owned())
-                .meta(EntryMeta::read(&builtin))
+                .meta(EntryMeta::read_for(&builtin, locale))
                 .source(builtin)
                 .build(),
         );
@@ -307,9 +333,12 @@ impl AvatarLibrary {
         let Some(task) = &mut library.bypass_change_detection().scanning else {
             return;
         };
-        let Some(scanned) = check_ready(task) else {
+        let Some((mut scanned, locale)) = check_ready(task) else {
             return;
         };
+        if locale != library.locale {
+            scanned.select_locale(&library.locale);
+        }
         library.scanning = None;
         library.scanned = scanned;
         let Some(saved) = library.pending.take() else {

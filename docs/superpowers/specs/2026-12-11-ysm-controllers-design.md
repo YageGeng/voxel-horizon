@@ -4,6 +4,8 @@
 
 语义来源：官方仓库 `YesSteveModel/YesSteveModel` 的 3.0 源码（`PlayerControllerCollection`、`MultiControllerDiscovery`、`ParallelControllerDiscovery`、`HybridAnimationController`、`BedrockAnimationController`、`CodedAnimationController`、`ControllerActionBuiltins`、`ControllerPredicateBuiltins`、`AnimationPlayer`），以及 YSM 维基的 2.6.3 控制器更新说明和“自定义函数 · 动画控制”。动态槽位、`ysm-builtin`、空状态连续跳转、子控制器在 2.6.3 引入，2.6.5 都有。
 
+子项目 6 已接入模型语言文件。模型选择界面和动画轮盘按当前语言、`en_us`、`ysm.json` 原文的顺序逐项取词。声音支持待做，GUI 预览暂缓。
+
 ## 目标
 
 - `Animator` 改成按 YSM 顺序执行的槽位流水线。每个槽位有一个选择器：内置（现有逻辑）、Bedrock 状态机或 Molang 代码式。

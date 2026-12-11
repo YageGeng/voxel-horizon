@@ -17,6 +17,11 @@ serde_json = { workspace = true }
 zip = { workspace = true }
 
 # Infrastructure
+elsa = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# Infrastructure
+rustix = { workspace = true, features = ["fs"] }

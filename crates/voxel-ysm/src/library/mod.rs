@@ -1,6 +1,8 @@
 //! The model folder: finds the models and packs in it, folders and zips alike, as YSM 2.6.5
 //! does, and reads a model's files out of either.
 
+mod dictionary;
+mod reader;
 mod source;
 
 use std::collections::HashMap;
@@ -10,7 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
-use crate::pack::{Manifest, Metadata};
+use crate::pack::{DisplayFields, Languages, Manifest, Metadata, PackError};
+use reader::ModelReader;
 pub use source::Source;
 use source::Zip;
 
@@ -60,6 +63,8 @@ pub struct PackInfo {
     pub name: String,
     /// A line describing the pack.
     pub description: String,
+    /// Authored pack text and its overrides for subsequent locale changes.
+    text: PackFile,
 }
 
 /// What the scan read from a model's `ysm.json`.
@@ -69,6 +74,8 @@ pub struct EntryMeta {
     pub metadata: Metadata,
     /// The textures' names (file stems), in index order.
     pub textures: Vec<String>,
+    /// Authored credits and the available overrides, only for translated entries.
+    catalog: Option<(Metadata, Languages)>,
 }
 
 /// One model the scan found.
@@ -107,28 +114,76 @@ impl Library {
         scan.folder(dir, 0, None);
         scan.library
     }
+
+    /// Relocalizes the existing catalog from its scanned translations, including pack headings.
+    pub fn select_locale(&mut self, locale: &str) {
+        for pack in &mut self.packs {
+            pack.select_locale(locale);
+        }
+        for meta in self
+            .entries
+            .iter_mut()
+            .filter_map(|entry| entry.meta.as_mut().ok())
+        {
+            if let Some((base, languages)) = &meta.catalog {
+                meta.metadata = base.localized(languages.select(locale));
+            }
+        }
+    }
 }
 
 impl EntryMeta {
     /// Reads the credits and texture names from the model at `source`.
     pub fn read(source: &Source) -> Result<Self, String> {
-        Self::parse(source.manifest())
-    }
-
-    /// Reads the credits and texture names from a model's `ysm.json`, as read.
-    fn parse(bytes: Result<Vec<u8>, LibraryError>) -> Result<Self, String> {
-        let bytes = bytes.map_err(|error| error.to_string())?;
-        let manifest =
-            Manifest::parse(&bytes).map_err(|error| error.to_string())?;
+        let manifest = Manifest::parse(
+            &source.manifest().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             metadata: manifest.metadata(),
+            textures: manifest.texture_names(),
+            catalog: None,
+        })
+    }
+
+    /// Reads the model's list entry in the requested language without loading geometry or textures.
+    pub fn read_for(source: &Source, locale: &str) -> Result<Self, String> {
+        source
+            .with_reader(|reader| Self::scan(reader, locale))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Caches just the list's credits from each dictionary in the open model.
+    fn scan(
+        reader: &mut ModelReader<'_>,
+        locale: &str,
+    ) -> Result<Self, PackError> {
+        let mut budget = MAX_UNPACKED;
+        let manifest =
+            Manifest::parse(&reader.read_asset(MANIFEST, &mut budget)?)?;
+        let mut languages = Languages::default();
+        reader.dictionaries(&manifest, &mut budget, |code, path, bytes| {
+            languages.insert(code, path, &bytes, DisplayFields::Credits);
+        });
+        let base = manifest.metadata();
+        let (metadata, catalog) = if languages.is_empty() {
+            (base, None)
+        } else {
+            (
+                base.localized(languages.select(locale)),
+                Some((base, languages)),
+            )
+        };
+        Ok(Self {
+            metadata,
+            catalog,
             textures: manifest.texture_names(),
         })
     }
 }
 
 /// `ysm-pack.json` as authored.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 struct PackFile {
     /// Display name.
@@ -140,7 +195,7 @@ struct PackFile {
 }
 
 /// One language's override of a pack's text.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 struct PackText {
     /// Display name.
@@ -153,31 +208,44 @@ impl PackInfo {
     /// Reads a pack's description from `bytes`, if it has one, in language `locale`;
     /// unnamed packs take the name `fallback`.
     fn parse(bytes: Option<&[u8]>, fallback: &str, locale: &str) -> Self {
-        let file: PackFile = bytes
+        let mut text: PackFile = bytes
             .and_then(|bytes| serde_json::from_slice(bytes).ok())
             .unwrap_or_default();
-        let local = file
+        if text.name.is_empty() {
+            fallback.clone_into(&mut text.name);
+        }
+        let mut pack = Self {
+            name: String::new(),
+            description: String::new(),
+            text,
+        };
+        pack.select_locale(locale);
+        pack
+    }
+
+    /// Applies the pack's overrides to its authored name and description independently.
+    fn select_locale(&mut self, locale: &str) {
+        let local = self
+            .text
             .lang
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(locale))
             .map(|(_, text)| text);
-        let pick = |local: Option<&String>, base: String| {
-            local
-                .cloned()
-                .filter(|text| !text.is_empty())
-                .unwrap_or(base)
-        };
-        let name = pick(local.and_then(|text| text.name.as_ref()), file.name);
-        Self {
-            name: if name.is_empty() {
-                fallback.to_owned()
-            } else {
-                name
-            },
-            description: pick(
-                local.and_then(|text| text.description.as_ref()),
-                file.description,
+        for (value, base, localized) in [
+            (
+                &mut self.name,
+                &self.text.name,
+                local.and_then(|text| text.name.as_ref()),
             ),
+            (
+                &mut self.description,
+                &self.text.description,
+                local.and_then(|text| text.description.as_ref()),
+            ),
+        ] {
+            value.clone_from(
+                localized.filter(|s| !s.is_empty()).unwrap_or(base),
+            );
         }
     }
 }
@@ -221,7 +289,7 @@ impl Scan<'_> {
             if is_dir {
                 if child.join(MANIFEST).is_file() {
                     let source = Source::Folder(child.clone());
-                    let meta = EntryMeta::read(&source);
+                    let meta = EntryMeta::read_for(&source, self.locale);
                     self.push(&child, "", source, meta, pack);
                 } else if pack.is_none()
                     && (child.join(PACK_INFO).is_file()
@@ -260,14 +328,28 @@ impl Scan<'_> {
                 return;
             },
         };
-        let names: Vec<String> = zip
+        let mut names: Vec<String> = zip
             .file_names()
             .filter_map(|name| name.ok().map(std::borrow::Cow::into_owned))
             .collect();
+        names.sort_unstable();
+        let locale = self.locale;
         let meta = |zip: &mut Zip, root: &str| {
-            EntryMeta::parse(Source::read_one(zip, root, MANIFEST))
+            EntryMeta::scan(
+                &mut ModelReader::Zip {
+                    zip,
+                    root,
+                    names: Some(&names),
+                },
+                locale,
+            )
+            .map_err(|error| error.to_string())
         };
-        let has = |name: &str| names.iter().any(|entry| entry == name);
+        let has = |name: &str| {
+            names
+                .binary_search_by(|entry| entry.as_str().cmp(name))
+                .is_ok()
+        };
         // Zip tools often wrap everything in one folder named after the zip.
         let top = names.first().and_then(|first| {
             let top = first
@@ -298,7 +380,14 @@ impl Scan<'_> {
             return;
         }
         let pack = pack.unwrap_or_else(|| {
-            let bytes = Source::read_one(&mut zip, base, PACK_INFO).ok();
+            let mut budget = MAX_UNPACKED;
+            let bytes = ModelReader::Zip {
+                zip: &mut zip,
+                root: base,
+                names: Some(&names),
+            }
+            .read_asset(PACK_INFO, &mut budget)
+            .ok();
             let info = PackInfo::parse(
                 bytes.as_deref(),
                 &Self::stem(path),

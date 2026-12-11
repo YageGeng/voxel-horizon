@@ -2,7 +2,7 @@
 //! the built-in model, and prints what each load reports, for checking community packs
 //! against this runtime.
 //!
-//! `cargo run -p voxel-ysm --example ysm_report -- <model-folder>`
+//! `cargo run -p voxel-ysm --example ysm_report -- <model-folder> [locale]`
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ const BUILTIN: &str =
 /// Builds the model `entry` names, as the game does.
 fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
     let manifest = Manifest::parse(&entry.source.manifest()?)?;
-    let files = entry.source.read(&manifest.files_in(&entry.source)?)?;
+    let files = manifest.read_source(&entry.source, true)?;
     let (pack, diagnostics) = Pack::build(manifest, &files, Some(fallback))?;
     let animations = pack.animations.names().count();
     let bones = pack.main.skeleton.bones.len();
@@ -47,13 +47,15 @@ fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
 
 /// Reports on every model in the folder named by the first argument.
 fn main() {
-    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: ysm_report <model-folder>");
+    let mut args = std::env::args_os().skip(1);
+    let Some(dir) = args.next().map(PathBuf::from) else {
+        eprintln!("usage: ysm_report <model-folder> [locale]");
         std::process::exit(2);
     };
     let fallback = Fallback::read_dir(Path::new(BUILTIN))
         .expect("the built-in model's animations");
-    let library = Library::scan(&dir, "zh_cn");
+    let locale = args.next().unwrap_or_else(|| "zh_cn".into());
+    let library = Library::scan(&dir, &locale.to_string_lossy());
     println!(
         "{} models in {} packs under {}",
         library.entries.len(),

@@ -1,0 +1,16 @@
+{
+  "metadata.name": "Default",
+  "metadata.tips": "Default model, adapted by voxel-horizon",
+  "properties.extra_animation.extra0": "Settings",
+  "properties.extra_animation.extra1": "Wave",
+  "properties.extra_animation.extra2": "Stretch",
+  "properties.extra_animation.extra3": "Cover face",
+  "properties.extra_animation.extra4": "Ponder",
+  "properties.extra_animation.extra5": "Pose",
+  "properties.extra_animation.extra6": "Arm spin",
+  "properties.extra_animation.extra7": "Dance",
+  "properties.extra_animation_buttons.extra_config.config_forms.0.title": "Headdress",
+  "properties.extra_animation_buttons.extra_config.config_forms.0.description": "Show or hide the red bow.",
+  "files.player.texture.default": "Default",
+  "files.player.texture.blue": "Blue"
+}

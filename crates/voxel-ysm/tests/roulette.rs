@@ -7,6 +7,14 @@ use voxel_ysm::roulette::{FormKind, Slot};
 
 /// A one-bone pack whose properties hold `properties` (JSON object members, without braces).
 fn pack(properties: &str) -> (Pack, Diagnostics) {
+    pack_with_files(properties, HashMap::new())
+}
+
+/// Builds the wheel with model-relative assets, including optional language files.
+fn pack_with_files(
+    properties: &str,
+    mut files: HashMap<String, Vec<u8>>,
+) -> (Pack, Diagnostics) {
     let manifest = format!(
         r#"{{"spec":2,"properties":{{"origin_ver":"2.6.5"{properties}}},
         "files":{{"player":{{"model":{{"main":"main.json"}},"texture":["skin.png"]}}}}}}"#
@@ -14,7 +22,7 @@ fn pack(properties: &str) -> (Pack, Diagnostics) {
     let geometry = br#"{"format_version":"1.12.0","minecraft:geometry":[{
         "description":{"texture_width":64,"texture_height":64},
         "bones":[{"name":"Head","pivot":[0,24,0]}]}]}"#;
-    let files = HashMap::from([("main.json".to_owned(), geometry.to_vec())]);
+    files.insert("main.json".into(), geometry.to_vec());
     Pack::build(
         Manifest::parse(manifest.as_bytes()).expect("manifest"),
         &files,
@@ -53,6 +61,13 @@ fn slots_follow_the_key_and_value_rules() {
             },
             Slot::Return,
         ]
+    );
+    assert_eq!(
+        pack.roulette
+            .label(None, 0)
+            .unwrap()
+            .text(Default::default()),
+        "挥手"
     );
     assert!(
         diagnostics.roulette.is_empty(),
@@ -176,4 +191,88 @@ fn forms_name_the_variables_they_write() {
     radio.sort_unstable();
     assert_eq!(radio, ["v.hat", "v.type"]);
     assert_eq!(forms[1].writes().collect::<Vec<_>>(), ["v.neko"]);
+}
+
+/// A slot added through the public model API uses its own text even without parser metadata.
+#[test]
+fn manually_built_slots_keep_their_labels_and_targets() {
+    use voxel_ysm::pack::ModelText;
+    use voxel_ysm::roulette::{ConfigButton, Roulette};
+
+    let mut roulette = Roulette {
+        root: vec![animation("wave", "Wave")],
+        ..Roulette::default()
+    };
+    roulette.buttons.insert(
+        "cfg".into(),
+        ConfigButton {
+            name: "Settings".into(),
+            forms: Vec::new(),
+        },
+    );
+    roulette
+        .root
+        .extend([Slot::Button { id: "cfg".into() }, Slot::Return]);
+    roulette.root.swap(0, 1);
+    for (slot, expected) in
+        roulette.root.iter().zip(["Settings", "Wave", "Back"])
+    {
+        assert_eq!(
+            roulette.slot_text(None, slot, ModelText::default(), "Back"),
+            expected
+        );
+    }
+    assert_eq!(
+        roulette.label(None, 0).unwrap().text(ModelText::default()),
+        "Settings"
+    );
+    assert_eq!(roulette.root[0].button_id(), Some("cfg"));
+    roulette.buttons.get_mut("cfg").unwrap().name = "Changed".into();
+    roulette.root.insert(0, animation("late", "Added later"));
+    assert_eq!(
+        roulette.label(None, 0).unwrap().text(ModelText::default()),
+        "Added later"
+    );
+    assert_eq!(
+        roulette.label(None, 1).unwrap().text(ModelText::default()),
+        "Changed"
+    );
+}
+
+/// Aliases retain distinct keys for one target after reordering and inside a nested wheel.
+#[test]
+fn aliases_follow_their_slots_after_reordering() {
+    let (mut pack, _) = pack_with_files(
+        r##","extra_animation":{"a":"#cfg","b":"#cfg","#cat":"Menu"},
+        "extra_animation_classify":[{"id":"cat","extra_animation":{"a":"#cfg","b":"#cfg","#return":"Up"}}],
+        "extra_animation_buttons":[{"id":"cfg","name":"Settings"}]"##,
+        HashMap::from([("lang/en_us.json".into(), br#"{
+          "properties.extra_animation.a":"First","properties.extra_animation.b":"Second",
+          "properties.extra_animation_classify.cat.extra_animation.a":"Nested first"
+        }"#.to_vec())])
+    );
+    pack.roulette.root.reverse();
+    pack.roulette.wheels.get_mut("cat").unwrap().reverse();
+    let language = pack.languages.select("en_us");
+    for (wheel, slots, expected) in [
+        (None, &pack.roulette.root, ["Menu", "Second", "First"]),
+        (
+            Some("cat"),
+            &pack.roulette.wheels["cat"],
+            ["Up", "Second", "Nested first"],
+        ),
+    ] {
+        for (index, (slot, text)) in slots.iter().zip(expected).enumerate() {
+            assert_eq!(
+                pack.roulette.slot_text(wheel, slot, language, "Back"),
+                text
+            );
+            assert_eq!(
+                pack.roulette.label(wheel, index).unwrap().text(language),
+                text
+            );
+        }
+        assert_eq!(slots[1].button_id(), Some("cfg"));
+        assert_eq!(slots[2].button_id(), Some("cfg"));
+    }
 }

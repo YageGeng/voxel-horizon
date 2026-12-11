@@ -2760,6 +2760,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "elsa"
+version = "1.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9abf33c656a7256451ebb7d0082c5a471820c31269e49d807c538c252352186e"
+dependencies = [
+ "stable_deref_trait",
+]
+
+[[package]]
 name = "encase"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6077,8 +6086,10 @@ dependencies = [
 name = "voxel-ysm"
 version = "0.1.0"
 dependencies = [
+ "elsa",
  "fastrand",
  "glam",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

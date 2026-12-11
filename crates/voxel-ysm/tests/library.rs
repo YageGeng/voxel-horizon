@@ -283,3 +283,251 @@ fn listing_reads_folders_and_zips() {
         assert!(source.list("nothing").expect("lists").is_empty());
     }
 }
+
+/// Folders and models inside zip packs resolve the same manifest-local keys, with per-key fallbacks.
+#[test]
+fn model_languages_in_folders_and_zip_packs() {
+    use voxel_ysm::pack::{Manifest, Pack};
+
+    let dir = temp("languages");
+    let json = r#"{"spec":2,"metadata":{"name":"Authored","tips":"Original tip",
+        "authors":[null,{"name":"Author"}]},"files":{"language_path":"text/locales/",
+        "player":{"model":{"main":"geometry.json"},"texture":["skin.png"]}}}"#;
+    let geometry = r#"{"format_version":"1.12.0","minecraft:geometry":[{
+        "description":{"texture_width":16,"texture_height":16},"bones":[{"name":"Head"}]}]}"#;
+    let translations = [
+        (
+            "en_us",
+            r#"{"metadata.name":"English","metadata.authors.1.name":"Credit","files.player.texture.skin":"Skin"}"#,
+        ),
+        ("zh_cn", r#"{"metadata.name":"中文","metadata.tips":123}"#),
+        ("de_de", "{"),
+    ];
+    let folder = dir.join("a");
+    fs::create_dir_all(folder.join("text/locales")).unwrap();
+    fs::write(folder.join("ysm.json"), json).unwrap();
+    fs::write(folder.join("geometry.json"), geometry).unwrap();
+    let mut files = vec![
+        ("wrap/ysm-pack.json".to_owned(), "{}"),
+        ("wrap/b/ysm.json".to_owned(), json),
+        ("wrap/b/geometry.json".to_owned(), geometry),
+        (
+            "wrap/b/lang/zh_cn.json".to_owned(),
+            r#"{"metadata.name":"Wrong folder"}"#,
+        ),
+        (
+            "wrap/text/locales/zh_cn.json".to_owned(),
+            r#"{"metadata.name":"Wrong model"}"#,
+        ),
+    ];
+    for (code, contents) in translations {
+        let path = format!("text/locales/{code}.json");
+        fs::write(folder.join(&path), contents).unwrap();
+        files.push((format!("wrap/b/{path}"), contents));
+    }
+    zip(
+        &dir.join("set.zip"),
+        &files
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.as_bytes()))
+            .collect::<Vec<_>>(),
+    );
+
+    for (code, name) in [
+        ("zh_cn", "中文"),
+        ("de_de", "English"),
+        ("ja_jp", "English"),
+    ] {
+        let library = Library::scan(&dir, code);
+        assert_eq!(ids(&library), ["a", "set.zip/b"]);
+        for entry in library.entries {
+            let meta = entry.meta.unwrap();
+            assert_eq!(meta.metadata.name, name);
+            assert_eq!(meta.metadata.authors, ["Credit"]);
+            assert_eq!(meta.metadata.tips, "Original tip");
+            assert_eq!(meta.textures, ["skin"]);
+            let manifest =
+                Manifest::parse(&entry.source.manifest().unwrap()).unwrap();
+            let files = manifest.read_source(&entry.source, false).unwrap();
+            let (pack, _) = Pack::build(manifest, &files, None).unwrap();
+            let text = pack.languages.select(code);
+            assert_eq!(pack.metadata.localized(text).name, name);
+            assert_eq!(text.text("files.player.texture.skin", "skin"), "Skin");
+        }
+    }
+}
+
+/// A missing or unreadable optional dictionary leaves the model wearable.
+#[cfg(unix)]
+#[test]
+fn unreadable_language_falls_back_for_worn_model() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use voxel_ysm::pack::Manifest;
+    let dir = temp("unreadable-language");
+    model_folder(&dir.join("m"), "Original");
+    let root = dir.join("m");
+    fs::create_dir(root.join("lang")).unwrap();
+    let file = root.join("lang/en_us.json");
+    fs::write(&file, "{}").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let source = Source::Folder(root);
+    let manifest = Manifest::parse(&source.manifest().unwrap()).unwrap();
+    let files = manifest.read_source(&source, false);
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(files.unwrap().contains_key("models/main.json"));
+}
+
+/// Invalid optional directories preserve the manifest and cannot pick up a neighboring model's text.
+#[test]
+fn invalid_language_paths_keep_authored_names() {
+    let dir = temp("language-paths");
+    fs::create_dir_all(dir.join("outside")).unwrap();
+    fs::write(
+        dir.join("outside/en_us.json"),
+        r#"{"metadata.name":"Wrong model"}"#,
+    )
+    .unwrap();
+    for (name, path) in [
+        ("escape", serde_json::json!("../outside")),
+        ("invalid", serde_json::json!(17)),
+    ] {
+        let folder = dir.join(name);
+        model_folder(&folder, name);
+        let mut model: serde_json::Value =
+            serde_json::from_str(&manifest(name)).unwrap();
+        model["files"]["language_path"] = path;
+        fs::write(folder.join("ysm.json"), model.to_string()).unwrap();
+    }
+    let models = Library::scan(&dir, "en_us");
+    assert_eq!(ids(&models), ["escape", "invalid"]);
+    for entry in models.entries {
+        assert_eq!(entry.meta.unwrap().metadata.name, entry.id);
+    }
+}
+
+/// Strict callers can still read every listed file after an optional dictionary disappears.
+#[test]
+fn legacy_batch_requires_only_model_assets() {
+    use voxel_ysm::pack::Manifest;
+    let dir = temp("strict-batch");
+    model_folder(&dir, "Authored");
+    fs::create_dir(dir.join("textures")).unwrap();
+    fs::write(dir.join("textures/skin.png"), b"skin").unwrap();
+    fs::create_dir(dir.join("lang")).unwrap();
+    let dictionary = dir.join("lang/en_us.json");
+    fs::write(&dictionary, "{}").unwrap();
+    let source = Source::Folder(dir);
+    let manifest = Manifest::parse(&source.manifest().unwrap()).unwrap();
+    let required = manifest.files_in(&source).unwrap();
+    assert_eq!(required, ["models/main.json", "textures/skin.png"]);
+    assert!(
+        manifest
+            .read_source(&source, true)
+            .unwrap()
+            .contains_key("lang/en_us.json")
+    );
+    fs::remove_file(dictionary).unwrap();
+    assert_eq!(source.read(&required).unwrap().len(), 2);
+    assert_eq!(manifest.read_source(&source, true).unwrap().len(), 2);
+}
+
+/// The catalog and the loader both ignore links, special files, and linked language directories.
+#[cfg(unix)]
+#[test]
+fn only_regular_model_dictionaries_are_read() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    use voxel_ysm::pack::Manifest;
+
+    let dir = temp("regular-lang");
+    let root = dir.join("model");
+    model_folder(&root, "Original");
+    let lang = root.join("lang");
+    fs::create_dir(&lang).unwrap();
+    fs::write(lang.join("shared.txt"), r#"{"metadata.name":"Linked"}"#)
+        .unwrap();
+    fs::write(lang.join("en_us.json"), r#"{"metadata.name":"English"}"#)
+        .unwrap();
+    symlink("shared.txt", lang.join("zh_cn.json")).unwrap();
+    let _socket = UnixListener::bind(lang.join("de_de.json")).unwrap();
+    let linked = dir.join("linked");
+    model_folder(&linked, "Authored");
+    symlink(&lang, linked.join("lang")).unwrap();
+
+    let library = Library::scan(&dir, "zh_cn");
+    assert_eq!(ids(&library), ["linked", "model"]);
+    for (entry, expected) in library.entries.iter().zip(["Authored", "English"])
+    {
+        assert_eq!(entry.meta.as_ref().unwrap().metadata.name, expected);
+        let manifest =
+            Manifest::parse(&entry.source.manifest().unwrap()).unwrap();
+        let files = manifest.read_source(&entry.source, false).unwrap();
+        assert!(!files.contains_key("lang/zh_cn.json"));
+        assert!(!files.contains_key("lang/de_de.json"));
+        assert_eq!(files.contains_key("lang/en_us.json"), entry.id == "model");
+    }
+}
+
+/// A ZIP symlink's payload is never interpreted as a dictionary, even when it is valid JSON.
+#[test]
+fn archive_language_links_are_skipped() {
+    use voxel_ysm::pack::Manifest;
+
+    let dir = temp("zip-language-link");
+    let archive = dir.join("p.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(archive).unwrap());
+    let options = SimpleFileOptions::default();
+    for (name, data) in [
+        ("ysm.json", manifest("Authored")),
+        ("models/main.json", "{}".into()),
+    ] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.add_symlink(
+        "lang/zh_cn.json",
+        r#"{"metadata.name":"Linked"}"#,
+        options,
+    )
+    .unwrap();
+    zip.finish().unwrap();
+
+    let library = Library::scan(&dir, "zh_cn");
+    let entry = &library.entries[0];
+    assert_eq!(entry.meta.as_ref().unwrap().metadata.name, "Authored");
+    let manifest = Manifest::parse(&entry.source.manifest().unwrap()).unwrap();
+    assert!(
+        !manifest
+            .read_source(&entry.source, false)
+            .unwrap()
+            .contains_key("lang/zh_cn.json")
+    );
+}
+
+/// Group names and model credits retain per-field fallbacks after the archive is removed.
+#[test]
+fn catalog_locale_switch_uses_only_scanned_text() {
+    let dir = temp("cached-catalog");
+    let archive = dir.join("set.zip");
+    let model = manifest("Authored");
+    zip(&archive, &[
+        ("ysm-pack.json", br#"{"description":"Original","lang":{"ZH_CN":{"name":"Group"},"en_us":{"description":"English description"}}}"#),
+        ("model/ysm.json", model.as_bytes()),
+        ("model/lang/en_us.json", br#"{"metadata.name":"English","metadata.authors.0.name":"Author"}"#),
+        ("model/lang/zh_cn.json", br#"{"metadata.name":"Chinese","properties.extra_animation.spin":"Spin"}"#),
+    ]);
+    let mut catalog = Library::scan(&dir, "en_us");
+    fs::remove_file(archive).unwrap();
+    for (locale, group, description, name) in [
+        ("zh_cn", "Group", "Original", "Chinese"),
+        ("fr_fr", "set", "Original", "English"),
+        ("en_us", "set", "English description", "English"),
+    ] {
+        catalog.select_locale(locale);
+        assert_eq!(catalog.packs[0].name, group);
+        assert_eq!(catalog.packs[0].description, description);
+        let metadata = &catalog.entries[0].meta.as_ref().unwrap().metadata;
+        assert_eq!(metadata.name, name);
+        assert_eq!(metadata.authors, ["Author"]);
+        assert_eq!(metadata.tips, "tip");
+    }
+}

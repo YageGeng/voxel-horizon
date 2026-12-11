@@ -2,11 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read as _};
+use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 
 use zip::ZipArchive;
 
+use crate::pack::Manifest;
+
+use super::reader::ModelReader;
 use super::{LibraryError, MANIFEST, MAX_UNPACKED};
 
 /// An open model zip.
@@ -34,74 +37,46 @@ impl Source {
         &self,
         names: &[String],
     ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
-        match self {
-            Self::Folder(root) => names
-                .iter()
-                .map(|name| {
-                    let bytes = if Self::inside(name) {
-                        std::fs::read(root.join(name))
-                    } else {
-                        Err(std::io::ErrorKind::InvalidInput.into())
-                    };
-                    let bytes = bytes.map_err(|source| LibraryError::Io {
-                        file: name.clone(),
-                        source,
-                    })?;
-                    Ok((name.clone(), bytes))
-                })
-                .collect(),
-            Self::Zip { archive, root } => {
-                Self::read_zip(&mut Self::open(archive)?, root, names)
-            },
-        }
+        self.read_assets(names, None)
     }
 
-    /// Reads the files `names` lists below `root` in the open `zip`, keyed by those names,
-    /// refusing to unpack more than [`MAX_UNPACKED`] bytes in all.
-    pub(super) fn read_zip(
-        zip: &mut Zip,
-        root: &str,
-        names: &[String],
+    /// Reads required assets first; optional translations use the remaining archive budget.
+    pub(crate) fn read_assets(
+        &self,
+        required: &[String],
+        manifest: Option<&Manifest>,
     ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
-        let mut budget = MAX_UNPACKED;
-        names
-            .iter()
-            .map(|name| {
-                let mut file = zip.by_name(&format!("{root}{name}")).map_err(
-                    |source| LibraryError::Zip {
-                        file: name.clone(),
-                        source,
-                    },
-                )?;
-                // The declared size refuses a bomb before unpacking it; the capped read
-                // catches an entry that lies about its size.
-                if file.size() > budget {
-                    return Err(LibraryError::TooLarge);
-                }
-                let mut bytes = Vec::new();
-                (&mut file)
-                    .take(budget + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|source| LibraryError::Io {
-                        file: name.clone(),
-                        source,
-                    })?;
-                budget = budget
-                    .checked_sub(bytes.len() as u64)
-                    .ok_or(LibraryError::TooLarge)?;
-                Ok((name.clone(), bytes))
-            })
-            .collect()
+        self.with_reader(|reader| {
+            let mut budget = MAX_UNPACKED;
+            let mut files = HashMap::new();
+            for name in required {
+                files.insert(
+                    name.clone(),
+                    reader.read_asset(name, &mut budget)?,
+                );
+            }
+            if let Some(manifest) = manifest {
+                reader.dictionaries(manifest, &mut budget, |_, path, bytes| {
+                    files.insert(path.to_owned(), bytes);
+                });
+            }
+            Ok(files)
+        })
     }
 
-    /// Reads the one file `name` below `root` in the open `zip`.
-    pub(super) fn read_one(
-        zip: &mut Zip,
-        root: &str,
-        name: &str,
-    ) -> Result<Vec<u8>, LibraryError> {
-        let mut files = Self::read_zip(zip, root, &[name.to_owned()])?;
-        Ok(files.remove(name).unwrap_or_default())
+    /// Keeps the same model root and archive open for a complete operation.
+    pub(super) fn with_reader<T, E: From<LibraryError>>(
+        &self,
+        f: impl FnOnce(&mut ModelReader<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        match self {
+            Self::Folder(root) => f(&mut ModelReader::Folder(root)),
+            Self::Zip { archive, root } => f(&mut ModelReader::Zip {
+                zip: &mut Self::open(archive)?,
+                root,
+                names: None,
+            }),
+        }
     }
 
     /// Whether the model has the file `name`; a name that climbs out of the model names
@@ -123,7 +98,7 @@ impl Source {
 
     /// Whether the model-relative `name` stays inside the model: plain parts only, no
     /// `..`, root or `.`.
-    fn inside(name: &str) -> bool {
+    pub(crate) fn inside(name: &str) -> bool {
         Path::new(name)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
@@ -132,52 +107,13 @@ impl Source {
     /// The files directly in folder `dir` of the model, as model-relative paths, sorted;
     /// none when there is no such folder.
     pub fn list(&self, dir: &str) -> Result<Vec<String>, LibraryError> {
-        let prefix = format!("{dir}/");
-        let mut files: Vec<String> = match self {
-            Self::Folder(root) => match std::fs::read_dir(root.join(dir)) {
-                Ok(entries) => entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry.file_type().is_ok_and(|kind| kind.is_file())
-                    })
-                    .map(|entry| {
-                        format!(
-                            "{prefix}{}",
-                            entry.file_name().to_string_lossy()
-                        )
-                    })
-                    .collect(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Vec::new()
-                },
-                Err(source) => {
-                    return Err(LibraryError::Io {
-                        file: prefix,
-                        source,
-                    });
-                },
-            },
-            Self::Zip { archive, root } => {
-                let zip = Self::open(archive)?;
-                let inside = format!("{root}{prefix}");
-                zip.file_names()
-                    .filter_map(|name| {
-                        let name = name.ok()?;
-                        let file = name.strip_prefix(&inside)?;
-                        (!file.is_empty() && !file.contains('/'))
-                            .then(|| format!("{prefix}{file}"))
-                    })
-                    .collect()
-            },
-        };
-        files.sort_unstable();
-        Ok(files)
+        self.with_reader(|reader| reader.list(dir))
     }
 
     /// Reads the model's `ysm.json`.
     pub fn manifest(&self) -> Result<Vec<u8>, LibraryError> {
-        let mut files = self.read(&[MANIFEST.to_owned()])?;
-        Ok(files.remove(MANIFEST).unwrap_or_default())
+        let mut budget = MAX_UNPACKED;
+        self.with_reader(|reader| reader.read_asset(MANIFEST, &mut budget))
     }
 
     /// Opens the zip at `archive`.
