@@ -49,7 +49,7 @@
   - `layer.rs`：`pub(super) enum Transition { Instant, Linear(f32), Curve(Arc<[(f32, f32)]>) }`，方法 `fn progress(&self, elapsed: f32) -> Option<f32>`（`None` 表示过渡已结束；Curve 返回 `1 - 旧权重`）；`Layer::new(transition: Transition, additive: bool, force_loop: bool)`；`Layer::start` 接受可选的覆盖过渡 `Option<&Transition>`；`pub(super) fn done(&self) -> bool`（循环跑完第一轮、hold 到末帧、单次结束或什么都没播）。
 - 内置选择器 `enum Builtin { Main, Hold(Side), Swing, Use, Parallel(Found), Empty }`；`Slot { key: SlotKey, builtin: Builtin, layer: Layer }`，main 槽位另有 `extra: Layer`。
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 ```rust
 /// Controller names map to slots exactly as YSM matches them, and slots sort in run order.
@@ -73,18 +73,18 @@ fn slot_names_and_order() {
 }
 ```
 
-- [ ] **Step 2: 运行，确认失败**
+- [x] **Step 2: 运行，确认失败**
 
 Run: `cargo test -p voxel-ysm --test controller slot_names_and_order`
 Expected: 编译失败（没有 `controller::slot`）。
 
-- [ ] **Step 3: 实现 `SlotKey`，并把 `Animator` 改为槽位表**
+- [x] **Step 3: 实现 `SlotKey`，并把 `Animator` 改为槽位表**
 
 - `Animator::new` 按 `Group` 顺序建好内置槽位：自动 pre_parallel、main（`Transition::Linear(BLEND_IN)`，force_loop）、hold_offhand、hold_mainhand、swing（`Transition::Instant`）、use（Linear，force_loop）、自动 parallel（additive）。
 - `update` 按槽位顺序逐个 tick；每个内置选择器的请求与暂停条件与现在的代码逐一相同（main 在 extra 播放时暂停；hold 在该手挥动或使用时暂停；副手 hold 在主手 hold 之前；swing 由本帧新开始挥动的手决定；use 仅主手）。
 - `play_extra`、`stop_extra`、`extra_playing` 改为操作 main 槽位的 `extra` 层。
 
-- [ ] **Step 4: 运行全部测试**
+- [x] **Step 4: 运行全部测试**
 
 Run: `cargo test -p voxel-ysm && cargo test -p voxel-player`
 Expected: 全部通过（现有测试一个不改）。
@@ -107,7 +107,7 @@ Expected: 全部通过（现有测试一个不改）。
   - `BedrockController { initial: Option<usize>, states: Vec<State> }`；`State { animations: Vec<StateAnimation>, transitions: Vec<(Arc<Program>, Next)>, on_entry: Option<Arc<Program>>, on_exit: Option<Arc<Program>>, blend: Transition, kind: StateKind }`；`StateAnimation { found: Option<Found>, condition: Option<Arc<Program>> }`；`enum StateKind { Plain, Builtin, Entry(String) }`；`Next = usize`（目标状态编号）。
   - `Diagnostics.controllers: Vec<String>`：每条一句英文原因。
 
-- [ ] **Step 1: 写失败的测试**（`tests/pack.rs`，用现有的内联小模型构造方式，`ysm.json` 带 `animation_controllers: ["c.json"]`，`functions/` 用文件表模拟）
+- [x] **Step 1: 写失败的测试**（`tests/pack.rs`，用现有的内联小模型构造方式，`ysm.json` 带 `animation_controllers: ["c.json"]`，`functions/` 用文件表模拟）
 
 新增测试辅助 `fn with_controllers(controllers: &str, functions: &[(&str, &str)]) -> (Pack, Diagnostics)`：沿用本文件的 `manifest`/`geometry`/`turns` 写法，模型有 `Head` 骨骼与 `idle`、`walking` 两段动画，`ysm.json` 的 `files.player` 带 `"animation_controllers": ["c.json"]`，`c.json` 内容为 `controllers`，`functions` 中每项是（模型内路径，源码）。
 
@@ -142,19 +142,19 @@ fn controllers_attach_to_slots() {
 
 另在 `tests/library.rs` 加 `listing_reads_folders_and_zips`：文件夹与 zip 各有 `functions/a@player_ctrl_main.molang`、`functions/b.molang`，`Source::list("functions")` 返回两者（排序），不存在的目录返回空。
 
-- [ ] **Step 2: 运行，确认失败**
+- [x] **Step 2: 运行，确认失败**
 
 Run: `cargo test -p voxel-ysm --test pack controllers_attach_to_slots --test library listing_reads`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现解析与装载**
+- [x] **Step 3: 实现解析与装载**
 
 - 动画名查找在 `Pack::build` 里、默认补全之后进行（`self.animations.get_key_value`），找不到记诊断、`found = None`。
 - 转换目标不存在：该转换丢弃并记诊断。`blend_transition` 数字 → `Linear`，对象 → 按时间排序的 `Curve`，其余 → `Instant`。
 - 组槽位来源：Bedrock 控制器名（`SlotKey::parse`）与函数文件事件名（`SlotKey::of_event`），合并到同一 `ControllerSlot`；同事件多个文件取文件名排序第一个，其余记诊断。
 - 未挂槽位、且没有被任何 `ysm-entry-<子名>` 引用为 `<父名>.<子名>` 的控制器记诊断。
 
-- [ ] **Step 4: 运行**
+- [x] **Step 4: 运行**
 
 Run: `cargo test -p voxel-ysm && cargo test -p voxel-player`
 Expected: 全部通过。
@@ -175,7 +175,7 @@ Expected: 全部通过。
   - `BedrockRun { state: Option<usize>, layers: Vec<Layer>, child: Option<Box<BedrockRun>> }`，`fn tick(&mut self, def: &BedrockController, named: &HashMap<String, Arc<BedrockController>>, depth: u8, frame: &mut Frame, work: &mut Pose) -> Outcome`；`enum Outcome { Played, Builtin(Option<Transition>) }`。
 - 同一状态多段动画：第一段写到某骨骼通道时覆盖下层，同状态里后续动画再写同一通道时旋转、位移相加，缩放相乘。实现为 `Layer::tick` 接受一个本状态共享的 `&mut Vec<u8>`（每骨骼已写通道的位标记），每帧开始清零。
 
-- [ ] **Step 1: 写失败的测试**（`Rig` 扩展为可传入控制器文件与函数文件的版本 `Rig::with_controllers(animations, controllers_json, functions: &[(&str, &str)])`）
+- [x] **Step 1: 写失败的测试**（`Rig` 扩展为可传入控制器文件与函数文件的版本 `Rig::with_controllers(animations, controllers_json, functions: &[(&str, &str)])`）
 
 ```rust
 /// A post_main controller walks between states in declared order and plays each state's
@@ -233,19 +233,19 @@ fn extra_plays_over_a_main_controller() { /* player.main controller playing hold
 
 每个测试按注释写全：断言用现有的 `near(rig.pitch(...), …)` 和 `rig.animator.variable(...)`。
 
-- [ ] **Step 2: 运行，确认失败**
+- [x] **Step 2: 运行，确认失败**
 
 Run: `cargo test -p voxel-ysm --test controller`
 Expected: 新测试失败（控制器不运行）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 每帧：先按声明顺序检查转换（目标状态无动画时继续检查，遇到已访问状态停在其前一个）；切换时依次 `on_exit`、`on_entry`、新状态各层 `start`（过渡用新状态的 `blend`）；再逐段动画 tick，条件为假的层 `paused`。
 - `ysm-builtin`：返回 `Outcome::Builtin(Some(state.blend))`，槽位改用代码式或内置并把该过渡作为其起始过渡。
 - `ysm-entry-<子名>`：查 `named["<父名>.<子名>"]`，`depth` 达到 5 时不运行。
 - `CtrlView`：`all_finished`/`any_finished` 由上一帧当前状态里条件为真的层的 `done()` 计算（无适用动画时都为真）；`extra_playing` 由 main 槽位的 extra 层给出。
 
-- [ ] **Step 4: 运行**
+- [x] **Step 4: 运行**
 
 Run: `cargo test -p voxel-ysm && cargo test -p voxel-player`
 Expected: 全部通过。
@@ -266,7 +266,7 @@ Expected: 全部通过。
   - 常量：`ctrl.state_continue/stop/pause/bypass` 2/3/4/5，`ctrl.loop/play_once/hold_on_last_frame` 10/11/12。读 0 且不报 unknown：`ctrl.armor`、`ctrl.tac_hold_gun`、`ctrl.parcool_state`、`ctrl.carryon_is_princess`、`ctrl.slashblade_animation`、`ctrl.bcombat_attack_animation`。
   - `CodedRun { layer: Layer, wanted: Option<(Arc<str>, Option<LoopMode>)>, reload: bool }`，`fn tick(...) -> Outcome`（同 Task 3 的 `Outcome`）。
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 ```rust
 /// A pre_main function picks the walk animation and keeps it; stop, pause and bypass behave
@@ -301,17 +301,17 @@ fn coded_walk_replaces_empty_walk() { /* walk is {"loop":true}; pre_main functio
 
 `tests/molang.rs`：`hand_tests_match_items_and_categories`：主手 `item=horizon:flint_pickaxe, category=pickaxe`，副手空：`ctrl.hold('mainhand', '$horizon:flint_pickaxe')` 1、`ctrl.hold('MainHand', ':pickaxe')` 1、`ctrl.hold('offhand', 'empty')` 1、`ctrl.hold('mainhand', '#minecraft:tools')` 0、`ctrl.swing('mainhand', ':pickaxe')` 0（未挥动）、`ctrl.armor('chest', 'x')` 0 且 unknown 为空。
 
-- [ ] **Step 2: 运行，确认失败**
+- [x] **Step 2: 运行，确认失败**
 
 Run: `cargo test -p voxel-ysm --test controller --test molang`
 Expected: 新测试失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 槽位顺序：Bedrock（非 `ysm-builtin`）→ 代码式 → 内置；代码式求值时 `Env.actions = Some(&mut actions)`、`Env.hands` 为两手输入，结束后按返回码处理：2 播放 `actions.animation`（名字变化或 `reload` 时才在 `pack.animations` 查找并 `start`，`transition` 作为本次起始过渡），3 `stop`，4 `paused`，其他回退内置（组槽位为停止）；`reset` 立即清空层、不淡出。
 - `Env.hands` 在 `Animator::update` 中由 `FrameInput` 的两手提供，所有 body 程序可读 `ctrl.hold/use/swing`；`use` 要求该手 `using`，`swing` 要求该手 `stroke.is_some()`。
 
-- [ ] **Step 4: 运行**
+- [x] **Step 4: 运行**
 
 Run: `cargo test -p voxel-ysm && cargo test -p voxel-player && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: 全部通过，无警告。
@@ -327,7 +327,7 @@ Expected: 全部通过，无警告。
 - Consumes: `Layer::sample`。
 - Produces: 每帧求值一次权重 `w`；旋转、位移乘 `w`，缩放为 `1 + (s - 1) * w`。
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 ```rust
 /// blend_weight scales an animation's output toward zero.
@@ -336,29 +336,30 @@ fn blend_weight_scales_output() { /* idle with "blend_weight": "v.w" holding Hea
     Head 20; v.w=0 → Head 0. A parallel with "blend_weight": 0.25 adds 10 for a 40° hold. */ }
 ```
 
-- [ ] **Step 2: 运行，确认失败**
+- [x] **Step 2: 运行，确认失败**
 
 Run: `cargo test -p voxel-ysm --test controller blend_weight_scales_output`
 Expected: FAIL（Head 40）。
 
-- [ ] **Step 3: 实现**，**Step 4: 运行** `cargo test -p voxel-ysm`，Expected: 通过。
+- [x] **Step 3: 实现**，**Step 4: 运行** `cargo test -p voxel-ysm`，Expected: 通过。
 
 ### Task 6: 检查报告与验收
 
 **Files:**
 - Modify: `crates/voxel-ysm/examples/ysm_report.rs`（每个模型列出生效的槽位：`controllers: post_main(bedrock), pre_main(coded) …`）
 
-- [ ] **Step 1: 跑报告**
+- [x] **Step 1: 跑报告**
 
 Run: `cargo run -q --release -p voxel-ysm --example ysm_report -- ~/.local/share/voxel-horizon/models > /tmp/ysm-report-ctrl.txt`
 Expected: 11 个用控制器的模型都列出生效槽位；控制器诊断只剩不合命名规则的名字（如 `#player.post_main2`、`controller.animation.player.parallel_0`）与缺失动画（逐条核对是否作者问题）。
 
-- [ ] **Step 2: 实机截图**
+- [x] **Step 2: 实机截图**
 
 Run：对 25 个模型逐个 `cargo run -q --release -p voxel-game --example avatar_preview -- /tmp/vh-ctrl/<id> --models=$HOME/.local/share/voxel-horizon/models --wear=<id> tp-walk tp-idle-front`，拼成总览图。
 Expected：25 个模型行走时腿都在动（重点 `wine_fox/15_kluonoa`、`wine_fox/16_tactics`）；不出现新的异常姿态。
+结果：25 个模型行走时腿都在动；花嫁酒狐 `tp-walk-back` 播放 `walkBack`。圣女酒狐拉弓需要弓和物品使用，游戏尚无，留待后续验证。
 
-- [ ] **Step 3: 全量检查**
+- [x] **Step 3: 全量检查**
 
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && pre-commit run --all-files`
 Expected: 全部通过。提交等用户说。
