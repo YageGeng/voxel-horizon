@@ -30,20 +30,32 @@ pub struct ModelFile {
 }
 
 /// The `display` contexts this engine draws; other MC contexts such as `fixed` are ignored,
-/// and left hands mirror the right.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+/// and omitted left-hand poses mirror the right.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, TypedBuilder)]
 pub struct DisplayFile {
     /// Held in the avatar's right hand, seen from outside.
     #[serde(default)]
+    #[builder(default)]
     pub thirdperson_righthand: Option<TransformFile>,
+    /// Held in the avatar's left hand, seen from outside.
+    #[serde(default)]
+    #[builder(default)]
+    pub thirdperson_lefthand: Option<TransformFile>,
     /// Held in the first-person arms' right hand.
     #[serde(default)]
+    #[builder(default)]
     pub firstperson_righthand: Option<TransformFile>,
+    /// Held in the first-person arms' left hand.
+    #[serde(default)]
+    #[builder(default)]
+    pub firstperson_lefthand: Option<TransformFile>,
     /// Lying on the ground as a dropped item.
     #[serde(default)]
+    #[builder(default)]
     pub ground: Option<TransformFile>,
     /// Shown as an inventory icon.
     #[serde(default)]
+    #[builder(default)]
     pub gui: Option<TransformFile>,
 }
 
@@ -65,16 +77,22 @@ impl DisplayFile {
     /// The contexts this file sets, falling back to `parent` for the others.
     #[must_use]
     pub fn or(self, parent: Self) -> Self {
-        Self {
-            thirdperson_righthand: self
-                .thirdperson_righthand
-                .or(parent.thirdperson_righthand),
-            firstperson_righthand: self
-                .firstperson_righthand
-                .or(parent.firstperson_righthand),
-            ground: self.ground.or(parent.ground),
-            gui: self.gui.or(parent.gui),
-        }
+        Self::builder()
+            .thirdperson_righthand(
+                self.thirdperson_righthand.or(parent.thirdperson_righthand),
+            )
+            .thirdperson_lefthand(
+                self.thirdperson_lefthand.or(parent.thirdperson_lefthand),
+            )
+            .firstperson_righthand(
+                self.firstperson_righthand.or(parent.firstperson_righthand),
+            )
+            .firstperson_lefthand(
+                self.firstperson_lefthand.or(parent.firstperson_lefthand),
+            )
+            .ground(self.ground.or(parent.ground))
+            .gui(self.gui.or(parent.gui))
+            .build()
     }
 }
 

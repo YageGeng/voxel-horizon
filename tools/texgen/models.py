@@ -33,17 +33,6 @@ _SHIFT = GRIP_SHIFT * math.sqrt(.5)  # the shift's X and Y, along the 45 degree 
 GROUND_SCALE = .8
 
 
-def hand_grip(scale):
-    """Keeps the butt, 6.4 units behind the model centre, in the fist at any hand scale."""
-    return {"rotation": [-125, -90, 10], "translation": [0, 0, r(-6.4 * scale)], "scale": [scale] * 3}
-
-
-# Degrees the first-person grip turns about the fist's Y axis, which faces down the view. On screen
-# this leans tools about 22 degrees out from upright, as MC's diagonal sword sprite leans in first
-# person: out to the right in the main hand and, mirrored, to the left in the off hand.
-FIRST_PERSON_TILT = -45.0
-
-
 def turns(x, y, z):
     """The matrix of a display rotation in degrees, turning about X, then Y, then Z as MC does."""
     (cx, sx), (cy, sy), (cz, sz) = ((math.cos(a), math.sin(a)) for a in map(math.radians, (x, y, z)))
@@ -58,6 +47,16 @@ def matmul(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(len(b[0]))] for i in range(3)]
 
 
+def matvec(m, v):
+    """Transforms a 3-vector `v` by 3x3 matrix `m`."""
+    return tuple(sum(m[i][k] * v[k] for k in range(3)) for i in range(3))
+
+
+def transpose(m):
+    """Transposes a 3x3 matrix."""
+    return [[m[j][i] for j in range(3)] for i in range(3)]
+
+
 def angles(m):
     """The X, Y and Z degrees of rotation matrix `m`; at Y = 90 degrees the Z turn folds into X."""
     y = math.asin(max(-1.0, min(1.0, m[0][2])))
@@ -68,23 +67,77 @@ def angles(m):
     return [round(math.degrees(a), 1) + 0.0 for a in (x, y, z)]
 
 
-def first_person(grip):
-    """The `grip` turned about the fist by FIRST_PERSON_TILT; the offset turns with it, so the butt
-    stays in the fist."""
-    tilt = turns(0, FIRST_PERSON_TILT, 0)
-    offset = matmul(tilt, [[v] for v in grip.get("translation", [0, 0, 0])])
-    return {"rotation": angles(matmul(tilt, turns(*grip["rotation"]))),
-            "translation": [r(v) for (v,) in offset],
-            "scale": grip["scale"]}
+_S2 = math.sqrt(0.5)
+_HAFT_VEC = (_S2, _S2, 0.0)
+_TOOL_BASIS_T = [[_S2, _S2, 0.0], [-_S2, _S2, 0.0], [0.0, 0.0, 1.0]]
+_MYZ = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+_MXY = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]
+_LOCATOR = turns(-90.0, 0.0, 0.0)
+# Matches `Hand::arm_in_view(Hand::Main, None, 0.0) * LOCATOR_ITEM` in `voxel-avatar`.
+_FP_GRIP_MAIN = functools.reduce(matmul, [
+    turns(0, 45, 0),
+    turns(0, 0, 120),
+    turns(200, 0, 0),
+    turns(0, -135, 0),
+    turns(0, 0, 180),
+    _LOCATOR,
+])
+
+
+def mirror_tool_rot(rot):
+    """Mirrors a right-hand tool rotation to the left hand across the body's YZ plane while
+    keeping the flat tool's haft and cutting edge upright (M_yz * R * M_xy, det = +1)."""
+    return matmul(matmul(_MYZ, rot), _MXY)
+
+
+def solve_tool_rot(grip_frame, desired_haft, desired_across):
+    """Solves the local display rotation `R` so `grip_frame * R` aligns the tool's HAFT with
+    `desired_haft` and its cutting-edge direction ACROSS with `desired_across`."""
+    def norm(v):
+        length = math.sqrt(sum(c * c for c in v))
+        return tuple(c / length for c in v)
+    h = norm(desired_haft)
+    proj = sum(a * b for a, b in zip(desired_across, h))
+    a = norm(tuple(desired_across[i] - proj * h[i] for i in range(3)))
+    n = (h[1] * a[2] - h[2] * a[1], h[2] * a[0] - h[0] * a[2], h[0] * a[1] - h[1] * a[0])
+    target = [[h[i], a[i], n[i]] for i in range(3)]
+    world_rot = matmul(target, _TOOL_BASIS_T)
+    return matmul(transpose(grip_frame), world_rot)
+
+
+def hand_display(tp_scale, fp_scale=None, tp_grip=6.0, fp_grip=2.6):
+    """Builds third- and first-person poses for both hands. Third person pins the butt in the
+    fist; first person scales tools up to vanilla MC's presence and tucks the lower handle down
+    so the head and upper haft dominate the foreground. Tools lie along +X,+Y in their XY plane
+    (symmetric across local Z=0), so left-hand poses use M_yz * R * M_xy."""
+    if fp_scale is None:
+        fp_scale = tp_scale
+    # Third person: under LOCATOR_ITEM (rotX(-90°)), haft rises up & forward (0, +0.65, -0.76)
+    # and the cutting edge (ACROSS) leads forward & down (0, -0.76, -0.65), matching vanilla MC.
+    tp_r = solve_tool_rot(_LOCATOR, (0.0, 0.65, -0.76), (0.0, -0.76, -0.65))
+    tp_l = mirror_tool_rot(tp_r)
+    # First person: under arm_in_view * LOCATOR_ITEM, haft rises up & forward and the cutting
+    # edge aims forward into the scene, mirrored symmetrically between right and left hands.
+    fp_r = solve_tool_rot(_FP_GRIP_MAIN, (-0.05, 0.90, -0.43), (-0.25, -0.40, -0.88))
+    fp_l = mirror_tool_rot(fp_r)
+
+    def entry(rot, scale, grip_dist):
+        # Pin `-grip_dist * HAFT` at the fist origin: t = +scale * grip_dist * (R * HAFT).
+        h = matvec(rot, _HAFT_VEC)
+        t = [r(scale * grip_dist * v) for v in h]
+        return {"rotation": angles(rot), "translation": t, "scale": [scale] * 3}
+
+    return {
+        "thirdperson_righthand": entry(tp_r, tp_scale, tp_grip),
+        "thirdperson_lefthand": entry(tp_l, tp_scale, tp_grip),
+        "firstperson_righthand": entry(fp_r, fp_scale, fp_grip),
+        "firstperson_lefthand": entry(fp_l, fp_scale, fp_grip),
+    }
 
 
 DISPLAY = {
     "gui": {"rotation": [-20, 35, 0]},
-    # Gripped in the avatar's fist near the butt: the haft leaves the fist on the thumb side
-    # (the forearm's -Z) and the head's edge faces the fingers (-Y), so a stroke leads with it.
-    "thirdperson_righthand": hand_grip(.42),
-    # The first-person arms hold it the same way, leaning out toward the edge of the view.
-    "firstperson_righthand": first_person(hand_grip(.42)),
+    **hand_display(.60, .68),
     # Lying flat at its own size, the grip shift undone so the tool spins about its middle;
     # the engine already lifts the box by half the scale change, the rest drops it to the floor.
     "ground": {"rotation": [90, 0, 0], "translation": [r(-_SHIFT * GROUND_SCALE), -5.4, r(-_SHIFT * GROUND_SCALE)],
@@ -233,11 +286,10 @@ FLINT_MOUNTS = {
     "hoe_head":        (17.5, (7.4, 3.6), .76, HAFT - 90),
 }
 
-# These two tools are carried in a raised fist. Tilt the knife forward about its short
-# grip so its tip clears the eyes; the hoe's broad, sideways head fits at a smaller scale.
-FLINT_GRIPS = {
-    "knife_blade": {"rotation": [-177, -90, 10], "translation": [0, -2.6, -2.0], "scale": [.42] * 3},
-    "hoe_head": hand_grip(.26),
+# Knives have a shorter butt; hoes use a slightly smaller scale so their broad head fits comfortably.
+FLINT_DISPLAYS = {
+    "knife_blade": hand_display(.55, .62, tp_grip=4.5, fp_grip=2.0),
+    "hoe_head": hand_display(.42, .48),
 }
 
 
@@ -312,32 +364,54 @@ def fallen_branch():
             "elements": elements}
 
 
-# Flat sprites held like tools (a stick): the tool grip, shifted for a sprite's shorter butt.
-SPRITE_GRIP = {"rotation": [-125, -90, 10], "translation": [0, 0, -2.2], "scale": [.42] * 3}
+# Flat sprites held like tools (a stick): vanilla-sized grip, shifted for a sprite's shorter butt.
+SPRITE_DISPLAY = hand_display(.62, .68, tp_grip=5.0, fp_grip=2.5)
 
 
 def handheld():
-    """The `item/handheld` parent of held sprites, its first-person grip derived like the tools'."""
+    """The `item/handheld` parent of held sprites, using the same four-hand tool poses."""
     c = functools.partial(json.dumps, separators=(", ", ": "))
     return "\n".join([
         "{", '  "parent": "horizon:item/generated",', '  "display": {',
-        f'    "thirdperson_righthand": {c(SPRITE_GRIP)},',
-        f'    "firstperson_righthand": {c(first_person(SPRITE_GRIP))}',
+        f'    "thirdperson_righthand": {c(SPRITE_DISPLAY["thirdperson_righthand"])},',
+        f'    "thirdperson_lefthand": {c(SPRITE_DISPLAY["thirdperson_lefthand"])},',
+        f'    "firstperson_righthand": {c(SPRITE_DISPLAY["firstperson_righthand"])},',
+        f'    "firstperson_lefthand": {c(SPRITE_DISPLAY["firstperson_lefthand"])}',
+        "  }", "}"]) + "\n"
+
+
+def torch():
+    """The `item/torch` display wrapper: upright with a slight forward tilt in both views."""
+    c = functools.partial(json.dumps, separators=(", ", ": "))
+    tp_scale, fp_scale = 0.62, 0.68
+    tp_rot = turns(70.0, 0.0, 0.0)
+    fp_rot = matmul(transpose(_FP_GRIP_MAIN), turns(-10.0, 0.0, 0.0))
+
+    def entry(rot, scale, grip_y):
+        up = matvec(rot, (0.0, 1.0, 0.0))
+        return {"rotation": angles(rot), "translation": [r(scale * grip_y * v) for v in up],
+                "scale": [scale] * 3}
+
+    return "\n".join([
+        "{", '  "parent": "horizon:block/torch",', '  "display": {',
+        f'    "thirdperson_righthand": {c(entry(tp_rot, tp_scale, 4.5))},',
+        f'    "firstperson_righthand": {c(entry(fp_rot, fp_scale, 2.2))}',
         "  }", "}"]) + "\n"
 
 
 def write(items, blocks):
-    """Writes the held-sprite parent, tool templates, hafted tools, loose stones and fallen
-    branches."""
+    """Writes the held-sprite parent, torch display, tool templates, hafted tools, loose stones
+    and fallen branches."""
     with open(os.path.join(items, "handheld.json"), "w") as out:
         out.write(handheld())
+    with open(os.path.join(items, "torch.json"), "w") as out:
+        out.write(torch())
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
         with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())
     for part in FLINT_MOUNTS:
         tool = part.partition("_")[0]
-        grip = FLINT_GRIPS.get(part, DISPLAY["thirdperson_righthand"])
-        display = {**DISPLAY, "thirdperson_righthand": grip, "firstperson_righthand": first_person(grip)}
+        display = {**DISPLAY, **FLINT_DISPLAYS.get(part, {})}
         with open(os.path.join(items, f"flint_{tool}.json"), "w") as out:
             out.write(hafted(part).to_json("horizon:block/flint", display))
     models = {name: loose(name) for name in LOOSE}

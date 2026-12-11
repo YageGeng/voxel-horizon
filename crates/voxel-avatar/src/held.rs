@@ -1,6 +1,7 @@
 //! The selected hotbar item, shown in the avatar's right hand, and the off hand's, in its left.
 
 use bevy::prelude::*;
+use voxel_block::{DisplayHand, DisplayView};
 use voxel_inventory::Item;
 use voxel_scene::{ItemPose, ItemRenderer, LightFrom};
 
@@ -66,16 +67,16 @@ impl HeldModel {
             let Some(visual) = renderer.visual(item) else {
                 continue;
             };
-            let right = if first_person {
-                visual.display.first_person
+            let view = if first_person {
+                DisplayView::FirstPerson
             } else {
-                visual.display.third_person
+                DisplayView::ThirdPerson
             };
-            let pose = if hand == Hand::Off {
-                right.mirrored()
-            } else {
-                right
+            let display_hand = match hand {
+                Hand::Main => DisplayHand::Right,
+                Hand::Off => DisplayHand::Left,
             };
+            let pose = visual.display.hand_pose(view, display_hand);
             let mut model = commands.spawn((
                 Self(item),
                 pose.pose(),

@@ -1,15 +1,7 @@
 {
   "parent": "horizon:block/torch",
   "display": {
-    "thirdperson_righthand": {
-      "rotation": [40.7, -40.8, 49.3],
-      "translation": [-1.436, 2.043, 0.126],
-      "scale": [0.42, 0.42, 0.42]
-    },
-    "firstperson_righthand": {
-      "rotation": [-48.7, -29.6, -70],
-      "translation": [2.043, 1.436, 0.126],
-      "scale": [0.42, 0.42, 0.42]
-    }
+    "thirdperson_righthand": {"rotation": [70.0, 0.0, 0.0], "translation": [0.0, 0.954, 2.622], "scale": [0.62, 0.62, 0.62]},
+    "firstperson_righthand": {"rotation": [-1.2, 43.7, -59.4], "translation": [0.932, 0.743, -0.905], "scale": [0.68, 0.68, 0.68]}
   }
 }

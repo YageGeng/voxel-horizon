@@ -54,18 +54,72 @@ impl From<&TransformFile> for DisplayTransform {
     }
 }
 
+/// Perspective from which a held item is viewed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisplayView {
+    /// Held in the local player's first-person view.
+    FirstPerson,
+    /// Held on the avatar's body, seen from outside.
+    ThirdPerson,
+}
+
+/// Which hand holds an item for display selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisplayHand {
+    /// The main (right) hand.
+    Right,
+    /// The off (left) hand.
+    Left,
+}
+
 /// Poses of an item in each context this engine draws.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, TypedBuilder)]
 pub struct ItemDisplay {
     /// Held in the avatar's right hand (`thirdperson_righthand`), seen from outside.
+    #[builder(default)]
     pub third_person: DisplayTransform,
+    /// Optional explicit left-hand pose (`thirdperson_lefthand`); mirrors `third_person`
+    /// when unset.
+    #[builder(default)]
+    pub third_person_left: Option<DisplayTransform>,
     /// Held in the first-person arms' right hand (`firstperson_righthand`); the third-person
     /// pose when the model chain sets none.
+    #[builder(default)]
     pub first_person: DisplayTransform,
+    /// Optional explicit first-person left-hand pose (`firstperson_lefthand`); mirrors
+    /// `first_person` when unset.
+    #[builder(default)]
+    pub first_person_left: Option<DisplayTransform>,
     /// Dropped on the ground, relative to the drop's own size.
+    #[builder(default)]
     pub ground: DisplayTransform,
     /// Inventory icon of an element model, seen from the front.
+    #[builder(default)]
     pub gui: DisplayTransform,
+}
+
+impl ItemDisplay {
+    /// Resolves the pose for one hand in first or third person, falling back to a mirrored
+    /// right-hand pose when no explicit left-hand override is authored.
+    #[must_use]
+    pub fn hand_pose(
+        self,
+        view: DisplayView,
+        hand: DisplayHand,
+    ) -> DisplayTransform {
+        let (right, left) = match view {
+            DisplayView::FirstPerson => {
+                (self.first_person, self.first_person_left)
+            },
+            DisplayView::ThirdPerson => {
+                (self.third_person, self.third_person_left)
+            },
+        };
+        match hand {
+            DisplayHand::Right => right,
+            DisplayHand::Left => left.unwrap_or_else(|| right.mirrored()),
+        }
+    }
 }
 
 impl From<DisplayFile> for ItemDisplay {
@@ -75,13 +129,24 @@ impl From<DisplayFile> for ItemDisplay {
             context.as_ref().map(DisplayTransform::from)
         };
         let third_person = pose(file.thirdperson_righthand).unwrap_or_default();
-        Self {
-            third_person,
-            first_person: pose(file.firstperson_righthand)
-                .unwrap_or(third_person),
-            ground: pose(file.ground).unwrap_or_default(),
-            gui: pose(file.gui).unwrap_or_default(),
-        }
+        let third_person_left = pose(file.thirdperson_lefthand);
+        let first_person_right = pose(file.firstperson_righthand);
+        // Inherit the third-person left-hand pose only when first-person right was also inherited.
+        let inherited_left = if first_person_right.is_none() {
+            third_person_left
+        } else {
+            None
+        };
+        let first_person_left =
+            pose(file.firstperson_lefthand).or(inherited_left);
+        Self::builder()
+            .third_person(third_person)
+            .third_person_left(third_person_left)
+            .first_person(first_person_right.unwrap_or(third_person))
+            .first_person_left(first_person_left)
+            .ground(pose(file.ground).unwrap_or_default())
+            .gui(pose(file.gui).unwrap_or_default())
+            .build()
     }
 }
 
@@ -305,5 +370,54 @@ mod tests {
         );
         assert_eq!(left.scale, right.scale);
         assert_eq!(left.mirrored(), right);
+    }
+
+    /// Explicit `*_lefthand` poses override mirroring and survive `DisplayFile::or` inheritance,
+    /// while omitted ones fall back to mirroring the right hand.
+    #[test]
+    fn explicit_left_hand_poses_override_mirroring() {
+        let parent: DisplayFile = serde_json::from_str(
+            r#"{
+                "thirdperson_righthand": {"rotation": [-4.5, -90, 0], "translation": [0, 1, 2]},
+                "thirdperson_lefthand": {"rotation": [-4.5, -90, 0], "translation": [0, 1, 2]},
+                "firstperson_righthand": {"rotation": [-60, -10, 20], "translation": [1, 2, 3]}
+            }"#,
+        )
+        .unwrap();
+        let child: DisplayFile = serde_json::from_str(
+            r#"{
+                "firstperson_lefthand": {"rotation": [120, -10, -160], "translation": [-1, 2, 3]}
+            }"#,
+        )
+        .unwrap();
+        let parent_display = ItemDisplay::from(parent);
+        // Explicit thirdperson_lefthand keeps its exact rotation instead of mirroring Y to +90.
+        assert_eq!(
+            parent_display
+                .hand_pose(DisplayView::ThirdPerson, DisplayHand::Left),
+            parent_display
+                .hand_pose(DisplayView::ThirdPerson, DisplayHand::Right)
+        );
+        // Omitted firstperson_lefthand falls back to mirroring firstperson_righthand.
+        assert_eq!(
+            parent_display
+                .hand_pose(DisplayView::FirstPerson, DisplayHand::Left),
+            parent_display
+                .hand_pose(DisplayView::FirstPerson, DisplayHand::Right)
+                .mirrored()
+        );
+        // Child overrides firstperson_lefthand while inheriting thirdperson_lefthand from parent.
+        let merged = ItemDisplay::from(child.or(parent));
+        assert_eq!(
+            merged.hand_pose(DisplayView::ThirdPerson, DisplayHand::Left),
+            parent_display
+                .hand_pose(DisplayView::ThirdPerson, DisplayHand::Left)
+        );
+        assert_eq!(
+            merged.hand_pose(DisplayView::FirstPerson, DisplayHand::Left),
+            DisplayTransform::from(
+                child.firstperson_lefthand.as_ref().unwrap()
+            )
+        );
     }
 }

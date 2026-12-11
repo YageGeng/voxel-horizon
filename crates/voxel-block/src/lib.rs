@@ -26,7 +26,9 @@ pub use face::{Axis, Face, InvalidQuarter, Quarter};
 pub use fluid::FluidLevel;
 pub use hardness::Hardness;
 pub use id::BlockId;
-pub use item::{DisplayTransform, ItemDisplay, ItemModel};
+pub use item::{
+    DisplayHand, DisplayTransform, DisplayView, ItemDisplay, ItemModel,
+};
 pub use paint::{FacePaint, Paint, PaintPalette};
 pub use registry::{BlockDef, BlockRegistry, EmissionTable};
 pub use resolve::{ItemShape, ModelResolver};
