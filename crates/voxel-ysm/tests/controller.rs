@@ -1133,3 +1133,228 @@ fn extra_replaces_a_main_controller() {
     near(rig.pitch("Head"), 50.);
     near(rig.pitch("Head2"), 0.);
 }
+
+/// A keyframe fires exactly once per iteration, preserves effect order, and expires when the loop wraps.
+#[test]
+fn animation_sound_keyframes_follow_the_animation_clock() {
+    use voxel_ysm::sound::SoundAction;
+
+    let mut rig = Rig::new(
+        r#"{"parallel0":{"loop":true,"animation_length":0.5,"sound_effects":{
+        "0":[{"effect":"开始 A"},{"effect":"B"}],"0.25":{"effect":"Mid"}
+    }}}"#,
+    );
+    rig.animator.enable_sounds();
+    let mut heard = Vec::new();
+    for _ in 0..100 {
+        rig.step(0.01);
+        for event in rig.animator.drain_sounds() {
+            let SoundAction::Play(play) = event.action else {
+                panic!("expected playback")
+            };
+            heard.push((play.name, event.scope));
+        }
+        if heard.len() >= 5 {
+            break;
+        }
+    }
+    assert_eq!(
+        heard
+            .iter()
+            .map(|(name, _)| name.as_ref())
+            .collect::<Vec<_>>(),
+        ["开始 A", "B", "Mid", "开始 A", "B"]
+    );
+    assert!(heard[..3].iter().all(|(_, scope)| !scope.active()));
+    assert!(heard[3..].iter().all(|(_, scope)| scope.active()));
+}
+
+/// Controller entry scripts run before declared effects; only global sounds outlive the state.
+#[test]
+fn controller_sounds_have_state_and_avatar_lifetimes() {
+    use voxel_ysm::sound::{SoundAction, SoundId};
+
+    let states = r#"{"default":{
+        "on_entry":["ysm.play_sound('voice','Loop',7,0.5,1.5);"],
+        "sound_effects":[{"effect":"Entry"}],
+        "transitions":[{"moving":"q.ground_speed > 1"}]},
+        "moving":{"on_entry":["ysm.stop_sound('voice',1);","ysm.stop_all_sounds;"]}}"#;
+    let mut rig = Rig::with_controllers(
+        "{}",
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    assert_eq!(events.len(), 2);
+    let SoundAction::Play(play) = &events[0].action else {
+        panic!("expected global loop")
+    };
+    assert!(play.looping && play.restart && play.name.as_ref() == "Loop");
+    assert_eq!(play.id, SoundId::Name("voice".into()));
+    assert_eq!((play.volume, play.pitch), (0.5, 1.5));
+    assert!(
+        matches!(&events[1].action, SoundAction::Play(p) if p.name.as_ref() == "Entry")
+    );
+    assert!(events[1].scope.active());
+    rig.walk(3.);
+    rig.step(0.01);
+    assert!(events[0].scope.active());
+    assert!(!events[1].scope.active());
+    let stops: Vec<_> = rig.animator.drain_sounds().collect();
+    assert_eq!(stops.len(), 2);
+    assert!(
+        matches!(&stops[0].action, SoundAction::Stop(SoundId::Name(id)) if id.as_ref() == "voice")
+    );
+    assert_eq!(stops[0].scope, events[0].scope);
+    assert!(matches!(&stops[1].action, SoundAction::StopAll));
+}
+
+/// Selecting a new animation expires earlier local script sounds and keeps later ones in that iteration.
+#[test]
+fn coded_sound_scope_follows_set_animation() {
+    let mut rig = coded(
+        r#"{"move":{"loop":true,"animation_length":1}}"#,
+        "post_main",
+        "ysm.play_sound(1,'before'); ctrl.set_animation('move'); ysm.play_sound(2,'after'); return ctrl.state_continue;",
+    );
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    let [before, after] = events.as_slice() else {
+        panic!("expected two script sounds")
+    };
+    assert!(!before.scope.active() && after.scope.active());
+    rig.step(0.01);
+    assert!(
+        rig.animator
+            .drain_sounds()
+            .all(|event| event.scope == after.scope)
+    );
+}
+
+/// Resetting an idle script ends its old sounds and establishes a fresh context for later calls.
+#[test]
+fn coded_reset_without_an_animation_renews_the_sound_context() {
+    let mut rig = coded(
+        "{}",
+        "post_main",
+        "ysm.play_sound(1,'before'); ctrl.reset(); ysm.play_sound(2,'after'); return ctrl.state_continue;",
+    );
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    let [before, after] = events.as_slice() else {
+        panic!("expected two script sounds")
+    };
+    assert!(!before.scope.active() && after.scope.active());
+    rig.step(0.01);
+    assert!(!after.scope.active());
+}
+
+/// A sound-only controller can return to builtin animation selection while playing its local event.
+#[test]
+fn sound_only_controller_keeps_its_idle_context() {
+    let mut rig = coded("{}", "parallel_6", "ysm.play_sound('horn','horn');");
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    assert_eq!(events.len(), 1);
+    assert!(
+        events[0].scope.active(),
+        "fallthrough expired its local horn before playback"
+    );
+    rig.step(0.01);
+    assert_eq!(
+        events[0].scope,
+        rig.animator.drain_sounds().next().unwrap().scope
+    );
+}
+
+/// Repeating an unchanged selection must not expire a sound already attached to the new animation.
+#[test]
+fn repeating_animation_selection_preserves_startup_sound() {
+    let mut rig = coded(
+        r#"{"move":{"loop":true,"animation_length":2}}"#,
+        "post_main",
+        "ctrl.set_animation('move'); ysm.play_sound(1,'start'); ctrl.set_animation('move'); return ctrl.state_continue;",
+    );
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    assert_eq!(events.len(), 1);
+    assert!(
+        events[0].scope.active(),
+        "second identical selection cut off the startup effect"
+    );
+}
+
+/// A conditionally disabled Bedrock animation advances time without firing its sound keys.
+#[test]
+fn muted_layer_advances_past_sound_keys() {
+    use voxel_ysm::sound::SoundAction;
+
+    let states = r#"{"default":{"animations":[{"bell_track":"v.enabled"}]}}"#;
+    let animations = r#"{"bell_track":{"loop":true,"animation_length":2,
+        "timeline":{"0.05":"v.crossed = 1; ysm.play_sound(1,'script');"},
+        "sound_effects":{"0.05":{"effect":"early"},"0.30":{"effect":"late"}}}}"#;
+    let mut rig = Rig::with_controllers(
+        animations,
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.animator.enable_sounds();
+    rig.run(0.2);
+    assert_eq!(rig.animator.drain_sounds().count(), 0);
+    assert_eq!(rig.animator.variable("v.crossed"), Some(1.));
+    rig.animator.set_variable("v.enabled", 1.);
+    rig.step(0.01);
+    assert_eq!(rig.animator.drain_sounds().count(), 0, "no catch-up sound");
+    rig.run(0.12);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    assert_eq!(events.len(), 1);
+    assert!(
+        matches!(&events[0].action, SoundAction::Play(p) if p.name.as_ref() == "late")
+    );
+    assert!(events[0].scope.active());
+}
+
+/// State transitions clear old voices, then run the exit and entry scripts under live playback ownership.
+#[test]
+fn exit_sound_survives_the_state_transition() {
+    use voxel_ysm::sound::SoundAction;
+
+    let states = r#"{"default":{"on_entry":["ysm.play_sound(1,'old');"],
+        "on_exit":["ysm.play_sound(1,'leave');"],"transitions":[{"next":"v.next"}]},
+        "next":{"on_entry":["ysm.play_sound(2,'enter');"],"transitions":[{"last":"v.last"}]},"last":{}}"#;
+    let mut rig = Rig::with_controllers(
+        "{}",
+        &controller("post_main", states),
+        &[],
+        None,
+    );
+    rig.animator.enable_sounds();
+    rig.step(0.01);
+    let old = rig.animator.drain_sounds().next().unwrap();
+    rig.animator.set_variable("v.next", 1.);
+    rig.step(0.01);
+    let events: Vec<_> = rig.animator.drain_sounds().collect();
+    let [exit, entry] = events.as_slice() else {
+        panic!("expected one exit sound followed by one entry sound");
+    };
+    assert!(
+        matches!(&exit.action, SoundAction::Play(p) if p.name.as_ref() == "leave")
+    );
+    assert!(
+        matches!(&entry.action, SoundAction::Play(p) if p.name.as_ref() == "enter")
+    );
+    assert!(!old.scope.active());
+    assert!(exit.scope.active());
+    assert_eq!(exit.scope, entry.scope);
+    rig.animator.set_variable("v.last", 1.);
+    rig.step(0.01);
+    assert!(!exit.scope.active());
+}

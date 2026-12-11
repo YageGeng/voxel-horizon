@@ -174,6 +174,9 @@ pub(super) struct Written {
 /// An animation in progress.
 #[derive(TypedBuilder)]
 pub(super) struct Playing {
+    /// Dropping this owner ends all sounds started in this iteration.
+    #[builder(default)]
+    sound_owner: Option<Arc<()>>,
     /// Its name, to tell whether a request asks for it again.
     name: String,
     /// The animation.
@@ -214,15 +217,19 @@ impl Playing {
             },
             None => self.time += dt,
         }
+        // A muted layer keeps running timeline scripts, including their variable writes.
+        // Detach only the audio output while consuming the keys crossed this frame.
+        let muted_output = env.sounds.take_if(|_| self.paused);
+        env.sound_context(&mut self.sound_owner);
         let animation = &self.animation;
         let length = animation.length;
         if self.mode.wraps(length) && self.time >= length {
             env.anim_time = length;
-            for (_, program) in
-                animation.timeline.get(self.cursor..).into_iter().flatten()
-            {
+            for (_, program) in animation.timeline.iter().skip(self.cursor) {
                 program.eval(env);
             }
+            self.sound_owner = None;
+            env.sound_context(&mut self.sound_owner);
             self.cursor = 0;
             self.time %= length;
             self.wrapped = true;
@@ -235,6 +242,9 @@ impl Playing {
             }
             program.eval(env);
             self.cursor += 1;
+        }
+        if let Some(output) = muted_output {
+            env.sounds = Some(output);
         }
     }
 
@@ -329,9 +339,60 @@ impl Layer {
             .build()
     }
 
+    /// Ends local audio when an arm animation is suspended while preserving its pose and clock.
+    pub(super) fn release_sounds(&mut self) {
+        if let Some(playing) = &mut self.playing {
+            playing.sound_owner = None;
+        }
+    }
+
+    /// Binds a controller script to its playing iteration, or its own idle lifetime before it starts one.
+    pub(super) fn bind_sound_context(
+        &mut self,
+        idle: &mut Option<Arc<()>>,
+        env: &mut Env<'_>,
+    ) {
+        let owner = self
+            .playing
+            .as_mut()
+            .map_or(idle, |playing| &mut playing.sound_owner);
+        env.sound_context(owner);
+    }
+
     /// The name of what plays.
     pub(super) fn current(&self) -> Option<&str> {
         self.playing.as_ref().map(|p| p.name.as_str())
+    }
+
+    /// Applies a selection at its call site and reports whether the active animation changed.
+    pub(super) fn select(&mut self, want: Want<'_>, committed: &Pose) -> bool {
+        match want {
+            Want::Play {
+                name,
+                animation,
+                restart,
+                transition,
+                mode,
+            } => {
+                let same = self.current() == Some(name);
+                let ended = self.finished.as_deref() == Some(name);
+                if !restart && (same || ended) {
+                    return false;
+                }
+                self.start(name, animation, committed, transition);
+                if let (Some(playing), Some(mode)) = (&mut self.playing, mode) {
+                    playing.mode = mode;
+                }
+                true
+            },
+            Want::Keep => false,
+            Want::Stop => {
+                self.finished = None;
+                let changed = self.playing.is_some();
+                self.stop();
+                changed
+            },
+        }
     }
 
     /// Runs one frame: takes `want`, advances time and timeline, and writes its bones over
@@ -344,31 +405,7 @@ impl Layer {
         work: &mut Pose,
         mix: Option<&mut Mix>,
     ) {
-        match want {
-            Want::Play {
-                name,
-                animation,
-                restart,
-                transition,
-                mode,
-            } => {
-                let same = self.current() == Some(name);
-                let ended = self.finished.as_deref() == Some(name);
-                if restart || !(same || ended) {
-                    self.start(name, animation, frame.committed, transition);
-                    if let (Some(playing), Some(mode)) =
-                        (&mut self.playing, mode)
-                    {
-                        playing.mode = mode;
-                    }
-                }
-            },
-            Want::Keep => {},
-            Want::Stop => {
-                self.finished = None;
-                self.stop();
-            },
-        }
+        self.select(want, frame.committed);
         if let Some(playing) = &mut self.playing {
             playing.paused = paused;
             playing.advance(frame.dt, frame.env);

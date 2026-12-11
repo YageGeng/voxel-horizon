@@ -11,6 +11,7 @@ mod motion;
 mod rig;
 mod roulette;
 mod screen;
+mod sound;
 mod state;
 
 use bevy::prelude::*;
@@ -184,6 +185,7 @@ impl Plugin for AvatarPlugin {
                         AvatarLibrary::finish.run_if(AvatarLibrary::busy),
                         AvatarAssets::attach.after(Player::spawn),
                         AvatarRoot::animate.after(crate::PlayerSet::Interact),
+                        sound::AvatarSounds::dispatch,
                         FirstPersonArms::follow,
                     )
                         .chain()
@@ -240,6 +242,7 @@ mod tests {
             .world_mut()
             .run_system_once(move |mut stores: RigStores<'_>| {
                 let loaded = LoadedPack {
+                    sounds: default(),
                     pack: Arc::clone(&pack),
                     textures: Vec::new(),
                 };

@@ -87,6 +87,7 @@ bevy = { version = "0.20.1", features = [
 bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
 # The Vorbis decoder used by Bevy audio, also used to validate packed clips.
 lewton = "0.10"
+opus-pure = "0.2.6"
 rodio = { version = "=0.22", default-features = false }
 sofar = { version = "0.4", default-features = false, features = ["dsp"] }
 wgpu-types = "=30"

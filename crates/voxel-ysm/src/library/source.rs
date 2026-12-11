@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use zip::ZipArchive;
 
-use crate::pack::Manifest;
+use crate::pack::{Manifest, ModelFiles, ModelRead};
 
 use super::reader::ModelReader;
 use super::{LibraryError, MANIFEST, MAX_UNPACKED};
@@ -37,28 +37,54 @@ impl Source {
         &self,
         names: &[String],
     ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
-        self.read_assets(names, None)
+        Ok(self.read_assets(names, None, None)?.bytes)
     }
 
-    /// Reads required assets first; optional translations use the remaining archive budget.
+    /// Reads required assets first, then dictionaries and sounds within the remaining budget.
     pub(crate) fn read_assets(
         &self,
         required: &[String],
         manifest: Option<&Manifest>,
-    ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
+        mode: Option<ModelRead>,
+    ) -> Result<ModelFiles, LibraryError> {
         self.with_reader(|reader| {
             let mut budget = MAX_UNPACKED;
-            let mut files = HashMap::new();
+            let mut files = ModelFiles::default();
             for name in required {
-                files.insert(
+                files.bytes.insert(
                     name.clone(),
                     reader.read_asset(name, &mut budget)?,
                 );
             }
             if let Some(manifest) = manifest {
                 reader.dictionaries(manifest, &mut budget, |_, path, bytes| {
-                    files.insert(path.to_owned(), bytes);
+                    files.bytes.insert(path.to_owned(), bytes);
                 });
+                if let (Some(mode), Some(dir)) = (mode, manifest.sound_dir()) {
+                    reader.optional_files(
+                        dir,
+                        ".ogg",
+                        |name, path, size, entry| {
+                            // Apply the same per-clip and model limits to metadata and payload reads.
+                            let limit = budget.min(4 << 20);
+                            if size > limit {
+                                return Err(LibraryError::TooLarge);
+                            }
+                            if mode == ModelRead::Wear {
+                                let mut remaining = limit;
+                                let bytes = entry.read(path, &mut remaining);
+                                budget -= limit - remaining;
+                                files.bytes.insert(path.to_owned(), bytes?);
+                            } else {
+                                budget -= size;
+                            }
+                            files
+                                .sounds
+                                .insert(name.to_owned(), path.to_owned());
+                            Ok(())
+                        },
+                    );
+                }
             }
             Ok(files)
         })

@@ -1,6 +1,7 @@
 //! The player models on offer, the built-in one first and then those in the model folder,
 //! and loading the chosen one off the main thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -10,9 +11,9 @@ use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use typed_builder::TypedBuilder;
-use voxel_assets::Translations;
+use voxel_assets::{PreparedSound, Translations};
 use voxel_ysm::library::{Entry, EntryMeta, Library, PackInfo, Source};
-use voxel_ysm::pack::{Fallback, Manifest, Pack, PackError};
+use voxel_ysm::pack::{Fallback, Manifest, ModelRead, Pack, PackError};
 
 use super::assets::{AvatarAssets, RigStores};
 use super::first_person::FirstPersonArms;
@@ -36,20 +37,21 @@ pub struct LoadedPack {
     pub pack: Arc<Pack>,
     /// Its textures by name (file stem), in index order.
     pub textures: Vec<(String, Image)>,
+    /// Model-local clips validated on the loading task.
+    pub sounds: HashMap<String, PreparedSound>,
 }
 
 impl LoadedPack {
     /// Reads the model `id` at `source`, filling the animations it lacks from `fallback`,
-    /// and decodes its textures.
+    /// and prepares its textures and optional sound clips.
     fn read(id: &str, source: &Source, fallback: Option<&Fallback>) -> Loaded {
         let build = || -> Result<_, PackError> {
             let manifest = Manifest::parse(&source.manifest()?)?;
-            let files = manifest.read_source(source, true)?;
             let names = manifest.texture_names();
-            let (pack, diagnostics) = Pack::build(manifest, &files, fallback)?;
-            Ok((pack, diagnostics, files, names))
+            let model = manifest.load(source, ModelRead::Wear, fallback)?;
+            Ok((model.pack, model.diagnostics, model.files, names))
         };
-        let (pack, diagnostics, files, names) =
+        let (pack, diagnostics, mut files, names) =
             build().map_err(|error| error.to_string())?;
         if let Some(summary) = diagnostics.summary() {
             tracing::warn!("player model {}: {}", id, summary);
@@ -88,15 +90,33 @@ impl LoadedPack {
         if textures.is_empty() {
             return Err("no texture could be read".to_owned());
         }
+        let sounds: HashMap<_, _> = pack
+            .sounds
+            .iter()
+            .filter_map(|(name, path)| {
+                let bytes = files.remove(path)?;
+                match PreparedSound::from_bytes(bytes.into()) {
+                    Ok(clip) => Some((name.clone(), clip)),
+                    Err(error) => {
+                        tracing::warn!(
+                            "skipping player model {id} sound {path}: {error}"
+                        );
+                        None
+                    },
+                }
+            })
+            .collect();
         tracing::info!(
-            "read player model {} with {} bones and {} animations",
+            "read player model {} with {} bones, {} animations and {} sounds",
             id,
             pack.main.skeleton.bones.len(),
-            pack.animations.names().count()
+            pack.animations.names().count(),
+            sounds.len()
         );
         Ok(Self {
             pack: Arc::new(pack),
             textures,
+            sounds,
         })
     }
 }
@@ -427,5 +447,89 @@ impl AvatarLibrary {
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the wearing loader and playback decoder over a user's optional community model collection.
+    #[test]
+    #[ignore = "requires YSM_MODEL_DIR pointing to a local collection of models with sounds"]
+    fn decode_community_model_sounds() {
+        let dir = std::env::var_os("YSM_MODEL_DIR").expect("set YSM_MODEL_DIR");
+        let library = Library::scan(Path::new(&dir), "zh_cn");
+        let mut clips = 0;
+        let mut samples = 0;
+        let mut triggered = 0;
+        for entry in &library.entries {
+            let loaded =
+                LoadedPack::read(&entry.id, &entry.source, None).unwrap();
+            assert_eq!(
+                loaded.sounds.len(),
+                loaded.pack.sounds.len(),
+                "{}",
+                entry.id
+            );
+            // Exercise the same animator entry point that the in-game roulette uses.
+            let mut animator = voxel_ysm::controller::Animator::new(
+                Arc::clone(&loaded.pack),
+                1,
+            );
+            animator.enable_sounds();
+            let state =
+                voxel_ysm::EntityState::builder().on_ground(true).build();
+            let hand = voxel_ysm::controller::HandInput::default();
+            let frame = voxel_ysm::controller::FrameInput::builder()
+                .state(&state)
+                .main_hand(&hand)
+                .off_hand(&hand)
+                .dt(1. / 60.)
+                .build();
+            for action in loaded
+                .pack
+                .animations
+                .names()
+                .filter(|name| name.starts_with("extra"))
+            {
+                assert!(animator.play_extra(action));
+                for _ in 0..16 {
+                    animator.update(&frame);
+                    for event in animator.drain_sounds() {
+                        if let voxel_ysm::sound::SoundAction::Play(play) =
+                            event.action
+                            && event.scope.active()
+                            && loaded.sounds.contains_key(play.name.as_ref())
+                        {
+                            println!(
+                                "{} / {action} -> {}",
+                                entry.id, play.name
+                            );
+                            triggered += 1;
+                        }
+                    }
+                }
+            }
+            let mut assets = Assets::default();
+            for (name, sound) in loaded.sounds {
+                let clip = sound.register(&mut assets);
+                let source = assets.get(clip.handle()).unwrap();
+                let pcm = PreparedSound::stream(source, false).unwrap();
+                let mut count = 0_usize;
+                for sample in pcm {
+                    assert!(sample.is_finite(), "{} / {name}", entry.id);
+                    count += 1;
+                }
+                assert!(count > 0, "{} / {name}", entry.id);
+                clips += 1;
+                samples += count;
+            }
+        }
+        assert!(clips > 0);
+        println!(
+            "decoded {clips} sounds from {} models ({samples} samples, {triggered} matching roulette sound events)",
+            library.entries.len()
+        );
     }
 }

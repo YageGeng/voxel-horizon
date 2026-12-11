@@ -15,6 +15,8 @@ use crate::geometry::Skeleton;
 /// A statement.
 #[derive(Clone, Debug)]
 pub(super) enum Stmt {
+    /// Anonymous playback authored in a Bedrock sound key or state.
+    Sound(Arc<str>),
     /// An expression; the last one's value is the program's.
     Expr(Expr),
     /// `return <expr>`.
@@ -91,7 +93,7 @@ impl Stmt {
     pub(super) fn assigned(&self, out: &mut BTreeSet<u16>) {
         match self {
             Self::Expr(expr) | Self::Return(expr) => expr.assigned(out),
-            Self::Break | Self::Continue => {},
+            Self::Sound(_) | Self::Break | Self::Continue => {},
         }
     }
 }
@@ -687,6 +689,9 @@ impl<'a> Parser<'a> {
             let slot =
                 self.layout.system(&format!("{kind:?} {system} {rest:?}"));
             return Ok(Expr::System(kind, slot, rest.to_vec()));
+        }
+        if args.is_none() && name == "ysm.stop_all_sounds" {
+            return Ok(Expr::Call(Function::StopAllSounds, Vec::new()));
         }
         if let Some(args) = args
             && let Some(function) = Function::resolve(&name)

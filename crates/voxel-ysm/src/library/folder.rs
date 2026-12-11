@@ -1,4 +1,4 @@
-//! Reading model dictionaries from a real directory, without following links or opening special files.
+//! Reading optional model assets from a real directory, without following links or opening special files.
 
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -7,16 +7,16 @@ use std::path::{Component, Path};
 #[cfg(unix)]
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
 
-/// The selected language directory, held open across enumeration and reads on Unix.
-pub(super) struct DictionaryFolder {
+/// The selected asset directory, held open across enumeration and reads on Unix.
+pub(super) struct AssetFolder {
     #[cfg(unix)]
     directory: File,
     #[cfg(not(unix))]
     directory: std::path::PathBuf,
 }
 
-impl DictionaryFolder {
-    /// Opens each component relative to its real parent, including in custom language paths.
+impl AssetFolder {
+    /// Opens each component relative to its real parent, including in custom asset paths.
     pub(super) fn open(root: &Path, dir: &str) -> io::Result<Self> {
         #[cfg(unix)]
         let mut directory = File::open(root)?;
@@ -46,14 +46,18 @@ impl DictionaryFolder {
         Ok(Self { directory })
     }
 
-    /// Lists candidate dictionaries in deterministic order; the open file is checked again before reading.
-    pub(super) fn files(&self, dir: &str) -> io::Result<Vec<String>> {
+    /// Lists files with the requested suffix in deterministic order; the open file is checked again before reading.
+    pub(super) fn files(
+        &self,
+        dir: &str,
+        suffix: &str,
+    ) -> io::Result<Vec<String>> {
         let mut files = Vec::new();
         #[cfg(unix)]
         for entry in Dir::read_from(&self.directory)? {
             let entry = entry?;
             if let Ok(name) = entry.file_name().to_str()
-                && name.ends_with(".json")
+                && name.ends_with(suffix)
             {
                 files.push(format!("{dir}/{name}"));
             }
@@ -62,7 +66,7 @@ impl DictionaryFolder {
         for entry in std::fs::read_dir(&self.directory)?.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_file())
                 && let Some(name) = entry.file_name().to_str()
-                && name.ends_with(".json")
+                && name.ends_with(suffix)
             {
                 files.push(format!("{dir}/{name}"));
             }
@@ -71,11 +75,10 @@ impl DictionaryFolder {
         Ok(files)
     }
 
-    /// Reads a direct child. On Unix a replaced link or FIFO cannot redirect or block the open.
-    pub(super) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+    /// Reads the directory entry itself so an index never follows a link or opens the clip.
+    pub(super) fn size(&self, name: &str) -> io::Result<u64> {
         #[cfg(unix)]
-        let mut file = {
-            // Skip special entries before opening. The descriptor check also covers replacement during the open.
+        {
             let metadata =
                 statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(metadata.st_mode)
@@ -83,6 +86,22 @@ impl DictionaryFolder {
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
+            u64::try_from(metadata.st_size).map_err(io::Error::other)
+        }
+        #[cfg(not(unix))]
+        {
+            let metadata = self.directory.join(name).symlink_metadata()?;
+            if !metadata.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(metadata.len())
+        }
+    }
+
+    /// Opens an indexed child and rechecks its descriptor in case it changed since enumeration.
+    pub(super) fn read(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+        #[cfg(unix)]
+        let file = {
             let flags = OFlags::RDONLY
                 | OFlags::CLOEXEC
                 | OFlags::NOFOLLOW
@@ -90,18 +109,29 @@ impl DictionaryFolder {
             File::from(openat(&self.directory, name, flags, Mode::empty())?)
         };
         #[cfg(not(unix))]
-        let mut file = {
+        let file = {
             let path = self.directory.join(name);
             if !path.symlink_metadata()?.is_file() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             File::open(path)?
         };
-        if !file.metadata()?.is_file() {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        if metadata.len() > limit {
+            return Err(io::Error::other(
+                "model asset exceeds the read budget",
+            ));
+        }
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::other(
+                "model asset exceeds the read budget",
+            ));
+        }
         Ok(bytes)
     }
 }

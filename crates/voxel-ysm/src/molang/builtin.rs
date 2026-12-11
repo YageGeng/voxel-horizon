@@ -114,11 +114,14 @@ impl Builtin {
 pub(super) enum Function {
     /// A `math.*` function.
     Math(Math),
+    PlaySound,
+    StopSound,
+    StopAllSounds,
     /// `ysm.first_order`/`ysm.second_order` whose name is not a string literal: no system
     /// can be told apart, so the input (the second argument) passes through, as on a
     /// system's first frame.
     Passthrough,
-    /// A side effect this runtime does not perform (particles, sounds, bone colours), or
+    /// A side effect this runtime does not perform (particles and bone colours), or
     /// a test that never holds here (`q.is_item_name_any`: no vanilla items): 0.
     Inert,
     /// `q.position(axis)`: the entity's position on axis 0, 1 or 2.
@@ -170,11 +173,11 @@ impl Function {
             "q.position" => Some(Self::Position),
             "q.position_delta" => Some(Self::PositionDelta),
             "q.is_item_name_any" => Some(Self::Inert),
+            "ysm.play_sound" => Some(Self::PlaySound),
+            "ysm.stop_sound" => Some(Self::StopSound),
+            "ysm.stop_all_sounds" => Some(Self::StopAllSounds),
             "ysm.particle"
             | "ysm.abs_particle"
-            | "ysm.play_sound"
-            | "ysm.stop_sound"
-            | "ysm.stop_all_sounds"
             | "ysm.sync"
             | "ysm.bone_color"
             | "ysm.bone_glow"

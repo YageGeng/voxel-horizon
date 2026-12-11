@@ -1,9 +1,9 @@
-//! A folder or an open ZIP rooted at one model, including its optional dictionaries.
+//! A folder or an open ZIP rooted at one model, including its optional dictionaries and sound clips.
 
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::path::Path;
 
-use super::dictionary::DictionaryFolder;
+use super::folder::AssetFolder;
 
 use crate::pack::Manifest;
 
@@ -20,11 +20,56 @@ pub(super) enum ModelReader<'a> {
     },
 }
 
-/// Optional dictionaries must be regular entries at the time of the read.
-#[derive(Clone, Copy)]
-enum AssetKind {
-    Required,
-    Dictionary,
+/// A discovered directory entry. Reading its metadata never opens the encoded audio stream.
+pub(super) enum OptionalFile<'a> {
+    Folder(&'a AssetFolder, &'a str),
+    Archive(&'a mut Zip, usize),
+}
+
+impl OptionalFile<'_> {
+    /// Validates the regular-file type and obtains its uncompressed length without reading its contents.
+    fn size(&self) -> io::Result<u64> {
+        match self {
+            Self::Folder(folder, name) => folder.size(name),
+            Self::Archive(zip, index) => {
+                let file = zip.by_index_data(*index)?;
+                if !file.is_file()
+                    || file.unix_mode().is_some_and(|mode| {
+                        !matches!(mode & 0o170_000, 0 | 0o100_000)
+                    })
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                Ok(file.size())
+            },
+        }
+    }
+
+    /// Reads this exact entry while enforcing the remaining budget against actual bytes.
+    pub(super) fn read(
+        self,
+        path: &str,
+        budget: &mut u64,
+    ) -> Result<Vec<u8>, LibraryError> {
+        match self {
+            Self::Folder(folder, name) => folder
+                .read(name, *budget)
+                .inspect(|bytes| *budget -= bytes.len() as u64)
+                .map_err(|source| LibraryError::Io {
+                    file: path.into(),
+                    source,
+                }),
+            Self::Archive(zip, index) => {
+                let file = zip.by_index(index).map_err(|source| {
+                    LibraryError::Zip {
+                        file: path.into(),
+                        source,
+                    }
+                })?;
+                ModelReader::read_entry(file, path, budget)
+            },
+        }
+    }
 }
 
 impl ModelReader<'_> {
@@ -35,18 +80,35 @@ impl ModelReader<'_> {
         budget: &mut u64,
         mut visit: impl FnMut(&str, &str, Vec<u8>),
     ) {
-        let Some(dir) = manifest.language_dir() else {
-            return;
-        };
+        if let Some(dir) = manifest.language_dir() {
+            self.optional_files(dir, ".json", |code, path, _, entry| {
+                visit(code, path, entry.read(path, budget)?);
+                Ok(())
+            });
+        }
+    }
+
+    /// Visits direct regular files in deterministic order, leaving payload access to the caller.
+    pub(super) fn optional_files(
+        &mut self,
+        dir: &str,
+        suffix: &str,
+        mut visit: impl FnMut(
+            &str,
+            &str,
+            u64,
+            OptionalFile<'_>,
+        ) -> Result<(), LibraryError>,
+    ) {
         let folder = match self {
-            Self::Folder(root) => match DictionaryFolder::open(root, dir) {
+            Self::Folder(root) => match AssetFolder::open(root, dir) {
                 Ok(folder) => Some(folder),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return;
                 },
                 Err(error) => {
                     tracing::warn!(
-                        "skipping model language directory {}: {error}",
+                        "skipping model asset directory {}: {error}",
                         root.join(dir).display()
                     );
                     return;
@@ -54,21 +116,20 @@ impl ModelReader<'_> {
             },
             Self::Zip { .. } => None,
         };
-        let paths = match &folder {
-            Some(folder) => {
-                folder.files(dir).map_err(|source| LibraryError::Io {
-                    file: dir.to_owned(),
-                    source,
-                })
-            },
-            None => self.list(dir),
-        };
+        let paths =
+            match &folder {
+                Some(folder) => folder.files(dir, suffix).map_err(|source| {
+                    LibraryError::Io {
+                        file: dir.to_owned(),
+                        source,
+                    }
+                }),
+                None => self.list(dir),
+            };
         let paths = match paths {
             Ok(paths) => paths,
             Err(error) => {
-                tracing::warn!(
-                    "skipping model language directory {dir}: {error}"
-                );
+                tracing::warn!("skipping model asset directory {dir}: {error}");
                 return;
             },
         };
@@ -77,24 +138,31 @@ impl ModelReader<'_> {
                 continue;
             };
             let Some(code) =
-                file.strip_suffix(".json").filter(|code| !code.is_empty())
+                file.strip_suffix(suffix).filter(|code| !code.is_empty())
             else {
                 continue;
             };
-            let bytes = match &folder {
-                Some(folder) => {
-                    folder.read(file).map_err(|source| LibraryError::Io {
-                        file: path.clone(),
-                        source,
-                    })
+            let entry = match (&folder, &mut *self) {
+                (Some(folder), _) => OptionalFile::Folder(folder, file),
+                (_, Self::Zip { zip, root, .. }) => {
+                    let Some(index) =
+                        zip.index_for_name(&format!("{root}{path}"))
+                    else {
+                        continue;
+                    };
+                    OptionalFile::Archive(zip, index)
                 },
-                None => self.read(&path, budget, AssetKind::Dictionary),
+                _ => unreachable!("folder opened before enumeration"),
             };
-            match bytes {
-                Ok(bytes) => visit(code, &path, bytes),
-                Err(error) => tracing::warn!(
-                    "skipping model language file {path}: {error}"
-                ),
+            let result = entry
+                .size()
+                .map_err(|source| LibraryError::Io {
+                    file: path.clone(),
+                    source,
+                })
+                .and_then(|size| visit(code, &path, size, entry));
+            if let Err(error) = result {
+                tracing::warn!("skipping optional model file {path}: {error}");
             }
         }
     }
@@ -173,16 +241,6 @@ impl ModelReader<'_> {
         name: &str,
         budget: &mut u64,
     ) -> Result<Vec<u8>, LibraryError> {
-        self.read(name, budget, AssetKind::Required)
-    }
-
-    /// Reads one asset from the open model and charges archive bytes to the caller.
-    fn read(
-        &mut self,
-        name: &str,
-        budget: &mut u64,
-        kind: AssetKind,
-    ) -> Result<Vec<u8>, LibraryError> {
         match self {
             Self::Folder(root) => {
                 let bytes = if Source::inside(name) {
@@ -196,38 +254,23 @@ impl ModelReader<'_> {
                 })
             },
             Self::Zip { zip, root, .. } => {
-                Self::read_entry(zip, root, name, budget, kind)
+                let file = zip.by_name(&format!("{root}{name}")).map_err(
+                    |source| LibraryError::Zip {
+                        file: name.into(),
+                        source,
+                    },
+                )?;
+                Self::read_entry(file, name, budget)
             },
         }
     }
 
     /// Reads one entry from an open archive and charges its unpacked bytes against the model.
     fn read_entry(
-        zip: &mut Zip,
-        root: &str,
+        mut file: zip::read::ZipFile<'_, std::io::BufReader<std::fs::File>>,
         name: &str,
         budget: &mut u64,
-        kind: AssetKind,
     ) -> Result<Vec<u8>, LibraryError> {
-        let mut file =
-            zip.by_name(&format!("{root}{name}")).map_err(|source| {
-                LibraryError::Zip {
-                    file: name.to_owned(),
-                    source,
-                }
-            })?;
-        // ZIP links and special entries are never dictionaries, even with a JSON suffix.
-        if matches!(kind, AssetKind::Dictionary)
-            && (!file.is_file()
-                || file.unix_mode().is_some_and(|mode| {
-                    !matches!(mode & 0o170_000, 0 | 0o100_000)
-                }))
-        {
-            return Err(LibraryError::Io {
-                file: name.to_owned(),
-                source: std::io::ErrorKind::InvalidInput.into(),
-            });
-        }
         // Check the declared size before allocating and cap the stream independently.
         if file.size() > *budget {
             return Err(LibraryError::TooLarge);

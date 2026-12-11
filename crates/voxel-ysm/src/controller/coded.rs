@@ -9,7 +9,7 @@ use super::BLEND;
 use super::layer::{Frame, Layer, Transition, Want};
 use super::select::Found;
 use crate::animation::{AnimationSet, LoopMode};
-use crate::molang::{Actions, Program};
+use crate::molang::{ControllerCommand, Env, Program};
 use crate::pose::Pose;
 
 /// `ctrl.state_continue`: play what the function picked.
@@ -22,7 +22,11 @@ const STOP: i64 = 3;
 const PAUSE: i64 = 4;
 
 /// A controller function in progress.
+#[derive(TypedBuilder)]
 pub(super) struct CodedRun {
+    /// Sounds issued by this script before it chooses an animation.
+    #[builder(default)]
+    idle_sound_owner: Option<Arc<()>>,
     /// The function.
     program: Arc<Program>,
     /// The animation it last asked for.
@@ -39,6 +43,8 @@ struct Request {
     asked: Option<(Arc<str>, Option<LoopMode>)>,
     /// The animation, looked up when the request changed.
     found: Option<Found>,
+    /// Consumed by the next selection, even when it occurs in a later frame.
+    reload: bool,
 }
 
 /// What a controller function reads and plays into this frame.
@@ -56,11 +62,11 @@ pub(super) struct CodedFrame<'c, 'f, 'e> {
 impl CodedRun {
     /// `program`, not yet run.
     pub(super) fn new(program: Arc<Program>) -> Self {
-        Self {
-            program,
-            request: Request::default(),
-            layer: Layer::new(BLEND, false, false),
-        }
+        Self::builder()
+            .program(program)
+            .request(Request::default())
+            .layer(Layer::new(BLEND, false, false))
+            .build()
     }
 
     /// Runs the function for one frame over `work`; false if it hands the slot on.
@@ -74,62 +80,78 @@ impl CodedRun {
             transition,
             frame,
         } = ctx;
+        self.layer
+            .bind_sound_context(&mut self.idle_sound_owner, frame.env);
         let done = self.layer.done();
         frame.env.ctrl.all_finished = done;
         frame.env.ctrl.any_finished = done;
-        frame.env.actions = Some(Actions::default());
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "return codes are small integers"
-        )]
-        let code = self.program.eval(frame.env).trunc() as i64;
-        let actions = frame.env.actions.take().unwrap_or_default();
-        if actions.reset {
-            self.layer.reset();
-        }
-        let want = match code {
-            CONTINUE => self.request.want(animations, &actions),
-            STOP => Want::Stop,
-            PAUSE => Want::Keep,
-            _ => {
-                // The slot goes back to the built-in controller; what this played fades.
-                self.layer.tick(Want::Stop, false, frame, work, None);
-                return false;
-            },
+        let mut own_transition = None;
+        let mut apply = |command: ControllerCommand<'_>, env: &mut Env<'_>| {
+            match command {
+                ControllerCommand::Select(name, mode) => {
+                    let want = self
+                        .request
+                        .want(animations, name, mode)
+                        .blending(own_transition.as_ref().or(transition));
+                    if !self.layer.select(want, frame.committed) {
+                        return;
+                    }
+                },
+                ControllerCommand::Reset => self.layer.reset(),
+                ControllerCommand::Reload => {
+                    self.request.reload = true;
+                    return;
+                },
+                ControllerCommand::Transition(seconds) => {
+                    own_transition =
+                        (seconds >= 0.).then(|| Transition::from(seconds));
+                    return;
+                },
+            }
+            // Only real changes retire prior voices. Later calls bind directly to the new iteration.
+            self.idle_sound_owner = None;
+            self.layer
+                .bind_sound_context(&mut self.idle_sound_owner, env);
         };
-        let own = actions
-            .transition
-            .filter(|seconds| *seconds >= 0.)
-            .map(Transition::from);
-        let want = want.blending(own.as_ref().or(transition));
+        let code =
+            self.program.evaluate(frame.env, Some(&mut apply)).trunc() as i64;
+        let want = match code {
+            CONTINUE | PAUSE => Want::Keep,
+            STOP => {
+                self.idle_sound_owner = None;
+                Want::Stop
+            },
+            // A script can hand animation selection back and still own its independent sounds.
+            _ => Want::Stop,
+        };
         self.layer.tick(want, code == PAUSE, frame, work, None);
-        true
+        matches!(code, CONTINUE | STOP | PAUSE)
     }
 
     /// Gives the slot's bones back while something else drives the slot.
     pub(super) fn stop(&mut self, frame: &mut Frame<'_, '_>, work: &mut Pose) {
+        self.idle_sound_owner = None;
         self.layer.tick(Want::Stop, false, frame, work, None);
     }
 }
 
 impl Request {
-    /// What to play for the function's `actions`: the same animation keeps going unless
+    /// What to play for the function's selection: the same animation keeps going unless
     /// the loop mode changed or it asked for a reload.
     fn want(
         &mut self,
         animations: &AnimationSet,
-        actions: &Actions,
+        name: &Arc<str>,
+        mode: Option<LoopMode>,
     ) -> Want<'_> {
-        let Some((name, mode)) = &actions.animation else {
-            return Want::Keep;
-        };
+        let reload = std::mem::take(&mut self.reload);
         let changed = self.asked.as_ref().is_none_or(|(asked, asked_mode)| {
-            asked != name || asked_mode != mode
+            asked != name || *asked_mode != mode
         });
         if changed {
             // Looked up only when the request changes: functions ask every frame.
             self.found = animations.get_key_value(name).map(Found::from);
-            self.asked = Some((Arc::clone(name), *mode));
+            self.asked = Some((Arc::clone(name), mode));
         }
         match &self.found {
             Some(found) => {
@@ -137,9 +159,9 @@ impl Request {
                 Want::Play {
                     name,
                     animation,
-                    restart: changed || actions.reload,
+                    restart: changed || reload,
                     transition: None,
-                    mode: *mode,
+                    mode,
                 }
             },
             None => Want::Stop,

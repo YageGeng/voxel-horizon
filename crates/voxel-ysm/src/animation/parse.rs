@@ -112,7 +112,24 @@ impl Reader<'_, '_> {
             _ if last_key > 0. => last_key,
             _ => f32::INFINITY,
         };
-        let timeline = self.timeline(name, body.get("timeline"));
+        let mut timeline = self.timeline(name, body.get("timeline"));
+        for (time, effects) in body
+            .get("sound_effects")
+            .and_then(Json::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(time) = time.parse::<f32>()
+                && time.is_finite()
+                && time >= 0.
+            {
+                timeline.extend(
+                    Program::effects(Some(effects))
+                        .map(|program| (time, Arc::new(program))),
+                );
+            }
+        }
+        timeline.sort_by(|a, b| a.0.total_cmp(&b.0));
         let weight_place = Place {
             animation: name,
             target: "blend_weight",
@@ -303,7 +320,6 @@ impl Reader<'_, '_> {
                 }
             }
         }
-        timeline.sort_by(|a, b| a.0.total_cmp(&b.0));
         timeline
     }
 }

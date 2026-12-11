@@ -15,6 +15,7 @@ voxel-worldgen = { workspace = true }
 # Engine
 bevy = { workspace = true }
 lewton = { workspace = true }
+opus-pure = { workspace = true }
 rodio = { workspace = true }
 
 # Math

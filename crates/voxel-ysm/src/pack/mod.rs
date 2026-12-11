@@ -8,7 +8,7 @@ mod language;
 pub(crate) use language::DisplayFields;
 pub use language::{Languages, ModelText};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -81,6 +81,29 @@ pub enum PackError {
     Read(#[from] LibraryError),
 }
 
+/// Binary resources needed by the model consumer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelRead {
+    /// Discover the names and sizes of regular clips using only directory metadata.
+    Inspect,
+    /// Read textures and indexed clips for display and playback.
+    Wear,
+}
+
+/// Model files and their sound index from one visit to the source.
+#[derive(Default)]
+pub(crate) struct ModelFiles {
+    pub(crate) bytes: HashMap<String, Vec<u8>>,
+    pub(crate) sounds: BTreeMap<String, String>,
+}
+
+/// A built pack and its file data for consumers that prepare engine assets.
+pub struct LoadedModel {
+    pub pack: Pack,
+    pub diagnostics: Diagnostics,
+    pub files: HashMap<String, Vec<u8>>,
+}
+
 /// A parsed `ysm.json`.
 #[derive(Debug)]
 pub struct Manifest(ManifestFile);
@@ -112,35 +135,78 @@ impl Manifest {
 
     /// The directory of language files, restricted to paths within this model.
     pub(crate) fn language_dir(&self) -> Option<&str> {
-        let dir = match &self.0.files.language_path {
-            Json::Null => "lang",
+        Self::asset_dir(&self.0.files.language_path, "lang")
+    }
+
+    /// The direct children of this directory supply the model's local sound names.
+    pub fn sound_dir(&self) -> Option<&str> {
+        Self::asset_dir(&self.0.files.sound_path, "sounds")
+    }
+
+    /// Resolves an optional asset directory relative to this model's root.
+    fn asset_dir<'a>(value: &'a Json, default: &'a str) -> Option<&'a str> {
+        let dir = match value {
+            Json::Null => default,
             Json::String(path) => path.trim_end_matches('/'),
             _ => {
-                tracing::warn!("ignoring non-string model language directory");
+                tracing::warn!(
+                    "ignoring non-string model directory for {default}"
+                );
                 return None;
             },
         };
         if dir.is_empty() || !Source::inside(dir) {
-            tracing::warn!("ignoring invalid model language directory {dir:?}");
+            tracing::warn!(
+                "ignoring invalid model directory {dir:?} for {default}"
+            );
             return None;
         }
         Some(dir)
     }
 
     /// Reads a model's required files and any readable translations. JSON-only callers can
-    /// omit binary textures; an unreadable optional dictionary never blocks the rig.
+    /// omit binary textures and sounds; an unreadable optional dictionary never blocks the rig.
     pub fn read_source(
         &self,
         source: &Source,
-        with_textures: bool,
+        with_binary_assets: bool,
     ) -> Result<HashMap<String, Vec<u8>>, LibraryError> {
+        Ok(self
+            .read_files(source, with_binary_assets.then_some(ModelRead::Wear))?
+            .bytes)
+    }
+
+    /// Builds from an explicit use of the model, passing the discovered clip index through intact.
+    pub fn load(
+        self,
+        source: &Source,
+        mode: ModelRead,
+        fallback: Option<&Fallback>,
+    ) -> Result<LoadedModel, PackError> {
+        let ModelFiles { bytes, sounds } =
+            self.read_files(source, Some(mode))?;
+        let (pack, diagnostics) =
+            Pack::build_indexed(self, &bytes, sounds, fallback)?;
+        Ok(LoadedModel {
+            pack,
+            diagnostics,
+            files: bytes,
+        })
+    }
+
+    /// Reads definitions for every consumer; only wearing needs binary payloads.
+    fn read_files(
+        &self,
+        source: &Source,
+        mode: Option<ModelRead>,
+    ) -> Result<ModelFiles, LibraryError> {
         let mut required = self.files_in(source)?;
-        if !with_textures {
+        if mode != Some(ModelRead::Wear) {
             required.retain(|file| {
                 file.ends_with(".json") || file.ends_with(".molang")
             });
         }
-        source.read_assets(&required, Some(self))
+        source.read_assets(&required, Some(self), mode)
     }
 
     /// Lists declared assets and scripts for a strict batch read. Missing controllers
@@ -419,6 +485,9 @@ pub struct Pack {
     pub arm_animations: AnimationSet,
     /// Texture paths relative to the pack root.
     pub textures: Vec<String>,
+    /// Embedded clip names mapped to their model-relative Ogg paths.
+    #[builder(default)]
+    pub sounds: BTreeMap<String, String>,
     /// The extra-animation roulette.
     pub roulette: Roulette,
     /// The model's own controllers.
@@ -435,6 +504,30 @@ impl Pack {
     pub fn build(
         manifest: Manifest,
         files: &HashMap<String, Vec<u8>>,
+        fallback: Option<&Fallback>,
+    ) -> Result<(Self, Diagnostics), PackError> {
+        let mut sounds = BTreeMap::new();
+        if let Some(dir) = manifest.sound_dir() {
+            let prefix = format!("{dir}/");
+            for path in files.keys() {
+                if let Some(name) = path
+                    .strip_prefix(&prefix)
+                    .and_then(|p| p.strip_suffix(".ogg"))
+                    && !name.is_empty()
+                    && !name.contains('/')
+                {
+                    sounds.insert(name.to_owned(), path.clone());
+                }
+            }
+        }
+        Self::build_indexed(manifest, files, sounds, fallback)
+    }
+
+    /// Compiles model definitions with an existing index, without scanning or opening clip data.
+    fn build_indexed(
+        manifest: Manifest,
+        files: &HashMap<String, Vec<u8>>,
+        sounds: BTreeMap<String, String>,
         fallback: Option<&Fallback>,
     ) -> Result<(Self, Diagnostics), PackError> {
         let metadata = manifest.metadata();
@@ -560,6 +653,7 @@ impl Pack {
         );
         let textures = player.textures().map(str::to_owned).collect();
         let pack = Self::builder()
+            .sounds(sounds)
             .languages(languages)
             .metadata(metadata)
             .properties(properties)
@@ -591,10 +685,11 @@ impl Pack {
             .map_or("", String::as_str)
     }
 
-    /// Loads the pack in folder `root`, reading every JSON file its index names.
+    /// Loads the pack in folder `root`, including optional model-local sound names.
     pub fn read_dir(root: &Path) -> Result<(Self, Diagnostics), PackError> {
-        let (manifest, files) =
-            Manifest::read_json(&Source::Folder(root.to_owned()))?;
-        Self::build(manifest, &files, None)
+        let source = Source::Folder(root.to_owned());
+        let manifest = Manifest::parse(&source.manifest()?)?;
+        let model = manifest.load(&source, ModelRead::Inspect, None)?;
+        Ok((model.pack, model.diagnostics))
     }
 }

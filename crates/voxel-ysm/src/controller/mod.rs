@@ -62,6 +62,9 @@ pub struct FrameInput<'a> {
     build_method(vis = "")
 )]
 pub struct Animator {
+    /// Ordered playback requests, enabled only for a host that drains them.
+    #[builder(default)]
+    sounds: Option<Vec<crate::sound::SoundEvent>>,
     /// The model.
     pack: Arc<Pack>,
     /// The body's `v.*` values.
@@ -81,6 +84,9 @@ pub struct Animator {
     extra: Layer,
     /// Each hand's animations (main, off).
     hands: [HandAnimations; 2],
+    /// Whether first-person layers currently own audible playback contexts.
+    #[builder(default)]
+    arm_sounds_active: bool,
     /// The first-person arms' `parallel` slots.
     arm_slots: Vec<Slot>,
     /// The bones the view turns.
@@ -220,6 +226,18 @@ impl Animator {
             .collect()
     }
 
+    /// Enables sound delivery for this avatar, including subsequent roulette programs.
+    pub fn enable_sounds(&mut self) {
+        self.sounds.get_or_insert_with(Vec::new);
+    }
+
+    /// Drains requests in evaluation order while retaining the frame buffer's capacity.
+    pub fn drain_sounds(
+        &mut self,
+    ) -> impl Iterator<Item = crate::sound::SoundEvent> + '_ {
+        self.sounds.iter_mut().flat_map(|events| events.drain(..))
+    }
+
     /// This frame's main state.
     #[must_use]
     pub fn main_state(&self) -> MainState {
@@ -294,8 +312,11 @@ impl Animator {
     /// the arms' variables, as a config option does.
     pub fn run(&mut self, program: &Program) {
         let state = EntityState::default();
-        for vars in [&mut self.vars, &mut self.arm_vars] {
+        for (i, vars) in
+            [&mut self.vars, &mut self.arm_vars].into_iter().enumerate()
+        {
             let mut env = Env::builder()
+                .sounds(if i == 0 { self.sounds.as_mut() } else { None })
                 .vars(vars)
                 .state(&state)
                 .main(self.main_state)
@@ -311,6 +332,12 @@ impl Animator {
     /// Runs the body's controllers for one frame and turns the head to the view.
     pub fn update(&mut self, input: &FrameInput<'_>) -> &Pose {
         let state = input.state;
+        if !state.first_person && self.arm_sounds_active {
+            for slot in &mut self.arm_slots {
+                slot.layer.release_sounds();
+            }
+            self.arm_sounds_active = false;
+        }
         let main_state = state.main_state();
         self.main_state = main_state;
         let moving = state.ground_speed > EXTRA_INTERRUPT_SPEED
@@ -341,6 +368,7 @@ impl Animator {
         self.strokes = strokes;
         self.vars.begin(input.dt);
         let mut env = Env::builder()
+            .sounds(self.sounds.as_mut())
             .vars(&mut self.vars)
             .state(input.state)
             .main(main_state)
@@ -418,10 +446,12 @@ impl Animator {
     /// model.
     pub fn update_arm(&mut self, input: &FrameInput<'_>) -> Option<&Pose> {
         let arm = self.pack.arm.as_ref()?;
+        self.arm_sounds_active = self.sounds.is_some();
         let bones = arm.skeleton.bones.len();
         self.arm_vars.begin(input.dt);
         self.arm_committed.clone_from(&self.arm_pose);
         let mut env = Env::builder()
+            .sounds(self.sounds.as_mut())
             .vars(&mut self.arm_vars)
             .state(input.state)
             .main(self.main_state)

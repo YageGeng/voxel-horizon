@@ -1,5 +1,9 @@
 //! Named sound events assembled from each namespace's sounds.json and Ogg files.
 
+mod opus;
+
+use opus::OpusStream;
+use rodio::Source;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::Cursor;
@@ -53,16 +57,18 @@ impl Default for ClipFile {
     }
 }
 
-/// A clip must contain a readable Vorbis stream with at least one audio frame.
+/// A clip must contain a readable Ogg audio stream with at least one audio frame.
 #[derive(Debug, thiserror::Error)]
 pub enum SoundClipError {
     #[error(transparent)]
     Decode(#[from] lewton::VorbisError),
-    #[error("Vorbis stream contains no samples")]
+    #[error("Ogg stream contains no samples")]
     Empty,
+    #[error(transparent)]
+    Opus(#[from] opus_pure::Error),
 }
 
-/// A validated Vorbis clip. Short clips share immutable PCM with independent playback cursors.
+/// A validated Ogg clip. Short clips share immutable PCM with independent playback cursors.
 #[derive(Clone)]
 pub struct SoundClip {
     handle: Handle<AudioSource>,
@@ -89,14 +95,7 @@ impl SoundClip {
         bytes: Arc<[u8]>,
         assets: &mut Assets<AudioSource>,
     ) -> Result<Self, SoundClipError> {
-        let source = AudioSource { bytes };
-        let cached = Self::prepare(&source).inspect_err(|error| {
-            tracing::warn!("cannot register sound clip: {error}")
-        })?;
-        Ok(Self {
-            handle: assets.add(source),
-            cached,
-        })
+        Ok(PreparedSound::from_bytes(bytes)?.register(assets))
     }
 
     /// Retains a sound already loaded by the asset server after checking the same decoder.
@@ -115,6 +114,27 @@ impl SoundClip {
         source: &AudioSource,
     ) -> Result<Option<CachedSamples>, SoundClipError> {
         const MAX_SAMPLES: usize = 64 * 1024;
+        if OpusStream::recognizes(source) {
+            let mut decoder = OpusStream::new(source.clone(), false)?;
+            let mut pcm = Vec::new();
+            while let Some(packet) = decoder.packet()? {
+                if pcm.len() + packet.len() > MAX_SAMPLES {
+                    return Ok(None);
+                }
+                pcm.extend_from_slice(packet);
+            }
+            if pcm.is_empty() {
+                return Err(SoundClipError::Empty);
+            }
+            return Ok(Some(CachedSamples {
+                encoded: Arc::downgrade(&source.bytes),
+                pcm: SamplesBuffer::new(
+                    decoder.channels(),
+                    decoder.sample_rate(),
+                    pcm,
+                ),
+            }));
+        }
         let mut decoder = OggStreamReader::new(Cursor::new(source.as_ref()))?;
         let channels = decoder.ident_hdr.audio_channels;
         let rate = decoder.ident_hdr.audio_sample_rate;
@@ -165,6 +185,47 @@ impl SoundClip {
     #[must_use]
     pub fn handle(&self) -> &Handle<AudioSource> {
         &self.handle
+    }
+}
+
+/// Validated audio prepared by a background loader, ready to register in the world's asset store.
+pub struct PreparedSound {
+    source: AudioSource,
+    cached: Option<CachedSamples>,
+}
+
+impl PreparedSound {
+    /// Validates the encoded audio and caches short clips without borrowing the game world.
+    pub fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, SoundClipError> {
+        let source = AudioSource { bytes };
+        let cached = SoundClip::prepare(&source).inspect_err(|error| {
+            tracing::warn!("cannot prepare sound clip: {error}")
+        })?;
+        Ok(Self { source, cached })
+    }
+
+    /// Transfers the prepared data to the game world without decoding again.
+    pub fn register(self, assets: &mut Assets<AudioSource>) -> SoundClip {
+        SoundClip {
+            handle: assets.add(self.source),
+            cached: self.cached,
+        }
+    }
+
+    /// Opens the codec recorded in an Ogg stream for bounded read-ahead playback.
+    pub fn stream(
+        source: &AudioSource,
+        looping: bool,
+    ) -> Result<Box<dyn Source + Send>, Box<dyn std::error::Error>> {
+        if OpusStream::recognizes(source) {
+            return Ok(Box::new(OpusStream::new(source.clone(), looping)?));
+        }
+        let bytes = Cursor::new(source.clone());
+        if looping {
+            Ok(Box::new(rodio::Decoder::new_looped(bytes)?))
+        } else {
+            Ok(Box::new(rodio::Decoder::new(bytes)?))
+        }
     }
 }
 
@@ -272,7 +333,7 @@ mod tests {
     fn variants_resolve_names_weights_and_defaults() {
         let mut assets = Assets::<AudioSource>::default();
         let bytes = &include_bytes!(
-            "../../../assets/content/assets/horizon/sounds/ui/chime.ogg"
+            "../../../../assets/content/assets/horizon/sounds/ui/chime.ogg"
         )[..];
         let clip =
             SoundClip::from_bytes(Arc::from(bytes), &mut assets).unwrap();

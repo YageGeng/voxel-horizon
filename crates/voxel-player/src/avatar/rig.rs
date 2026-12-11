@@ -213,10 +213,12 @@ impl AvatarRig {
         for (name, value) in configs.into_iter().flatten() {
             animator.set_variable(name, *value);
         }
+        animator.enable_sounds();
         animator.set_texture(
             self.texture_name(saved.map_or("", |saved| &saved.texture)),
         );
         commands.entity(root).insert((
+            super::sound::AvatarSounds::new(&self.sounds),
             AvatarRoot {
                 pack: Arc::clone(&self.pack),
                 animator,

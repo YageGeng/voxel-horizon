@@ -1,7 +1,7 @@
 //! The model folder: finds the models and packs in it, folders and zips alike, as YSM 2.6.5
 //! does, and reads a model's files out of either.
 
-mod dictionary;
+mod folder;
 mod reader;
 mod source;
 

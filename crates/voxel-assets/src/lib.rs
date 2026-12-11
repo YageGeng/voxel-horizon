@@ -30,7 +30,9 @@ pub use icons::ItemIcons;
 pub use items::{BlockItemPoses, ItemDef, ItemRegistry, Tool};
 pub use lang::Translations;
 pub use loader::{TextAsset, TextLoadError, TextLoader};
-pub use sound::{SoundBank, SoundClip, SoundClipError, SoundVariant};
+pub use sound::{
+    PreparedSound, SoundBank, SoundClip, SoundClipError, SoundVariant,
+};
 pub use state::{AfterLoading, GameState};
 pub use texture_array::{OpaqueTexels, TextureArray, TextureArrayBuilder};
 

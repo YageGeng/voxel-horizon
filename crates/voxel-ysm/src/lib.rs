@@ -10,6 +10,7 @@ pub mod molang;
 pub mod pack;
 pub mod pose;
 pub mod roulette;
+pub mod sound;
 mod state;
 
 pub use state::{EntityState, MainState};

@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use super::Env;
 use super::Value;
 use super::builtin::Function;
 use super::parser::{Action, BinOp, BoneQuery, Expr, Stmt, Target};
+use super::{ControllerCommand, ControllerHandler, Env};
 use crate::animation::LoopMode;
+use crate::sound::{PlaySound, SoundAction, SoundId};
 
 /// The most arguments any builtin function reads.
 const MAX_ARGS: usize = 3;
@@ -30,15 +31,21 @@ enum Escape {
 pub(super) struct Machine<'e, 'a> {
     /// What the program reads and writes.
     env: &'e mut Env<'a>,
+    controller: Option<&'e mut ControllerHandler<'e>>,
     /// The program's `t.*` values.
     temps: Vec<Value>,
 }
 
 impl<'e, 'a> Machine<'e, 'a> {
     /// A machine with `temps` unset temporaries.
-    pub(super) fn new(env: &'e mut Env<'a>, temps: u16) -> Self {
+    pub(super) fn new(
+        env: &'e mut Env<'a>,
+        temps: u16,
+        controller: Option<&'e mut ControllerHandler<'e>>,
+    ) -> Self {
         Self {
             env,
+            controller,
             temps: vec![Value::Unset; usize::from(temps)],
         }
     }
@@ -56,6 +63,18 @@ impl<'e, 'a> Machine<'e, 'a> {
         let mut last = Value::Unset;
         for stmt in body {
             match stmt {
+                Stmt::Sound(name) => {
+                    self.env.emit_sound(
+                        SoundAction::Play(
+                            PlaySound::builder()
+                                .name(Arc::clone(name))
+                                .id(SoundId::Number(0.))
+                                .build(),
+                        ),
+                        false,
+                    );
+                    last = Value::Number(0.);
+                },
                 Stmt::Expr(expr) => last = self.eval(expr)?,
                 Stmt::Return(expr) => {
                     return Err(Escape::Return(self.eval(expr)?));
@@ -86,17 +105,18 @@ impl<'e, 'a> Machine<'e, 'a> {
             Expr::Bone(query, bone) => self.bone(*query, *bone),
             Expr::Action(action, args) => {
                 let [first, second] = self.args::<2>(args)?;
-                if let Some(actions) = &mut self.env.actions {
-                    match action {
-                        Action::SetAnimation(name) => {
-                            // A missing mode reads 0, which names none.
-                            let mode = Self::loop_mode(second);
-                            actions.animation = Some((Arc::clone(name), mode));
-                        },
-                        Action::IndicateReload => actions.reload = true,
-                        Action::Reset => actions.reset = true,
-                        Action::Transition => actions.transition = Some(first),
-                    }
+                let command = match action {
+                    Action::SetAnimation(name) => {
+                        ControllerCommand::Select(name, Self::loop_mode(second))
+                    },
+                    Action::IndicateReload => ControllerCommand::Reload,
+                    Action::Reset => ControllerCommand::Reset,
+                    Action::Transition => ControllerCommand::Transition(first),
+                };
+                if let Some(apply) = self.controller.as_mut() {
+                    apply(command, self.env);
+                } else if let Some(actions) = &mut self.env.actions {
+                    actions.record(command);
                 }
                 Value::Number(0.)
             },
@@ -182,27 +202,71 @@ impl<'e, 'a> Machine<'e, 'a> {
         Ok(values)
     }
 
-    /// Calls `function` with `args` evaluated in order; no function reads past the third.
+    /// Calls a builtin, evaluating even unused arguments for their Molang side effects.
     fn call(
         &mut self,
         function: Function,
         args: &[Expr],
     ) -> Result<Value, Escape> {
-        let values = self.args::<MAX_ARGS>(args)?;
         Ok(match function {
-            Function::Math(math) => {
-                Value::from(math.apply(&values, self.env.rng))
+            Function::PlaySound
+            | Function::StopSound
+            | Function::StopAllSounds => {
+                let mut values = [const { Value::Unset }; 5];
+                for (i, arg) in args.iter().enumerate() {
+                    let value = self.eval(arg)?;
+                    if let Some(slot) = values.get_mut(i) {
+                        *slot = value;
+                    }
+                }
+                let [id, name, flags, volume, pitch] = &values;
+                if function == Function::StopAllSounds {
+                    self.env.emit_sound(SoundAction::StopAll, id.truthy());
+                } else if let Some(id) = SoundId::read(id) {
+                    if function == Function::StopSound {
+                        self.env
+                            .emit_sound(SoundAction::Stop(id), name.truthy());
+                    } else if let Value::Text(name) = name {
+                        let flags = flags.number() as i32;
+                        let play = PlaySound::builder()
+                            .id(id)
+                            .name(Arc::clone(name))
+                            .restart(flags & 1 != 0)
+                            .looping(flags & 4 != 0)
+                            .volume(if args.len() >= 4 {
+                                volume.number()
+                            } else {
+                                1.
+                            })
+                            .pitch(if args.len() >= 5 {
+                                pitch.number()
+                            } else {
+                                1.
+                            })
+                            .build();
+                        self.env.emit_sound(
+                            SoundAction::Play(play),
+                            flags & 2 != 0,
+                        );
+                    }
+                }
+                Value::Number(0.)
             },
-            Function::Passthrough => {
-                Value::from(values.get(1).copied().unwrap_or(0.))
+            Function::Math(math) => Value::from(
+                math.apply(&self.args::<MAX_ARGS>(args)?, self.env.rng),
+            ),
+            Function::Passthrough => Value::from(self.args::<2>(args)?[1]),
+            Function::Inert => {
+                self.args::<0>(args)?;
+                Value::Number(0.)
             },
-            Function::Inert => Value::Number(0.),
             Function::Position => {
-                Self::axis(self.env.state.position, values[0])
+                Self::axis(self.env.state.position, self.args::<1>(args)?[0])
             },
-            Function::PositionDelta => {
-                Self::axis(self.env.state.position_delta, values[0])
-            },
+            Function::PositionDelta => Self::axis(
+                self.env.state.position_delta,
+                self.args::<1>(args)?[0],
+            ),
         })
     }
 

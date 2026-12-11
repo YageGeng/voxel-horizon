@@ -165,3 +165,90 @@ fn rescanning_runs_in_the_background() {
     let library = app.world().resource::<AvatarLibrary>();
     assert!(library.entries().iter().any(|entry| entry.id == "later"));
 }
+
+/// A loaded embedded clip reaches the spatial mixer once per named instance and follows its model root.
+#[test]
+fn model_sound_reaches_the_spatial_mixer() {
+    use voxel_audio::VoxelAudioPlugin;
+    use voxel_ysm::molang::Program;
+
+    let dir = common::avatar_models("sound");
+    let sounds = dir.join("copy/sounds");
+    fs::create_dir(&sounds).unwrap();
+    fs::write(
+        sounds.join("问候 A.ogg"),
+        include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+    )
+    .unwrap();
+    fs::write(sounds.join("broken.ogg"), b"bad").unwrap();
+    let mut app = app(&dir, "copy");
+    app.init_asset::<AudioSource>()
+        .add_plugins(VoxelAudioPlugin);
+    app.finish();
+    app.cleanup();
+    settle(&mut app);
+    let world = app.world_mut();
+    let (owner, mut root) = world
+        .query::<(Entity, &mut AvatarRoot)>()
+        .single_mut(world)
+        .unwrap();
+    assert_eq!(root.pack().metadata.name, "Copy");
+    let program = Program::compile(
+        "ysm.play_sound(1,'broken'); ysm.play_sound(2,'问候 A',6); ysm.play_sound(2,'问候 A',6);",
+        &mut root.pack().layout.clone(),
+        &mut Default::default(),
+    ).unwrap();
+    root.animator_mut().run(&program);
+    app.update();
+    let world = app.world_mut();
+    let (voice, parent) = world
+        .query_filtered::<(Entity, &ChildOf), With<PlaybackSettings>>()
+        .single(world)
+        .unwrap();
+    assert_eq!(parent.parent(), owner);
+    world.entity_mut(owner).despawn();
+    assert!(world.get_entity(voice).is_err());
+}
+
+/// A full avatar rejects new voices while allowing named restarts and stops to reuse its slots.
+#[test]
+fn avatar_voice_budget_keeps_named_controls_working() {
+    use voxel_audio::VoxelAudioPlugin;
+    use voxel_ysm::molang::Program;
+
+    let dir = common::avatar_models("voice-budget");
+    let sounds = dir.join("copy/sounds");
+    fs::create_dir(&sounds).unwrap();
+    fs::write(
+        sounds.join("tone.ogg"),
+        include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+    )
+    .unwrap();
+    let mut app = app(&dir, "copy");
+    app.init_asset::<AudioSource>()
+        .add_plugins(VoxelAudioPlugin);
+    app.finish();
+    app.cleanup();
+    settle(&mut app);
+    let world = app.world_mut();
+    let mut root = world.query::<&mut AvatarRoot>().single_mut(world).unwrap();
+    let program = Program::compile(
+        "ysm.play_sound(1,'tone',6,0.25); ysm.play_sound(2,'tone',6,0.25);
+         loop(48,{ysm.play_sound(0,'tone',6);});
+         ysm.play_sound(1,'tone',7,0.5); ysm.stop_sound(2,1); ysm.play_sound(3,'tone',6,0.75);",
+        &mut root.pack().layout.clone(), &mut Default::default(),
+    ).unwrap();
+    root.animator_mut().run(&program);
+    app.update();
+    let world = app.world_mut();
+    let mut gains: Vec<_> = world
+        .query::<&PlaybackSettings>()
+        .iter(world)
+        .map(|settings| settings.volume.to_linear())
+        .collect();
+    gains.sort_by(f32::total_cmp);
+    let mut expected = vec![1.; 32];
+    expected[0] = 0.5;
+    expected[1] = 0.75;
+    assert_eq!(gains, expected);
+}

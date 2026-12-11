@@ -1,5 +1,6 @@
 //! Turns a loaded YSM pack into GPU meshes, a skin and the rig an avatar is spawned from.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
+use voxel_assets::SoundClip;
 use voxel_ysm::geometry::Geometry;
 use voxel_ysm::pack::Pack;
 
@@ -80,6 +82,9 @@ pub(super) struct AvatarRig {
     /// The first-person arms, if the pack has them.
     #[builder(default)]
     pub arms: Option<SkinnedModel>,
+    /// Local sounds shared by all wearers of this rig.
+    #[builder(default)]
+    pub sounds: Arc<HashMap<String, SoundClip>>,
     /// The model's textures by name.
     #[builder(default)]
     pub textures: Vec<(String, Handle<Image>)>,
@@ -129,6 +134,8 @@ pub(super) struct RigStores<'w> {
     materials: ResMut<'w, Assets<StandardMaterial>>,
     /// Bone bind poses.
     bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+    /// The mixer can be omitted by headless render clients.
+    audio: Option<ResMut<'w, Assets<AudioSource>>>,
     /// Textures.
     images: ResMut<'w, Assets<Image>>,
 }
@@ -142,7 +149,21 @@ impl RigStores<'_> {
         loaded: LoadedPack,
         texture: &str,
     ) -> AvatarRig {
-        let LoadedPack { pack, textures } = loaded;
+        let LoadedPack {
+            pack,
+            textures,
+            sounds,
+        } = loaded;
+        let sounds = self
+            .audio
+            .as_deref_mut()
+            .map(|store| {
+                sounds
+                    .into_iter()
+                    .map(|(name, prepared)| (name, prepared.register(store)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let textures = textures
             .into_iter()
             .map(|(name, image)| (name, self.images.add(image)))
@@ -163,6 +184,7 @@ impl RigStores<'_> {
                     .map(|arm| SkinnedModel::new(arm, meshes, bindposes)),
             )
             .pack(pack)
+            .sounds(Arc::new(sounds))
             .skin(skin)
             .textures(textures)
             .build();

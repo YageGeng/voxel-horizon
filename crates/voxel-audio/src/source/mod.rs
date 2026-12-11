@@ -2,11 +2,11 @@
 
 mod stream;
 
-use std::{error::Error, io::Cursor, time::Duration};
+use std::{error::Error, time::Duration};
 
 use bevy::prelude::*;
-use rodio::{ChannelCount, Decoder, SampleRate, Source, buffer::SamplesBuffer};
-use voxel_assets::SoundClip;
+use rodio::{ChannelCount, SampleRate, Source, buffer::SamplesBuffer};
+use voxel_assets::{PreparedSound, SoundClip};
 
 use stream::StreamedPcm;
 
@@ -78,17 +78,12 @@ pub(crate) struct DryCursor {
 }
 
 impl DryCursor {
-    /// Opens the first Vorbis span on voice setup and transfers further decoding and rewinds to the worker.
+    /// Opens the encoded stream on voice setup and transfers further decoding and rewinds to the worker.
     fn stream(
         encoded: &AudioSource,
         looping: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let bytes = Cursor::new(encoded.clone());
-        let decoder: Box<dyn Source + Send> = if looping {
-            Box::new(Decoder::new_looped(bytes)?)
-        } else {
-            Box::new(Decoder::new(bytes)?)
-        };
+        let decoder = PreparedSound::stream(encoded, looping)?;
         Ok(Self {
             channels: decoder.channels(),
             rate: decoder.sample_rate(),

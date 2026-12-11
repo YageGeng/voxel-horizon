@@ -4,7 +4,7 @@
 
 语义来源：官方仓库 `YesSteveModel/YesSteveModel` 的 3.0 源码（`PlayerControllerCollection`、`MultiControllerDiscovery`、`ParallelControllerDiscovery`、`HybridAnimationController`、`BedrockAnimationController`、`CodedAnimationController`、`ControllerActionBuiltins`、`ControllerPredicateBuiltins`、`AnimationPlayer`），以及 YSM 维基的 2.6.3 控制器更新说明和“自定义函数 · 动画控制”。动态槽位、`ysm-builtin`、空状态连续跳转、子控制器在 2.6.3 引入，2.6.5 都有。
 
-子项目 6 已接入模型语言文件。模型选择界面和动画轮盘按当前语言、`en_us`、`ysm.json` 原文的顺序逐项取词。声音支持待做，GUI 预览暂缓。
+子项目 6 已接入模型语言文件。模型选择界面和动画轮盘按当前语言、`en_us`、`ysm.json` 原文的顺序逐项取词。模型声音从默认的 `sounds/` 或 `files.sound_path` 加载，支持 Ogg Vorbis 和 Opus。动画、控制器和 Molang 可触发随角色定位的音效。GUI 预览暂缓。
 
 ## 目标
 
@@ -21,7 +21,7 @@
 
 ## 不做
 
-- 声音（`sound_effects`、状态声音）和粒子（`particle_effects`）：游戏还没有音频和粒子系统。
+- 声音归入子项目 6。粒子（`particle_effects`）仍待粒子系统支持。
 - `fn.*` 用户函数：不带 `@` 的函数文件，以及 `<前缀>@` 中的前缀，都不作为可调用函数。所有模型里只有一处调用（K螺诺亚车辆里的 `fn.motorSyhth`），继续读 0，并列入报告。
 - 其他模组和平台的槽位：vehicle、parcool、fire、passenger、carry_on、cap、gui_*、armor_*。
 - 其他模组和盔甲的判断：`ctrl.armor`、`ctrl.tac_hold_gun`、`ctrl.parcool_state`、`ctrl.carryon_is_princess`、`ctrl.slashblade_animation`、`ctrl.bcombat_attack_animation` 读 0。

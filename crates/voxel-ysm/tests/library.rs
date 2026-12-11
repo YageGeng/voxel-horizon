@@ -531,3 +531,124 @@ fn catalog_locale_switch_uses_only_scanned_text() {
         assert_eq!(metadata.tips, "tip");
     }
 }
+
+/// Sound folders resolve relative to the model in folders and archives; optional bad entries stay isolated.
+#[test]
+fn embedded_sounds_use_local_names_and_size_limits() {
+    use voxel_ysm::pack::{Manifest, ModelRead, Pack};
+
+    let dir = temp("sounds");
+    let json = r#"{"spec":2,"files":{"sound_path":"voice/local/","player":{"model":{"main":"model.json"},"texture":["skin.png"]}}}"#;
+    let geometry = br#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"texture_width":16,"texture_height":16},"bones":[{"name":"Head"}]}]}"#;
+    let large = vec![0; (4 << 20) + 1];
+    let files: &[(&str, &[u8])] = &[
+        ("ysm.json", json.as_bytes()),
+        ("model.json", geometry),
+        ("skin.png", b"skin"),
+        ("voice/local/对话 A.ogg", b"audio"),
+        ("voice/local/large.ogg", &large),
+        ("voice/local/sub/no.ogg", b"nested"),
+        ("sounds/no.ogg", b"default"),
+        ("voice/local/no.wav", b"wav"),
+    ];
+    let folder = dir.join("a");
+    for (name, bytes) in files {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let names: Vec<_> = files
+        .iter()
+        .map(|(name, data)| (format!("wrap/{name}"), *data))
+        .collect();
+    let archive = dir.join("b.zip");
+    zip(
+        &archive,
+        &names
+            .iter()
+            .map(|(name, data)| (name.as_str(), *data))
+            .collect::<Vec<_>>(),
+    );
+    for source in [
+        Source::Folder(folder),
+        Source::Zip {
+            archive,
+            root: "wrap/".into(),
+        },
+    ] {
+        let manifest = Manifest::parse(&source.manifest().unwrap()).unwrap();
+        assert!(
+            !manifest
+                .read_source(&source, false)
+                .unwrap()
+                .contains_key("voice/local/对话 A.ogg")
+        );
+        let inspect = Manifest::parse(&source.manifest().unwrap())
+            .unwrap()
+            .load(&source, ModelRead::Inspect, None)
+            .unwrap();
+        assert!(
+            !inspect
+                .files
+                .keys()
+                .any(|path| path.ends_with(".ogg") || path.ends_with(".png"))
+        );
+        assert_eq!(
+            inspect.pack.sounds,
+            [("对话 A".into(), "voice/local/对话 A.ogg".into())].into()
+        );
+        let assets = manifest.read_source(&source, true).unwrap();
+        let (pack, _) = Pack::build(manifest, &assets, None).unwrap();
+        assert_eq!(
+            pack.sounds,
+            [("对话 A".into(), "voice/local/对话 A.ogg".into())].into()
+        );
+        assert_eq!(assets[&pack.sounds["对话 A"]], b"audio");
+    }
+}
+
+/// Inspection can index a ZIP clip even when decompressing its payload would fail its checksum.
+#[test]
+fn inspecting_a_zip_never_reads_the_sound_payload() {
+    use voxel_ysm::pack::{Manifest, ModelRead};
+    let dir = temp("sound-index");
+    let archive = dir.join("model.zip");
+    let index = manifest("Inspection");
+    let marker = b"unique-audio-payload";
+    let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    let stored = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in [
+        ("ysm.json", index.as_bytes()),
+        ("models/main.json", br#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"texture_width":16,"texture_height":16},"bones":[{"name":"Head"}]}]}"#.as_slice()),
+        ("textures/skin.png", b"skin"),
+        ("sounds/cue.ogg", marker.as_slice()),
+    ] {
+        writer.start_file(name, stored).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    drop(writer.finish().unwrap());
+    let mut data = fs::read(&archive).unwrap();
+    let offset = data
+        .windows(marker.len())
+        .position(|bytes| bytes == marker)
+        .unwrap();
+    data[offset] ^= 0xff;
+    fs::write(&archive, data).unwrap();
+    let source = Source::Zip {
+        archive,
+        root: String::new(),
+    };
+    let load = |mode| {
+        Manifest::parse(index.as_bytes())
+            .unwrap()
+            .load(&source, mode, None)
+            .unwrap()
+    };
+    let inspected = load(ModelRead::Inspect);
+    assert_eq!(inspected.pack.sounds["cue"], "sounds/cue.ogg");
+    assert!(!inspected.files.contains_key("sounds/cue.ogg"));
+    let worn = load(ModelRead::Wear);
+    assert!(worn.pack.sounds.is_empty());
+    assert!(!worn.files.contains_key("sounds/cue.ogg"));
+}

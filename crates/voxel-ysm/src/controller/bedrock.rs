@@ -21,6 +21,9 @@ pub(super) enum Outcome {
 /// A Bedrock controller in progress.
 #[derive(TypedBuilder)]
 pub(super) struct BedrockRun {
+    /// Lifetime shared by this state's entry, exit and declared sound effects.
+    #[builder(default)]
+    sound_owner: Option<Arc<()>>,
     /// The controller.
     def: Arc<BedrockController>,
     /// The state it is in; `None` before it starts, or when its initial state is missing.
@@ -60,6 +63,7 @@ impl BedrockRun {
         depth: u8,
         frame: &mut Frame<'_, '_>,
     ) -> Outcome {
+        frame.env.sound_context(&mut self.sound_owner);
         let def = Arc::clone(&self.def);
         // Whether it entered a state this frame, which a ysm-builtin state's blend is for.
         let mut entered = false;
@@ -96,9 +100,6 @@ impl BedrockRun {
             }
             if let Some(seen) = self.visited.get_mut(next) {
                 *seen = true;
-            }
-            for program in &state.on_exit {
-                program.eval(frame.env);
             }
             self.enter(next, all, frame);
             entered = true;
@@ -142,6 +143,7 @@ impl BedrockRun {
         }
         self.mix.reset(work.0.len());
         for (i, layer) in self.layers.iter_mut().enumerate() {
+            frame.env.sound_context(&mut self.sound_owner);
             let animation = state.and_then(|state| state.animations.get(i));
             let on = animation.is_some_and(|animation| {
                 animation.found.is_some()
@@ -157,6 +159,19 @@ impl BedrockRun {
         }
     }
 
+    /// Runs nested exit handlers from the innermost state outward under the transition's new scope.
+    fn exit(&mut self, frame: &mut Frame<'_, '_>) {
+        if let Some(mut child) = self.child.take() {
+            child.exit(frame);
+        }
+        if let Some(previous) = self.state.and_then(|i| self.def.states.get(i))
+        {
+            for program in &previous.on_exit {
+                program.eval(frame.env);
+            }
+        }
+    }
+
     /// Enters state `state`: runs its `on_entry`, starts its animations from the current
     /// pose and its child controller from its start.
     fn enter(
@@ -166,6 +181,10 @@ impl BedrockRun {
         frame: &mut Frame<'_, '_>,
     ) {
         let def = Arc::clone(&self.def);
+        self.sound_owner = None;
+        frame.env.sound_context(&mut self.sound_owner);
+        // The previous state is already silent; exit and entry effects share the incoming lifetime.
+        self.exit(frame);
         self.state = Some(state);
         let Some(state) = def.states.get(state) else {
             return;

@@ -94,6 +94,9 @@ pub(super) struct FilesFile {
     /// Optional model-relative directory of locale JSON files.
     #[serde(default)]
     pub language_path: Json,
+    /// Optional model-relative directory of Ogg clips.
+    #[serde(default)]
+    pub sound_path: Json,
 }
 
 /// The player model's files.

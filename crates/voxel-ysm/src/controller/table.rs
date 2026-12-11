@@ -265,7 +265,12 @@ impl TableReader<'_> {
                 State::builder()
                     .animations(self.animations(body, &place))
                     .transitions(self.transitions(body, &names, &place))
-                    .on_entry(self.scripts(body.get("on_entry"), &place))
+                    .on_entry(
+                        self.scripts(body.get("on_entry"), &place)
+                            .into_iter()
+                            .chain(Program::effects(body.get("sound_effects")))
+                            .collect(),
+                    )
                     .on_exit(self.scripts(body.get("on_exit"), &place))
                     .blend(Self::blend(body.get("blend_transition")))
                     .kind(self.kind(name, state, index, children))

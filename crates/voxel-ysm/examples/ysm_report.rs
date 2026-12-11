@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use voxel_ysm::library::{Entry, Library};
-use voxel_ysm::pack::{Fallback, Manifest, Pack, PackError};
+use voxel_ysm::pack::{Fallback, Manifest, ModelRead, PackError};
 
 /// The built-in model, whose animations complete the others'.
 const BUILTIN: &str =
@@ -16,11 +16,15 @@ const BUILTIN: &str =
 /// Builds the model `entry` names, as the game does.
 fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
     let manifest = Manifest::parse(&entry.source.manifest()?)?;
-    let files = manifest.read_source(&entry.source, true)?;
-    let (pack, diagnostics) = Pack::build(manifest, &files, Some(fallback))?;
+    let model =
+        manifest.load(&entry.source, ModelRead::Inspect, Some(fallback))?;
+    let (pack, diagnostics) = (model.pack, model.diagnostics);
     let animations = pack.animations.names().count();
     let bones = pack.main.skeleton.bones.len();
-    let mut report = format!("ok: {bones} bones, {animations} animations");
+    let mut report = format!(
+        "ok: {bones} bones, {animations} animations, {} sounds",
+        pack.sounds.len()
+    );
     let slots: Vec<String> = pack
         .controllers
         .slots

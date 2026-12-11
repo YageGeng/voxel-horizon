@@ -182,6 +182,12 @@ impl Variables {
 /// Everything a program reads and writes while it runs.
 #[derive(TypedBuilder)]
 pub struct Env<'a> {
+    /// Optional host queue for model sound operations.
+    #[builder(default)]
+    pub sounds: Option<&'a mut Vec<crate::sound::SoundEvent>>,
+    /// The playback lifetime of the program currently executing.
+    #[builder(default)]
+    pub(crate) sound_scope: crate::sound::SoundScope,
     /// The entity's variables.
     pub vars: &'a mut Variables,
     /// The entity's state this frame.
@@ -229,6 +235,34 @@ pub struct Actions {
     /// `ctrl.set_beginning_transition_length`: seconds the next animation blends in.
     #[builder(default)]
     pub transition: Option<f32>,
+}
+
+/// A controller instruction after its arguments have been evaluated.
+pub(crate) enum ControllerCommand<'a> {
+    Select(&'a Arc<str>, Option<LoopMode>),
+    Reload,
+    Reset,
+    Transition(f32),
+}
+
+/// A running controller applies each instruction before the script evaluates the next expression.
+pub(crate) type ControllerHandler<'a> =
+    dyn FnMut(ControllerCommand<'_>, &mut Env<'_>) + 'a;
+
+impl Actions {
+    /// Collects the most recent requests for callers that evaluate a program without a live controller.
+    fn record(&mut self, command: ControllerCommand<'_>) {
+        match command {
+            ControllerCommand::Select(name, mode) => {
+                self.animation = Some((Arc::clone(name), mode))
+            },
+            ControllerCommand::Reload => self.reload = true,
+            ControllerCommand::Reset => self.reset = true,
+            ControllerCommand::Transition(seconds) => {
+                self.transition = Some(seconds)
+            },
+        }
+    }
 }
 
 /// What a controller's programs read of its playback: `q.all_animations_finished`,
@@ -298,6 +332,26 @@ pub struct Program {
 }
 
 impl Program {
+    /// Builds anonymous playback statements directly from Bedrock effect objects, preserving literal names.
+    pub(crate) fn effects(
+        value: Option<&serde_json::Value>,
+    ) -> impl Iterator<Item = Self> {
+        value
+            .into_iter()
+            .flat_map(|v| {
+                v.as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(std::slice::from_ref(v))
+            })
+            .filter_map(|v| {
+                v.get("effect")?.as_str().filter(|name| !name.is_empty())
+            })
+            .map(|name| Self {
+                body: vec![Stmt::Sound(Arc::from(name))],
+                temps: 0,
+            })
+    }
+
     /// Compiles `src`, giving its `v.*` names slots in `layout`. Builtin names this runtime
     /// does not know compile to 0 and are added to `unknown`.
     pub fn compile(
@@ -325,7 +379,17 @@ impl Program {
     /// The program's value: what `return` gives, else its last expression statement's. The
     /// result is always finite; unset values and strings read 0.
     pub fn eval(&self, env: &mut Env<'_>) -> f32 {
-        let value = eval::Machine::new(env, self.temps).program(&self.body);
+        self.evaluate(env, None)
+    }
+
+    /// Runs controller commands inline so later expressions observe the active animation lifetime.
+    pub(crate) fn evaluate<'e>(
+        &self,
+        env: &'e mut Env<'_>,
+        controller: Option<&'e mut ControllerHandler<'e>>,
+    ) -> f32 {
+        let value =
+            eval::Machine::new(env, self.temps, controller).program(&self.body);
         let number = value.number();
         if number.is_finite() { number } else { 0. }
     }
