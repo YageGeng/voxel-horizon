@@ -12,12 +12,16 @@ use voxel_ysm::{EntityState, MainState};
 /// A pack whose skeleton is `Body`, `RightArm` and `Head` with child `Head2`, animated by
 /// `animations` (the JSON object under `"animations"`).
 fn pack(animations: &str) -> Arc<Pack> {
-    pack_with_arm(animations, None)
+    pack_with_arm(animations, None, &[])
 }
 
 /// [`pack`], plus first-person arms (a `RightArm` bone) animated by `arm_animations` when
-/// given.
-fn pack_with_arm(animations: &str, arm_animations: Option<&str>) -> Arc<Pack> {
+/// given, and the named model-relative function files.
+fn pack_with_arm(
+    animations: &str,
+    arm_animations: Option<&str>,
+    scripts: &[(&str, &str)],
+) -> Arc<Pack> {
     let manifest = if arm_animations.is_some() {
         br#"{"spec":2,"properties":{"origin_ver":"2.6.5"},
         "files":{"player":{"model":{"main":"main.json","arm":"arm.json"},
@@ -54,6 +58,11 @@ fn pack_with_arm(animations: &str, arm_animations: Option<&str>) -> Arc<Pack> {
             animation_file(arm_animations),
         );
     }
+    files.extend(
+        scripts.iter().map(|(path, script)| {
+            (path.to_string(), script.as_bytes().to_vec())
+        }),
+    );
     let (pack, diagnostics) =
         Pack::build(Manifest::parse(manifest).expect("manifest"), &files, None)
             .expect("builds");
@@ -454,7 +463,7 @@ fn arm_and_body_advance_separately() {
     let arm = r#"{"parallel0":{"loop":true,"bones":{"RightArm":{"rotation":
         ["ysm.second_order('hair', q.yaw_speed, 2, 0.3, 0)",0,0]}}}}"#;
     let mut body = Rig::new(SWAY);
-    let pack = pack_with_arm(SWAY, Some(arm));
+    let pack = pack_with_arm(SWAY, Some(arm), &[]);
     let mut both = Rig {
         animator: Animator::new(Arc::clone(&pack), 1),
         pack,
@@ -601,6 +610,7 @@ fn arm_bone_queries_read_the_arm_pose() {
         Some(
             r#"{"parallel0":{"loop":true,"bones":{"RightArm":{"rotation":["ysm.bone_rot('Head').x + 5",0,0]}}}}"#,
         ),
+        &[],
     );
     let mut animator = Animator::new(Arc::clone(&pack), 1);
     let (state, hand) = (
@@ -937,6 +947,214 @@ fn ramp() -> &'static str {
 fn coded(animations: &str, slot: &str, source: &str) -> Rig {
     let path = format!("functions/f@player_ctrl_{slot}.molang");
     Rig::with_controllers(animations, "{}", &[(path.as_str(), source)], None)
+}
+
+/// Every subscriber runs in filename order, before controllers and after the wearer's settings are restored.
+#[test]
+fn lifecycle_runs_once_per_wear_and_before_each_animation_update() {
+    let functions = [
+        ("functions/z@player_init.molang", "v.n = v.n + 1;"),
+        ("functions/b@player_update.molang", "v.n = v.n + 1;"),
+        (
+            "functions/a@player_update.molang",
+            "v.n = v.n * 2; return 3;",
+        ),
+        (
+            "functions/a@PLAYER_INIT.molang",
+            "v.n = v.roaming.saved; v.starts = v.starts + 1; v.skin = ysm.texture_name == 'blue'; return 3;",
+        ),
+        (
+            "functions/main@player_ctrl_post_main.molang",
+            "v.seen = v.n;",
+        ),
+    ];
+    let mut rig = Rig::with_controllers("{}", "{}", &functions, None);
+    rig.animator.set_variable("v.roaming.saved", 4.);
+    rig.animator.set_texture("blue");
+    rig.step(0.02);
+    assert_eq!(rig.animator.variable("v.skin"), Some(1.));
+    assert_eq!(rig.animator.variable("v.starts"), Some(1.));
+    assert_eq!(rig.animator.variable("v.seen"), Some(11.));
+    rig.step(0.02);
+    assert_eq!(rig.animator.variable("v.starts"), Some(1.));
+    assert_eq!(rig.animator.variable("v.seen"), Some(23.));
+
+    let mut worn_again = Rig::of(Arc::clone(&rig.pack));
+    worn_again.step(0.02);
+    assert_eq!(worn_again.animator.variable("v.starts"), Some(1.));
+    assert_eq!(worn_again.animator.variable("v.skin"), Some(0.));
+    assert_eq!(worn_again.animator.variable("v.seen"), Some(3.));
+}
+
+/// An init subscriber cannot change RNG or audio priority between the two first-person poses.
+#[test]
+fn first_person_order_is_independent_of_subscribers() {
+    use voxel_ysm::sound::SoundAction;
+
+    let body = r#"{"parallel0":{"timeline":{"0":"v.roll = math.random(1,100); ysm.play_sound(1,'body',2);"}}}"#;
+    let arm = r#"{"parallel0":{"timeline":{"0":"v.roll = math.random(1,100); ysm.play_sound(1,'arm',2);"}}}"#;
+    let state = EntityState::builder().first_person(true).build();
+    let hand = HandInput::default();
+    let frame = FrameInput::builder()
+        .state(&state)
+        .main_hand(&hand)
+        .off_hand(&hand)
+        .dt(0.01)
+        .build();
+    let sample = |scripts: &[(&str, &str)]| {
+        let mut animator =
+            Animator::new(pack_with_arm(body, Some(arm), scripts), 1);
+        animator.enable_sounds();
+        animator.update_player(&frame);
+        let names: Vec<_> = animator
+            .drain_sounds()
+            .map(|event| {
+                let SoundAction::Play(play) = event.action else {
+                    panic!("expected play")
+                };
+                play.name
+            })
+            .collect();
+        (animator.variable("v.roll").unwrap(), names)
+    };
+    let (roll, sounds) = sample(&[]);
+    assert_eq!(sounds, [Arc::from("arm"), Arc::from("body")]);
+    assert_eq!(
+        sample(&[("functions/a@player_init.molang", "return 0;")]),
+        (roll, sounds)
+    );
+    let (_, sounds) = sample(&[(
+        "functions/a@player_update.molang",
+        "ysm.play_sound(2,'event',2);",
+    )]);
+    assert_eq!(
+        sounds,
+        [Arc::from("event"), Arc::from("arm"), Arc::from("body")]
+    );
+}
+
+/// Controllers, arm timelines and config actions share roaming writes without sharing private variables.
+#[test]
+fn roaming_storage_is_authoritative_for_both_poses() {
+    let arm = r#"{"parallel0":{"loop":true,"timeline":{"0":"r.n = r.n + 1; v.private = 10;"},
+        "bones":{"RightArm":{"rotation":["r.n + v.private",0,0]}}}}"#;
+    let scripts = [
+        ("functions/a@player_init.molang", "r.n = 1; v.private = 90;"),
+        (
+            "functions/post@player_ctrl_post_main.molang",
+            "r.n = r.n + 1;",
+        ),
+    ];
+    let pack = pack_with_arm("{}", Some(arm), &scripts);
+    let config = Program::compile(
+        "r.n = r.n + 5; v.private = v.private + r.n;",
+        &mut pack.layout.clone(),
+        &mut Default::default(),
+    )
+    .unwrap();
+    let bone = pack
+        .arm
+        .as_ref()
+        .unwrap()
+        .skeleton
+        .find("RightArm")
+        .unwrap();
+    let mut animator = Animator::new(pack, 1);
+    let state = EntityState::builder().first_person(true).build();
+    let hand = HandInput::default();
+    let input = FrameInput::builder()
+        .state(&state)
+        .main_hand(&hand)
+        .off_hand(&hand)
+        .dt(0.01)
+        .build();
+    animator.update_player(&input);
+    assert_eq!(animator.variable("v.roaming.n"), Some(3.));
+    assert_eq!(animator.variable("v.private"), Some(90.));
+    near(
+        -animator
+            .arm_pose()
+            .unwrap()
+            .bone(bone)
+            .rotation
+            .x
+            .to_degrees(),
+        13.,
+    );
+    animator.run(&config);
+    assert_eq!(animator.variable("v.roaming.n"), Some(8.));
+    animator.update_player(&input);
+    assert_eq!(animator.variable("v.private"), Some(98.));
+    near(
+        -animator
+            .arm_pose()
+            .unwrap()
+            .bone(bone)
+            .rotation
+            .x
+            .to_degrees(),
+        27.,
+    );
+}
+
+/// A render clock can keep ticking while simulation is paused; headless callers default to their step.
+#[test]
+fn events_use_render_time_and_isolate_temporary_slots() {
+    let scripts = [
+        (
+            "functions/a@player_update.molang",
+            "t.scratch = 99; return t.scratch;",
+        ),
+        (
+            "functions/b@player_update.molang",
+            "v.previous = t.scratch ?? 7; v.fps = ysm.fps;",
+        ),
+    ];
+    let mut rig = Rig::with_controllers("{}", "{}", &scripts, None);
+    rig.step(1. / 60.);
+    near(rig.animator.variable("v.fps").unwrap(), 60.);
+    for (dt, expected) in [(1. / 120., 120.), (0., 0.), (f32::NAN, 0.)] {
+        let frame = FrameInput::builder()
+            .state(&rig.state)
+            .main_hand(&rig.main_hand)
+            .off_hand(&rig.off_hand)
+            .dt(0.)
+            .render_dt(dt)
+            .build();
+        rig.animator.update(&frame);
+        near(rig.animator.variable("v.fps").unwrap(), expected);
+        assert_eq!(rig.animator.variable("v.previous"), Some(7.));
+    }
+}
+
+/// The installed wedding model updates wheel rotation with the actual frame duration and both init scripts.
+#[test]
+#[ignore = "requires YSM_WEDDING_MODEL pointing to the flower wedding model"]
+fn wedding_model_lifecycle() {
+    let dir =
+        std::env::var_os("YSM_WEDDING_MODEL").expect("set YSM_WEDDING_MODEL");
+    let (pack, _) = Pack::read_dir(std::path::Path::new(&dir)).expect("model");
+    assert_eq!(pack.controllers.events.init.len(), 2);
+    assert_eq!(pack.controllers.events.update.len(), 1);
+    let pack = Arc::new(pack);
+    for _ in 0..2 {
+        let mut rig = Rig::of(Arc::clone(&pack));
+        // The blink controller counts down a positive timer; its init script first resets this sentinel.
+        rig.animator.set_variable("v.blinkTickLeft", 9000.);
+        rig.walk(2.);
+        for (dt, expected) in [(0., 0.), (1. / 60., -2.), (1. / 30., -6.)] {
+            rig.state.delta_time = dt;
+            rig.step(dt);
+            near(
+                rig.animator.variable("v.roaming.wheelRocate").unwrap(),
+                expected,
+            );
+        }
+        assert!(
+            (0. ..=2000.)
+                .contains(&rig.animator.variable("v.blinkTickLeft").unwrap())
+        );
+    }
 }
 
 /// A function controller's return code plays, stops, pauses or hands the slot on.

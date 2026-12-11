@@ -42,6 +42,17 @@ fn build(entry: &Entry, fallback: &Fallback) -> Result<String, PackError> {
         report.push_str("\n    controller slots: ");
         report.push_str(&slots.join(", "));
     }
+    let events = &pack.controllers.events;
+    if !events.init.is_empty() || !events.update.is_empty() {
+        use std::fmt::Write as _;
+        write!(
+            report,
+            "\n    player events: {} init, {} update",
+            events.init.len(),
+            events.update.len()
+        )
+        .expect("writing to a String");
+    }
     if let Some(summary) = diagnostics.summary() {
         report.push_str("\n    ");
         report.push_str(&summary);

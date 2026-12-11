@@ -100,18 +100,37 @@ impl ModelReader<'_> {
             OptionalFile<'_>,
         ) -> Result<(), LibraryError>,
     ) {
+        let Ok(()) =
+            self.visit_files(dir, suffix, |name, path, size, entry| {
+                if let Err(error) = visit(name, path, size, entry) {
+                    tracing::warn!(
+                        "skipping optional model file {path}: {error}"
+                    );
+                }
+                Ok::<_, std::convert::Infallible>(())
+            });
+    }
+
+    /// Keeps the directory open for the whole visit. Unavailable asset directories are skipped;
+    /// once a regular file is found, its consumer decides whether a failed read stops the load.
+    pub(super) fn visit_files<E>(
+        &mut self,
+        dir: &str,
+        suffix: &str,
+        mut visit: impl FnMut(&str, &str, u64, OptionalFile<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
         let folder = match self {
             Self::Folder(root) => match AssetFolder::open(root, dir) {
                 Ok(folder) => Some(folder),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return;
+                    return Ok(());
                 },
                 Err(error) => {
                     tracing::warn!(
                         "skipping model asset directory {}: {error}",
                         root.join(dir).display()
                     );
-                    return;
+                    return Ok(());
                 },
             },
             Self::Zip { .. } => None,
@@ -130,7 +149,7 @@ impl ModelReader<'_> {
             Ok(paths) => paths,
             Err(error) => {
                 tracing::warn!("skipping model asset directory {dir}: {error}");
-                return;
+                return Ok(());
             },
         };
         for path in paths {
@@ -154,17 +173,14 @@ impl ModelReader<'_> {
                 },
                 _ => unreachable!("folder opened before enumeration"),
             };
-            let result = entry
-                .size()
-                .map_err(|source| LibraryError::Io {
-                    file: path.clone(),
-                    source,
-                })
-                .and_then(|size| visit(code, &path, size, entry));
-            if let Err(error) = result {
-                tracing::warn!("skipping optional model file {path}: {error}");
+            match entry.size() {
+                Ok(size) => visit(code, &path, size, entry)?,
+                Err(error) => {
+                    tracing::warn!("skipping model file {path}: {error}")
+                },
             }
         }
+        Ok(())
     }
 
     /// Lists direct children; folder and archive paths are relative to the same model.
@@ -243,10 +259,17 @@ impl ModelReader<'_> {
     ) -> Result<Vec<u8>, LibraryError> {
         match self {
             Self::Folder(root) => {
-                let bytes = if Source::inside(name) {
-                    std::fs::read(root.join(name))
-                } else {
+                let bytes = if !Source::inside(name) {
                     Err(std::io::ErrorKind::InvalidInput.into())
+                } else if let Some((dir, file)) = name.rsplit_once('/')
+                    && file.ends_with(".molang")
+                {
+                    // The model's script directory can change between discovery and loading.
+                    AssetFolder::open(root, dir)
+                        .and_then(|folder| folder.read(file, *budget))
+                        .inspect(|bytes| *budget -= bytes.len() as u64)
+                } else {
+                    std::fs::read(root.join(name))
                 };
                 bytes.map_err(|source| LibraryError::Io {
                     file: name.to_owned(),

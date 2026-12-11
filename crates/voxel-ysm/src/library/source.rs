@@ -57,6 +57,17 @@ impl Source {
                 );
             }
             if let Some(manifest) = manifest {
+                if let Some(dir) = manifest.function_dir() {
+                    reader.visit_files(
+                        dir,
+                        ".molang",
+                        |_, path, _, entry| {
+                            entry.read(path, &mut budget).map(|script| {
+                                files.bytes.insert(path.to_owned(), script);
+                            })
+                        },
+                    )?;
+                }
                 reader.dictionaries(manifest, &mut budget, |_, path, bytes| {
                     files.bytes.insert(path.to_owned(), bytes);
                 });
@@ -134,6 +145,20 @@ impl Source {
     /// none when there is no such folder.
     pub fn list(&self, dir: &str) -> Result<Vec<String>, LibraryError> {
         self.with_reader(|reader| reader.list(dir))
+    }
+
+    /// Appends direct regular script files from the configured model directory.
+    pub(crate) fn list_scripts(
+        &self,
+        dir: &str,
+        files: &mut Vec<String>,
+    ) -> Result<(), LibraryError> {
+        self.with_reader(|reader| {
+            reader.visit_files(dir, ".molang", |_, path, _, _| {
+                files.push(path.to_owned());
+                Ok(())
+            })
+        })
     }
 
     /// Reads the model's `ysm.json`.

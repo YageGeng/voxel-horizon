@@ -16,6 +16,8 @@ const FULL: f32 = 20.;
 pub(super) enum Builtin {
     /// `q.anim_time`: the sampled animation's local time.
     AnimTime,
+    /// The real frame rate, independent of the simulation clock.
+    FrameRate,
     /// A field of [`EntityState`].
     State(fn(&EntityState) -> f32),
     /// `ctrl.<state>`: 1 while the main state is this one; `None` for states this game never
@@ -49,6 +51,7 @@ impl Builtin {
             "ysm.texture_name" => return Some(Self::Texture),
             "q.life_time" => |s| s.life_time,
             "q.delta_time" | "ysm.time_delta" => |s| s.delta_time,
+            "ysm.fps" => return Some(Self::FrameRate),
             "q.ground_speed" | "ysm.ground_speed2" => |s| s.ground_speed,
             "q.vertical_speed" => |s| s.vertical_speed,
             "q.yaw_speed" => |s| s.yaw_speed,
@@ -99,6 +102,10 @@ impl Builtin {
     pub(super) fn value(self, env: &Env<'_>) -> Value {
         match self {
             Self::AnimTime => Value::Number(env.anim_time),
+            Self::FrameRate => Value::Number(match env.render_dt.recip() {
+                fps if fps.is_finite() && fps > 0. => fps,
+                _ => 0.,
+            }),
             Self::State(read) => Value::Number(read(env.state)),
             Self::Ctrl(ctrl) => Value::from(ctrl == Some(env.main)),
             Self::Playback(read) => Value::from(read(&env.ctrl)),

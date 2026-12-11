@@ -25,7 +25,7 @@ pub use select::HandInput;
 use select::{Found, HandAnimations, Side};
 use slot::{Builtin, Choice, Group, Slot, SlotKey};
 pub(crate) use table::TableReader;
-pub use table::{BedrockController, ControllerSlot, Controllers};
+pub use table::{BedrockController, ControllerSlot, Controllers, PlayerEvents};
 
 /// How the main, hold and use controllers blend a new animation in: over a tenth of a
 /// second.
@@ -46,8 +46,11 @@ pub struct FrameInput<'a> {
     pub main_hand: &'a HandInput,
     /// The off (left) hand.
     pub off_hand: &'a HandInput,
-    /// Seconds since the last frame.
+    /// Simulation seconds advanced by this frame.
     pub dt: f32,
+    /// Real seconds between rendered frames. Headless callers may use their frame step.
+    #[builder(default = *dt)]
+    pub render_dt: f32,
     /// Whether moving leaves the roulette's extra animation playing.
     #[builder(default)]
     pub extra_locked: bool,
@@ -62,6 +65,15 @@ pub struct FrameInput<'a> {
     build_method(vis = "")
 )]
 pub struct Animator {
+    /// Lifecycle handlers start on the first body update, after saved settings are restored.
+    #[builder(default)]
+    initialized: bool,
+    /// Local sounds started outside an animation live with this wearer.
+    #[builder(default)]
+    event_sound_owner: Option<Arc<()>>,
+    /// Last measured render interval, also available to roulette scripts between updates.
+    #[builder(default)]
+    render_dt: f32,
     /// Ordered playback requests, enabled only for a host that drains them.
     #[builder(default)]
     sounds: Option<Vec<crate::sound::SoundEvent>>,
@@ -312,6 +324,10 @@ impl Animator {
     /// the arms' variables, as a config option does.
     pub fn run(&mut self, program: &Program) {
         let state = EntityState::default();
+        // Config scripts also update each pose's private variables. Both evaluations start
+        // with the same roaming inputs; only the body's evaluation commits shared writes.
+        self.arm_vars
+            .snapshot_roaming(&self.vars, &self.pack.layout);
         for (i, vars) in
             [&mut self.vars, &mut self.arm_vars].into_iter().enumerate()
         {
@@ -319,6 +335,7 @@ impl Animator {
                 .sounds(if i == 0 { self.sounds.as_mut() } else { None })
                 .vars(vars)
                 .state(&state)
+                .render_dt(self.render_dt)
                 .main(self.main_state)
                 .anim_time(0.)
                 .rng(&mut self.rng)
@@ -329,8 +346,26 @@ impl Animator {
         }
     }
 
-    /// Runs the body's controllers for one frame and turns the head to the view.
+    /// Samples the worn player's body and, in first person, the arms exactly once for this frame.
+    pub fn update_player(&mut self, input: &FrameInput<'_>) -> &Pose {
+        self.update_frame(
+            input,
+            input.state.first_person && self.pack.arm.is_some(),
+        )
+    }
+
+    /// Runs the player's lifecycle events and body controllers, then turns the head to the view.
     pub fn update(&mut self, input: &FrameInput<'_>) -> &Pose {
+        self.update_frame(input, false)
+    }
+
+    /// Runs player events, samples the authoritative body, then lets visible arms read its writes.
+    fn update_frame(
+        &mut self,
+        input: &FrameInput<'_>,
+        sample_arms: bool,
+    ) -> &Pose {
+        self.render_dt = input.render_dt;
         let state = input.state;
         if !state.first_person && self.arm_sounds_active {
             for slot in &mut self.arm_slots {
@@ -371,6 +406,7 @@ impl Animator {
             .sounds(self.sounds.as_mut())
             .vars(&mut self.vars)
             .state(input.state)
+            .render_dt(input.render_dt)
             .main(main_state)
             .anim_time(0.)
             .rng(&mut self.rng)
@@ -382,6 +418,14 @@ impl Animator {
             })
             .hands([input.main_hand, input.off_hand])
             .build();
+        env.ctrl.extra_playing = extra;
+        self.pack.controllers.events.run(
+            &mut env,
+            !self.initialized,
+            &mut self.event_sound_owner,
+        );
+        self.initialized = true;
+        let body_start = env.sounds.as_ref().map_or(0, |queue| queue.len());
         let mut frame = Frame {
             env: &mut env,
             dt: input.dt,
@@ -418,7 +462,6 @@ impl Animator {
             .controllers(&self.pack.controllers.all)
             .animations(&self.pack.animations)
             .build();
-        frame.env.ctrl.extra_playing = extra;
         for slot in &mut self.slots {
             slot.tick(&choice, &mut frame, work);
             // An extra animation pauses the main one; once it ends the main one carries on.
@@ -426,7 +469,8 @@ impl Animator {
                 self.extra.tick(Want::Keep, false, &mut frame, work, None);
             }
         }
-        self.committed.clone_from(work);
+        // Keep both pose buffers allocated across frames.
+        self.committed.0.clone_from(&work.0);
         let pitch = input.state.head_pitch.to_radians();
         let yaw = input
             .state
@@ -439,6 +483,22 @@ impl Animator {
                 pose.rotation.y += yaw;
             }
         }
+        if sample_arms {
+            let body_count = self
+                .sounds
+                .as_ref()
+                .map_or(0, |queue| queue.len() - body_start);
+            self.update_arm(input);
+            // Audio has an established first-person priority: pending and lifecycle requests,
+            // then arm requests, then body requests. Keep order within each group.
+            if let Some(batch) = self
+                .sounds
+                .as_mut()
+                .and_then(|queue| queue.get_mut(body_start..))
+            {
+                batch.rotate_left(body_count);
+            }
+        }
         &self.pose
     }
 
@@ -446,14 +506,17 @@ impl Animator {
     /// model.
     pub fn update_arm(&mut self, input: &FrameInput<'_>) -> Option<&Pose> {
         let arm = self.pack.arm.as_ref()?;
+        self.render_dt = input.render_dt;
         self.arm_sounds_active = self.sounds.is_some();
         let bones = arm.skeleton.bones.len();
         self.arm_vars.begin(input.dt);
-        self.arm_committed.clone_from(&self.arm_pose);
+        self.arm_committed.0.clone_from(&self.arm_pose.0);
         let mut env = Env::builder()
             .sounds(self.sounds.as_mut())
             .vars(&mut self.arm_vars)
+            .roaming_vars(&mut self.vars)
             .state(input.state)
+            .render_dt(input.render_dt)
             .main(self.main_state)
             .anim_time(0.)
             .rng(&mut self.rng)

@@ -47,6 +47,8 @@ pub(super) enum BinOp {
 pub(super) enum Target {
     /// An entity variable slot.
     Var(u16),
+    /// A wearer-wide entity variable shared by body and arm programs.
+    Roaming(u16),
     /// A temporary slot of this program.
     Temp(u16),
 }
@@ -55,8 +57,7 @@ pub(super) enum Target {
 #[derive(Clone, Debug)]
 pub(super) enum Expr {
     Const(Value),
-    Var(u16),
-    Temp(u16),
+    Read(Target),
     Builtin(Builtin),
     Call(Function, Vec<Expr>),
     /// Component 0, 1 or 2 (`.x`, `.y`, `.z`) of a vector; anything else gives unset.
@@ -103,14 +104,13 @@ impl Expr {
     fn assigned(&self, out: &mut BTreeSet<u16>) {
         match self {
             Self::Assign(target, value) => {
-                if let Target::Var(slot) = target {
+                if let Target::Var(slot) | Target::Roaming(slot) = target {
                     out.insert(*slot);
                 }
                 value.assigned(out);
             },
             Self::Const(_)
-            | Self::Var(_)
-            | Self::Temp(_)
+            | Self::Read(_)
             | Self::Builtin(_)
             | Self::Bone(..)
             | Self::HandTest(_) => {},
@@ -402,11 +402,8 @@ impl<'a> Parser<'a> {
                 "=" => {
                     let rhs = self.expr(r_bp)?;
                     match lhs {
-                        Expr::Var(slot) => {
-                            Expr::Assign(Target::Var(slot), Box::new(rhs))
-                        },
-                        Expr::Temp(slot) => {
-                            Expr::Assign(Target::Temp(slot), Box::new(rhs))
+                        Expr::Read(target) => {
+                            Expr::Assign(target, Box::new(rhs))
                         },
                         // Writes to names this runtime ignores still run their right side.
                         _ => rhs,
@@ -647,11 +644,18 @@ impl<'a> Parser<'a> {
             return Ok(expr);
         }
         if name.starts_with("v.") {
-            return Ok(Expr::Var(self.layout.slot(&name)));
+            let slot = self.layout.slot(&name);
+            return Ok(Expr::Read(if name.starts_with("v.roaming.") {
+                Target::Roaming(slot)
+            } else {
+                Target::Var(slot)
+            }));
         }
         if name.starts_with("t.") {
             let next = u16::try_from(self.temps.len()).unwrap_or(u16::MAX);
-            return Ok(Expr::Temp(*self.temps.entry(name).or_insert(next)));
+            return Ok(Expr::Read(Target::Temp(
+                *self.temps.entry(name).or_insert(next),
+            )));
         }
         // Context queries and user functions come with later sub-projects.
         if name.starts_with("c.") || name.starts_with("fn.") {

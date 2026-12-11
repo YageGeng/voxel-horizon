@@ -143,6 +143,11 @@ impl Manifest {
         Self::asset_dir(&self.0.files.sound_path, "sounds")
     }
 
+    /// The directory containing this model's controller and lifecycle scripts.
+    pub(crate) fn function_dir(&self) -> Option<&str> {
+        Self::asset_dir(&self.0.files.function_path, "functions")
+    }
+
     /// Resolves an optional asset directory relative to this model's root.
     fn asset_dir<'a>(value: &'a Json, default: &'a str) -> Option<&'a str> {
         let dir = match value {
@@ -200,7 +205,7 @@ impl Manifest {
         source: &Source,
         mode: Option<ModelRead>,
     ) -> Result<ModelFiles, LibraryError> {
-        let mut required = self.files_in(source)?;
+        let mut required = self.declared_files_in(source)?;
         if mode != Some(ModelRead::Wear) {
             required.retain(|file| {
                 file.ends_with(".json") || file.ends_with(".molang")
@@ -215,6 +220,18 @@ impl Manifest {
         &self,
         source: &Source,
     ) -> Result<Vec<String>, LibraryError> {
+        let mut files = self.declared_files_in(source)?;
+        if let Some(dir) = self.function_dir() {
+            source.list_scripts(dir, &mut files)?;
+        }
+        Ok(files)
+    }
+
+    /// Collects the manifest's declared assets before discovering any script directory entries.
+    fn declared_files_in(
+        &self,
+        source: &Source,
+    ) -> Result<Vec<String>, LibraryError> {
         let mut missing = Vec::new();
         for path in self.0.files.player.controllers() {
             if !source.contains(path)? {
@@ -223,12 +240,6 @@ impl Manifest {
         }
         let mut files = self.files();
         files.retain(|file| !missing.contains(&file.as_str()));
-        files.extend(
-            source
-                .list("functions")?
-                .into_iter()
-                .filter(|file| file.ends_with(".molang")),
-        );
         Ok(files)
     }
 
@@ -532,7 +543,8 @@ impl Pack {
     ) -> Result<(Self, Diagnostics), PackError> {
         let metadata = manifest.metadata();
         let languages = Languages::from_files(&manifest, files);
-        let Manifest(index) = manifest;
+        let function_dir = manifest.function_dir();
+        let Manifest(index) = &manifest;
         let read = |file: &str| {
             files.get(file).ok_or_else(|| PackError::MissingFile {
                 file: file.to_owned(),
@@ -637,9 +649,11 @@ impl Pack {
             .build()
             .read(
                 controller_files,
-                files
-                    .iter()
-                    .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+                files.iter().filter_map(|(path, bytes)| {
+                    let (dir, file) = path.rsplit_once('/')?;
+                    (Some(dir) == function_dir && file.ends_with(".molang"))
+                        .then_some((path.as_str(), bytes.as_slice()))
+                }),
             );
         let roulette = RouletteReader {
             layout: &mut layout,
@@ -651,6 +665,16 @@ impl Pack {
             &index.properties.extra_animation_classify,
             &index.properties.extra_animation_buttons,
         );
+        if !controllers.events.init.is_empty()
+            || !controllers.events.update.is_empty()
+        {
+            tracing::debug!(
+                "loaded {} player_init and {} player_update handlers for model {}",
+                controllers.events.init.len(),
+                controllers.events.update.len(),
+                metadata.name
+            );
+        }
         let textures = player.textures().map(str::to_owned).collect();
         let pack = Self::builder()
             .sounds(sounds)

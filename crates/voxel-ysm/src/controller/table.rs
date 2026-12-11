@@ -1,5 +1,5 @@
 //! A model's own controllers: its Bedrock controller files and `@player_ctrl_<slot>`
-//! function files, read into a table of the slots they drive.
+//! function files, plus the lifecycle events that run before the animation slots.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use super::select::Found;
 use super::slot::SlotKey;
 use crate::animation::AnimationSet;
 use crate::geometry::Skeleton;
-use crate::molang::{Program, VariableLayout};
+use crate::molang::{Env, Program, VariableLayout};
 
 /// The state a Bedrock controller starts in when it names none.
 const DEFAULT_STATE: &str = "default";
@@ -33,6 +33,39 @@ pub struct Controllers {
     pub slots: Vec<ControllerSlot>,
     /// Every Bedrock controller read, which child states refer to by index.
     pub(crate) all: Vec<Arc<BedrockController>>,
+    /// Lifecycle handlers in model-relative filename order, shared by all wearers.
+    pub events: PlayerEvents,
+}
+
+/// All subscribers run for each event; return ends only the current handler.
+#[derive(Clone, Debug, Default)]
+pub struct PlayerEvents {
+    /// Runs once with the new wearer's restored configuration and first frame state.
+    pub init: Vec<Program>,
+    /// Runs before animation controllers on each body update, including the first.
+    pub update: Vec<Program>,
+}
+
+impl PlayerEvents {
+    /// Runs the pre-animation phase once per body update, after the wearer's settings are restored.
+    pub(super) fn run(
+        &self,
+        env: &mut Env<'_>,
+        first_frame: bool,
+        sound_owner: &mut Option<Arc<()>>,
+    ) {
+        let init = if first_frame {
+            self.init.as_slice()
+        } else {
+            &[]
+        };
+        if !init.is_empty() || !self.update.is_empty() {
+            env.sound_context(sound_owner);
+            for handler in init.iter().chain(&self.update) {
+                handler.eval(env);
+            }
+        }
+    }
 }
 
 /// One slot the model drives, and with what.
@@ -174,32 +207,27 @@ impl TableReader<'_> {
                     .push(format!("controller {name} drives no slot")),
             }
         }
-        self.functions(functions, &mut slots);
+        let events = self.functions(functions, &mut slots);
         Controllers {
             slots: slots.into_values().collect(),
             all,
+            events,
         }
     }
 
-    /// Adds the `@player_ctrl_<slot>` functions among `functions` to `slots`: the first
-    /// file by path wins an event.
+    /// Collects every lifecycle subscriber; a controller slot keeps its first file by path.
     fn functions<'f>(
         &mut self,
         functions: impl IntoIterator<Item = (&'f str, &'f [u8])>,
         slots: &mut BTreeMap<SlotKey, ControllerSlot>,
-    ) {
-        let mut functions: Vec<_> = functions
-            .into_iter()
-            .filter(|(path, _)| {
-                path.starts_with("functions/") && path.ends_with(".molang")
-            })
-            .collect();
+    ) -> PlayerEvents {
+        let mut events = PlayerEvents::default();
+        let mut functions: Vec<_> = functions.into_iter().collect();
         functions.sort_unstable_by_key(|(path, _)| *path);
         let mut taken = BTreeSet::new();
         for (path, bytes) in functions {
-            let stem = path
-                .trim_start_matches("functions/")
-                .trim_end_matches(".molang");
+            let filename = path.rsplit('/').next().unwrap_or(path);
+            let stem = filename.trim_end_matches(".molang");
             let Some((_, event)) = stem.split_once('@') else {
                 self.report.push(format!(
                     "function {path}: fn.* functions are not supported"
@@ -207,9 +235,22 @@ impl TableReader<'_> {
                 continue;
             };
             let event = event.to_lowercase();
+            let subscribers = match event.as_str() {
+                "player_init" => Some(&mut events.init),
+                "player_update" => Some(&mut events.update),
+                _ => None,
+            };
+            if let Some(subscribers) = subscribers {
+                if let Some(program) =
+                    self.compile(&String::from_utf8_lossy(bytes), path)
+                {
+                    subscribers.push(program);
+                }
+                continue;
+            }
             let Some(key) = SlotKey::of_event(&event) else {
                 self.report.push(format!(
-                    "function {path}: event {event} is not a controller slot"
+                    "function {path}: unsupported event {event}"
                 ));
                 continue;
             };
@@ -229,6 +270,7 @@ impl TableReader<'_> {
                 .or_insert_with(|| ControllerSlot::empty(key))
                 .coded = Some(Arc::new(program));
         }
+        events
     }
 
     /// Reads the controller `name` from `json`; child states look their controllers up

@@ -296,14 +296,11 @@ impl AvatarRoot {
                 .main_hand(main_hand)
                 .off_hand(off_hand)
                 .dt(dt)
+                .render_dt(context.render_dt())
                 .extra_locked(context.extra_locked())
                 .build();
             let root = &mut *root;
-            // Only first person shows the arm model.
-            if state.first_person {
-                root.animator.update_arm(&input);
-            }
-            let pose = root.animator.update(&input);
+            let pose = root.animator.update_player(&input);
             let skeleton = &root.pack.main.skeleton;
             for (index, &entity) in (0u16..).zip(&root.bones) {
                 if let Ok(mut bone) = bones.get_mut(entity) {

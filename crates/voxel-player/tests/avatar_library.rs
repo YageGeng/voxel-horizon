@@ -37,6 +37,35 @@ fn startup_loads_the_saved_model() {
     assert_eq!(worn(&mut app), ["Copy"]);
 }
 
+/// The normal wearing path reports the render rate even when the virtual animation clock is paused.
+#[test]
+fn avatar_events_read_the_real_frame_rate() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let dir = common::avatar_models("render-clock");
+    let scripts = dir.join("copy/functions");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("clock@player_update.molang"),
+        "v.rate = ysm.fps; v.sim = q.delta_time;",
+    )
+    .unwrap();
+    let mut app = app(&dir, "copy");
+    settle(&mut app);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(20),
+    ));
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    app.update();
+    let world = app.world_mut();
+    let avatar = world.query::<&AvatarRoot>().single(world).unwrap();
+    assert_eq!(avatar.animator().variable("v.sim"), Some(0.));
+    assert!(
+        (avatar.animator().variable("v.rate").unwrap() - 50.).abs() < 0.001
+    );
+}
+
 /// A saved model that is gone gives way to the default model, which is then saved.
 #[test]
 fn missing_saved_model_falls_back_to_default() {

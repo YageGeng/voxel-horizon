@@ -43,19 +43,25 @@ impl<'e, 'a> Machine<'e, 'a> {
         temps: u16,
         controller: Option<&'e mut ControllerHandler<'e>>,
     ) -> Self {
+        let mut slots = std::mem::take(&mut env.vars.temps);
+        slots.resize(usize::from(temps), Value::Unset);
         Self {
             env,
             controller,
-            temps: vec![Value::Unset; usize::from(temps)],
+            temps: slots,
         }
     }
 
     /// The program's value: `return`'s, else the last expression statement's.
-    pub(super) fn program(&mut self, body: &[Stmt]) -> Value {
-        match self.statements(body) {
+    pub(super) fn program(mut self, body: &[Stmt]) -> Value {
+        let result = match self.statements(body) {
             Ok(value) | Err(Escape::Return(value)) => value,
             Err(Escape::Break | Escape::Continue) => Value::Unset,
-        }
+        };
+        // Drop temporary values on every exit and return the allocation to its owning pose.
+        self.temps.clear();
+        self.env.vars.temps = self.temps;
+        result
     }
 
     /// Runs `body` in order; its value is the last expression statement's.
@@ -90,8 +96,14 @@ impl<'e, 'a> Machine<'e, 'a> {
     fn eval(&mut self, expr: &Expr) -> Result<Value, Escape> {
         Ok(match expr {
             Expr::Const(value) => value.clone(),
-            Expr::Var(slot) => self.env.vars.get(*slot),
-            Expr::Temp(slot) => self
+            Expr::Read(Target::Var(slot)) => self.env.vars.get(*slot),
+            Expr::Read(Target::Roaming(slot)) => self
+                .env
+                .roaming_vars
+                .as_deref()
+                .unwrap_or(self.env.vars)
+                .get(*slot),
+            Expr::Read(Target::Temp(slot)) => self
                 .temps
                 .get(usize::from(*slot))
                 .cloned()
@@ -160,6 +172,12 @@ impl<'e, 'a> Machine<'e, 'a> {
                 let value = self.eval(rhs)?;
                 match *target {
                     Target::Var(slot) => self.env.vars.set(slot, value.clone()),
+                    Target::Roaming(slot) => self
+                        .env
+                        .roaming_vars
+                        .as_deref_mut()
+                        .unwrap_or(self.env.vars)
+                        .set(slot, value.clone()),
                     Target::Temp(slot) => {
                         if let Some(cell) =
                             self.temps.get_mut(usize::from(slot))

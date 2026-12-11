@@ -284,6 +284,101 @@ fn listing_reads_folders_and_zips() {
     }
 }
 
+/// Folder and ZIP wearers discover the same custom scripts, isolate malformed handlers and update both views once.
+#[test]
+fn lifecycle_scripts_in_a_custom_function_directory() {
+    use std::sync::Arc;
+    use voxel_ysm::EntityState;
+    use voxel_ysm::controller::{Animator, FrameInput, HandInput};
+    use voxel_ysm::pack::{Manifest, ModelRead};
+
+    let dir = temp("lifecycle");
+    let model = dir.join("model");
+    let files: &[(&str, &[u8])] = &[
+        ("ysm.json", br#"{"spec":2,"files":{"function_path":"custom/scripts/","player":{
+            "model":{"main":"geo.json","arm":"geo.json"},"animation":{"fp_arm":"arm.json"}}}}"#),
+        ("geo.json", br#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{
+            "texture_width":16,"texture_height":16},"bones":[{"name":"RightArm","pivot":[0,0,0]}]}]}"#),
+        ("arm.json", br#"{"animations":{"parallel0":{"loop":true,"bones":{"RightArm":{
+            "rotation":["v.roaming.n + v.private",0,0]}}}}}"#),
+        ("custom/scripts/seed@player_init.molang", b"v.private = 100; r.n = 10;"),
+        ("custom/scripts/bad@player_update.molang", b"v.broken = ;"),
+        ("custom/scripts/count@player_update.molang", b"r.n = r.n + 1; ysm.play_sound(0,'bell');"),
+        ("custom/scripts/nested/x@player_update.molang", b"r.n = 77;"),
+        ("functions/ignored@player_update.molang", b"r.n = 99;"),
+    ];
+    for &(path, bytes) in files {
+        let path = model.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let archive = dir.join("model.zip");
+    zip(&archive, files);
+    for source in [
+        Source::Folder(model),
+        Source::Zip {
+            archive,
+            root: String::new(),
+        },
+    ] {
+        let manifest = Manifest::parse(&source.manifest().unwrap()).unwrap();
+        let scripts: Vec<_> = manifest
+            .files_in(&source)
+            .unwrap()
+            .into_iter()
+            .filter(|path| path.ends_with(".molang"))
+            .collect();
+        assert_eq!(
+            scripts,
+            [
+                "custom/scripts/bad@player_update.molang",
+                "custom/scripts/count@player_update.molang",
+                "custom/scripts/seed@player_init.molang"
+            ]
+        );
+        let loaded = manifest.load(&source, ModelRead::Wear, None).unwrap();
+        assert_eq!(loaded.diagnostics.controllers.len(), 1);
+        assert!(
+            loaded.diagnostics.controllers[0]
+                .contains("custom/scripts/bad@player_update.molang")
+        );
+        assert_eq!(loaded.pack.controllers.events.init.len(), 1);
+        assert_eq!(loaded.pack.controllers.events.update.len(), 1);
+        let bone = loaded
+            .pack
+            .arm
+            .as_ref()
+            .unwrap()
+            .skeleton
+            .find("RightArm")
+            .unwrap();
+        let mut animator = Animator::new(Arc::new(loaded.pack), 0);
+        animator.enable_sounds();
+        let hand = HandInput::default();
+        for (first_person, expected) in [(true, 11.), (false, 12.), (true, 13.)]
+        {
+            let state =
+                EntityState::builder().first_person(first_person).build();
+            let input = FrameInput::builder()
+                .state(&state)
+                .main_hand(&hand)
+                .off_hand(&hand)
+                .dt(0.01)
+                .build();
+            animator.update_player(&input);
+            if first_person {
+                let pose = animator.arm_pose().unwrap();
+                assert!(
+                    (-pose.bone(bone).rotation.x.to_degrees() - expected).abs()
+                        < 0.001
+                );
+            }
+            assert_eq!(animator.variable("v.roaming.n"), Some(expected));
+            assert_eq!(animator.drain_sounds().count(), 1);
+        }
+    }
+}
+
 /// Folders and models inside zip packs resolve the same manifest-local keys, with per-key fallbacks.
 #[test]
 fn model_languages_in_folders_and_zip_packs() {

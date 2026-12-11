@@ -100,6 +100,8 @@ pub(super) type PlayerParts = (
 pub(super) struct AvatarContext<'w> {
     /// Game time, which the hand clocks count in.
     time: Res<'w, Time<Virtual>>,
+    /// Wall-clock time between rendered frames, including when simulation time is paused.
+    real: Res<'w, Time<Real>>,
     /// The mining swing.
     swing: Res<'w, HandSwing>,
     /// Place and use gestures.
@@ -133,6 +135,11 @@ impl AvatarContext<'_> {
     /// Seconds since the last frame.
     pub(super) fn dt(&self) -> f32 {
         self.time.delta_secs()
+    }
+
+    /// The render-frame interval reported to model scripts.
+    pub(super) fn render_dt(&self) -> f32 {
+        self.real.delta_secs()
     }
 
     /// This frame's state of a player made of `parts` whose body has turned to `body`.

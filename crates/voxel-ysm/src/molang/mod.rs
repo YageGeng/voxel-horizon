@@ -78,6 +78,8 @@ impl From<bool> for Value {
 pub struct VariableLayout {
     /// Slot by lowercased name (`v.foo`, `v.roaming.bar`).
     slots: HashMap<String, u16>,
+    /// Shared slots, used when a config script needs the same inputs in both private pose contexts.
+    roaming: Vec<u16>,
     /// Slot by system key: kind, name and arguments, exactly as written.
     systems: HashMap<String, u16>,
 }
@@ -86,7 +88,15 @@ impl VariableLayout {
     /// The slot of `name`, allocating one on first use.
     pub fn slot(&mut self, name: &str) -> u16 {
         let next = u16::try_from(self.slots.len()).unwrap_or(u16::MAX);
-        *self.slots.entry(name.to_ascii_lowercase()).or_insert(next)
+        *self
+            .slots
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with_key(|name| {
+                if name.starts_with("v.roaming.") {
+                    self.roaming.push(next);
+                }
+                next
+            })
     }
 
     /// The name of variable `slot`.
@@ -131,6 +141,8 @@ pub struct Variables {
     values: Vec<Value>,
     /// The named physics systems.
     systems: Systems,
+    /// Empty between evaluations; its capacity is reused by the next program on this pose.
+    temps: Vec<Value>,
 }
 
 impl Variables {
@@ -140,12 +152,24 @@ impl Variables {
         Self {
             values: vec![Value::Unset; layout.len()],
             systems: Systems::new(layout.systems.len()),
+            temps: Vec::new(),
         }
     }
 
     /// Starts a frame `dt` seconds after the last, so each physics system advances once.
     pub fn begin(&mut self, dt: f32) {
         self.systems.begin(dt);
+    }
+
+    /// Copies just the roaming inputs for a separately evaluated config script.
+    pub(crate) fn snapshot_roaming(
+        &mut self,
+        source: &Self,
+        layout: &VariableLayout,
+    ) {
+        for &slot in &layout.roaming {
+            self.set(slot, source.get(slot));
+        }
     }
 
     /// The number in `slot`; unset values read 0.
@@ -190,8 +214,14 @@ pub struct Env<'a> {
     pub(crate) sound_scope: crate::sound::SoundScope,
     /// The entity's variables.
     pub vars: &'a mut Variables,
+    /// Arm programs borrow the wearer's authoritative roaming storage; body programs use `vars`.
+    #[builder(default, setter(strip_option))]
+    pub(crate) roaming_vars: Option<&'a mut Variables>,
     /// The entity's state this frame.
     pub state: &'a EntityState,
+    /// Wall-clock frame interval for `ysm.fps`, independent of animation and physics time.
+    #[builder(default = state.delta_time)]
+    pub render_dt: f32,
     /// The main controller's state this frame, for `ctrl.*`.
     pub main: MainState,
     /// The local time of the animation being sampled, for `q.anim_time`.
