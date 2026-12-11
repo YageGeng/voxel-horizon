@@ -8,11 +8,28 @@ use serde_json::{Map, Value as Json};
 pub(super) struct ManifestFile {
     /// Format revision; only 2 is read.
     pub spec: u32,
+    /// Who made the model and under what terms.
+    #[serde(default)]
+    pub metadata: MetadataFile,
     /// Model settings.
     #[serde(default)]
     pub properties: PropertiesFile,
     /// What the pack contains.
     pub files: FilesFile,
+}
+
+/// The model's credits, read leniently: community packs vary in shape here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct MetadataFile {
+    /// Display name.
+    pub name: String,
+    /// A line shown under the name.
+    pub tips: String,
+    /// Authors: objects with a `name`, or plain strings.
+    pub authors: Vec<Json>,
+    /// The licence: an object with a `type`, or a plain string.
+    pub license: Json,
 }
 
 /// YSM's default render scale.
@@ -32,6 +49,12 @@ pub(super) struct PropertiesFile {
     pub merge_multiline_expr: bool,
     /// The YSM version the model was made for.
     pub origin_ver: Option<String>,
+    /// The roulette's top wheel: slot key → label.
+    pub extra_animation: Map<String, Json>,
+    /// The roulette's sub-wheels.
+    pub extra_animation_classify: Vec<Json>,
+    /// The roulette's config buttons.
+    pub extra_animation_buttons: Vec<Json>,
 }
 
 impl Default for PropertiesFile {
@@ -43,6 +66,9 @@ impl Default for PropertiesFile {
             default_texture: None,
             merge_multiline_expr: false,
             origin_ver: None,
+            extra_animation: Map::new(),
+            extra_animation_classify: Vec::new(),
+            extra_animation_buttons: Vec::new(),
         }
     }
 }

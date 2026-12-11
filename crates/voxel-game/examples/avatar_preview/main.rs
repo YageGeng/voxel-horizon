@@ -1,8 +1,13 @@
 //! Captures preview screenshots of the player avatar: third-person front, side and back views,
 //! walking, sprinting, tool swings and swimming, the same body seen from its eyes, a torch
-//! held, placed and stored in the off hand, and loose stones picked up and held.
+//! held, placed and stored in the off hand, loose stones picked up and held, the player model
+//! screen, the animation roulette with its config panel, an extra animation and the bow
+//! switch.
 //!
-//! `cargo run -p voxel-game --release --example avatar_preview -- <out-dir> [--fov=60] [shots...]`
+//! `cargo run -p voxel-game --release --example avatar_preview -- <out-dir> [--fov=60]
+//! [--models=<dir> --wear=<id>] [shots...]`
+//!
+//! `--models` lists the models in a folder and `--wear` puts one of them on from the start.
 //!
 //! Runs gameplay with fixed frame deltas on a small stage above the fixed-seed spawn. Exits
 //! with an error unless every requested PNG was written.
@@ -23,8 +28,8 @@ use voxel_assets::{GameState, Items, WorldSeed};
 use voxel_block::BlockId;
 use voxel_game::GamePlugin;
 use voxel_player::{
-    GameSettings, HotbarSelection, Inventory, Item, Look, PhysicsPos, Player,
-    PlayerCamera, PlayerSet, PlayerView,
+    AvatarLibrary, AvatarRoot, GameSettings, HotbarSelection, Inventory, Item,
+    Look, PhysicsPos, Player, PlayerCamera, PlayerSet, PlayerView,
 };
 use voxel_render::CameraEnvironment;
 use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
@@ -83,6 +88,16 @@ enum Act {
     KnapThird,
     /// Finishes a flake and opens the inventory to show the result.
     KnapDone,
+    /// Opens the player model screen, which turns the camera to face the player.
+    ModelScreen,
+    /// Opens the animation roulette.
+    Roulette,
+    /// Opens the roulette and the built-in model's config panel.
+    RouletteConfig,
+    /// Plays the named extra animation of the built-in model; captured part way through.
+    Extra(&'static str),
+    /// Stands with the built-in model's bow switched off.
+    BowOff,
 }
 
 impl Act {
@@ -131,6 +146,36 @@ const LOOSE: usize = 4;
 
 /// Every preview, in capture order.
 const SHOTS: &[Shot] = &[
+    Shot {
+        name: "avatar-screen",
+        lens: Lens::Rear,
+        act: Act::ModelScreen,
+    },
+    Shot {
+        name: "roulette",
+        lens: Lens::Rear,
+        act: Act::Roulette,
+    },
+    Shot {
+        name: "roulette-config",
+        lens: Lens::Rear,
+        act: Act::RouletteConfig,
+    },
+    Shot {
+        name: "tp-extra",
+        lens: Lens::Orbit(30.),
+        act: Act::Extra("extra1"),
+    },
+    Shot {
+        name: "tp-bow-on",
+        lens: Lens::Orbit(150.),
+        act: Act::Stand(PICKAXE),
+    },
+    Shot {
+        name: "tp-bow-off",
+        lens: Lens::Orbit(150.),
+        act: Act::BowOff,
+    },
     Shot {
         name: "tp-idle-front",
         lens: Lens::Orbit(0.),
@@ -358,12 +403,17 @@ fn main() -> AppExit {
         );
         return AppExit::error();
     };
-    // `--fov=<degrees>` matches a player's own field of view; the rest name shots.
-    let (fov, names): (Vec<String>, Vec<String>) =
-        args.partition(|a| a.starts_with("--fov="));
-    let fov = fov
-        .last()
-        .and_then(|a| a.strip_prefix("--fov=")?.parse::<f32>().ok());
+    // `--fov=<degrees>` matches a player's own field of view, `--models=<dir>` and
+    // `--wear=<id>` choose the model; the rest name shots.
+    let (flags, names): (Vec<String>, Vec<String>) =
+        args.partition(|a| a.starts_with("--"));
+    let flag = |name: &str| {
+        flags
+            .iter()
+            .rev()
+            .find_map(|a| a.strip_prefix(name)?.strip_prefix('='))
+    };
+    let fov = flag("--fov").and_then(|a| a.parse::<f32>().ok());
     let shots: Vec<Shot> = SHOTS
         .iter()
         .filter(|s| names.is_empty() || names.iter().any(|n| n == s.name))
@@ -395,6 +445,13 @@ fn main() -> AppExit {
     if let Some(degrees) = fov {
         app.world_mut().resource_mut::<GameSettings>().fov = degrees;
     }
+    if let Some(models) = flag("--models") {
+        app.insert_resource(AvatarLibrary::new(Some(PathBuf::from(models))));
+    }
+    if let Some(id) = flag("--wear") {
+        app.world_mut().resource_mut::<GameSettings>().avatar.model =
+            id.to_owned();
+    }
     app.insert_resource(WorldSeed(20_261_128))
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_secs_f64(1. / 60.),
@@ -410,7 +467,9 @@ fn main() -> AppExit {
                 Stage::build
                     .run_if(in_state(GameState::InGame))
                     .run_if(not(resource_exists::<Stage>)),
-                Progress::step.run_if(resource_exists::<Stage>),
+                (Progress::step, Progress::drive_avatar)
+                    .chain()
+                    .run_if(resource_exists::<Stage>),
             )
                 .chain()
                 .before(PlayerSet::Input),
@@ -759,7 +818,11 @@ impl Progress {
             });
         };
         // Escape in the world opens Settings; dismiss only a screen that actually exists.
-        if frame + 2 == capture + TAIL && knap.screen_open() {
+        let screen = matches!(
+            shot.act,
+            Act::ModelScreen | Act::Roulette | Act::RouletteConfig
+        );
+        if frame + 2 == capture + TAIL && (screen || knap.screen_open()) {
             key(KeyCode::Escape, "", ButtonState::Pressed);
         }
         if frame + 1 == capture + TAIL {
@@ -787,6 +850,10 @@ impl Progress {
             Act::OpenInventory if frame == 1 => {
                 key(KeyCode::KeyE, "e", ButtonState::Pressed);
             },
+            Act::ModelScreen if frame == 1 => keys.press(KeyCode::KeyY),
+            Act::Roulette | Act::RouletteConfig if frame == 1 => {
+                keys.press(KeyCode::KeyZ);
+            },
             Act::OpenInventory if frame == 2 => {
                 key(KeyCode::KeyE, "e", ButtonState::Released);
             },
@@ -802,6 +869,45 @@ impl Progress {
         if frame >= capture + TAIL {
             progress.shot += 1;
             progress.frame = 0;
+        }
+    }
+
+    /// Acts on the worn model for the shots that need it, the frame after the shot starts:
+    /// plays an extra animation, switches the bow off, or opens the config panel.
+    fn drive_avatar(
+        progress: Res<'_, Self>,
+        plan: Res<'_, Plan>,
+        mut roots: Query<'_, '_, &mut AvatarRoot>,
+        names: Query<'_, '_, (Entity, &Name)>,
+        mut commands: Commands<'_, '_>,
+    ) {
+        let Some(shot) = plan.shots.get(progress.shot) else {
+            return;
+        };
+        let Some(mut root) = roots.iter_mut().next() else {
+            return;
+        };
+        let animator = root.animator_mut();
+        // The bow follows its switch every frame; other shots keep it on.
+        let bow = if matches!(shot.act, Act::BowOff) {
+            0.
+        } else {
+            1.
+        };
+        animator.set_variable("v.roaming.red_bow_headdress", bow);
+        match (shot.act, progress.frame) {
+            (Act::Extra(name), 2) => {
+                animator.play_extra(name);
+            },
+            (Act::RouletteConfig, 6) => {
+                let slot = names
+                    .iter()
+                    .find(|(_, name)| name.as_str() == "Roulette slot 0");
+                if let Some((entity, _)) = slot {
+                    commands.trigger(bevy::ui_widgets::Activate { entity });
+                }
+            },
+            _ => {},
         }
     }
 

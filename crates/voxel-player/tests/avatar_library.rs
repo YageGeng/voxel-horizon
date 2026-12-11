@@ -1,0 +1,167 @@
+//! Avatars loaded from the model folder: the saved choice at startup, swapping models, and
+//! what happens when a model cannot be loaded.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use bevy::prelude::*;
+use common::{listed, settle};
+use voxel_player::{AvatarLibrary, AvatarRoot, FirstPersonGrip, GameSettings};
+
+/// A player app wearing the saved model `model`, reading models from `dir`.
+fn app(dir: &Path, model: &str) -> App {
+    let mut app = common::avatar_app(dir);
+    app.world_mut().resource_mut::<GameSettings>().avatar.model =
+        model.to_owned();
+    app
+}
+
+/// The names of the worn avatars' models.
+fn worn(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    world
+        .query::<&AvatarRoot>()
+        .iter(world)
+        .map(|root| root.pack().metadata.name.clone())
+        .collect()
+}
+
+/// The saved model is worn at startup.
+#[test]
+fn startup_loads_the_saved_model() {
+    let dir = common::avatar_models("startup");
+    let mut app = app(&dir, "copy");
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Copy"]);
+}
+
+/// A saved model that is gone gives way to the default model, which is then saved.
+#[test]
+fn missing_saved_model_falls_back_to_default() {
+    let dir = common::avatar_models("missing");
+    let mut app = app(&dir, "gone");
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Default"]);
+    let settings = app.world().resource::<GameSettings>();
+    assert_eq!(settings.avatar.model, "default");
+}
+
+/// Choosing another model replaces the avatar, body and first-person arms alike.
+#[test]
+fn request_swaps_the_avatar() {
+    let dir = common::avatar_models("swap");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Default"]);
+    assert!(
+        app.world_mut()
+            .resource_mut::<AvatarLibrary>()
+            .request("copy")
+    );
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Copy"]);
+    let world = app.world_mut();
+    let grips = world
+        .query_filtered::<(), With<FirstPersonGrip>>()
+        .iter(world)
+        .count();
+    assert_eq!(grips, 2, "one first-person grip per hand");
+    let settings = app.world().resource::<GameSettings>();
+    assert_eq!(settings.avatar.model, "copy");
+}
+
+/// Of two choices made while loading, the later one is worn.
+#[test]
+fn later_choice_wins() {
+    let dir = common::avatar_models("later");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    let mut library = app.world_mut().resource_mut::<AvatarLibrary>();
+    assert!(library.request("copy"));
+    assert!(library.request("default"));
+    for _ in 0..60 {
+        app.update();
+    }
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Default"]);
+    let settings = app.world().resource::<GameSettings>();
+    assert_eq!(settings.avatar.model, "default");
+}
+
+/// A model that cannot be read is refused and the current one stays.
+#[test]
+fn broken_model_keeps_the_current() {
+    let dir = common::avatar_models("broken");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    let mut library = app.world_mut().resource_mut::<AvatarLibrary>();
+    assert!(!library.request("bad"));
+    assert!(library.error().is_some());
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Default"]);
+}
+
+/// A model whose files go missing after the scan fails to load and the current one stays.
+#[test]
+fn failed_load_keeps_the_current() {
+    let dir = common::avatar_models("failed");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    fs::remove_file(dir.join("copy/models/main.json"))
+        .expect("removes the model file");
+    assert!(
+        app.world_mut()
+            .resource_mut::<AvatarLibrary>()
+            .request("copy")
+    );
+    settle(&mut app);
+    assert_eq!(worn(&mut app), ["Default"]);
+    let library = app.world().resource::<AvatarLibrary>();
+    let (id, _) = library.error().expect("reported");
+    assert_eq!(id, "copy");
+}
+
+/// The new avatar starts from its main animation, not the old one's extra animation.
+#[test]
+fn swapping_drops_the_extra() {
+    let dir = common::avatar_models("extra");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    let world = app.world_mut();
+    let mut root = world
+        .query::<&mut AvatarRoot>()
+        .single_mut(world)
+        .expect("one avatar");
+    assert!(root.animator_mut().play_extra("extra1"));
+    app.update();
+    assert!(
+        app.world_mut()
+            .resource_mut::<AvatarLibrary>()
+            .request("copy")
+    );
+    settle(&mut app);
+    let world = app.world_mut();
+    let root = world
+        .query::<&AvatarRoot>()
+        .single(world)
+        .expect("one avatar");
+    assert_eq!(root.animator().extra_playing(), None);
+}
+
+/// Listing the models runs off the main thread; the list updates once it is done.
+#[test]
+fn rescanning_runs_in_the_background() {
+    let dir = common::avatar_models("rescan");
+    let mut app = app(&dir, "default");
+    settle(&mut app);
+    common::copy_dir(&dir.join("copy"), &dir.join("later"));
+    let mut library = app.world_mut().resource_mut::<AvatarLibrary>();
+    library.rescan("en_us");
+    assert!(library.scanning(), "the scan has not finished in the call");
+    assert!(!library.entries().iter().any(|entry| entry.id == "later"));
+    listed(&mut app);
+    let library = app.world().resource::<AvatarLibrary>();
+    assert!(library.entries().iter().any(|entry| entry.id == "later"));
+}

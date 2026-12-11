@@ -114,7 +114,7 @@ impl Skin {
 
     /// A rail lit up to a glowing thumb over `start..=end` in `step`s, with the value beside it.
     /// `input` marks the slider for its panel and `value` the label showing its value.
-    pub(super) fn slider(
+    pub(crate) fn slider(
         commands: &mut Commands<'_, '_>,
         input: impl Bundle,
         value: impl Bundle,
@@ -197,7 +197,7 @@ impl Skin {
 
     /// A pill switch whose knob slides right and lights up when on; `input` marks it for its
     /// panel, which keeps its [`Skin::Switch`] state current.
-    pub(super) fn switch(
+    pub(crate) fn switch(
         commands: &mut Commands<'_, '_>,
         input: impl Bundle,
     ) -> Entity {
@@ -256,7 +256,7 @@ impl Skin {
     /// An outlined box showing the current choice. It is not a `Button`, which would also
     /// activate on a right click; clicks arrive as `PointerClick` and carry their button.
     /// `input` marks the box for its panel and `value` the label showing the choice.
-    pub(super) fn cycle(
+    pub(crate) fn cycle(
         commands: &mut Commands<'_, '_>,
         input: impl Bundle,
         value: impl Bundle,

@@ -63,6 +63,8 @@ pub(crate) struct PlayerRecord<'w, 's> {
     view: ResMut<'w, PlayerView>,
     /// While knapping holds the eyes, the save keeps the view from before.
     knapping: Option<Res<'w, crate::Knapping>>,
+    /// While a screen holds the camera, the save keeps the view from before.
+    restore: Res<'w, crate::ViewToRestore>,
     spawn: Option<Res<'w, SpawnSite>>,
     starter: Option<Res<'w, StarterChest>>,
 }
@@ -106,7 +108,7 @@ impl SavedPlayer {
             .knapping
             .as_deref()
             .and_then(crate::Knapping::view_to_save)
-            .unwrap_or((*record.view, look.pitch));
+            .unwrap_or((record.restore.0.unwrap_or(*record.view), look.pitch));
         // Knapping progress is transient. Reloading abandons the flake, but an
         // autosave must leave the live session free to finish or cancel once.
         let slots = &record.inventory.slots;

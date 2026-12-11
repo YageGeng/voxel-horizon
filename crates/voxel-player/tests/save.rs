@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, GameState};
 use voxel_player::{
     HotbarSelection, Inventory, ItemStack, Look, Player, PlayerCamera,
-    PlayerView, SpectatorCamera,
+    PlayerView, SpectatorCamera, ViewToRestore,
 };
 use voxel_world::{Generator, Level, SaveWorld, WorldSave};
 
@@ -102,6 +102,25 @@ fn the_player_comes_back_as_they_left() {
     assert!(common::feet(&mut app).distance(feet) < 0.01);
     let look = look(&mut app);
     assert!((look.yaw - 1.0).abs() < 1e-6 && (look.pitch + 0.3).abs() < 1e-6);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// A screen that turned the camera to face the player saves the view from before it opened.
+#[test]
+fn saving_keeps_the_view_before_the_screen() {
+    let dir = std::env::temp_dir()
+        .join(format!("voxel-player-save-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let mut app = app(&dir);
+        let world = app.world_mut();
+        world.insert_resource(ViewToRestore(Some(PlayerView::Rear)));
+        *world.resource_mut::<PlayerView>() = PlayerView::Front;
+        app.update();
+        app.world_mut().trigger(SaveWorld { wait: true });
+    }
+    let app = app(&dir);
+    assert_eq!(*app.world().resource::<PlayerView>(), PlayerView::Rear);
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 

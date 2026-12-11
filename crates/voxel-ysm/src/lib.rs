@@ -5,9 +5,11 @@ pub mod animation;
 pub mod controller;
 mod frame;
 pub mod geometry;
+pub mod library;
 pub mod molang;
 pub mod pack;
 pub mod pose;
+pub mod roulette;
 mod state;
 
 pub use state::{EntityState, MainState};

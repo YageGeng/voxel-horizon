@@ -1,6 +1,7 @@
 //! The avatar's bones: one entity per bone under a root on the player's feet, skinned by one
 //! mesh, posed every frame by the pack's controllers.
 
+use std::collections::BTreeMap;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
@@ -30,13 +31,32 @@ pub(super) struct Bone;
 
 /// The avatar's root on the player's feet: it turns with the body and scales the model.
 #[derive(Component)]
-pub(super) struct AvatarRoot {
+pub struct AvatarRoot {
     /// The pack.
-    pub pack: Arc<Pack>,
+    pub(crate) pack: Arc<Pack>,
     /// The controllers and poses.
-    pub animator: Animator,
+    pub(crate) animator: Animator,
     /// Bone entities by skeleton index.
-    pub bones: Vec<Entity>,
+    pub(crate) bones: Vec<Entity>,
+}
+
+impl AvatarRoot {
+    /// The model worn.
+    #[must_use]
+    pub fn pack(&self) -> &Arc<Pack> {
+        &self.pack
+    }
+
+    /// The model's controllers.
+    #[must_use]
+    pub fn animator(&self) -> &Animator {
+        &self.animator
+    }
+
+    /// The model's controllers, to play extra animations and set variables.
+    pub fn animator_mut(&mut self) -> &mut Animator {
+        &mut self.animator
+    }
 }
 
 /// Where YSM puts a held item relative to its hand locator: 1/16 down, 0.1 forward, and
@@ -161,13 +181,14 @@ impl SkinnedModel {
 impl AvatarRig {
     /// Spawns the avatar under `player`: the root on its feet, its body facing `yaw`, the
     /// bones, and the skinned body on the root; and, under its `camera`, the first-person
-    /// arms.
+    /// arms. The model's variables start at the saved config values `configs`.
     pub(super) fn spawn(
         &self,
         commands: &mut Commands<'_, '_>,
         player: Entity,
         camera: Option<Entity>,
         yaw: f32,
+        configs: Option<&BTreeMap<String, f32>>,
     ) {
         let properties = &self.pack.properties;
         let root = commands
@@ -185,13 +206,17 @@ impl AvatarRig {
             .id();
         let skeleton = &self.pack.main.skeleton;
         let bones = skeleton.spawn_bones(commands, root, ());
+        let mut animator = Animator::new(
+            Arc::clone(&self.pack),
+            u64::from(player.index_u32()),
+        );
+        for (name, value) in configs.into_iter().flatten() {
+            animator.set_variable(name, *value);
+        }
         commands.entity(root).insert((
             AvatarRoot {
                 pack: Arc::clone(&self.pack),
-                animator: Animator::new(
-                    Arc::clone(&self.pack),
-                    u64::from(player.index_u32()),
-                ),
+                animator,
                 bones: bones.clone(),
             },
             self.body.bundle(&self.skin, bones),
@@ -266,6 +291,7 @@ impl AvatarRoot {
                 .main_hand(main_hand)
                 .off_hand(off_hand)
                 .dt(dt)
+                .extra_locked(context.extra_locked())
                 .build();
             let root = &mut *root;
             // Only first person shows the arm model.

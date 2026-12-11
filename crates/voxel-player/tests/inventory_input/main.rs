@@ -1,4 +1,5 @@
 //! Exercises survival hotbar selection and inventory focus through Bevy input.
+mod avatar_screen;
 mod chest;
 #[path = "../common/mod.rs"]
 mod common;
@@ -7,6 +8,7 @@ mod furnace;
 mod hafting;
 mod menu;
 mod offhand;
+mod roulette;
 mod settings;
 mod shader_settings;
 mod throwing;
@@ -315,8 +317,14 @@ fn inventory_clicks_move_items_without_changing_the_world() {
 /// A focused window holding a captured cursor, as during play.
 fn captured_scene() -> (App, Entity) {
     let mut app = common::player_app(true);
-    let window = app
-        .world_mut()
+    let window = capture(&mut app);
+    app.update();
+    (app, window)
+}
+
+/// Spawns the focused window with its cursor captured, as in play.
+fn capture(app: &mut App) -> Entity {
+    app.world_mut()
         .spawn((
             Window::default(),
             PrimaryWindow,
@@ -326,9 +334,7 @@ fn captured_scene() -> (App, Entity) {
                 ..default()
             },
         ))
-        .id();
-    app.update();
-    (app, window)
+        .id()
 }
 
 /// Every visible text, for checking what the player reads.

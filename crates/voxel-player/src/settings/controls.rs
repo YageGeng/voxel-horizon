@@ -23,6 +23,8 @@ pub(super) enum SettingControl {
     ShaderScreen,
     Language,
     Font,
+    /// Opens the player model screen.
+    AvatarScreen,
     Done,
     /// Saves the world and returns to the title screen.
     Leave,
@@ -43,7 +45,10 @@ impl SettingControl {
                 Self::FrameLimit,
             ],
         ),
-        ("settings.section.interface", &[Self::Language, Self::Font]),
+        (
+            "settings.section.interface",
+            &[Self::Language, Self::Font, Self::AvatarScreen],
+        ),
     ];
 
     /// Translation key of the row name, or of the button text for Done and Leave.
@@ -58,6 +63,7 @@ impl SettingControl {
             Self::ShaderScreen => "settings.shader.screen",
             Self::Language => "settings.language",
             Self::Font => "settings.font",
+            Self::AvatarScreen => "settings.avatar",
             Self::Done => "settings.done",
             Self::Leave => "settings.leave",
         }
@@ -126,7 +132,9 @@ impl SettingControl {
             (Self::ShaderPreset, None) => {
                 Skin::cycle(commands, (self, name), ValueLabel(self))
             },
-            (Self::ShaderScreen, None) => self.open(commands, name),
+            (Self::ShaderScreen | Self::AvatarScreen, None) => {
+                self.open(commands, name)
+            },
             (Self::Done | Self::Leave, None) => {
                 Skin::button(commands, self.key()).insert((self, name)).id()
             },
@@ -144,7 +152,11 @@ impl SettingControl {
                 Skin::Field,
                 Skin::field(),
                 children![(
-                    LocalizedText("settings.shader.open"),
+                    LocalizedText(if self == Self::AvatarScreen {
+                        "settings.avatar.open"
+                    } else {
+                        "settings.shader.open"
+                    }),
                     TextFont::from_font_size(14.),
                     TextColor(TEXT_BRIGHT),
                     TextLayout::no_wrap(),
@@ -201,7 +213,7 @@ impl SettingControl {
 pub(super) struct ValueLabel(pub(super) SettingControl);
 
 /// Which way a click steps a cycle box, which reads its button from the click itself.
-pub(super) trait CycleClick {
+pub(crate) trait CycleClick {
     /// Forward on the primary button, back on the secondary, not at all on the middle one.
     fn cycle_forward(self) -> Option<bool>;
 }

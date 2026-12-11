@@ -6,19 +6,27 @@ mod assets;
 mod context;
 mod first_person;
 mod held;
+mod library;
 mod motion;
 mod rig;
+mod roulette;
+mod screen;
 mod state;
 
 use bevy::prelude::*;
 
 use crate::Player;
-use assets::{AvatarAssets, YsmLoader, YsmPackAsset};
+use assets::AvatarAssets;
 use first_person::FirstPersonArms;
 pub use held::HeldModel;
+pub use library::AvatarLibrary;
 pub(crate) use motion::Gestures;
 pub use motion::{Gesture, HandGesture, HandSwing};
-use rig::AvatarRoot;
+pub use rig::AvatarRoot;
+pub use roulette::ExtraLock;
+use roulette::RouletteScreen;
+use screen::AvatarScreen;
+pub(crate) use screen::OpenAvatarScreen;
 
 /// The arms' knapping action, which takes both hands over every other action.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,25 +108,66 @@ impl Plugin for AvatarPlugin {
                     ),
             );
         if app.world().contains_resource::<Assets<StandardMaterial>>() {
-            app.init_asset::<YsmPackAsset>()
-                .register_asset_loader(YsmLoader)
+            // The game replaces this with one over the player's model folder.
+            // Click observers read the rig in every app, even one that hides the avatar.
+            app.insert_resource(AvatarAssets { rig: None })
+                .insert_resource(AvatarLibrary::new(None))
                 .add_systems(
                     Startup,
-                    AvatarAssets::load
+                    AvatarLibrary::start
                         .run_if(not(resource_exists::<HidePlayerAvatar>)),
+                )
+                .init_resource::<ExtraLock>()
+                .add_observer(RouletteScreen::activate)
+                .add_observer(RouletteScreen::slide)
+                .add_observer(AvatarScreen::open)
+                .add_observer(AvatarScreen::activate)
+                .add_observer(AvatarScreen::click)
+                .add_systems(
+                    Update,
+                    (
+                        AvatarScreen::hotkey
+                            .in_set(crate::PlayerSet::Input)
+                            .run_if(crate::menu::InventoryMenu::gameplay),
+                        AvatarScreen::restore_view,
+                        RouletteScreen::hotkey.in_set(crate::PlayerSet::Input),
+                        RouletteScreen::lock_hotkey
+                            .in_set(crate::PlayerSet::Input)
+                            .run_if(crate::menu::InventoryMenu::gameplay),
+                        RouletteScreen::close_on_swap
+                            .run_if(any_match_filter::<Added<AvatarRoot>>),
+                        (RouletteScreen::rebuild, RouletteScreen::sync)
+                            .chain()
+                            .run_if(any_with_component::<RouletteScreen>),
+                        AvatarScreen::rebuild
+                            .run_if(any_with_component::<screen::AvatarBody>)
+                            .run_if(
+                                resource_changed::<AvatarLibrary>
+                                    .or_eager(resource_changed::<AvatarAssets>)
+                                    .or_eager(
+                                        resource_changed::<crate::GameSettings>,
+                                    )
+                                    .or_eager(
+                                        any_match_filter::<
+                                            Added<screen::AvatarBody>,
+                                        >,
+                                    ),
+                            ),
+                    )
+                        .run_if(in_state(voxel_assets::GameState::InGame)),
                 )
                 .add_systems(
                     Update,
                     (
-                        // Building stops once the rig exists, freeing the asset stores it borrows.
-                        AvatarAssets::build.run_if(AvatarAssets::unbuilt),
+                        AvatarLibrary::listed.run_if(AvatarLibrary::listing),
+                        // Borrows the asset stores only while a model loads.
+                        AvatarLibrary::finish.run_if(AvatarLibrary::busy),
                         AvatarAssets::attach.after(Player::spawn),
                         AvatarRoot::animate.after(crate::PlayerSet::Interact),
                         FirstPersonArms::follow,
                     )
                         .chain()
-                        .run_if(in_state(voxel_assets::GameState::InGame))
-                        .run_if(resource_exists::<AvatarAssets>),
+                        .run_if(in_state(voxel_assets::GameState::InGame)),
                 );
         }
     }
@@ -130,9 +179,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use assets::AvatarRig;
+    use assets::RigStores;
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use bevy::state::app::StatesPlugin;
+    use library::LoadedPack;
     use voxel_ysm::pack::Pack;
 
     use crate::{CameraMode, HotbarSelection, Inventory, Look, PlayerView};
@@ -157,30 +208,26 @@ mod tests {
         .init_resource::<HandSwing>()
         .init_resource::<HandGesture>()
         .init_resource::<ArmsOverride>()
+        .init_resource::<ExtraLock>()
         .init_resource::<PlayerView>()
         .init_resource::<CameraMode>()
         // Fixed frames, so blends finish in a known number of updates.
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1. / 60.),
         ));
-        let world = app.world_mut();
-        let rig = world.resource_scope(|world, mut meshes: Mut<'_, Assets<Mesh>>| {
-            world.resource_scope(|world, mut materials: Mut<'_, Assets<StandardMaterial>>| {
-                let mut bindposes =
-                    world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
-                AvatarRig::new(
-                    Arc::new(pack),
-                    Handle::default(),
-                    &mut meshes,
-                    &mut materials,
-                    &mut bindposes,
-                )
+        let pack = Arc::new(pack);
+        let rig = app
+            .world_mut()
+            .run_system_once(move |mut stores: RigStores<'_>| {
+                let loaded = LoadedPack {
+                    pack: Arc::clone(&pack),
+                    textures: Vec::new(),
+                };
+                stores.rig("default".to_owned(), loaded, "")
             })
-        });
-        world.insert_resource(AvatarAssets {
-            pack: Handle::default(),
-            rig: Some(rig),
-        });
+            .expect("uploads");
+        app.world_mut()
+            .insert_resource(AvatarAssets { rig: Some(rig) });
         app.add_systems(
             Update,
             (
@@ -218,12 +265,22 @@ mod tests {
             .init_resource::<crate::Inventory>()
             .init_resource::<crate::HotbarSelection>()
             .init_resource::<crate::PlayerView>()
+            .init_resource::<crate::ViewToRestore>()
             .init_resource::<crate::CameraMode>()
+            .init_resource::<crate::menu::InventoryMenu>()
+            .init_resource::<crate::GameSettings>()
+            .init_resource::<voxel_assets::Translations>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(HidePlayerAvatar)
             .insert_state(voxel_assets::GameState::InGame)
             .add_plugins(AvatarPlugin);
         app.update();
+        // Clicks reach the model screen's and the roulette's observers in every app.
+        let entity = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .trigger(bevy::ui_widgets::Activate { entity });
         app.update();
-        assert!(!app.world().contains_resource::<AvatarAssets>());
+        let assets = app.world().get_resource::<AvatarAssets>();
+        assert!(assets.is_none_or(|assets| assets.rig.is_none()));
     }
 }

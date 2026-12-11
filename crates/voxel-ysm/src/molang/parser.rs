@@ -74,6 +74,56 @@ pub(super) enum Expr {
     System(SystemKind, u16, Vec<Expr>),
 }
 
+impl Stmt {
+    /// Adds the entity variable slots this statement may assign to `out`.
+    pub(super) fn assigned(&self, out: &mut BTreeSet<u16>) {
+        match self {
+            Self::Expr(expr) | Self::Return(expr) => expr.assigned(out),
+            Self::Break | Self::Continue => {},
+        }
+    }
+}
+
+impl Expr {
+    /// Adds the entity variable slots this expression may assign to `out`.
+    fn assigned(&self, out: &mut BTreeSet<u16>) {
+        match self {
+            Self::Assign(target, value) => {
+                if let Target::Var(slot) = target {
+                    out.insert(*slot);
+                }
+                value.assigned(out);
+            },
+            Self::Const(_)
+            | Self::Var(_)
+            | Self::Temp(_)
+            | Self::Builtin(_) => {},
+            Self::Call(_, args) | Self::System(_, _, args) => {
+                args.iter().for_each(|arg| arg.assigned(out));
+            },
+            Self::Neg(inner) | Self::Not(inner) => inner.assigned(out),
+            Self::Binary(_, a, b)
+            | Self::And(a, b)
+            | Self::Or(a, b)
+            | Self::Coalesce(a, b)
+            | Self::Loop(a, b) => {
+                a.assigned(out);
+                b.assigned(out);
+            },
+            Self::Cond(c, a, b) => {
+                c.assigned(out);
+                a.assigned(out);
+                if let Some(b) = b {
+                    b.assigned(out);
+                }
+            },
+            Self::Block(body) => {
+                body.iter().for_each(|stmt| stmt.assigned(out))
+            },
+        }
+    }
+}
+
 /// Binding power of prefix operators.
 const PREFIX_BP: u8 = 10;
 

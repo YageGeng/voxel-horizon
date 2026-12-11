@@ -24,12 +24,12 @@ use voxel_assets::GameState;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use avatar::{
-    FirstPersonGrip, Gesture, Hand, HandGesture, HandGrip, HandSwing,
-    HeldModel, HidePlayerAvatar,
+    AvatarLibrary, AvatarRoot, ExtraLock, FirstPersonGrip, Gesture, Hand,
+    HandGesture, HandGrip, HandSwing, HeldModel, HidePlayerAvatar,
 };
 pub use components::{
     CameraMode, InWater, Look, MoveIntent, OnGround, PhysicsPos, Player,
-    PlayerCamera, PlayerView, SpectatorCamera, Velocity,
+    PlayerCamera, PlayerView, SpectatorCamera, Velocity, ViewToRestore,
 };
 use debug_hud::DebugHud;
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
@@ -42,7 +42,9 @@ pub use knapping::{
     Blow, KnapCell, KnapCore, KnapHover, Knapping, Session, Work,
 };
 use menu::{InventoryInput, InventoryMenu, InventoryPointer};
-pub use settings::{GameSettings, LocalizedText, ShaderPreset, ShaderSettings};
+pub use settings::{
+    AvatarSettings, GameSettings, LocalizedText, ShaderPreset, ShaderSettings,
+};
 pub use voxel_inventory::{Item, ItemStack, TransferAmount};
 
 /// Ordered player phases.
@@ -66,6 +68,7 @@ impl Plugin for VoxelPlayerPlugin {
         let in_game = in_state(GameState::InGame);
         app.init_resource::<CameraMode>()
             .init_resource::<PlayerView>()
+            .init_resource::<ViewToRestore>()
             .init_resource::<Target>()
             .init_resource::<Mining>()
             .add_plugins((

@@ -143,6 +143,13 @@ impl AnimationSet {
         self.0.extend(other.0);
     }
 
+    /// Adds those of `other`'s animations whose names this set lacks.
+    pub fn fill(&mut self, other: Self) {
+        for (name, animation) in other.0 {
+            self.0.entry(name).or_insert(animation);
+        }
+    }
+
     /// The names of all animations.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)

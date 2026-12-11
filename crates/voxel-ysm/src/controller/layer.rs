@@ -204,7 +204,7 @@ impl Layer {
     }
 
     /// The name of what plays.
-    fn current(&self) -> Option<&str> {
+    pub(super) fn current(&self) -> Option<&str> {
         self.playing.as_ref().map(|p| p.name.as_str())
     }
 
@@ -254,7 +254,7 @@ impl Layer {
     }
 
     /// Starts `animation`, the current one fading out.
-    fn start(
+    pub(super) fn start(
         &mut self,
         name: &str,
         animation: &Arc<Animation>,
@@ -279,7 +279,7 @@ impl Layer {
     }
 
     /// Stops what plays, fading its last output out.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if self.playing.take().is_some() && !self.written.is_empty() {
             self.fading = Some(Fading {
                 written: std::mem::take(&mut self.written),

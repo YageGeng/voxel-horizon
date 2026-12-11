@@ -112,6 +112,7 @@
   "title.worlds": "选择世界",
   "view.first_person": "第一人称",
   "view.rear": "背后视角",
+  "view.front": "正面视角",
   "view.spectator": "旁观",
   "settings.shader": "光影",
   "settings.shader.open": "调整…",
@@ -207,5 +208,18 @@
   "settings.shader.water_reflections.low": "低",
   "settings.shader.water_reflections.high": "高",
   "settings.shader.render_scale": "渲染缩放",
-  "settings.shader.render_scale.desc": "世界按屏幕分辨率的多少比例渲染，再放大并锐化。越低越快、画面略软；界面保持清晰。"
+  "settings.shader.render_scale.desc": "世界按屏幕分辨率的多少比例渲染，再放大并锐化。越低越快、画面略软；界面保持清晰。",
+  "settings.avatar": "玩家模型",
+  "settings.avatar.open": "选择…",
+  "avatar.title": "玩家模型",
+  "avatar.loading": "加载中…",
+  "avatar.refresh": "刷新",
+  "avatar.open_folder": "打开模型文件夹",
+  "avatar.texture": "贴图",
+  "avatar.authors": "作者",
+  "avatar.license": "授权",
+  "avatar.broken": "无法读取：",
+  "roulette.stop": "停止",
+  "roulette.lock": "锁定",
+  "roulette.back": "返回"
 }

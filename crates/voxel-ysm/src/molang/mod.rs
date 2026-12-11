@@ -81,6 +81,20 @@ impl VariableLayout {
         *self.slots.entry(name.to_ascii_lowercase()).or_insert(next)
     }
 
+    /// The name of variable `slot`.
+    pub(crate) fn name(&self, slot: u16) -> Option<&str> {
+        self.slots
+            .iter()
+            .find(|(_, s)| **s == slot)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The slot of `name`, if any program uses it.
+    #[must_use]
+    pub(crate) fn find(&self, name: &str) -> Option<u16> {
+        self.slots.get(&name.to_ascii_lowercase()).copied()
+    }
+
     /// The slot of the `ysm.first_order`/`ysm.second_order` system identified by `key` (its
     /// kind, name and arguments), allocating one on first use. Keys are compared exactly,
     /// unlike variable names.
@@ -124,6 +138,17 @@ impl Variables {
     /// Starts a frame `dt` seconds after the last, so each physics system advances once.
     pub fn begin(&mut self, dt: f32) {
         self.systems.begin(dt);
+    }
+
+    /// The number in `slot`; unset values read 0.
+    #[must_use]
+    pub(crate) fn number(&self, slot: u16) -> f32 {
+        self.get(slot).number()
+    }
+
+    /// Stores the number `value` in `slot`.
+    pub(crate) fn set_number(&mut self, slot: u16, value: f32) {
+        self.set(slot, Value::from(value));
     }
 
     /// The value in `slot`.
@@ -182,8 +207,8 @@ pub enum MolangError {
     },
 }
 
-/// A compiled Molang program.
-#[derive(Clone, Debug)]
+/// A compiled Molang program; the default one does nothing.
+#[derive(Clone, Debug, Default)]
 pub struct Program {
     /// The statements in order.
     body: Vec<Stmt>,
@@ -210,6 +235,18 @@ impl Program {
         let value = eval::Machine::new(env, self.temps).program(&self.body);
         let number = value.number();
         if number.is_finite() { number } else { 0. }
+    }
+
+    /// The names of the entity variables it may assign, resolved through `layout`.
+    pub(crate) fn assigned<'l>(
+        &self,
+        layout: &'l VariableLayout,
+    ) -> impl Iterator<Item = &'l str> {
+        let mut slots = BTreeSet::new();
+        for stmt in &self.body {
+            stmt.assigned(&mut slots);
+        }
+        slots.into_iter().filter_map(|slot| layout.name(slot))
     }
 
     /// The number this program always gives, when it is a bare literal.

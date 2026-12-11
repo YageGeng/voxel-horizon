@@ -4,6 +4,7 @@
 pub mod shipped;
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use bevy::input::{
     ButtonState, InputPlugin,
     keyboard::{Key, KeyboardInput, NativeKey},
 };
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
@@ -29,7 +31,10 @@ use voxel_inventory::{
     RecipeBook, Section, SectionKind, Smelting,
 };
 use voxel_player::Item;
-use voxel_player::{Inventory, Look, PhysicsPos, Player, VoxelPlayerPlugin};
+use voxel_player::{
+    AvatarLibrary, AvatarRoot, Inventory, Look, PhysicsPos, Player,
+    VoxelPlayerPlugin,
+};
 use voxel_world::{ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -551,6 +556,16 @@ pub fn player_app_unstarted(
     registry: BlockRegistry,
     configure: impl FnOnce(&mut WorldgenConfig),
 ) -> App {
+    player_app_prepared(with_floor, registry, configure, |_| {})
+}
+
+/// [`player_app_unstarted`], with `prepare` run on the app before the player plugins build.
+pub fn player_app_prepared(
+    with_floor: bool,
+    registry: BlockRegistry,
+    configure: impl FnOnce(&mut WorldgenConfig),
+    prepare: impl FnOnce(&mut App),
+) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -559,6 +574,7 @@ pub fn player_app_unstarted(
         AssetPlugin::default(),
         bevy::transform::TransformPlugin,
     ));
+    prepare(&mut app);
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1.0 / 64.0),
     ));
@@ -592,6 +608,84 @@ pub fn player_app_unstarted(
         load_floor(&mut app);
     }
     app
+}
+
+/// A player app on a floor whose player wears a model, read from the model folder
+/// `models`; the saved choice is in effect from the first update.
+pub fn avatar_app(models: &Path) -> App {
+    let mut app = player_app_prepared(
+        true,
+        registry(),
+        |_| {},
+        |app| {
+            // With these stores present the avatar plugin draws the model.
+            app.init_asset::<Mesh>()
+                .init_asset::<Image>()
+                .init_asset::<StandardMaterial>()
+                .init_asset::<SkinnedMeshInverseBindposes>();
+        },
+    );
+    app.insert_resource(AvatarLibrary::new(Some(models.to_owned())));
+    app
+}
+
+/// The most frames a test waits for the model folder to be listed or a model to load.
+const PATIENCE: usize = 400;
+
+/// Runs frames until no model is loading and an avatar is worn.
+pub fn settle(app: &mut App) {
+    let settled = (0..PATIENCE).any(|_| {
+        app.update();
+        let loading =
+            app.world().resource::<AvatarLibrary>().loading().is_some();
+        let world = app.world_mut();
+        let worn = world.query::<&AvatarRoot>().iter(world).count();
+        !loading && worn > 0
+    });
+    assert!(settled, "the avatar never settled");
+    app.update();
+}
+
+/// Runs frames until the model folder's listing in progress is done.
+pub fn listed(app: &mut App) {
+    let done = (0..PATIENCE).any(|_| {
+        app.update();
+        !app.world().resource::<AvatarLibrary>().scanning()
+    });
+    assert!(done, "the models were never listed");
+}
+
+/// Copies folder `from` into `to`.
+pub fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("copy folder");
+    for entry in std::fs::read_dir(from).expect("source folder") {
+        let path = entry.expect("source entry").path();
+        let target = to.join(path.file_name().expect("named entry"));
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("copy file");
+        }
+    }
+}
+
+/// A fresh model folder for test `name` holding `copy`, the shipped default model renamed
+/// `Copy`, and `bad`, whose index does not parse.
+pub fn avatar_models(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join(format!("voxel-models-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let shipped =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ysm/default");
+    copy_dir(&shipped, &dir.join("copy"));
+    let manifest = dir.join("copy/ysm.json");
+    let json = std::fs::read_to_string(&manifest)
+        .expect("copied index")
+        .replacen(r#""name": "Default""#, r#""name": "Copy""#, 1);
+    std::fs::write(&manifest, json).expect("renamed index");
+    std::fs::create_dir_all(dir.join("bad")).expect("bad model folder");
+    std::fs::write(dir.join("bad/ysm.json"), "{").expect("bad index");
+    dir
 }
 
 /// Loads a level stone floor and a clear chunk above it, using the active content pack.

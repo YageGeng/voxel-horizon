@@ -30,10 +30,11 @@ type AnyCamera = Or<(With<PlayerCamera>, With<SpectatorCamera>)>;
 type PlayerLens = (With<PlayerCamera>, Without<Player>);
 
 impl PhysicsPos {
-    /// Places the player between the last two fixed steps and orients the
-    /// first-person camera.
+    /// Places the player between the last two fixed steps and orients the player camera:
+    /// along the view, or back at the player in the front view.
     pub(crate) fn interpolate(
         fixed: Res<'_, Time<Fixed>>,
+        view: Res<'_, PlayerView>,
         mut players: Query<
             '_,
             '_,
@@ -47,10 +48,17 @@ impl PhysicsPos {
             transform
                 .map_unchanged(|t| &mut t.translation)
                 .set_if_neq(pos.prev.lerp(pos.curr, t));
+            // Turning the lens half way round about its own up axis keeps the view's tilt,
+            // and makes the follow offset (along the lens's back) land in front.
+            let rotation = if *view == PlayerView::Front {
+                look.rotation() * Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                look.rotation()
+            };
             for camera in &mut cameras {
                 camera
                     .map_unchanged(|t| &mut t.rotation)
-                    .set_if_neq(look.rotation());
+                    .set_if_neq(rotation);
             }
         }
     }
@@ -67,7 +75,7 @@ impl PlayerView {
         }
         *view = match *view {
             Self::First => Self::Rear,
-            Self::Rear => Self::First,
+            Self::Rear | Self::Front => Self::First,
         };
         tracing::info!("player perspective changed to {:?}", *view);
     }

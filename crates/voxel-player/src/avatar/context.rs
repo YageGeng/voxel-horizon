@@ -11,7 +11,7 @@ use voxel_ysm::EntityState;
 
 use super::motion::{HandGesture, HandSwing};
 use super::state::Classifier;
-use super::{ArmsOverride, Hand, KnapArms};
+use super::{ArmsOverride, ExtraLock, Hand, KnapArms};
 use crate::{
     CameraMode, HotbarSelection, InWater, Inventory, Look, MoveIntent,
     OnGround, PlayerView, Velocity,
@@ -119,9 +119,16 @@ pub(super) struct AvatarContext<'w> {
     mode: Res<'w, CameraMode>,
     /// The time of day, when the world has one.
     day: Option<Res<'w, DayTime>>,
+    /// Whether moving leaves the roulette's animation playing.
+    lock: Res<'w, ExtraLock>,
 }
 
 impl AvatarContext<'_> {
+    /// Whether moving leaves the roulette's animation playing.
+    pub(super) fn extra_locked(&self) -> bool {
+        self.lock.0
+    }
+
     /// Seconds since the last frame.
     pub(super) fn dt(&self) -> f32 {
         self.time.delta_secs()

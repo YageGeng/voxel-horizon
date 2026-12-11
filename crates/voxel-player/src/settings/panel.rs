@@ -106,6 +106,7 @@ impl SettingsView<'_> {
             SettingControl::Vsync
             | SettingControl::Shaders
             | SettingControl::ShaderScreen
+            | SettingControl::AvatarScreen
             | SettingControl::Done
             | SettingControl::Leave => String::new(),
         }
@@ -269,6 +270,9 @@ impl SettingsPanel {
             | SettingControl::ShaderPreset => {},
             SettingControl::ShaderScreen => {
                 lists.commands.trigger(SettingsPage::Shaders);
+            },
+            SettingControl::AvatarScreen => {
+                lists.commands.trigger(crate::avatar::OpenAvatarScreen);
             },
         }
     }

@@ -98,6 +98,10 @@ pub(crate) enum Screen {
     Settings(SettingsPage),
     /// Knapping flint held in both hands.
     Knapping,
+    /// Choosing the player model, previewed in the front view.
+    Avatar,
+    /// The extra-animation roulette.
+    Roulette,
 }
 
 impl Screen {
@@ -114,7 +118,10 @@ impl Screen {
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
             },
-            Self::Settings(_) | Self::Knapping => None,
+            Self::Settings(_)
+            | Self::Knapping
+            | Self::Avatar
+            | Self::Roulette => None,
         }
     }
 }
@@ -167,7 +174,10 @@ impl InventoryMenu {
     pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
-            Screen::Settings(_) | Screen::Knapping => None,
+            Screen::Settings(_)
+            | Screen::Knapping
+            | Screen::Avatar
+            | Screen::Roulette => None,
         }
     }
 
@@ -178,9 +188,12 @@ impl InventoryMenu {
 
     /// Whether the knapping screen is open.
     pub(crate) fn knapping(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| open.screen == Screen::Knapping)
+        self.screen() == Some(Screen::Knapping)
+    }
+
+    /// The screen open, if any.
+    pub(crate) fn screen(&self) -> Option<Screen> {
+        self.open.as_ref().map(|open| open.screen)
     }
 
     /// Opens the knapping screen around `panel`, which the knapping module built.
@@ -245,8 +258,9 @@ impl InventoryMenu {
         open.screen = screen;
     }
 
-    /// Shows `screen` built as `panel` and takes the pointer from the world.
-    fn open_with(
+    /// Shows `screen` built as `panel` and takes the pointer from the world; a screen
+    /// already open keeps it, and `panel` is dropped.
+    pub(crate) fn open_with(
         &mut self,
         controls: &mut MenuControls<'_, '_>,
         screen: Screen,
@@ -326,9 +340,12 @@ impl InventoryMenu {
             Some(Screen::Settings(SettingsPage::Shaders)) if escape => {
                 controls.commands.trigger(SettingsPage::Main);
             },
-            Some(Screen::Settings(SettingsPage::Main) | Screen::Knapping)
-                if escape =>
-            {
+            Some(
+                Screen::Settings(SettingsPage::Main)
+                | Screen::Knapping
+                | Screen::Avatar
+                | Screen::Roulette,
+            ) if escape => {
                 menu.close(&mut controls);
             },
             Some(Screen::Inventory(_)) if escape || inventory => {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use typed_builder::TypedBuilder;
 
 use crate::animation::AnimationSet;
-use crate::molang::{Env, Variables};
+use crate::molang::{Env, Program, Variables};
 use crate::pack::Pack;
 use crate::pose::Pose;
 use crate::{EntityState, MainState};
@@ -19,6 +19,9 @@ use select::{Found, HandAnimations, Side};
 
 /// Seconds the main, hold and use controllers take to blend a new animation in.
 const BLEND_IN: f32 = 0.1;
+
+/// Ground speed above which an unlocked extra animation stops, in blocks per second.
+const EXTRA_INTERRUPT_SPEED: f32 = 0.1;
 
 /// The most the head turns from the body, in degrees.
 const MAX_HEAD_YAW: f32 = 85.;
@@ -34,6 +37,9 @@ pub struct FrameInput<'a> {
     pub off_hand: &'a HandInput,
     /// Seconds since the last frame.
     pub dt: f32,
+    /// Whether moving leaves the roulette's extra animation playing.
+    #[builder(default)]
+    pub extra_locked: bool,
 }
 
 /// A layer that always plays one animation: a `parallel` or `pre_parallel` slot.
@@ -94,6 +100,8 @@ pub struct Animator {
     mains: Vec<(MainState, Found)>,
     /// The main controller.
     main: Layer,
+    /// The roulette's extra animation, which stands in for the main controller.
+    extra: Layer,
     /// Each hand's animations (main, off).
     hands: [HandAnimations; 2],
     /// Each hand's hold (main, off).
@@ -150,6 +158,7 @@ impl Animator {
                     .collect(),
             )
             .main(Layer::new(BLEND_IN, false, true))
+            .extra(Layer::new(BLEND_IN, false, false))
             .hands([hand(Side::Main), hand(Side::Off)])
             .holds([
                 Layer::new(BLEND_IN, false, false),
@@ -188,10 +197,77 @@ impl Animator {
         self.pack.arm.as_ref().map(|_| &self.arm_pose)
     }
 
+    /// Plays the extra animation `name` in place of the main animation, from its start;
+    /// false if the model has no such animation.
+    pub fn play_extra(&mut self, name: &str) -> bool {
+        let Some((name, animation)) = self.pack.animations.get_key_value(name)
+        else {
+            return false;
+        };
+        self.extra.start(name, animation, &self.committed);
+        true
+    }
+
+    /// Stops the extra animation, fading back to the main one.
+    pub fn stop_extra(&mut self) {
+        self.extra.stop();
+    }
+
+    /// The extra animation playing, if any.
+    #[must_use]
+    pub fn extra_playing(&self) -> Option<&str> {
+        self.extra.current()
+    }
+
+    /// The model variable `name` (such as `v.size`, any case); `None` if no program of the
+    /// model uses it.
+    #[must_use]
+    pub fn variable(&self, name: &str) -> Option<f32> {
+        self.pack
+            .layout
+            .find(name)
+            .map(|slot| self.vars.number(slot))
+    }
+
+    /// Sets the model variable `name` for the body and the arms; ignored if no program of
+    /// the model uses it.
+    pub fn set_variable(&mut self, name: &str, value: f32) {
+        if let Some(slot) = self.pack.layout.find(name) {
+            self.vars.set_number(slot, value);
+            self.arm_vars.set_number(slot, value);
+        }
+    }
+
+    /// Runs `program`, compiled against the model's variable layout, on the body's and
+    /// the arms' variables, as a config option does.
+    pub fn run(&mut self, program: &Program) {
+        let state = EntityState::default();
+        for vars in [&mut self.vars, &mut self.arm_vars] {
+            let mut env = Env::builder()
+                .vars(vars)
+                .state(&state)
+                .main(self.main_state)
+                .anim_time(0.)
+                .rng(&mut self.rng)
+                .legacy_division(self.pack.properties.legacy)
+                .build();
+            program.eval(&mut env);
+        }
+    }
+
     /// Runs the body's controllers for one frame and turns the head to the view.
     pub fn update(&mut self, input: &FrameInput<'_>) -> &Pose {
-        let main_state = input.state.main_state();
+        let state = input.state;
+        let main_state = state.main_state();
         self.main_state = main_state;
+        let moving = state.ground_speed > EXTRA_INTERRUPT_SPEED
+            || state.jumping
+            || !state.on_ground
+            || state.swimming;
+        if moving && !input.extra_locked {
+            self.extra.stop();
+        }
+        let extra = self.extra.current().is_some();
         let set = &self.pack.animations;
         let hands = [input.main_hand, input.off_hand];
         for (animations, hand) in self.hands.iter_mut().zip(hands) {
@@ -232,8 +308,10 @@ impl Animator {
             .iter()
             .find(|(state, _)| *state == main_state)
             .map(|(_, found)| found.parts());
+        // An extra animation pauses the main one; once it ends the main one carries on.
         self.main
-            .tick(Want::found(main, false), false, &mut frame, work);
+            .tick(Want::found(main, false), extra, &mut frame, work);
+        self.extra.tick(Want::Keep, false, &mut frame, work);
         // The off hand holds first, so the main hand's hold wins shared bones.
         for i in [1, 0] {
             let (Some(layer), Some(animations), Some(hand)) =

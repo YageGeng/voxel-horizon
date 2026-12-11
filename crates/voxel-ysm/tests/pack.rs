@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use voxel_ysm::animation::BadExpression;
+use voxel_ysm::animation::{BadExpression, Scalar};
 use voxel_ysm::molang::MolangError;
-use voxel_ysm::pack::{Diagnostics, Manifest, Pack, PackError};
+use voxel_ysm::pack::{Diagnostics, Fallback, Manifest, Pack, PackError};
+use voxel_ysm::roulette::{ConfigForm, FormKind, Slot};
 
 /// The shipped default model's folder.
 fn shipped() -> PathBuf {
@@ -72,7 +73,7 @@ fn missing_file_names_the_file() {
         ]
     );
     let Err(PackError::MissingFile { file }) =
-        Pack::build(manifest, &HashMap::new())
+        Pack::build(manifest, &HashMap::new(), None)
     else {
         unreachable!("the main model is missing");
     };
@@ -99,6 +100,7 @@ fn summary_lists_at_most_five_locations() {
             })
             .collect(),
         unknown: ["q.mystery".to_owned()].into(),
+        ..Diagnostics::default()
     };
     let summary = diagnostics.summary().expect("has problems");
     assert!(summary.contains('7'), "{summary}");
@@ -110,4 +112,183 @@ fn summary_lists_at_most_five_locations() {
     );
     assert!(summary.contains("q.mystery"), "{summary}");
     assert_eq!(Diagnostics::default().summary(), None);
+}
+
+/// Geometry JSON with bones `names`.
+fn geometry(names: &[&str]) -> Vec<u8> {
+    let bones: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#"{{"name":"{name}","pivot":[0,24,0]}}"#))
+        .collect();
+    format!(
+        r#"{{"format_version":"1.12.0","minecraft:geometry":[{{
+        "description":{{"texture_width":64,"texture_height":64}},
+        "bones":[{}]}}]}}"#,
+        bones.join(",")
+    )
+    .into_bytes()
+}
+
+/// An animation file turning bone `bone` by `pitch` degrees in each animation of `names`.
+fn turns(bone: &str, names: &[(&str, f32)]) -> Vec<u8> {
+    let animations: Vec<String> = names
+        .iter()
+        .map(|(name, pitch)| {
+            format!(
+                r#""{name}":{{"loop":true,"bones":{{"{bone}":{{"rotation":[{pitch},0,0]}}}}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"format_version":"1.8.0","animations":{{{}}}}}"#,
+        animations.join(",")
+    )
+    .into_bytes()
+}
+
+/// A pack with a `Head` bone whose own animation is `idle`, optionally with arms (a
+/// `RightArm` bone), completed from `fallback`.
+fn completed(arms: bool, fallback: &Fallback) -> (Pack, Diagnostics) {
+    let arm_model = if arms { r#","arm":"arm.json""# } else { "" };
+    let manifest = format!(
+        r#"{{"spec":2,"files":{{"player":{{"model":{{"main":"main.json"{arm_model}}},
+        "animation":{{"main":"main.animation.json"}},"texture":["skin.png"]}}}}}}"#
+    );
+    let files = HashMap::from([
+        ("main.json".to_owned(), geometry(&["Head"])),
+        ("arm.json".to_owned(), geometry(&["RightArm"])),
+        (
+            "main.animation.json".to_owned(),
+            turns("Head", &[("idle", 0.)]),
+        ),
+    ]);
+    Pack::build(
+        Manifest::parse(manifest.as_bytes()).expect("manifest"),
+        &files,
+        Some(fallback),
+    )
+    .expect("builds")
+}
+
+/// The size of the authored pitch, in degrees, that `animation` holds `bone` at.
+fn pitch(animation: &voxel_ysm::animation::Animation, bone: u16) -> f32 {
+    let track = animation
+        .tracks
+        .iter()
+        .find(|track| track.bone == bone)
+        .expect("bone animated");
+    let channel = track.rotation.as_ref().expect("rotates");
+    let Some(Scalar::Const(x)) = channel.keys.first().map(|key| &key.post[0])
+    else {
+        unreachable!("a constant pitch");
+    };
+    // Keys hold authored degrees; the sign flips only when sampled into YSM's frame.
+    x.abs()
+}
+
+/// The default model fills in animations the pack lacks, keeps the pack's own, and drops
+/// tracks for bones the pack does not have, without warnings.
+#[test]
+fn fallback_fills_missing_animations() {
+    let fallback = Fallback {
+        body: vec![
+            (
+                "main.animation.json".to_owned(),
+                turns("Head", &[("idle", 10.), ("swim", 30.)]),
+            ),
+            // `Tail` is a bone only the default model has.
+            (
+                "tail.animation.json".to_owned(),
+                turns("Tail", &[("wag", 5.)]),
+            ),
+        ],
+        arm: Vec::new(),
+        merge_multiline: true,
+    };
+    let (pack, diagnostics) = completed(false, &fallback);
+    assert_eq!(diagnostics.summary(), None);
+    let head = pack.main.skeleton.find("Head").expect("head");
+    assert!((pitch(pack.animations.get("idle").unwrap(), head)).abs() < 1e-4);
+    assert!(
+        (pitch(pack.animations.get("swim").unwrap(), head) - 30.).abs() < 1e-4
+    );
+    assert!(pack.animations.get("wag").unwrap().tracks.is_empty());
+}
+
+/// First-person arm animations are only filled in for packs with an arm model.
+#[test]
+fn fallback_fills_arms_only_with_an_arm_model() {
+    let fallback = Fallback {
+        body: Vec::new(),
+        arm: vec![(
+            "fp.arm.animation.json".to_owned(),
+            turns("RightArm", &[("parallel0", 20.)]),
+        )],
+        merge_multiline: true,
+    };
+    let (bare, _) = completed(false, &fallback);
+    assert!(!bare.arm_animations.contains("parallel0"));
+    let (armed, _) = completed(true, &fallback);
+    assert!(armed.arm_animations.contains("parallel0"));
+}
+
+/// The fallback is the default model's animation files but `extra`, split by role.
+#[test]
+fn fallback_of_the_shipped_default() {
+    let root = shipped();
+    let manifest =
+        Manifest::parse(&std::fs::read(root.join("ysm.json")).unwrap())
+            .unwrap();
+    let files = manifest
+        .files()
+        .into_iter()
+        .filter(|file| file.ends_with(".json"))
+        .map(|file| {
+            let bytes = std::fs::read(root.join(&file)).unwrap();
+            (file, bytes)
+        })
+        .collect();
+    let fallback = Fallback::of(&manifest, &files);
+    let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+        files.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(&fallback.arm), ["animations/fp.arm.animation.json"]);
+    assert!(
+        names(&fallback.body)
+            .contains(&"animations/main.animation.json".to_owned())
+    );
+    assert!(
+        !names(&fallback.body)
+            .iter()
+            .any(|name| name.contains("extra"))
+    );
+}
+
+/// The default model's roulette: the bow switch, then seven extra animations.
+#[test]
+fn shipped_default_has_its_roulette() {
+    let (pack, diagnostics) = Pack::read_dir(&shipped()).expect("loads");
+    assert_eq!(diagnostics.summary(), None);
+    let root = &pack.roulette.root;
+    assert_eq!(root.len(), 8, "{root:?}");
+    assert_eq!(
+        root[0],
+        Slot::Button {
+            id: "extra_config".to_owned()
+        }
+    );
+    let forms = &pack.roulette.buttons["extra_config"].forms;
+    assert!(matches!(
+        forms.first(),
+        Some(ConfigForm { var, kind: FormKind::Checkbox, .. })
+            if var == "v.roaming.red_bow_headdress"
+    ));
+    for n in 0..8 {
+        assert!(pack.animations.contains(&format!("extra{n}")), "extra{n}");
+    }
+    for slot in &root[1..] {
+        assert!(
+            matches!(slot, Slot::Animation { name, .. } if pack.animations.contains(name))
+        );
+    }
 }

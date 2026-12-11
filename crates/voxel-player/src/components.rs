@@ -133,7 +133,15 @@ pub enum PlayerView {
     First,
     /// Follow the player from behind, shortening the distance near solid terrain.
     Rear,
+    /// Face the player from in front, as the rear view does from behind; only screens that
+    /// preview the player model use it.
+    Front,
 }
+
+/// The view a screen that took over the camera (such as the model screen) puts back when it
+/// closes; saving writes it in place of the screen's view.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+pub struct ViewToRestore(pub Option<PlayerView>);
 
 impl PlayerView {
     /// Whether the player camera looks through the avatar's eyes: first person while the

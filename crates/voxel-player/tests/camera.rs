@@ -278,3 +278,27 @@ fn idle_rear_lens_rechecks_edited_blocks_and_projection() {
     }
     assert!((lens_offset(&mut app).z - 4.5).abs() < 0.001);
 }
+
+/// The front view puts the lens ahead of the player's eyes, looking back at them.
+#[test]
+fn front_view_faces_the_player() {
+    use voxel_player::{PlayerCamera, PlayerView};
+
+    let mut app = common::player_app(true);
+    common::place_player(&mut app, Vec3::new(4.5, 0., 4.5));
+    *app.world_mut().resource_mut::<PlayerView>() = PlayerView::Front;
+    app.update();
+    let world = app.world_mut();
+    let look = *world
+        .query_filtered::<&Look, With<Player>>()
+        .single(world)
+        .expect("one player");
+    let lens = *world
+        .query_filtered::<&Transform, With<PlayerCamera>>()
+        .single(world)
+        .expect("one lens");
+    let gaze = look.rotation() * Vec3::NEG_Z;
+    let ahead = (lens.translation - Vec3::Y * Player::EYE_HEIGHT).dot(gaze);
+    assert!(ahead > 1., "the lens is {ahead} ahead of the eyes");
+    assert!(lens.forward().dot(gaze) < -0.9, "the lens looks back");
+}

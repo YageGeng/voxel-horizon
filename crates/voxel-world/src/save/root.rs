@@ -14,10 +14,22 @@ impl SaveRoot {
     /// Characters the vanilla game's world folders replace, unsafe on some file system.
     const RESERVED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
-    /// `voxel-horizon/worlds` in the user's data folder: `$XDG_DATA_HOME`, else
-    /// `~/.local/share`, on Linux, and Bevy's preferences folder elsewhere.
+    /// `voxel-horizon/worlds` in the user's data folder.
     #[must_use]
     pub fn platform() -> Option<Self> {
+        Some(Self(Self::data_dir()?.join("worlds")))
+    }
+
+    /// `voxel-horizon/models` in the user's data folder, beside the worlds: where player
+    /// models are installed.
+    #[must_use]
+    pub fn models_dir() -> Option<PathBuf> {
+        Some(Self::data_dir()?.join("models"))
+    }
+
+    /// The game's folder in the user's data folder: `$XDG_DATA_HOME`, else
+    /// `~/.local/share`, on Linux, and Bevy's preferences folder elsewhere.
+    fn data_dir() -> Option<PathBuf> {
         let data = if cfg!(target_os = "linux") {
             std::env::var_os("XDG_DATA_HOME")
                 .filter(|dir| !dir.is_empty())
@@ -28,7 +40,7 @@ impl SaveRoot {
         } else {
             bevy::platform::dirs::preferences_dir()
         };
-        Some(Self(data?.join("voxel-horizon").join("worlds")))
+        Some(data?.join("voxel-horizon"))
     }
 
     /// Every world folder with its description, or why it cannot be read: readable worlds

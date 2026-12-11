@@ -27,6 +27,12 @@ custom = true
 
 [game.shaders.options.post]
 bloom = nan
+
+[game.avatar]
+model = "pack/jk.zip"
+
+[game.avatar.configs.default]
+"v.roaming.red_bow_headdress" = 0.0
 "#;
 
 /// The old `graphics` key is ignored, other preferences survive, and the custom preset loads
@@ -82,4 +88,12 @@ fn load_in_private_config() {
     assert_eq!(options.post.anti_aliasing, AntiAliasing::Off);
     assert!(!options.lighting.emission);
     assert_eq!(options.shadows.map_size, ShadowMapSize::S1024);
+    // The player model and its per-model config values; the texture was left out.
+    let avatar = &settings.avatar;
+    assert_eq!(avatar.model, "pack/jk.zip");
+    assert_eq!(avatar.texture, "");
+    assert_eq!(
+        avatar.configs["default"].get("v.roaming.red_bow_headdress"),
+        Some(&0.0)
+    );
 }

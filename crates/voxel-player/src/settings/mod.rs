@@ -7,6 +7,7 @@ mod panel;
 mod shaders;
 mod skin;
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use typed_builder::TypedBuilder;
 use voxel_assets::Translations;
 use voxel_render::AutoProfile;
 
+pub(crate) use controls::CycleClick;
 pub(crate) use panel::SettingsPanel;
 pub(crate) use shaders::ShaderPanel;
 pub use shaders::{ShaderPreset, ShaderSettings};
@@ -58,6 +60,37 @@ pub struct GameSettings {
     /// Installed font family for interface text; empty uses the system UI font.
     #[builder(default)]
     pub font: String,
+    /// The player model and its options.
+    #[builder(default)]
+    pub avatar: AvatarSettings,
+}
+
+/// The player model saved under `[game.avatar]`. Field names are part of the file format.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(Default)]
+pub struct AvatarSettings {
+    /// The model's id: its path below the model folder, or `default` for the built-in one.
+    pub model: String,
+    /// The texture's name (file stem); empty means the model's default texture.
+    pub texture: String,
+    /// Config-form values by model id, then variable name (such as `v.size`).
+    pub configs: BTreeMap<String, BTreeMap<String, f32>>,
+}
+
+impl Default for AvatarSettings {
+    /// The built-in model with its default texture and options.
+    fn default() -> Self {
+        Self {
+            model: AvatarSettings::BUILTIN.to_owned(),
+            texture: String::new(),
+            configs: BTreeMap::new(),
+        }
+    }
+}
+
+impl AvatarSettings {
+    /// The built-in model's id.
+    pub const BUILTIN: &str = "default";
 }
 
 impl Default for GameSettings {

@@ -76,6 +76,27 @@ pub(crate) struct GlassScreen {
 }
 
 impl GlassScreen {
+    /// Spawns a clear screen named `name` over the whole window, above the HUD, that
+    /// centres what it holds and goes with the world.
+    pub(crate) fn overlay<'a>(
+        commands: &'a mut Commands<'_, '_>,
+        name: &'static str,
+    ) -> EntityCommands<'a> {
+        commands.spawn((
+            Name::new(name),
+            DespawnOnExit(GameState::InGame),
+            GlobalZIndex(10),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+    }
+
     /// Spawns a screen named `name` whose panel is `width` wide, headed by the translated
     /// `title` and a fading accent line.
     pub(crate) fn spawn(
@@ -84,21 +105,8 @@ impl GlassScreen {
         title: &'static str,
         width: Val,
     ) -> Self {
-        let overlay = commands
-            .spawn((
-                Name::new(name),
-                DespawnOnExit(GameState::InGame),
-                GlobalZIndex(10),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                BackgroundColor(BACKDROP),
-            ))
+        let overlay = Self::overlay(commands, name)
+            .insert(BackgroundColor(BACKDROP))
             .id();
         let panel = commands
             .spawn((

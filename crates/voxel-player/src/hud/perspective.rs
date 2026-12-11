@@ -35,6 +35,7 @@ impl ViewNotice {
             (CameraMode::Spectator, _) => "view.spectator",
             (_, PlayerView::First) => "view.first_person",
             (_, PlayerView::Rear) => "view.rear",
+            (_, PlayerView::Front) => "view.front",
         })
     }
 

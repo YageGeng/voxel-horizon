@@ -15,7 +15,9 @@ use crate::animation::{
     AnimationError, AnimationSet, BadExpression, CompileCtx,
 };
 use crate::geometry::{Geometry, GeometryError};
+use crate::library::{LibraryError, Source};
 use crate::molang::VariableLayout;
+use crate::roulette::{Roulette, RouletteReader};
 use file::ManifestFile;
 
 /// How many bad expressions a summary names.
@@ -23,6 +25,9 @@ const SUMMARY_PLACES: usize = 5;
 
 /// The animation role that drives the first-person arm model.
 const FP_ARM: &str = "fp_arm";
+
+/// The animation role of the roulette's animations, which belong to their own model.
+const EXTRA: &str = "extra";
 
 /// A pack that cannot be read.
 #[derive(Debug, thiserror::Error)]
@@ -66,14 +71,9 @@ pub enum PackError {
         /// Why.
         source: AnimationError,
     },
-    /// A file that cannot be read from disk.
-    #[error("{file}: {source}")]
-    Io {
-        /// The file.
-        file: String,
-        /// Why.
-        source: std::io::Error,
-    },
+    /// A file that cannot be read from the model's folder or zip.
+    #[error(transparent)]
+    Read(#[from] LibraryError),
 }
 
 /// A parsed `ysm.json`.
@@ -96,6 +96,20 @@ impl Manifest {
         Ok(Self(file))
     }
 
+    /// Reads the index at `source` and every JSON file it names, keyed by path.
+    fn read_json(
+        source: &Source,
+    ) -> Result<(Self, HashMap<String, Vec<u8>>), PackError> {
+        let manifest = Self::parse(&source.manifest()?)?;
+        let json: Vec<String> = manifest
+            .files()
+            .into_iter()
+            .filter(|file| file.ends_with(".json"))
+            .collect();
+        let files = source.read(&json)?;
+        Ok((manifest, files))
+    }
+
     /// The player files the index names, relative to the pack root: models, then
     /// animations, then textures.
     #[must_use]
@@ -108,6 +122,107 @@ impl Manifest {
             .map(str::to_owned)
             .collect()
     }
+
+    /// The model's credits.
+    #[must_use]
+    pub fn metadata(&self) -> Metadata {
+        let file = &self.0.metadata;
+        // Authors and licences are objects in the spec, but plain strings turn up too.
+        let text = |value: &Json, key: &str| {
+            value
+                .as_str()
+                .or_else(|| value.get(key).and_then(Json::as_str))
+                .map(str::to_owned)
+        };
+        Metadata::builder()
+            .name(file.name.clone())
+            .tips(file.tips.clone())
+            .authors(
+                file.authors
+                    .iter()
+                    .filter_map(|author| text(author, "name"))
+                    .collect(),
+            )
+            .license(text(&file.license, "type").unwrap_or_default())
+            .build()
+    }
+
+    /// The textures' file stems, which name them to the player.
+    #[must_use]
+    pub fn texture_names(&self) -> Vec<String> {
+        self.0
+            .files
+            .player
+            .textures()
+            .map(|path| {
+                Path::new(path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or(path)
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+/// The default model's animations, which complete packs that lack some: tracks for bones
+/// a pack does not have are dropped.
+#[derive(Clone, Debug, Default)]
+pub struct Fallback {
+    /// Body animation files: path and contents.
+    pub body: Vec<(String, Vec<u8>)>,
+    /// First-person arm animation files.
+    pub arm: Vec<(String, Vec<u8>)>,
+    /// Whether a timeline key's lines run as one program, as the default model says.
+    pub merge_multiline: bool,
+}
+
+impl Fallback {
+    /// The animation files `manifest` names, but the roulette's, read from `files`.
+    #[must_use]
+    pub fn of(manifest: &Manifest, files: &HashMap<String, Vec<u8>>) -> Self {
+        let index = &manifest.0;
+        let mut fallback = Self {
+            merge_multiline: index.properties.merge_multiline_expr,
+            ..Self::default()
+        };
+        for (role, path) in &index.files.player.animation {
+            let Some((path, bytes)) = path
+                .as_str()
+                .filter(|_| role != EXTRA)
+                .and_then(|path| files.get_key_value(path))
+            else {
+                continue;
+            };
+            let target = if role == FP_ARM {
+                &mut fallback.arm
+            } else {
+                &mut fallback.body
+            };
+            target.push((path.clone(), bytes.clone()));
+        }
+        fallback
+    }
+
+    /// The animations of the model in folder `root`.
+    pub fn read_dir(root: &Path) -> Result<Self, PackError> {
+        let (manifest, files) =
+            Manifest::read_json(&Source::Folder(root.to_owned()))?;
+        Ok(Self::of(&manifest, &files))
+    }
+}
+
+/// Who made a model and under what terms, as its index states.
+#[derive(Clone, Debug, Default, TypedBuilder)]
+pub struct Metadata {
+    /// Display name.
+    pub name: String,
+    /// A line shown under the name.
+    pub tips: String,
+    /// Author names.
+    pub authors: Vec<String>,
+    /// The licence's name.
+    pub license: String,
 }
 
 /// Model settings that change how it is drawn and evaluated.
@@ -133,13 +248,18 @@ pub struct Diagnostics {
     pub bad: Vec<BadExpression>,
     /// Builtin names this runtime does not answer, which read 0.
     pub unknown: BTreeSet<String>,
+    /// Roulette slots and config forms left out, and why.
+    pub roulette: Vec<String>,
 }
 
 impl Diagnostics {
     /// One line describing the problems, if there are any.
     #[must_use]
     pub fn summary(&self) -> Option<String> {
-        if self.bad.is_empty() && self.unknown.is_empty() {
+        if self.bad.is_empty()
+            && self.unknown.is_empty()
+            && self.roulette.is_empty()
+        {
             return None;
         }
         let mut summary = String::new();
@@ -169,6 +289,14 @@ impl Diagnostics {
                 names.join(", ")
             );
         }
+        if !self.roulette.is_empty() {
+            let separator = if summary.is_empty() { "" } else { "; " };
+            let _ = write!(
+                summary,
+                "{separator}roulette: {}",
+                self.roulette.join(", ")
+            );
+        }
         Some(summary)
     }
 }
@@ -176,6 +304,8 @@ impl Diagnostics {
 /// A loaded player model.
 #[derive(Debug, TypedBuilder)]
 pub struct Pack {
+    /// Who made it.
+    pub metadata: Metadata,
     /// How it is drawn and evaluated.
     pub properties: Properties,
     /// The body.
@@ -189,6 +319,8 @@ pub struct Pack {
     pub arm_animations: AnimationSet,
     /// Texture paths relative to the pack root.
     pub textures: Vec<String>,
+    /// The extra-animation roulette.
+    pub roulette: Roulette,
     /// Slots of every `v.*` variable the programs use.
     pub layout: VariableLayout,
 }
@@ -196,10 +328,13 @@ pub struct Pack {
 impl Pack {
     /// Builds the pack `manifest` describes from `files` (pack-relative path → bytes).
     /// Textures are not read here.
+    /// Animations the pack lacks are taken from `fallback`, when given.
     pub fn build(
         manifest: Manifest,
         files: &HashMap<String, Vec<u8>>,
+        fallback: Option<&Fallback>,
     ) -> Result<(Self, Diagnostics), PackError> {
+        let metadata = manifest.metadata();
         let Manifest(index) = manifest;
         let read = |file: &str| {
             files.get(file).ok_or_else(|| PackError::MissingFile {
@@ -253,14 +388,57 @@ impl Pack {
                 })?;
             target.extend(set);
         }
+        if let Some(fallback) = fallback {
+            // The default model's own warnings are not this model's.
+            let mut ignored = Diagnostics::default();
+            let roles = [
+                (&fallback.body, Some(&main.skeleton), &mut animations),
+                (
+                    &fallback.arm,
+                    arm.as_ref().map(|arm| &arm.skeleton),
+                    &mut arm_animations,
+                ),
+            ];
+            for (files, skeleton, target) in roles {
+                let Some(skeleton) = skeleton else {
+                    continue;
+                };
+                for (path, bytes) in files {
+                    let mut ctx = CompileCtx::builder()
+                        .layout(&mut layout)
+                        .unknown(&mut ignored.unknown)
+                        .bad(&mut ignored.bad)
+                        .merge_multiline(fallback.merge_multiline)
+                        .file(path)
+                        .build();
+                    if let Ok(set) =
+                        AnimationSet::parse(bytes, skeleton, &mut ctx)
+                    {
+                        target.fill(set);
+                    }
+                }
+            }
+        }
+        let roulette = RouletteReader {
+            layout: &mut layout,
+            unknown: &mut diagnostics.unknown,
+            report: &mut diagnostics.roulette,
+        }
+        .read(
+            &index.properties.extra_animation,
+            &index.properties.extra_animation_classify,
+            &index.properties.extra_animation_buttons,
+        );
         let textures = player.textures().map(str::to_owned).collect();
         let pack = Self::builder()
+            .metadata(metadata)
             .properties(properties)
             .main(main)
             .arm(arm)
             .animations(animations)
             .arm_animations(arm_animations)
             .textures(textures)
+            .roulette(roulette)
             .layout(layout)
             .build();
         Ok((pack, diagnostics))
@@ -284,20 +462,8 @@ impl Pack {
 
     /// Loads the pack in folder `root`, reading every JSON file its index names.
     pub fn read_dir(root: &Path) -> Result<(Self, Diagnostics), PackError> {
-        let read = |file: &str| {
-            std::fs::read(root.join(file)).map_err(|source| PackError::Io {
-                file: file.to_owned(),
-                source,
-            })
-        };
-        let manifest = Manifest::parse(&read("ysm.json")?)?;
-        let mut files = HashMap::new();
-        for file in manifest.files() {
-            if file.ends_with(".json") {
-                let bytes = read(&file)?;
-                files.insert(file, bytes);
-            }
-        }
-        Self::build(manifest, &files)
+        let (manifest, files) =
+            Manifest::read_json(&Source::Folder(root.to_owned()))?;
+        Self::build(manifest, &files, None)
     }
 }

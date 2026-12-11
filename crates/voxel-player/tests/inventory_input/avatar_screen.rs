@@ -1,0 +1,129 @@
+//! The player model screen: opening and closing it, the front view it previews in, choosing
+//! models and textures.
+
+use bevy::picking::pointer::PointerButton;
+use bevy::prelude::*;
+
+use super::{capture, click_named, common, named, tap};
+use common::{press, settle};
+use voxel_player::{AvatarLibrary, GameSettings, PlayerView};
+
+/// A player wearing the built-in model, with `copy` and a broken `bad` in the model folder
+/// of test `name`, and a captured cursor.
+pub(super) fn avatar_scene(name: &str) -> (App, Entity) {
+    let mut app = common::avatar_app(&common::avatar_models(name));
+    let window = capture(&mut app);
+    settle(&mut app);
+    // Standing on the floor, so extra animations are not cut short by falling.
+    common::place_player(&mut app, Vec3::new(0.5, 0., 0.5));
+    for _ in 0..4 {
+        app.update();
+    }
+    (app, window)
+}
+
+/// The player's camera view.
+fn view(app: &App) -> PlayerView {
+    *app.world().resource::<PlayerView>()
+}
+
+/// Y opens the screen and turns the camera to face the player; Escape closes it and puts
+/// the view back.
+#[test]
+fn y_opens_and_escape_closes() {
+    let (mut app, _) = avatar_scene("screen-open");
+    *app.world_mut().resource_mut::<PlayerView>() = PlayerView::Rear;
+    app.update();
+    tap(&mut app, KeyCode::KeyY);
+    assert!(named(&mut app, "Avatar screen").is_some());
+    assert_eq!(view(&app), PlayerView::Front);
+    for id in ["default", "copy", "bad"] {
+        let entry = format!("Avatar entry {id}");
+        assert!(named(&mut app, &entry).is_some(), "{entry}");
+    }
+    tap(&mut app, KeyCode::Escape);
+    assert!(named(&mut app, "Avatar screen").is_none());
+    assert_eq!(view(&app), PlayerView::Rear);
+}
+
+/// Clicking a model starts loading it and wears it once loaded.
+#[test]
+fn clicking_an_entry_requests_it() {
+    let (mut app, _) = avatar_scene("screen-click");
+    tap(&mut app, KeyCode::KeyY);
+    press(&mut app, "Avatar entry copy");
+    // The press frame may already have finished a fast load.
+    let loading = app.world().resource::<AvatarLibrary>().loading();
+    let settings = &app.world().resource::<GameSettings>().avatar;
+    assert!(
+        loading == Some("copy") || settings.model == "copy",
+        "{loading:?}"
+    );
+    settle(&mut app);
+    let settings = &app.world().resource::<GameSettings>().avatar;
+    assert_eq!(settings.model, "copy");
+    assert!(named(&mut app, "Avatar screen").is_some(), "stays open");
+}
+
+/// A model whose index cannot be read is not loaded.
+#[test]
+fn broken_entry_cannot_be_chosen() {
+    let (mut app, _) = avatar_scene("screen-broken");
+    tap(&mut app, KeyCode::KeyY);
+    press(&mut app, "Avatar entry bad");
+    assert_eq!(app.world().resource::<AvatarLibrary>().loading(), None);
+    let settings = &app.world().resource::<GameSettings>().avatar;
+    assert_eq!(settings.model, "default");
+}
+
+/// The texture box steps forward on a left click and back on a right click.
+#[test]
+fn texture_cycles() {
+    let (mut app, window) = avatar_scene("screen-texture");
+    tap(&mut app, KeyCode::KeyY);
+    click_named(&mut app, window, "Avatar texture", PointerButton::Primary);
+    let texture = |app: &App| {
+        app.world()
+            .resource::<GameSettings>()
+            .avatar
+            .texture
+            .clone()
+    };
+    assert_eq!(texture(&app), "blue");
+    click_named(&mut app, window, "Avatar texture", PointerButton::Secondary);
+    assert_eq!(texture(&app), "default");
+}
+
+/// The settings screen's player model button opens the model screen.
+#[test]
+fn settings_button_opens_it() {
+    let (mut app, _) = avatar_scene("screen-settings");
+    tap(&mut app, KeyCode::Escape);
+    press(&mut app, "AvatarScreen setting");
+    assert!(named(&mut app, "Settings screen").is_none());
+    assert!(named(&mut app, "Avatar screen").is_some());
+    assert_eq!(view(&app), PlayerView::Front);
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(view(&app), PlayerView::First);
+}
+
+/// Closing and at once reopening the screen still puts the original view back.
+#[test]
+fn reopening_keeps_the_view() {
+    use bevy::input::ButtonState;
+
+    let (mut app, _) = avatar_scene("screen-reopen");
+    *app.world_mut().resource_mut::<PlayerView>() = PlayerView::Rear;
+    app.update();
+    tap(&mut app, KeyCode::KeyY);
+    // Escape and Y in one frame: the menu takes Escape, Y waits for the next frame.
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        super::key(&mut app, KeyCode::Escape, state);
+        super::key(&mut app, KeyCode::KeyY, state);
+        app.update();
+    }
+    tap(&mut app, KeyCode::KeyY);
+    assert!(named(&mut app, "Avatar screen").is_some(), "open again");
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(view(&app), PlayerView::Rear);
+}

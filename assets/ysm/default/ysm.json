@@ -61,6 +61,31 @@
     "origin_ver": "2.6.5",
     "height_scale": 0.7,
     "width_scale": 0.7,
+    "extra_animation": {
+      "extra0": "#extra_config",
+      "extra1": "挥手/Wave",
+      "extra2": "伸展/Stretch",
+      "extra3": "捂脸/Cover face",
+      "extra4": "托腮/Ponder",
+      "extra5": "摆姿势/Pose",
+      "extra6": "转手臂/Arm spin",
+      "extra7": "跳舞/Dance"
+    },
+    "extra_animation_buttons": [
+      {
+        "id": "extra_config",
+        "name": "设置/Settings",
+        "config_forms": [
+          {
+            "type": "checkbox",
+            "title": "headdress/头饰",
+            "description": "Used to hide/show the red bow headdress (用来显示或开启玩家头饰)",
+            "value": "v.roaming.red_bow_headdress"
+          }
+        ]
+      }
+    ],
+    "extra_animation_classify": [],
     "preview_animation": "gui",
     "disable_preview_rotation": true,
     "gui_no_lighting": false,
@@ -78,6 +103,7 @@
       "animation": {
         "main": "animations/main.animation.json",
         "arm": "animations/arm.animation.json",
+        "extra": "animations/extra.animation.json",
         "fp_arm": "animations/fp.arm.animation.json",
         "horizon": "animations/horizon.animation.json"
       },

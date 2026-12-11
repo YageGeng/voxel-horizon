@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 use voxel_game::{GamePlugin, LaunchOptions, SavedSettings};
+use voxel_player::AvatarLibrary;
 use voxel_world::SaveRoot;
 
 /// Validates launch options before initializing the window or GPU.
@@ -14,7 +15,9 @@ fn main() -> AppExit {
             return AppExit::error();
         },
     };
-    options
-        .into_survival_app((GamePlugin, SavedSettings), SaveRoot::platform())
-        .run()
+    let mut app = options
+        .into_survival_app((GamePlugin, SavedSettings), SaveRoot::platform());
+    // Player models are installed in the data folder, beside the saved worlds.
+    app.insert_resource(AvatarLibrary::new(SaveRoot::models_dir()));
+    app.run()
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 use voxel_ysm::controller::{Animator, FrameInput, HandInput};
+use voxel_ysm::molang::Program;
 use voxel_ysm::pack::{Manifest, Pack};
 use voxel_ysm::{EntityState, MainState};
 
@@ -54,7 +55,7 @@ fn pack_with_arm(animations: &str, arm_animations: Option<&str>) -> Arc<Pack> {
         );
     }
     let (pack, diagnostics) =
-        Pack::build(Manifest::parse(manifest).expect("manifest"), &files)
+        Pack::build(Manifest::parse(manifest).expect("manifest"), &files, None)
             .expect("builds");
     assert_eq!(diagnostics.summary(), None);
     Arc::new(pack)
@@ -67,6 +68,8 @@ struct Rig {
     state: EntityState,
     main_hand: HandInput,
     off_hand: HandInput,
+    /// Whether moving leaves the extra animation playing.
+    locked: bool,
 }
 
 impl Rig {
@@ -79,6 +82,7 @@ impl Rig {
             state: EntityState::builder().on_ground(true).build(),
             main_hand: HandInput::default(),
             off_hand: HandInput::default(),
+            locked: false,
         }
     }
 
@@ -89,6 +93,7 @@ impl Rig {
             .main_hand(&self.main_hand)
             .off_hand(&self.off_hand)
             .dt(dt)
+            .extra_locked(self.locked)
             .build();
         self.animator.update(&input);
     }
@@ -421,4 +426,99 @@ fn arm_and_body_advance_separately() {
         assert!(both.animator.update_arm(&input).is_some());
     }
     assert_eq!(body.bone("Head2"), both.bone("Head2"));
+}
+
+/// Animations for the extra-animation tests: `idle` turns `Head` 10°, `extra0` loops at
+/// 40° and `extra1` holds 40° for 0.3 s once.
+fn extras() -> String {
+    format!(
+        r#"{{"idle":{},"extra0":{},
+        "extra1":{{"animation_length":0.3,"bones":{{"Head":{{"rotation":[40,0,0]}}}}}}}}"#,
+        hold("Head", 10.),
+        hold("Head", 40.)
+    )
+}
+
+impl Rig {
+    /// Moves along the ground at `speed`.
+    fn walk(&mut self, speed: f32) {
+        self.state.ground_speed = speed;
+    }
+}
+
+/// An extra animation takes the main animation's place.
+#[test]
+fn extra_replaces_the_main_animation() {
+    let mut rig = Rig::new(&extras());
+    rig.run(0.3);
+    near(rig.pitch("Head"), 10.);
+    assert!(rig.animator.play_extra("extra0"));
+    rig.run(0.5);
+    near(rig.pitch("Head"), 40.);
+    assert_eq!(rig.animator.extra_playing(), Some("extra0"));
+}
+
+/// A play-once extra animation ends and the main animation comes back.
+#[test]
+fn once_extra_returns_to_main() {
+    let mut rig = Rig::new(&extras());
+    assert!(rig.animator.play_extra("extra1"));
+    rig.run(0.2);
+    assert_eq!(rig.animator.extra_playing(), Some("extra1"));
+    rig.run(1.);
+    assert_eq!(rig.animator.extra_playing(), None);
+    near(rig.pitch("Head"), 10.);
+}
+
+/// Moving stops an extra animation unless it is locked.
+#[test]
+fn movement_interrupts_unless_locked() {
+    let mut rig = Rig::new(&extras());
+    rig.animator.play_extra("extra0");
+    rig.run(0.1);
+    rig.walk(3.);
+    rig.step(0.01);
+    assert_eq!(rig.animator.extra_playing(), None);
+
+    rig.walk(0.);
+    rig.locked = true;
+    rig.animator.play_extra("extra0");
+    rig.walk(3.);
+    rig.run(0.5);
+    assert_eq!(rig.animator.extra_playing(), Some("extra0"));
+    near(rig.pitch("Head"), 40.);
+}
+
+/// Stopping ends the extra animation; unknown names do not play.
+#[test]
+fn stop_and_unknown() {
+    let mut rig = Rig::new(&extras());
+    rig.animator.play_extra("extra0");
+    rig.run(0.1);
+    rig.animator.stop_extra();
+    assert_eq!(rig.animator.extra_playing(), None);
+    rig.run(0.5);
+    near(rig.pitch("Head"), 10.);
+    assert!(!rig.animator.play_extra("nope"));
+    assert_eq!(rig.animator.extra_playing(), None);
+}
+
+/// Model variables are read, written and scripted by name, case-insensitively.
+#[test]
+fn variables_by_name() {
+    let mut rig = Rig::new(
+        r#"{"idle":{"loop":true,"bones":{"Head":{"rotation":["v.a * 10",0,0]}}}}"#,
+    );
+    rig.animator.set_variable("v.A", 2.);
+    rig.run(0.1);
+    near(rig.pitch("Head"), 20.);
+    assert_eq!(rig.animator.variable("v.a"), Some(2.));
+    assert_eq!(rig.animator.variable("v.unused"), None);
+    rig.animator.set_variable("v.unused", 1.);
+    let mut layout = rig.pack.layout.clone();
+    let program =
+        Program::compile("v.a = 3;", &mut layout, &mut Default::default())
+            .expect("compiles");
+    rig.animator.run(&program);
+    assert_eq!(rig.animator.variable("v.a"), Some(3.));
 }
