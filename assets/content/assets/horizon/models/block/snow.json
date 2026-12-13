@@ -1,6 +1,1 @@
-{
-  "parent": "horizon:block/cube_all",
-  "textures": {
-    "all": "horizon:block/snow"
-  }
-}
+{"parent":"horizon:block/cube_all_tinted","textures":{"all":"horizon:block/veloren"}}

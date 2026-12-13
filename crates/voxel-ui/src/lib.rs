@@ -12,7 +12,8 @@ pub use settings::{
     AvatarSettings, CycleClick, GameSettings, LocalizedText, SettingsPanel,
     SettingsUi, ShaderPanel, ShaderPreset, ShaderSettings, Skin,
 };
-pub use title::TitlePlugin;
+// Dispatch a pending connection before the title builds its next frame.
+pub use title::{TitleContent, TitlePlugin};
 
 /// Installs the title screen, settings panels, and localization.
 pub struct VoxelUiPlugin;
@@ -31,6 +32,27 @@ pub struct MultiplayerMenu {
     pub notice: Option<String>,
     pub connecting: bool,
 }
+
+/// Keep the title active through the handshake and installation of the spawn neighborhood.
+#[derive(Resource)]
+pub enum ConnectionStatus {
+    World {
+        name: String,
+        seed: i32,
+        preparation: std::sync::Arc<voxel_world::WorldPreparation>,
+    },
+    Server(std::net::SocketAddr),
+    Receiving {
+        name: String,
+        seed: i32,
+        view_radius: u8,
+        percent: u8,
+    },
+}
+
+/// Signal the client before it can install the result of an abandoned connection.
+#[derive(Resource, Default)]
+pub struct CancelConnection;
 
 /// A title-screen or command-line request for the client transport.
 #[derive(Resource)]

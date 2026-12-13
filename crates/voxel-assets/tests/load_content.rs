@@ -165,7 +165,8 @@ fn real_content_reaches_in_game() {
     }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    assert_eq!(blocks.0.block_count(), 39);
+    // Each filled Veloren kind has its own gameplay material.
+    assert_eq!(blocks.0.block_count(), 59);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -211,11 +212,11 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 43 still block PNGs, 10 destroy stages, 3 composites, 32 water frames, the lit furnace
+    // 48 still block PNGs including distinct terrain materials, 10 destroy stages, 2 composites, 32 water frames, the lit furnace
     // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
     // only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 102);
+    assert_eq!(layers, 106);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -385,7 +386,15 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "furnace",
                     "iron_ore",
                     "stone",
-                    "stone_slab"
+                    "stone_slab",
+                    "veloren_coal",
+                    "veloren_glowing_rock",
+                    "veloren_glowing_weak_rock",
+                    "veloren_ice",
+                    "veloren_iron",
+                    "veloren_misc",
+                    "veloren_rock",
+                    "veloren_weak_rock"
                 ]
             ),
             (
@@ -398,12 +407,25 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "fence",
                     "fence_gate",
                     "log",
-                    "planks"
+                    "planks",
+                    "veloren_wood"
                 ]
             ),
             (
                 "shovel",
-                vec!["dirt", "grass", "gravel", "sand", "snow", "snowy_grass"]
+                vec![
+                    "dirt",
+                    "grass",
+                    "gravel",
+                    "sand",
+                    "snow",
+                    "snowy_grass",
+                    "veloren_art_snow",
+                    "veloren_earth",
+                    "veloren_grass",
+                    "veloren_sand",
+                    "veloren_snow"
+                ]
             ),
         ]
     );
@@ -422,7 +444,15 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             "iron_ore",
             "snow",
             "stone",
-            "stone_slab"
+            "stone_slab",
+            "veloren_coal",
+            "veloren_glowing_rock",
+            "veloren_glowing_weak_rock",
+            "veloren_ice",
+            "veloren_iron",
+            "veloren_misc",
+            "veloren_rock",
+            "veloren_weak_rock"
         ]
     );
     // Wooden tools, like vanilla `incorrect_for_wooden_tool`, mine only iron ore without
@@ -442,7 +472,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             .map(|kind| blocks.block(kind).name.path())
             .collect();
         too_hard.sort_unstable();
-        assert_eq!(too_hard, ["iron_ore"], "{tool_kind}");
+        assert_eq!(too_hard, ["iron_ore", "veloren_iron"], "{tool_kind}");
     }
     for (name, bare, tooled, drop) in [
         ("stone", 7.5, 0.5625, "cobblestone"),
@@ -450,6 +480,9 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         ("stone_slab", 10.0, 0.75, "stone_slab"),
         ("coal_ore", 15.0, 1.125, "coal"),
         ("iron_ore", 15.0, 1.125, "raw_iron"),
+        // Source deposits occupy air cells but still yield the crafting materials.
+        ("veloren_iron", 15.0, 1.125, "raw_iron"),
+        ("veloren_coal", 15.0, 1.125, "coal"),
         ("log", 3.0, 0.75, "log"),
         ("chest", 3.75, 0.9375, "chest"),
         ("crafting_table", 3.75, 0.9375, "crafting_table"),

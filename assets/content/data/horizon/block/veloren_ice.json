@@ -1,0 +1,13 @@
+{
+  "hardness": 1.5,
+  "solid": true,
+  "render_layer": "translucent",
+  "requires_tool": true,
+  "tints": [
+    [
+      116,
+      159,
+      182
+    ]
+  ]
+}

@@ -148,7 +148,17 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     var shaded = true;
     @if(VERTEX_COLORS) {
         // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
-        modulation *= in.color.rgb;
+        var pigment = in.color.rgb;
+        // Earth shows beneath the grassy lip on steep banks. Derive its
+        // irregular edge from the tile, so merged quads still repeat per cell.
+        if in.color.a > 1.5 {
+            let depth = fract(in.uv.y);
+            let lip = 0.18 + 0.31 * texel.g;
+            let soil = vec3<f32>(0.115, 0.069, 0.044) * (0.65 + 1.7 * pigment.g);
+            let cover = 1.0 - smoothstep(lip - 0.06, lip + 0.06, depth);
+            pigment = mix(soil, pigment, cover * max(vertex.world_normal.y + 1.0, 0.0));
+        }
+        modulation *= pigment;
         shaded = in.color.a > 0.5;
     }
 

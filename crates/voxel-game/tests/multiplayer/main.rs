@@ -86,6 +86,29 @@ impl Client {
         self.app.update();
     }
 
+    /// Pump the menu until cancellation has released the save for another action.
+    fn cancel_world(&mut self) {
+        self.press("title.cancel");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self
+            .app
+            .world()
+            .contains_resource::<voxel_ui::ConnectionStatus>()
+        {
+            assert!(Instant::now() < deadline, "launch did not cancel");
+            std::thread::yield_now();
+            self.app.update();
+        }
+        assert!(!self.app.world().contains_resource::<NetSession>());
+        assert!(
+            !self
+                .app
+                .world()
+                .resource::<voxel_ui::MultiplayerMenu>()
+                .connecting
+        );
+    }
+
     /// Fills the multiplayer form using the endpoint returned by the integrated host.
     fn join(&mut self, addr: SocketAddr) {
         self.press("title.multiplayer");
@@ -98,12 +121,17 @@ impl Client {
         self.press("title.connect");
     }
 
-    /// Resolves the shipped registries for both sides of the handshake.
+    /// Keep the real block registries and pin the test arena to a flat regional profile.
     fn rules() -> ContentRules {
-        ContentRules::load_dir(
+        // Use a fixed regional elevation for repeatable transport tests.
+        let mut rules = ContentRules::load_dir(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
         )
-        .expect("load pack")
+        .expect("load pack");
+        rules.worldgen.0 =
+            include_str!("../../../voxel-worldgen/tests/fixtures/flat.json")
+                .into();
+        rules
     }
 
     /// Pumps both apps until a replicated ECS condition is observable.
@@ -246,6 +274,19 @@ fn integrated_world_opens_and_closes_lan() {
         host.playing() && !host.app.world().resource::<ChunkMap>().0.is_empty()
     });
     let world = host.app.world_mut();
+    // A spawn on the column edge needs the next visible column in each cardinal direction too.
+    let center = voxel_chunk::ChunkPos::from_world(
+        world
+            .resource::<voxel_world::RemoteSpawn>()
+            .0
+            .floor()
+            .as_ivec3(),
+    )
+    .0;
+    assert!(
+        voxel_world::ChunkPlanner::area(center, 2.5)
+            .all(|pos| world.resource::<ChunkMap>().0.contains_key(&pos))
+    );
     assert!(
         world.contains_resource::<RemoteWorld>()
             && !world.contains_resource::<WorldSave>()
@@ -284,4 +325,225 @@ fn integrated_world_opens_and_closes_lan() {
             },
         }
     }
+}
+
+/// A slow peer must expose a cancel action and leave the saved-world buttons usable afterward.
+#[test]
+fn pending_join_can_be_cancelled_without_accepting_a_late_session() {
+    let mut client = Client::new();
+    let listener =
+        QuicServer::bind(([127, 0, 0, 1], 0).into()).expect("loopback");
+    // Keep the transport open without sending the application Welcome.
+    client.join(listener.local_addr());
+    client.app.update();
+    assert!(
+        client
+            .app
+            .world()
+            .resource::<voxel_ui::MultiplayerMenu>()
+            .connecting
+    );
+    client.press("title.cancel");
+    client.app.update();
+    assert!(
+        !client
+            .app
+            .world()
+            .resource::<voxel_ui::MultiplayerMenu>()
+            .connecting
+    );
+    assert!(!client.app.world().contains_resource::<NetSession>());
+    client.press("title.back");
+    client.press("title.new");
+    client.press("title.cancel");
+    client.press("title.multiplayer");
+    client.press("title.back");
+    client.press("title.quit");
+    assert_eq!(client.app.should_exit(), Some(AppExit::Success));
+}
+
+/// Starting a save must immediately replace the idle form with an actionable loading view.
+#[test]
+fn starting_local_world_shows_cancel_and_quit() {
+    let mut client = Client::new();
+    client.press("title.new");
+    client.press("title.create");
+    let world = client.app.world_mut();
+    let labels = world
+        .query::<&LocalizedText>()
+        .iter(world)
+        .map(|t| t.0)
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"title.preparing"), "{labels:?}");
+    assert!(labels.contains(&"title.cancel") && labels.contains(&"title.quit"));
+    // The server config retains this handle until it releases the save on exit.
+    let voxel_ui::ConnectionStatus::World { preparation, .. } =
+        world.resource::<voxel_ui::ConnectionStatus>()
+    else {
+        panic!("expected a local launch");
+    };
+    let startup = std::sync::Arc::downgrade(preparation);
+    client.press("title.quit");
+    assert_eq!(client.app.should_exit(), Some(AppExit::Success));
+    assert!(startup.upgrade().is_none(), "pending server survived quit");
+}
+
+/// Backing out of deletion must leave the selected save intact, including after cancelling a launch.
+#[test]
+fn saved_world_actions_recover_after_cancelling_play() {
+    let mut client = Client::new();
+    client.press("title.new");
+    client.press("title.create");
+    client.cancel_world();
+    let root = client.app.world().resource::<SaveRoot>();
+    assert_eq!(root.worlds().len(), 1);
+    client.press("title.delete");
+    client.press("title.cancel");
+    assert_eq!(client.app.world().resource::<SaveRoot>().worlds().len(), 1);
+    client.press("title.play");
+    // Delete as soon as the controls reappear, without a grace period for file I/O.
+    client.cancel_world();
+    client.press("title.delete");
+    client.press("title.delete");
+    assert!(
+        client
+            .app
+            .world()
+            .resource::<SaveRoot>()
+            .worlds()
+            .is_empty()
+    );
+}
+
+/// Escape returns from a pending handshake and restores the same editable server address.
+#[test]
+fn escape_restores_the_pending_join_form() {
+    let mut client = Client::configured(|app| {
+        app.init_resource::<ButtonInput<KeyCode>>();
+    });
+    let listener =
+        QuicServer::bind(([127, 0, 0, 1], 0).into()).expect("listener");
+    let addr = listener.local_addr();
+    client.join(addr);
+    let address = addr.to_string();
+    client
+        .app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    client.app.update();
+    let world = client.app.world_mut();
+    assert!(!world.resource::<voxel_ui::MultiplayerMenu>().connecting);
+    assert!(!world.contains_resource::<voxel_ui::ConnectionStatus>());
+    assert!(
+        world
+            .query::<&EditableText>()
+            .iter(world)
+            .any(|field| field.value() == address.as_str())
+    );
+}
+
+/// Both real clients actively fill missing terrain beyond the server's initial safety ring.
+#[test]
+fn integrated_and_quic_clients_request_distant_columns() {
+    let mut host = Client::new();
+    let mut guest = Client::new();
+    for client in [&mut host, &mut guest] {
+        // Exercise the production regional pack on both sides of the real transport.
+        client.app.insert_resource(voxel_assets::WorldgenSettings(
+            include_str!(
+                "../../../../assets/content/data/horizon/worldgen/settings.json"
+            )
+            .into(),
+        ));
+        client.app.insert_resource(voxel_state::WorldSeed(20261128));
+        client
+            .app
+            .world_mut()
+            .resource_mut::<StreamingConfig>()
+            .radius = 3;
+    }
+    host.press("title.new");
+    host.press("title.create");
+    host.until(&mut guest, |host, _| host.playing());
+    let world = host.app.world_mut();
+    SettingsPanel::spawn(&mut world.commands(), true);
+    world.flush();
+    host.press("settings.open_lan");
+    let port = host
+        .app
+        .world()
+        .resource::<LanHostStatus>()
+        .addr
+        .unwrap()
+        .port();
+    guest.join(([127, 0, 0, 1], port).into());
+    let complete = |client: &Client| {
+        let world = client.app.world();
+        let Some(spawn) = world.get_resource::<voxel_world::RemoteSpawn>()
+        else {
+            return false;
+        };
+        let center =
+            voxel_chunk::ChunkPos::from_world(spawn.0.floor().as_ivec3()).0;
+        let chunks = &world.resource::<ChunkMap>().0;
+        voxel_world::ChunkPlanner::area(center, 4.5)
+            .all(|pos| chunks.contains_key(&pos))
+    };
+    host.until(&mut guest, |host, guest| {
+        guest.playing() && complete(host) && complete(guest)
+    });
+    // Only the authoritative server should run erosion. Shared and compressed
+    // columns must decode to the same blocks, pigments and submerged sprites.
+    let local = host.app.world();
+    let remote = guest.app.world();
+    for client in [local, remote] {
+        assert_eq!(
+            client
+                .resource::<voxel_world::Generator>()
+                .0
+                .erosion_cache_stats()
+                .builds,
+            0
+        );
+    }
+    // Verify one exact classification and tint grid per horizontal subscription, including
+    // cold client generators. A plain-tint fallback cannot satisfy these checks.
+    let spawn = local.resource::<voxel_world::RemoteSpawn>().0;
+    let center = voxel_chunk::ChunkPos::from_world(spawn.floor().as_ivec3()).0;
+    let mut labels = std::collections::HashSet::new();
+    for key in voxel_world::ChunkPlanner::columns(center, 4.5) {
+        let tile = local
+            .resource::<ChunkMap>()
+            .0
+            .biomes(key)
+            .expect("integrated tile");
+        let peer = remote
+            .resource::<ChunkMap>()
+            .0
+            .biomes(key)
+            .expect("QUIC tile");
+        assert_eq!(tile, peer, "biome metadata differs at {key}");
+        assert!(tile.colors.is_some());
+        labels.extend(tile.cells);
+    }
+    assert!(
+        labels.len() > 1,
+        "expected distinct biomes in the regional view"
+    );
+    let mut colored = 0;
+    for (pos, entity) in &local.resource::<ChunkMap>().0 {
+        let other = remote
+            .resource::<ChunkMap>()
+            .0
+            .get(pos)
+            .expect("same visible area");
+        let a = &local.get::<voxel_world::ChunkData>(*entity).unwrap().0;
+        let b = &remote.get::<voxel_world::ChunkData>(*other).unwrap().0;
+        assert_eq!(a, b, "terrain mismatch at {pos:?}");
+        colored += usize::from(a.visuals().is_some());
+    }
+    assert!(colored > 0);
+    guest.leave();
+    host.leave();
 }

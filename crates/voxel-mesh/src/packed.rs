@@ -134,6 +134,9 @@ pub struct PackedVertex {
     /// Samples `layer` of the fluid texture array, vanilla flowing-water sprite.
     #[builder(default)]
     pub flowing: bool,
+    /// Source pigments replace the cube UVs only on non-water terrain.
+    #[builder(default, setter(strip_option))]
+    pub pigment: Option<[u8; 3]>,
 }
 
 impl PackedVertex {
@@ -143,6 +146,15 @@ impl PackedVertex {
     /// Positions are stored as `(p + 8) * 16384`, covering chunk-local `[-8, 56)`.
     const POSITION_ORIGIN: f32 = 8.0;
     const POSITION_SCALE: f32 = 16384.0;
+    /// Replace only the UV and mode bits once a greedy rectangle's material is known.
+    pub(crate) fn set_pigment(words: &mut [u32; 4], [r, g, b]: [u8; 3]) {
+        let color = u32::from_le_bytes([r, g, b, 0]);
+        let [_, y, z, w] = words;
+        *y = (*y & 0x0fff_ffff) | (color << 28);
+        *z = (*z & 0xff00_0000) | (color >> 4);
+        *w |= 1 << 31;
+    }
+
     /// UVs are stored as `uv * 256`, covering `[0, 64)` texture repeats.
     const UV_SCALE: f32 = TextureRef::UV_SCALE;
 
@@ -216,8 +228,13 @@ impl PackedVertex {
         let mut bits = u128::from(position.x) << X.offset
             | u128::from(position.y) << Y.offset
             | u128::from(position.z) << Z.offset;
-        for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
-            clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
+        let pigment = self.pigment.filter(|_| !self.water && !self.item_light);
+        if let Some([r, g, b]) = pigment {
+            bits |= u128::from(u32::from_le_bytes([r, g, b, 0])) << U.offset;
+        } else {
+            for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
+                clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
+            }
         }
         for (field, value) in [
             (LAYER, u32::from(self.layer)),
@@ -226,7 +243,10 @@ impl PackedVertex {
             (ITEM_LIGHT, u32::from(self.item_light)),
             (LIGHT, u32::from(self.light)),
             (PAINT, u32::from(self.paint)),
-            (FLOWING, u32::from(self.flowing)),
+            (
+                FLOWING,
+                u32::from(self.water && self.flowing || pigment.is_some()),
+            ),
         ] {
             clamped |= field.put(&mut bits, value);
         }
@@ -255,7 +275,9 @@ impl From<[u32; 4]> for PackedVertex {
         let uv =
             Vec2::new(U.get(bits) as f32, V.get(bits) as f32) / Self::UV_SCALE;
         // Every field below is at most 12 bits wide.
-        Self::builder()
+        let special = FLOWING.get(bits) == 1;
+        let water = WATER.get(bits) == 1;
+        let mut vertex = Self::builder()
             .position(Self::decode_position(words))
             .uv(uv)
             .layer(LAYER.get(bits) as u16)
@@ -264,8 +286,20 @@ impl From<[u32; 4]> for PackedVertex {
             .item_light(ITEM_LIGHT.get(bits) == 1)
             .light(LIGHT.get(bits) as u16)
             .paint(PAINT.get(bits) as u16)
-            .flowing(FLOWING.get(bits) == 1)
-            .build()
+            .flowing(special && water)
+            .build();
+        if special && !water && !vertex.item_light {
+            let [r, g, b, _] = ((bits >> U.offset) as u32).to_le_bytes();
+            vertex.pigment = Some([r, g, b]);
+            // Match the planar projection in voxel_packed.wesl for editable meshes.
+            let n = vertex.normal().abs();
+            let p = vertex.position;
+            vertex.uv = Vec2::new(
+                if n.x > 0.5 { p.z } else { p.x },
+                if n.y > 0.5 { p.z } else { -p.y },
+            ) + Vec2::new(8., 40.);
+        }
+        vertex
     }
 }
 
@@ -407,5 +441,21 @@ mod tests {
         assert_eq!(v.position.y, (1_048_575. / 16384.) - 8.);
         assert_eq!(v.uv, Vec2::new(16_383. / 256., 0.));
         assert_eq!(v.layer, 4095);
+    }
+
+    /// A painted side retains RGB and projected UVs without impersonating a flowing fluid.
+    #[test]
+    fn pigment_and_flowing_have_disjoint_modes() {
+        let v = PackedVertex::builder()
+            .position(Vec3::new(3., 5., 7.))
+            .face(0)
+            .pigment([11, 77, 190])
+            .build();
+        let (words, clamped) = v.encode();
+        let decoded = PackedVertex::from(words);
+        assert!(!clamped && !decoded.flowing);
+        assert_eq!(decoded.pigment, v.pigment);
+        assert_eq!(decoded.uv, Vec2::new(15., 35.));
+        assert_eq!(decoded.encode().0, words);
     }
 }

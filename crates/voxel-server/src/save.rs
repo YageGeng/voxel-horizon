@@ -109,11 +109,12 @@ pub(crate) struct ServerCheckpoint<'w, 's> {
 impl ServerCheckpoint<'_, '_> {
     /// Captures online ownership at the world checkpoint boundary without closing menus.
     pub(crate) fn publish(
-        _: On<'_, '_, CheckpointReady>,
+        event: On<'_, '_, CheckpointReady>,
         mut ctx: ServerCheckpoint<'_, '_>,
     ) {
-        match ctx.commit() {
-            Ok(generation) => {
+        match ctx.commit(event.wait) {
+            Ok(None) => {},
+            Ok(Some(generation)) => {
                 ctx.sessions.offline.clear();
                 tracing::info!("committed world checkpoint {}", generation);
             },
@@ -124,7 +125,7 @@ impl ServerCheckpoint<'_, '_> {
     }
 
     /// Encodes dirty offline records and online records at the same simulation boundary.
-    fn commit(&mut self) -> Result<u64, SaveError> {
+    fn commit(&mut self, wait: bool) -> Result<Option<u64>, SaveError> {
         let names = ItemNames(&self.items.0);
         let mut records = BTreeMap::<PlayerId, Vec<u8>>::new();
         for (id, player) in &self.sessions.offline {
@@ -139,7 +140,14 @@ impl ServerCheckpoint<'_, '_> {
             );
         }
         let entities = self.entities.checkpoint_bytes(&names)?;
+        // Offline ownership is released only after a synchronous disconnect barrier succeeds.
+        if !wait {
+            self.save.queue_checkpoint(entities, records)?;
+            return Ok(None);
+        }
         let level = self.save.level().clone();
-        self.save.commit_checkpoint(&level, &entities, &records)
+        self.save
+            .commit_checkpoint(&level, &entities, &records)
+            .map(Some)
     }
 }

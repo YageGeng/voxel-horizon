@@ -3,7 +3,7 @@
 use super::*;
 use voxel_assets::{Blocks, Items};
 use voxel_net::NetError;
-use voxel_world::{Generator, ItemNames, StreamingAnchor};
+use voxel_world::{Generator, ItemNames, StreamingAnchor, StreamingRadius};
 
 impl WorldIdentity {
     /// Resolves the shared spawn and fingerprints ready registries once on world entry.
@@ -23,11 +23,8 @@ impl WorldIdentity {
             .and_then(|save| save.level().spawn)
             .map(IVec3::from_array)
             .unwrap_or_else(|| {
-                let surface = generator.surface_at(0, 0);
-                let y = surface.water.map_or(surface.ground, |(_, level)| {
-                    level.max(surface.ground)
-                }) + 1;
-                let cell = IVec3::new(0, y, 0);
+                // Regional relief and crowns can intersect the initial camera at the origin.
+                let cell = generator.spawn_cell(&blocks.0);
                 if let Some(save) = &mut save {
                     save.set_spawn(cell);
                 }
@@ -129,6 +126,8 @@ impl SessionContext<'_, '_> {
             .commands
             .spawn((
                 StreamingAnchor,
+                // Generate and replicate the very same negotiated disk.
+                StreamingRadius(radius),
                 Transform::from_translation(spawn),
                 player,
             ))

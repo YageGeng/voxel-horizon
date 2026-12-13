@@ -3,6 +3,7 @@
 // Unexpected wire events must fail these integration tests with their decoded payload.
 #![allow(clippy::panic)]
 
+// Use the same bounded simulation on both peers.
 use super::*;
 use bevy::time::TimeUpdateStrategy;
 use std::{
@@ -179,7 +180,7 @@ struct StressHarness<C: NetClient> {
 impl StressHarness<LocalClient> {
     /// Authenticates every client against the shipped pack before positioning the fixtures.
     fn new(load: Load, count: usize) -> Self {
-        let rules = ContentRules::load_dir(&content()).expect("pack");
+        let rules = fixture_rules();
         let fingerprint = digest(&rules);
         let (links, clients) = (0..count)
             .map(|i| {
@@ -296,6 +297,15 @@ impl<C: NetClient> StressHarness<C> {
                 client.io.poll_events(&mut client.inbox);
                 for event in client.inbox.drain(..) {
                     match event {
+                        // The metered transport and QUIC both exercise the actual compressed wire.
+                        ClientEvent::Stream(StreamS2C::Column(packet)) => {
+                            let column =
+                                packet.decode(u16::MAX).expect("full terrain");
+                            let [x, z] = column.key;
+                            for (y, _) in (column.start..).zip(column.layers) {
+                                missing.remove(&[x, y, z]);
+                            }
+                        },
                         ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) => {
                             missing.remove(&s.pos);
                         },
@@ -529,19 +539,37 @@ impl<C: NetClient> StressHarness<C> {
                                 assert_eq!(*cell, CHEST.to_array());
                                 opened += 1;
                             },
-                            ControlS2C::UnloadChunks { coords, .. } => {
-                                assert!(coords.iter().all(|p| {
-                                    !retained.contains(&ChunkPos(
-                                        IVec3::from_array(*p),
-                                    ))
-                                }))
+                            // Every evicted column must lie outside the original footprint.
+                            ControlS2C::UnloadColumns { keys, .. } => {
+                                assert!(keys.iter().all(|&[x, z]| {
+                                    !retained.contains(&ChunkPos(IVec3::new(
+                                        x, 0, z,
+                                    )))
+                                }));
                             },
                             _ => {},
                         }
                     },
+                    ClientEvent::SharedColumn { .. } => {
+                        panic!("metered link bypassed the codec")
+                    },
                     ClientEvent::Stream(msg) => {
                         received.stream_bytes +=
                             encode_frame(msg).expect("bulk").len();
+                        if let StreamS2C::Column(packet) = msg {
+                            let column = packet
+                                .decode(u16::MAX)
+                                .expect("valid exploration column");
+                            let [x, z] = column.key;
+                            for (y, _) in (column.start..).zip(column.layers) {
+                                assert!(
+                                    !retained.contains(&ChunkPos(IVec3::new(
+                                        x, y, z
+                                    )))
+                                );
+                                baselines += 1;
+                            }
+                        }
                         if let StreamS2C::ChunkSnapshot(s) = msg {
                             assert!(
                                 !retained.contains(&ChunkPos(
@@ -723,7 +751,7 @@ fn concentrated_building() {
 /// Exercises the shipped QUIC listener at the configured sixteen-player capacity.
 #[test]
 fn sixteen_quic_builders() {
-    let rules = ContentRules::load_dir(&content()).expect("pack");
+    let rules = fixture_rules();
     let fingerprint = digest(&rules);
     let server = QuicServer::bind(loopback()).expect("bind");
     let clients = (0..16)

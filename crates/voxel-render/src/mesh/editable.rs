@@ -62,10 +62,22 @@ impl IntoEditableMesh for MeshBuffers {
             };
             positions.push(v.position.to_array());
             uvs.push(v.uv.to_array());
-            colors.push(paint.vertex());
+            // Alpha 0/255 is the existing shade flag. Reserve 127/128 for pigmented cubes/banks.
+            colors.push(if let Some([r, g, b]) = v.pigment {
+                let bank = paint.biome == Some(voxel_block::BiomeTint::Grass)
+                    && v.normal().y < 0.5;
+                [r, g, b, if bank { 128 } else { 127 }]
+            } else {
+                paint.vertex()
+            });
 
             normals.push(v.normal().to_array());
-            lights.push([f32::from(v.layer), v.signed_light()]);
+            // A negative layer addresses the flowing-water texture, just as in packed mode.
+            let layer = f32::from(v.layer);
+            lights.push([
+                if v.flowing { -layer - 1. } else { layer },
+                v.signed_light(),
+            ]);
         }
         // Leave bounds to Bevy so edits cannot inherit the packed mesh's cached AABB.
         let mut mesh = Mesh::new(

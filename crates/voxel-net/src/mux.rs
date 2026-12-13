@@ -57,6 +57,24 @@ impl ServerMux {
 }
 
 impl NetServer for ServerMux {
+    /// A LAN listener must never inherit the in-process player's shared data path.
+    fn shares_columns(&self, conn: ConnectionId) -> bool {
+        !self.stopped && self.local.shares_columns(conn)
+    }
+
+    /// Route shared data exclusively through the integrated endpoint.
+    fn send_shared_column(
+        &mut self,
+        conn: ConnectionId,
+        epoch: ChunkEpoch,
+        column: ColumnData,
+    ) -> Result<(), NetError> {
+        if !self.shares_columns(conn) {
+            return Err(NetError::Disconnected);
+        }
+        self.local.send_shared_column(conn, epoch, column)
+    }
+
     /// Polls both transports on each simulation tick.
     fn poll_events(&mut self, out: &mut Vec<ServerEvent>) {
         self.local.poll_events(out);

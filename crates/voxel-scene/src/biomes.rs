@@ -1,31 +1,39 @@
-//! Biome colors around the local view.
-
-use bevy::prelude::*;
-use voxel_chunk::Chunk;
-use voxel_render::BiomeMap;
-
+//! Present authoritative colors without enabling world generation on a client.
 use crate::eye::RenderAnchor;
-use voxel_world::Generator;
+use bevy::prelude::*;
+use voxel_render::{BiomeMap, BiomeWindow};
+use voxel_world::ChunkMap;
 
-/// Moves the biome color map with the anchor chunk, so terrain loading around it finds
-/// its colors. Packs without biome colors leave the map empty and keep fixed tints.
+/// Both network mirrors and local simulations publish the same immutable column metadata.
 pub(crate) fn paint_biomes(
     anchor: RenderAnchor<'_, '_>,
-    generator: Res<'_, Generator>,
-    mut map: ResMut<'_, BiomeMap>,
+    chunks: Res<'_, ChunkMap>,
+    map: Res<'_, BiomeMap>,
     mut images: ResMut<'_, Assets<Image>>,
+    mut window: ResMut<'_, BiomeWindow>,
 ) {
-    let terrain = &generator.0;
-    let Some(anchor) = anchor.chunk() else {
-        return;
-    };
-    if terrain.config().biome_colors.is_none() {
-        return;
+    if let Some(anchor) = anchor.chunk() {
+        window.follow(
+            anchor.0.xz(),
+            chunks.0.biome_changes(),
+            &map,
+            &mut images,
+            |key| chunks.0.biomes(key),
+        );
     }
-    let center = anchor.origin().xz() + Chunk::SIZE / 2;
-    map.follow(center, &mut images, |p| {
-        terrain
-            .biome_colors(p.x, p.y)
-            .map_or([[u8::MAX; 3]; 3], Into::into)
-    });
+}
+
+/// Never reuse a prior world's tint map when joining the same coordinates again.
+pub(crate) fn clear(
+    mut window: ResMut<'_, BiomeWindow>,
+    map: Option<Res<'_, BiomeMap>>,
+    mut images: Option<ResMut<'_, Assets<Image>>>,
+) {
+    *window = BiomeWindow::default();
+    if let (Some(map), Some(images)) = (map, images.as_mut())
+        && let Some(mut image) = images.get_mut(&map.image)
+        && let Some(pixels) = image.data.as_mut()
+    {
+        pixels.fill(0);
+    }
 }

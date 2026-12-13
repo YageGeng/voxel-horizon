@@ -12,7 +12,7 @@ use voxel_state::PlayerId;
 
 use super::{Level, RegionStore, SaveError, WorldSave, replace_file};
 
-#[derive(Deserialize, Serialize, TypedBuilder)]
+#[derive(Clone, Deserialize, Serialize, TypedBuilder)]
 pub struct Checkpoint {
     generation: u64,
     pub(super) level: String,
@@ -162,7 +162,101 @@ impl WorldSave {
             );
         }
         self.enable_checkpoints()?;
-        let previous = self.checkpoint.as_ref();
+        let writer = Publisher::from(&*self);
+        let manifest = writer.publish(level, entities_json, players)?;
+        let generation = manifest.generation;
+        writer.prune(&manifest);
+        self.checkpoint = Some(manifest);
+        self.level.clone_from(level);
+        Ok(generation)
+    }
+
+    /// Queue compression, file synchronization, and atomic publication together on the I/O pool.
+    pub fn queue_checkpoint(
+        &mut self,
+        entities: Vec<u8>,
+        players: BTreeMap<PlayerId, Vec<u8>>,
+    ) -> Result<(), SaveError> {
+        if self.writing.is_some() || self.regions.writer.is_none() {
+            return Err(
+                std::io::Error::other("checkpoint writer unavailable").into()
+            );
+        }
+        let writer = Publisher::from(&*self);
+        let registry = std::sync::Arc::clone(&self.registry);
+        let level = self.level.clone();
+        let batch = std::mem::take(&mut self.requested);
+        self.writing = Some(bevy::tasks::IoTaskPool::get().spawn(async move {
+            // The simulation may still read the previous manifest until collection. Reclaim
+            // only generations older than that manifest while running asynchronously.
+            if let Some(previous) = &writer.previous {
+                writer.prune(previous);
+            }
+            let chunks = Self::write(&writer.regions, &registry, batch);
+            let manifest = if chunks.iter().all(|(_, ok)| *ok) {
+                match writer.publish(&level, &entities, &players) {
+                    Ok(m) => {
+                        tracing::info!(
+                            "published background checkpoint {}",
+                            m.generation
+                        );
+                        Some(m)
+                    },
+                    Err(e) => {
+                        tracing::error!(
+                            "cannot publish background checkpoint: {}",
+                            e
+                        );
+                        None
+                    },
+                }
+            } else {
+                None
+            };
+            super::CompletedWrite { chunks, manifest }
+        }));
+        Ok(())
+    }
+}
+
+/// Immutable inputs owned by either the synchronous barrier or the single background writer.
+struct Publisher {
+    dir: PathBuf,
+    regions: std::sync::Arc<RegionStore>,
+    previous: Option<Checkpoint>,
+}
+
+impl From<&WorldSave> for Publisher {
+    /// Sharing the region store also holds the exclusive save lock until the job exits.
+    fn from(save: &WorldSave) -> Self {
+        Self {
+            dir: save.dir.clone(),
+            regions: std::sync::Arc::clone(&save.regions),
+            previous: save.checkpoint.clone(),
+        }
+    }
+}
+
+impl Publisher {
+    /// Remove unreachable generations only after readers have switched manifests.
+    fn prune(&self, manifest: &Checkpoint) {
+        if let Err(error) = manifest.prune(&self.dir) {
+            tracing::warn!(
+                "cannot prune checkpoint {}: {}",
+                manifest.generation,
+                error
+            );
+        }
+    }
+
+    /// Link stable region files and atomically replace the root manifest last.
+    fn publish(
+        &self,
+        level: &Level,
+        entities_json: &[u8],
+        players: &BTreeMap<PlayerId, Vec<u8>>,
+    ) -> Result<Checkpoint, SaveError> {
+        let previous = self.previous.as_ref();
         let generation = previous
             .map_or(0, |c| c.generation)
             .checked_add(1)
@@ -200,9 +294,13 @@ impl WorldSave {
             &serde_json::to_vec_pretty(&manifest)?,
         )?;
         // Rename is the publication point even if a later directory sync or cleanup fails.
-        self.checkpoint = Some(manifest);
-        self.level.clone_from(level);
-        File::open(&self.dir)?.sync_all()?;
+        if let Err(error) = File::open(&self.dir).and_then(|f| f.sync_all()) {
+            tracing::warn!(
+                "checkpoint {} published but directory sync failed: {}",
+                generation,
+                error
+            );
+        }
         if let Err(error) = replace_file(&self.dir.join(Level::FILE), &metadata)
         {
             tracing::warn!(
@@ -211,11 +309,6 @@ impl WorldSave {
                 error
             );
         }
-        if let Some(manifest) = &self.checkpoint
-            && let Err(error) = manifest.prune(&self.dir)
-        {
-            tracing::warn!("cannot prune checkpoint {}: {}", generation, error);
-        }
-        Ok(generation)
+        Ok(manifest)
     }
 }

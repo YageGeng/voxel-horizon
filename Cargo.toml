@@ -125,10 +125,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Community player models ship as zips; deflate only, through the flate2 already in the tree.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
-# Terrain
-# Terrain and its extreme-seed samples depend on this noise implementation.
-fastnoise-lite = "=1.1.1"
-
 # Infrastructure
 # Network peers fingerprint the same ordered content before exchanging numeric IDs.
 blake3 = "1"

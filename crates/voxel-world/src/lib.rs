@@ -1,5 +1,6 @@
 //! Headless terrain streaming, world editing, physics and persistence.
 
+mod biomes;
 mod block_entity;
 mod components;
 mod config;
@@ -13,6 +14,8 @@ mod map;
 mod planner;
 mod remote;
 mod save;
+// Spawn validation is shared by local play and the authoritative server.
+mod spawn;
 mod stats;
 mod streaming;
 mod task;
@@ -35,6 +38,7 @@ pub use block_entity::{
 pub use components::{
     BlockShapesChanged, ChunkCoord, ChunkData, ChunkEdited, ChunkEntity,
     ChunkRevision, Edited, GenTask, NeedsMesh, Retries, StreamingAnchor,
+    StreamingRadius,
 };
 pub use config::StreamingConfig;
 pub use drops::{DropSimPlugin, DropStep, DropSync, DroppedItem};
@@ -42,7 +46,7 @@ pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
 };
 pub use generate::Generator;
-pub use map::{ChunkMap, EditedChunks, WorldFloor};
+pub use map::{ChunkIndex, ChunkMap, EditedChunks, WorldFloor};
 pub use planner::ChunkPlanner;
 pub use remote::{RemoteChunks, RemoteSpawn, RemoteWorld};
 pub use save::{
@@ -51,6 +55,8 @@ pub use save::{
 };
 pub use stats::StreamingStats;
 pub use task::TaskOutcome;
+// Terrain is native. Cancellation only coordinates the integrated server and UI.
+pub use generate::WorldPreparation;
 pub use voxel_worldgen::{WaterBody, WorldgenConfig};
 
 /// Ordered phases of chunk streaming within `Update`.
@@ -79,6 +85,7 @@ impl Plugin for VoxelWorldPlugin {
             .add_message::<ChunkEdited>()
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
+            .init_resource::<biomes::BiomeJobs>()
             .init_resource::<Chests>()
             .init_resource::<Furnaces>()
             .init_resource::<EditedChunks>()
@@ -169,9 +176,14 @@ impl Plugin for VoxelWorldPlugin {
                     (
                         connections::LoadedConnections::reconcile,
                         NeedsMesh::mark_new_chunks,
+                        biomes::BiomeJobs::publish,
                     )
                         .chain()
                         .in_set(StreamingSet::Collect)
+                        .run_if(not(resource_exists::<RemoteWorld>)),
+                    // Record the cost after generation and neighbor commands have been applied.
+                    ChunkPlanner::finish
+                        .in_set(StreamingSet::Apply)
                         .run_if(not(resource_exists::<RemoteWorld>)),
                     StreamingStats::log.in_set(StreamingSet::Apply),
                 ),

@@ -9,7 +9,8 @@ pub use mux::ServerMux;
 pub use quic::{QuicClient, QuicServer};
 
 use voxel_protocol::{
-    ControlC2S, ControlS2C, DatagramC2S, DatagramS2C, ProtocolError, StreamS2C,
+    ChunkEpoch, ColumnData, ControlC2S, ControlS2C, DatagramC2S, DatagramS2C,
+    ProtocolError, StreamS2C,
 };
 
 /// Immutable framed server update shared by local queues and QUIC connections.
@@ -80,6 +81,11 @@ pub enum ServerEvent {
 /// An event delivered to a player's simulation.
 #[derive(Debug, PartialEq)]
 pub enum ClientEvent {
+    /// Internal only. This variant can never be constructed by decoding a remote frame.
+    SharedColumn {
+        epoch: ChunkEpoch,
+        column: ColumnData,
+    },
     Control(ControlS2C),
     Stream(StreamS2C),
     Datagram(DatagramS2C),
@@ -88,6 +94,21 @@ pub enum ClientEvent {
 
 /// Non-blocking server transport used by the simulation tick.
 pub trait NetServer: Send + Sync {
+    /// Only a transport that owns the local endpoint may opt into shared snapshots.
+    fn shares_columns(&self, _conn: ConnectionId) -> bool {
+        false
+    }
+    /// Deliver a column by ownership transfer on the existing ordered local queue.
+    fn send_shared_column(
+        &mut self,
+        _conn: ConnectionId,
+        _epoch: ChunkEpoch,
+        _column: ColumnData,
+    ) -> Result<(), NetError> {
+        Err(NetError::Transport(
+            "shared terrain requires an integrated connection".into(),
+        ))
+    }
     /// Appends available lifecycle and message events.
     fn poll_events(&mut self, out: &mut Vec<ServerEvent>);
     /// Queues an ordered control message.

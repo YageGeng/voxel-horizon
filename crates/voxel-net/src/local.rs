@@ -1,21 +1,22 @@
 //! Bounded wire-frame channels for an integrated session.
 
 use super::*;
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
-};
+use std::sync::{Arc, OnceLock};
+// Capacity-aware queues keep terrain bursts from starving control traffic.
+use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
 use voxel_protocol::{decode_frame, encode_frame};
 
 enum Frame {
+    // Local terrain shares immutable chunks. All other messages retain their wire semantics.
+    Column(ChunkEpoch, ColumnData),
     Control(Vec<u8>),
     Stream(Vec<u8>),
     Datagram(bytes::Bytes),
 }
 
 struct End {
-    tx: SyncSender<Frame>,
-    rx: Mutex<Receiver<Frame>>,
+    tx: Sender<Frame>,
+    rx: Receiver<Frame>,
     close: Arc<OnceLock<String>>,
 }
 
@@ -30,7 +31,7 @@ impl End {
         }
         self.tx.try_send(frame).map_err(|err| match err {
             TrySendError::Full(_) => NetError::Full,
-            TrySendError::Disconnected(_) => NetError::Disconnected,
+            TrySendError::Closed(_) => NetError::Disconnected,
         })
     }
 
@@ -41,10 +42,9 @@ impl End {
     ) -> Option<String> {
         // Snapshot closure first so a concurrent final send is drained before its close.
         let reason = self.close.get().cloned();
-        let rx = self.rx.get_mut().unwrap_or_else(|err| err.into_inner());
         // Limit a single poll even when a producer refills slots as they are consumed.
         for _ in 0..Self::POLL_BUDGET {
-            let Ok(frame) = rx.try_recv() else {
+            let Ok(frame) = self.rx.try_recv() else {
                 return reason;
             };
             if let Err(err) = receive(frame) {
@@ -74,27 +74,40 @@ pub struct LocalClient(Option<End>);
 
 /// Creates a pair of bounded queues carrying the same frames as a remote peer.
 pub fn local_pair(capacity: usize) -> (LocalServer, LocalClient) {
-    let (up, server) = sync_channel(capacity);
-    let (down, client) = sync_channel(capacity);
+    // A nonblocking pair needs at least one slot to make progress.
+    let (up, server) = channel(capacity.max(1));
+    let (down, client) = channel(capacity.max(1));
     let close = Arc::new(OnceLock::new());
     (
         LocalServer {
             peer: Some(End {
                 tx: down,
-                rx: Mutex::new(server),
+                rx: server,
                 close: Arc::clone(&close),
             }),
             announce: true,
         },
         LocalClient(Some(End {
             tx: up,
-            rx: Mutex::new(client),
+            rx: client,
             close,
         })),
     )
 }
 
 impl LocalServer {
+    /// Reserve queue capacity for actions even while the player is moving into new terrain.
+    fn terrain_peer(&self, id: ConnectionId) -> Result<&End, NetError> {
+        let peer = self.peer(id)?;
+        let capacity = peer.tx.max_capacity();
+        if capacity - peer.tx.capacity()
+            >= capacity.min(End::POLL_BUDGET).div_ceil(2)
+        {
+            return Err(NetError::Full);
+        }
+        Ok(peer)
+    }
+
     /// Resolves only the integrated connection ID.
     fn peer(&self, id: ConnectionId) -> Result<&End, NetError> {
         self.peer
@@ -105,6 +118,20 @@ impl LocalServer {
 }
 
 impl NetServer for LocalServer {
+    /// Permit shared snapshots only for the currently attached local receiver.
+    fn shares_columns(&self, conn: ConnectionId) -> bool {
+        self.peer(conn).is_ok()
+    }
+
+    /// Queue the same Arc-backed data that the server simulation reads.
+    fn send_shared_column(
+        &mut self,
+        conn: ConnectionId,
+        epoch: ChunkEpoch,
+        column: ColumnData,
+    ) -> Result<(), NetError> {
+        self.terrain_peer(conn)?.send(Frame::Column(epoch, column))
+    }
     /// Announces the peer before delivering its first frame.
     fn poll_events(&mut self, out: &mut Vec<ServerEvent>) {
         if std::mem::take(&mut self.announce) {
@@ -121,7 +148,7 @@ impl NetServer for LocalServer {
                         conn: LOCAL,
                         message: decode_frame(&bytes)?,
                     },
-                    Frame::Stream(_) => {
+                    Frame::Stream(_) | Frame::Column(..) => {
                         return Err(NetError::transport(
                             "unexpected client stream",
                         ));
@@ -152,7 +179,16 @@ impl NetServer for LocalServer {
         conn: ConnectionId,
         message: &StreamS2C,
     ) -> Result<(), NetError> {
-        self.peer(conn)?.send(Frame::Stream(encode_frame(message)?))
+        // Custom hosts may still supply already encoded terrain frames.
+        let peer = if matches!(
+            message,
+            StreamS2C::ChunkSnapshot(_) | StreamS2C::Column(_)
+        ) {
+            self.terrain_peer(conn)?
+        } else {
+            self.peer(conn)?
+        };
+        peer.send(Frame::Stream(encode_frame(message)?))
     }
     /// Queues a bounded world update.
     fn send_encoded_datagram(
@@ -180,6 +216,9 @@ impl NetClient for LocalClient {
         if let Some(reason) = self.0.as_mut().and_then(|peer| {
             peer.drain(|frame| {
                 out.push(match frame {
+                    Frame::Column(epoch, column) => {
+                        ClientEvent::SharedColumn { epoch, column }
+                    },
                     Frame::Control(bytes) => {
                         ClientEvent::Control(decode_frame(&bytes)?)
                     },

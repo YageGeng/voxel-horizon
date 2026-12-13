@@ -8,16 +8,19 @@ use voxel_chunk::ChunkPos;
 use crate::streaming::Streaming;
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, DroppedItem, Edited,
-    EditedChunks, Unsaved, WorldSave,
+    EditedChunks, GenTask, Unsaved, WorldSave,
 };
 
 /// Data to cache when an edited or unsaved chunk leaves the streaming area.
-type LoadedChunk<'a> = (
-    Entity,
-    &'a ChunkCoord,
-    Option<&'a ChunkData>,
-    (Has<Edited>, Has<Unsaved>),
-);
+type LoadedChunk<'a> = (&'a ChunkData, Has<Edited>, Has<Unsaved>);
+
+/// Retire obsolete terrain over multiple updates, independent of future anchor movement.
+#[derive(Default)]
+pub(crate) struct Evictions {
+    swept_for: Vec<crate::components::AnchorView>,
+    columns: Vec<IVec2>,
+    compactions: VecDeque<ChunkPos>,
+}
 
 impl ChunkMap {
     /// Leaving a world: despawns its chunks and ground stacks at once, so that the hooks and
@@ -34,6 +37,8 @@ impl ChunkMap {
         for entity in chunks.into_values().chain(drops) {
             world.despawn(entity);
         }
+        // No asynchronous metadata recovery may cross a world boundary.
+        world.insert_resource(crate::biomes::BiomeJobs::default());
         world.insert_resource(EditedChunks::default());
         world.insert_resource(ChunkPlanner::default());
         let save = world.remove_resource::<WorldSave>();
@@ -52,48 +57,80 @@ impl ChunkMap {
         mut commands: Commands<'_, '_>,
         chunks: Query<'_, '_, LoadedChunk<'_>>,
         mut streaming: Streaming<'_>,
-        mut swept_for: Local<'_, Vec<ChunkPos>>,
-        mut pending: Local<'_, VecDeque<ChunkPos>>,
+        generating: Query<'_, '_, &ChunkCoord, With<GenTask>>,
+        mut evictions: Local<'_, Evictions>,
     ) {
-        // Look up the current cache entry at execution time. Reloads remove it immediately,
-        // so deferred work never writes an old snapshot back over a live edit.
+        if streaming.planner.is_added() {
+            // A new world can start at the same coordinates as the previous one.
+            *evictions = Evictions::default();
+        }
         let budget = streaming.config.cache_compactions_per_frame;
-        let count = budget.min(pending.len());
-        for pos in pending.drain(..count) {
+        let count = budget.min(evictions.compactions.len());
+        for pos in evictions.compactions.drain(..count) {
             if let Some(data) = streaming.edited.0.get_mut(&pos) {
                 *data = data.compact_for_cache();
             }
         }
-        // Radius adjustments alone keep resident data so dragging the view-distance slider
-        // can reuse nearby chunks immediately. Anchor removal also counts as movement.
-        if streaming.planner.anchors == *swept_for {
-            return;
-        }
-        swept_for.clone_from(&streaming.planner.anchors);
-        let keep = ChunkPlanner::data_radius(streaming.config.radius)
-            + streaming.config.unload_margin as f32;
+        let margin = streaming.config.unload_margin;
+        let limit = streaming
+            .planner
+            .allowance(streaming.config.unloads_per_frame);
         let mut unloaded = 0;
-        let saving = streaming.save.is_some();
-        for (entity, coord, data, (was_edited, unsaved)) in &chunks {
-            if streaming.planner.within_any(coord.0, keep) {
-                continue;
-            }
-            let cached = if saving { unsaved } else { was_edited };
-            if cached && let Some(data) = data {
-                streaming.edited.0.insert(coord.0, Arc::clone(&data.0));
-                // Written entries leave the cache by identity, so a saved world keeps the
-                // snapshot it is writing instead of compacting it.
-                if !saving && budget != 0 && data.0.may_compact_for_cache() {
-                    pending.push_back(coord.0);
+        // Only movement starts a new sweep. A radius change alone retains reusable chunks.
+        if streaming.planner.anchors != evictions.swept_for {
+            // Cancel obsolete jobs before retiring resident data so the destination gets slots now.
+            for coord in &generating {
+                if unloaded >= limit {
+                    break;
+                }
+                if !streaming.planner.covers_column(coord.0.0.xz(), margin)
+                    && let Some(entity) = streaming.map.0.remove(&coord.0)
+                {
+                    commands.entity(entity).despawn();
+                    unloaded += 1;
                 }
             }
-            // Despawning drops any running task, which cancels it.
-            commands.entity(entity).despawn();
-            streaming.map.0.remove(&coord.0);
-            unloaded += 1;
+            evictions.swept_for.clone_from(&streaming.planner.anchors);
+            evictions.columns.clear();
+            evictions.columns.extend(
+                streaming.map.0.columns().filter(|&key| {
+                    !streaming.planner.covers_column(key, margin)
+                }),
+            );
+        }
+        let saving = streaming.save.is_some();
+        while unloaded < limit {
+            let Some(&key) = evictions.columns.last() else {
+                break;
+            };
+            // Enlarging the view can rescue a column even if no anchor moved.
+            if streaming.planner.covers_column(key, margin) {
+                evictions.columns.pop();
+                continue;
+            }
+            for pos in streaming.map.0.column(key).take(limit - unloaded) {
+                let Some(entity) = streaming.map.0.remove(&pos) else {
+                    continue;
+                };
+                if let Ok((data, edited, unsaved)) = chunks.get(entity)
+                    && if saving { unsaved } else { edited }
+                {
+                    // Take the latest edit at eviction time. Cached snapshots stay live until written.
+                    streaming.edited.0.insert(pos, Arc::clone(&data.0));
+                    if !saving && budget != 0 && data.0.may_compact_for_cache()
+                    {
+                        evictions.compactions.push_back(pos);
+                    }
+                }
+                commands.entity(entity).despawn();
+                unloaded += 1;
+            }
+            if streaming.map.0.column_len(key) == 0 {
+                evictions.columns.pop();
+            }
         }
         if unloaded > 0 {
-            streaming.stats.unloaded += unloaded;
+            streaming.stats.unloaded += unloaded as u64;
             tracing::debug!("unloaded {} chunks", unloaded);
         }
     }
@@ -118,7 +155,7 @@ mod tests {
             .init_resource::<ChunkPlanner>()
             .add_systems(Update, ChunkMap::unload);
         app.world_mut().resource_mut::<ChunkPlanner>().anchors =
-            vec![ChunkPos::default()];
+            vec![ChunkPos::default().into()];
         let mut dense = Chunk::Uniform(BlockId::AIR);
         // Exceed even the byte palette to exercise deferred work for dense snapshots.
         for i in 1..=256 {

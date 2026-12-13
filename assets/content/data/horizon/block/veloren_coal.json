@@ -1,0 +1,14 @@
+{
+  "hardness": 3,
+  "requires_tool": true,
+  "drop": "horizon:coal",
+  "solid": false,
+  "render_layer": "cutout",
+  "tints": [
+    [
+      65,
+      67,
+      69
+    ]
+  ]
+}

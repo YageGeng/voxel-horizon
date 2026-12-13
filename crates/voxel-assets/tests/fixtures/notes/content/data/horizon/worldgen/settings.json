@@ -31,7 +31,6 @@
   "ores": [],
   "blocks": {
     "grass": "horizon:granite",
-    "snowy_grass": "horizon:granite",
     "dirt": "horizon:granite",
     "stone": "horizon:granite",
     "sand": "horizon:granite",

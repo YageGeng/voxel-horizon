@@ -8,7 +8,7 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use voxel_block::{BlockId, BlockRegistry};
-use voxel_chunk::{Chunk, LocalPos};
+use voxel_chunk::{CellVisual, Chunk, LocalPos};
 
 use super::{ReadLe, SaveError};
 
@@ -51,6 +51,31 @@ impl ChunkCodec<'_> {
         let count = u16::try_from(palette.len()).map_err(|_e| {
             SaveError::Corrupt(format!("{} states in one chunk", palette.len()))
         })?;
+        // Store overlay state names alongside the numeric plane so registry
+        // reordering cannot silently change the species after a restart.
+        if let Some(visuals) = chunk.visuals() {
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            let species: std::collections::BTreeSet<_> = visuals
+                .iter()
+                .filter_map(|v| match v {
+                    CellVisual::Submerged(id) => Some(id.0),
+                    _ => None,
+                })
+                .collect();
+            raw.extend_from_slice(&(species.len() as u16).to_le_bytes());
+            for id in species {
+                let name = self.registry.state_name(BlockId(id));
+                let len = u16::try_from(name.len()).map_err(|_err| {
+                    SaveError::Corrupt("overlay name is too long".into())
+                })?;
+                raw.extend_from_slice(&id.to_le_bytes());
+                raw.extend_from_slice(&len.to_le_bytes());
+                raw.extend_from_slice(name.as_bytes());
+            }
+            raw.extend(
+                visuals.iter().flat_map(|&v| u32::from(v).to_le_bytes()),
+            );
+        }
         raw.extend_from_slice(&count.to_le_bytes());
         for id in &palette {
             let name = self.registry.state_name(*id);
@@ -59,6 +84,10 @@ impl ChunkCodec<'_> {
             })?;
             raw.extend_from_slice(&len.to_le_bytes());
             raw.extend_from_slice(name.as_bytes());
+        }
+        // A uniform material can have different RGB values in every cell.
+        if palette.len() == 1 {
+            cells.clear();
         }
         if palette.len() <= Self::NARROW {
             // Slots below NARROW fit a byte.
@@ -77,7 +106,42 @@ impl ChunkCodec<'_> {
         let mut raw = Vec::new();
         ZlibDecoder::new(bytes).read_to_end(&mut raw)?;
         let mut reader = raw.as_slice();
-        let count = usize::from(reader.u16_le()?);
+        // Ordinary chunks still start directly with a nonempty block palette.
+        let mut count = usize::from(reader.u16_le()?);
+        let mut visuals = None;
+        if count == 0 {
+            let mut species = HashMap::new();
+            for _ in 0..reader.u16_le()? {
+                let id = reader.u16_le()?;
+                let mut name = vec![0; usize::from(reader.u16_le()?)];
+                reader.read_exact(&mut name)?;
+                let name = std::str::from_utf8(&name).map_err(|_err| {
+                    SaveError::Corrupt("invalid overlay name".into())
+                })?;
+                species.insert(id, self.resolve(name));
+            }
+            let mut plane = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+            for visual in plane.iter_mut() {
+                let mut bytes = [0; 4];
+                reader.read_exact(&mut bytes)?;
+                *visual = match CellVisual::try_from(u32::from_le_bytes(bytes))
+                    .map_err(|msg| SaveError::Corrupt(msg.into()))?
+                {
+                    CellVisual::Submerged(id) => match species.get(&id.0) {
+                        Some(&BlockId::AIR) => CellVisual::Plain,
+                        Some(&id) => CellVisual::Submerged(id),
+                        None => {
+                            return Err(SaveError::Corrupt(
+                                "missing overlay state".into(),
+                            ));
+                        },
+                    },
+                    other => other,
+                };
+            }
+            count = usize::from(reader.u16_le()?);
+            visuals = Some(plane);
+        }
         let mut palette = Vec::with_capacity(count);
         for _ in 0..count {
             let mut name = vec![0; usize::from(reader.u16_le()?)];
@@ -93,7 +157,7 @@ impl ChunkCodec<'_> {
         } else {
             reader.iter().map(|&slot| u16::from(slot)).collect()
         };
-        match palette.as_slice() {
+        let chunk = match palette.as_slice() {
             [] => Err(SaveError::Corrupt("empty chunk palette".to_owned())),
             [id] if cells.is_empty() => Ok(Chunk::Uniform(*id)),
             _ if cells.len() != Chunk::VOLUME
@@ -112,7 +176,11 @@ impl ChunkCodec<'_> {
                     .copied()
                     .unwrap_or(BlockId::AIR)
             })),
-        }
+        }?;
+        Ok(match visuals {
+            Some(values) => chunk.with_visuals(values),
+            None => chunk,
+        })
     }
 
     /// The current pack's state for a saved name.
@@ -210,6 +278,31 @@ mod tests {
             let bytes = codec.encode(&chunk).expect("encode");
             assert_eq!(codec.decode(&bytes).expect("decode"), chunk);
         }
+    }
+
+    /// Persist raw pigments and resolve a submerged sprite by name after a registry reorder.
+    #[test]
+    fn appearances_survive_uniform_saves_and_registry_changes() {
+        let full = registry(true);
+        let reduced = registry(false);
+        let stone = full.default_state(full.block_by_name("stone").unwrap());
+        let mut plane = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+        plane[0] = CellVisual::Pigment([8, 71, 121]);
+        plane[1] = CellVisual::Submerged(stone);
+        let chunk = Chunk::Uniform(stone).with_visuals(plane);
+        let encoded = ChunkCodec { registry: &full }
+            .encode(&chunk)
+            .expect("encode");
+        let loaded = ChunkCodec { registry: &reduced }
+            .decode(&encoded)
+            .expect("decode");
+        let visuals = loaded.visuals().expect("overlays");
+        assert_eq!(visuals[0], CellVisual::Pigment([8, 71, 121]));
+        let old = reduced.block_by_name("stone").unwrap();
+        assert_eq!(
+            visuals[1],
+            CellVisual::Submerged(reduced.default_state(old))
+        );
     }
 
     /// A block missing from the current pack reads as air; truncated data is an error.

@@ -6,7 +6,7 @@ use std::time::Duration;
 use voxel_chunk::ChunkPos;
 use voxel_scene::{SectionCensus, StreamingQueues};
 use voxel_ui::theme::{DEBUG_SURFACE, TEXT_ON_DARK, TOAST_EDGE};
-use voxel_world::Generator;
+use voxel_world::ChunkMap;
 
 /// Owns the wall-time samples accumulated since the last visible refresh.
 #[derive(Component, Default)]
@@ -54,7 +54,7 @@ impl DebugHud {
         hud: Single<'_, '_, (&mut Self, &mut Text)>,
         time: Res<'_, Time<Real>>,
         player: Query<'_, '_, &PhysicsPos, With<LocalPlayer>>,
-        generator: Res<'_, Generator>,
+        map: Res<'_, ChunkMap>,
         queues: StreamingQueues<'_, '_>,
         mut census: Option<ResMut<'_, SectionCensus>>,
     ) {
@@ -69,7 +69,11 @@ impl DebugHud {
         };
         let feet = player.curr.floor().as_ivec3();
         let (chunk, _) = ChunkPos::from_world(feet);
-        let biome = generator.0.biome(feet.x, feet.z);
+        // A remote F3 overlay must not generate new regions just for diagnostics.
+        let biome = map
+            .0
+            .biome(feet.x, feet.z)
+            .map_or_else(|| "—".to_owned(), |value| format!("{value:?}"));
         let IVec3 { x, y, z } = chunk.0;
         let ms = hud.elapsed.as_secs_f64() * 1000. / f64::from(hud.frames);
         let loaded = queues.loaded();
@@ -88,7 +92,7 @@ impl DebugHud {
             },
         );
         text.set_if_neq(Text(format!(
-            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nBiome  {biome:?}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running{terrain}"
+            "Frame  {ms:.1} ms\nPlayer chunk  {x}, {y}, {z}\nBiome  {biome}\nChunks loaded  {loaded}\nGeneration  {generation} queued, {generating} running\nMesh  {mesh} queued, {meshing} running{terrain}"
         )));
         *hud = Self::default();
     }

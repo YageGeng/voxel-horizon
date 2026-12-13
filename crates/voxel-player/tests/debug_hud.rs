@@ -68,21 +68,37 @@ fn f3_shows_player_chunk_and_refreshes_live_queues() {
 /// A biome boundary can cross two adjacent columns inside the same negative-coordinate chunk.
 #[test]
 fn f3_tracks_the_biome_within_a_chunk() {
-    // At this seed and frequency, (-101, 0) is forest and (-100, 0) is plains.
-    let mut app =
-        common::player_app_with_settings(true, common::registry(), |config| {
-            config.seed = 20_261_128;
-            config.biome_frequency = 0.0015;
-        });
+    let mut app = common::player_app(true);
     app.init_resource::<ChunkPlanner>()
         .init_resource::<StreamingConfig>()
         .init_resource::<StreamingStats>();
-    common::place_player(&mut app, Vec3::new(-100.5, 5.0, 0.5));
+    // Exercise the real mirror path with a known boundary and a cold local generator.
+    let key = IVec2::new(-12, -16);
+    let cells = std::array::from_fn(|i| {
+        if i % 32 < 15 {
+            voxel_chunk::Biome::Desert
+        } else {
+            voxel_chunk::Biome::Plains
+        }
+    });
+    let map = &mut app.world_mut().resource_mut::<voxel_world::ChunkMap>().0;
+    map.insert(
+        voxel_chunk::ChunkPos(IVec3::new(key.x, 0, key.y)),
+        Entity::PLACEHOLDER,
+    );
+    map.set_biomes(
+        key,
+        std::sync::Arc::new(voxel_chunk::BiomeTile {
+            cells,
+            colors: None,
+        }),
+    );
+    common::place_player(&mut app, Vec3::new(-369.5, 5.0, -499.5));
     press(&mut app, KeyCode::F3, Key::F3);
     let first = overlay(&mut app).expect("visible F3 panel");
-    assert!(first.lines().any(|line| line == "Biome  Forest"), "{first}");
+    assert!(first.lines().any(|line| line == "Biome  Desert"), "{first}");
 
-    common::place_player(&mut app, Vec3::new(-99.5, 5.0, 0.5));
+    common::place_player(&mut app, Vec3::new(-368.5, 5.0, -499.5));
     for _ in 0..16 {
         app.update();
     }

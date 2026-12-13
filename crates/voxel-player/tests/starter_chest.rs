@@ -187,28 +187,33 @@ fn pack_without_the_named_starter_chest_keeps_its_original_terrain() {
     assert_eq!(block, Some(BlockId::AIR));
 }
 
-/// A lake at the origin moves player, camera and oriented chest together, in either load order.
+/// A wet regional shoreline at the origin moves player, camera and oriented chest together, in either load order.
 #[test]
-fn origin_lake_relocates_spawn_and_chest_independently_of_stream_order() {
+fn flooded_origin_relocates_spawn_and_chest_independently_of_stream_order() {
     for reversed in [false, true] {
         let mut app = common::player_app_with_settings(
             false,
             common::registry_with_chest("chest"),
-            |config| config.seed = 1564152,
+            |config| {
+                // The first dry site is one block east of this flooded origin.
+                config.seed = 0;
+                config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+                config.detail_frequency = 0.1;
+            },
         );
         let generator = Arc::clone(&app.world().resource::<Generator>().0);
         assert_eq!(
             generator.water_at(0, 0),
-            Some((voxel_world::WaterBody::Lake, 26))
+            Some((voxel_world::WaterBody::Ocean, 48))
         );
-        let (origin, local) = ChunkPos::from_world(IVec3::new(0, 26, 0));
+        let (origin, local) = ChunkPos::from_world(IVec3::new(0, 48, 0));
         assert_eq!(
             generator.generate(origin).get(local),
             common::id(&app, "water")
         );
         let feet = common::feet(&mut app);
         let site = feet.floor().as_ivec3();
-        assert_eq!(site, IVec3::new(1, 27, 0));
+        assert_eq!(site, IVec3::new(1, 49, 0));
         assert!(generator.water_at(site.x, site.z).is_none());
         let eye = app.world_mut().query_filtered::<&GlobalTransform, With<voxel_world::StreamingAnchor>>()
             .single(app.world()).unwrap().translation();
@@ -253,23 +258,27 @@ fn origin_lake_relocates_spawn_and_chest_independently_of_stream_order() {
                 let id = world.block(cell).unwrap();
                 assert_eq!(
                     world.registry().property(id, "facing"),
-                    Some("west")
+                    Some("south")
                 );
                 cell
             })
             .unwrap();
-        assert_eq!(chest, IVec3::new(4, 28, 0));
+        assert_eq!(chest, sites[if reversed { 7 } else { 0 }]);
     }
 }
 
 /// Every candidate in the bounded ocean fixture is wet, so the player starts above the sea.
 #[test]
 fn all_water_search_falls_back_above_the_origin() {
-    for (configured, surface) in [(48, 48), (i32::MAX, 255)] {
+    // Extreme water settings clamp to the extended Veloren world ceiling.
+    let top = ChunkPos::MAX_Y * voxel_chunk::Chunk::SIZE - 1;
+    for (configured, surface) in [(48, 48), (i32::MAX, top)] {
         let mut app = common::player_app_with_settings(
             false,
             common::registry_with_chest("chest"),
             |config| {
+                // Negative elevation is relative to the configured sea.
+                config.height_spline = vec![[-1., -8.], [1., -8.]];
                 config.seed = 166;
                 config.sea_level = Some(configured);
             },
@@ -287,7 +296,7 @@ fn all_water_search_falls_back_above_the_origin() {
             common::feet(&mut app),
             Vec3::new(0.5, (surface + 1) as f32, 0.5)
         );
-        assert_eq!(generator.watershed_cache_stats().builds, 0);
+        assert_eq!(generator.erosion_cache_stats().builds, 4);
     }
 }
 
@@ -297,7 +306,12 @@ fn relocated_chest_faces_the_spawn_on_an_edited_site() {
     let mut app = common::player_app_with_settings(
         false,
         common::registry_with_chest("chest"),
-        |config| config.seed = 1564152,
+        |config| {
+            // The first dry site is one block east of this flooded origin.
+            config.seed = 0;
+            config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+            config.detail_frequency = 0.1;
+        },
     );
     let g = Arc::clone(&app.world().resource::<Generator>().0);
     let north = IVec3::new(1, g.surface_height(1, -3) + 1, -3);

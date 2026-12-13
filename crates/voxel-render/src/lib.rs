@@ -16,7 +16,7 @@ use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 use voxel_state::{DayTime, GameState};
 
-pub use biome_map::BiomeMap;
+pub use biome_map::{BiomeMap, BiomeWindow};
 pub use classic::ClassicView;
 pub use environment::{
     BorderFog, CameraEnvironment, DayTimeVisuals, Daylight, EyeAdaptation,
@@ -69,6 +69,10 @@ impl Plugin for VoxelRenderPlugin {
         reason = "Bevy retains its embedded shader library for the render app's lifetime"
     )]
     fn build(&self, app: &mut App) {
+        // Terrain colors use subresource writes after the initial texture allocation.
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            biome_map::upload::register(render);
+        }
         bevy::shader::load_shader_library!(app, "biome_grid.wesl");
         bevy::shader::load_shader_library!(app, "cell_light.wesl");
         bevy::shader::load_shader_library!(app, "classic.wesl");

@@ -148,6 +148,15 @@ impl MeshBuffers {
         }
     }
 
+    /// Encode exact RGB in the unused UV payload of a source cube. The shader
+    /// reconstructs tiled UVs from its position and normal. Only non-water
+    /// vertices use bit 127 for color, leaving the flowing-water ABI unchanged.
+    pub(crate) fn color_last_quad(&mut self, rgb: [u8; 3]) {
+        for words in self.vertices.iter_mut().rev().take(4) {
+            PackedVertex::set_pigment(words, rgb);
+        }
+    }
+
     /// Appends one face placed at `origin` with packed per-corner light and AO.
     pub(crate) fn push_face(
         &mut self,

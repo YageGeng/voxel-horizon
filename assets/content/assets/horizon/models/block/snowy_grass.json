@@ -1,8 +1,1 @@
-{
-  "parent": "horizon:block/cube_bottom_top",
-  "textures": {
-    "top": "horizon:block/snow",
-    "side": "horizon:block/dirt_snow",
-    "bottom": "horizon:block/dirt"
-  }
-}
+{"parent":"horizon:block/cube_all_tinted","textures":{"all":"horizon:block/veloren"}}

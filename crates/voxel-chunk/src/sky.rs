@@ -87,7 +87,17 @@ impl SkyScan<'_> {
                 0,
             ) == 0
         };
-        for chunk in self.layers.iter().rev() {
+        let mut previous = None;
+        for &chunk in self.layers.iter().rev() {
+            // A restored tall stack can share an immutable chunk repeatedly.
+            // Reuse a clear ray only if its incoming boundary is identical.
+            if previous.is_some_and(|(last, entry)| {
+                std::ptr::eq(last, chunk) && entry == above
+            }) {
+                top -= Chunk::SIZE;
+                continue;
+            }
+            previous = Some((chunk, above));
             if let Some(id) = chunk.uniform() {
                 work += 1;
                 if blocked(above, id) {

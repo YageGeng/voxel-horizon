@@ -1,25 +1,29 @@
 //! Seeded procedural terrain: heights, biomes, caves, ores and trees.
 
-mod caves;
-mod climate;
+mod cache;
 mod config;
 mod error;
-mod generator;
-mod hash;
-mod hydrology;
-mod ids;
-mod meadow;
-mod noise;
-mod ores;
-mod surface;
-mod trees;
+mod geography;
+mod regional;
+mod terrain;
 
-pub use climate::{BiomeColors, BiomePalette};
-pub use config::{
-    GeneratorVersion, HabitatBlocks, LooseBlocks, MeadowBlocks, OreConfig,
-    TreeBlocks, WorldgenBlocks, WorldgenConfig,
-};
+pub use config::{GeneratorVersion, OreConfig, WorldgenBlocks, WorldgenConfig};
 pub use error::WorldgenError;
-pub use generator::{Biome, TerrainGenerator};
+pub use geography::{
+    Biome, BiomeColors, BiomePalette, TerrainSurface, WaterBody,
+};
+pub use terrain::TerrainGenerator;
 
-pub use hydrology::{TerrainSurface, WaterBody, WatershedCacheStats};
+/// Increment when seeds start yielding different terrain. Saved edits require the original base.
+pub const TERRAIN_REVISION: u32 = 2;
+
+/// Resident terrain entries and total completed builds for diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerrainCacheStats {
+    /// Resident entries, including in-flight construction.
+    pub entries: usize,
+    /// Largest simultaneous resident count.
+    pub peak_entries: usize,
+    /// Number of published entries over this generator's lifetime.
+    pub builds: u64,
+}

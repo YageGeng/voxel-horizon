@@ -1,6 +1,1 @@
-{
-  "parent": "horizon:block/cube_all_tinted",
-  "textures": {
-    "all": "horizon:block/leaves"
-  }
-}
+{"parent":"horizon:block/cube_all_tinted","textures":{"all":"horizon:block/canopy"}}

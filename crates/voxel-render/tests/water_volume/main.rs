@@ -2,6 +2,7 @@
 
 mod above;
 mod ambient;
+mod biomes;
 mod classic;
 mod colored;
 mod exposure;

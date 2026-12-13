@@ -24,13 +24,17 @@ use voxel_protocol::{ContentDigest, ControlC2S};
 use voxel_server::{ServerConfig, ServerHandle, ServerTransport};
 use voxel_state::GameState;
 use voxel_ui::{
-    HostRequest, JoinRequest, LanHostStatus, MultiplayerMenu, OpenToLanRequest,
+    CancelConnection, ConnectionStatus, HostRequest, JoinRequest,
+    LanHostStatus, MultiplayerMenu, OpenToLanRequest,
 };
 use voxel_world::{RemoteWorld, StreamingConfig, StreamingSet};
 
 /// Owns an in-progress connection without blocking the application's event loop.
 #[derive(Resource)]
-struct Connecting(Task<Result<NetSession, String>>);
+struct Connecting {
+    task: Task<Result<NetSession, String>>,
+    preparation: Option<Arc<voxel_world::WorldPreparation>>,
+}
 
 /// Installs integrated and QUIC client sessions into a presentation app.
 pub struct ClientNetPlugin;
@@ -60,19 +64,26 @@ impl Plugin for ClientNetPlugin {
             .add_systems(
                 Update,
                 (
+                    // Cancellation must win against a connection becoming ready this frame.
+                    Self::cancel.run_if(resource_exists::<CancelConnection>),
                     Self::begin.run_if(
                         resource_exists::<HostRequest>
                             .or_else(resource_exists::<JoinRequest>),
                     ),
-                    Self::connected.run_if(resource_exists::<Connecting>),
+                    Self::connected
+                        .run_if(resource_exists::<Connecting>)
+                        .run_if(not(resource_exists::<CancelConnection>)),
                 )
                     .chain()
+                    .before(voxel_ui::TitleContent)
                     .run_if(in_state(GameState::Title)),
             )
             .add_systems(
                 Update,
                 NetSession::poll
                     .after(Self::connected)
+                    // Keep the last progress frame until the following state transition.
+                    .after(voxel_ui::TitleContent)
                     .before(StreamingSet::Plan)
                     .run_if(resource_exists::<NetSession>),
             )
@@ -103,16 +114,66 @@ impl Plugin for ClientNetPlugin {
                     .after(PlayerSet::Interact)
                     .run_if(resource_exists::<NetSession>),
             )
+            // Demand is sent after gameplay controls, including while still on the loading screen.
+            .add_systems(Update, NetSession::request_columns
+                .after(NetSession::forward_actions)
+                .run_if(resource_exists::<NetSession>)
+                .run_if(resource_exists::<voxel_world::RemoteSpawn>))
             // Capture the final roulette and hand clocks after Update animation sampling.
             .add_systems(PostUpdate, NetSession::collect_avatar_actions
                 .run_if(resource_exists::<RemoteWorld>)
                 .run_if(resource_exists::<NetSession>))
             .add_systems(OnExit(GameState::InGame), NetSession::close)
+            .add_systems(Last, Self::stop
+                .in_set(bevy::app::OnAppExitSystems)
+                .run_if(on_message::<AppExit>))
             .add_observer(Self::open_lan);
     }
 }
 
 impl ClientNetPlugin {
+    /// Keep the save unavailable until its background owner has released it.
+    fn cancel(world: &mut World) {
+        if let Some(Connecting {
+            task,
+            preparation: Some(preparation),
+        }) = world.get_resource::<Connecting>()
+            && !task.is_finished()
+        {
+            // A synchronous launch can still be creating the checkpoint directory.
+            // Poll across frames so deleting or reopening the save cannot race it.
+            preparation.cancel();
+            return;
+        }
+        Self::stop(world);
+    }
+
+    /// Stop pending startup and any established transport, including on window close or SIGINT.
+    fn stop(world: &mut World) {
+        let cancelled = world.remove_resource::<CancelConnection>().is_some();
+        world.remove_resource::<HostRequest>();
+        world.remove_resource::<JoinRequest>();
+        if let Some(mut launch) = world.remove_resource::<Connecting>()
+            && let Some(preparation) = launch.preparation.take()
+        {
+            // Only application exit can reach here with an unfinished local
+            // launch. Signal cancellation before waiting for the last save owner.
+            // A remote handshake is dropped without waiting for the peer.
+            preparation.cancel();
+            drop(bevy::tasks::block_on(&mut launch.task));
+        }
+        world.remove_resource::<ConnectionStatus>();
+        if cancelled {
+            tracing::info!("cancelled title-screen connection");
+            world.insert_resource(NextState::<GameState>::Unchanged);
+            // The server may already have sent terrain while the title was still visible.
+            if world.contains_resource::<RemoteWorld>() {
+                voxel_world::ChunkMap::leave(world);
+            }
+        }
+        NetSession::close(world);
+    }
+
     /// Starts one connection attempt using either the selected save or a direct address.
     fn begin(world: &mut World) {
         let host = world.remove_resource::<HostRequest>();
@@ -135,13 +196,22 @@ impl ClientNetPlugin {
         let radius =
             u8::try_from(world.resource::<StreamingConfig>().radius.max(0))
                 .unwrap_or(u8::MAX);
+        let mut preparation = None;
         let task = if let Some(HostRequest(save)) = host {
+            let control = Arc::new(voxel_world::WorldPreparation::default());
+            world.insert_resource(ConnectionStatus::World {
+                name: save.level().name.clone(),
+                seed: save.level().seed,
+                preparation: Arc::clone(&control),
+            });
+            preparation = Some(Arc::clone(&control));
             let config = ServerConfig::builder()
                 .world_name(save.level().name.clone())
                 .seed(save.level().seed)
                 .view_radius(radius)
                 // Integrated hosts distribute only archives installed by the host operator.
                 .models_dir(world.get_resource::<voxel_avatar::AvatarLibrary>().and_then(|lib| lib.dir().map(std::path::Path::to_path_buf)))
+                .preparation(control)
                 .save(Some(save))
                 .build();
             let rules = ContentRules::builder()
@@ -165,25 +235,28 @@ impl ClientNetPlugin {
                 Ok(NetSession::new(Box::new(client), Some(handle)))
             })
         } else if let Some(JoinRequest(addr)) = remote {
+            world.insert_resource(ConnectionStatus::Server(addr));
             IoTaskPool::get().spawn(async move {
-                QuicClient::connect(addr)
+                QuicClient::connect_async(addr)
+                    .await
                     .map(|client| NetSession::new(Box::new(client), None))
                     .map_err(|e| e.to_string())
             })
         } else {
             return;
         };
-        world.insert_resource(Connecting(task));
+        world.insert_resource(Connecting { task, preparation });
     }
 
     /// Sends the content handshake once the transport is ready.
     fn connected(world: &mut World) {
         let Some(result) = world
             .get_resource_mut::<Connecting>()
-            .and_then(|mut c| check_ready(&mut c.0))
+            .and_then(|mut c| check_ready(&mut c.task))
         else {
             return;
         };
+        // A completed startup no longer owns any external resources.
         world.remove_resource::<Connecting>();
         let result = result.and_then(|mut session| {
             let id = world
@@ -225,6 +298,7 @@ impl ClientNetPlugin {
     /// Restores the title with the transport's diagnostic after any failed session.
     fn failed(world: &mut World, reason: String) {
         tracing::warn!("multiplayer session ended: {}", reason);
+        world.remove_resource::<ConnectionStatus>();
         let mut menu = world.resource_mut::<MultiplayerMenu>();
         menu.connecting = false;
         menu.notice = Some(reason);

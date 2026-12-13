@@ -52,9 +52,10 @@ impl Transect {
 
 impl Route {
     pub(super) const SEED: i32 = 20_261_128;
-    const START_X: i32 = 480;
-    const Z: i32 = 2592;
-    const RIVER_X: i32 = 530;
+    // Regional forest edge with a dry approach to the crossing.
+    const START_X: i32 = -1230;
+    const Z: i32 = -980;
+    const RIVER_X: i32 = -1180;
     const ENTER: u32 = 302;
     const WALK: u32 = 430;
     pub(super) const END: u32 = Self::WALK + 300;
@@ -155,7 +156,7 @@ impl Route {
         }
         let terrain = &generator.0;
         if route.frame == Self::ENTER {
-            if terrain.config().habitats.is_none() {
+            if terrain.config().blocks.flora.is_none() {
                 tracing::error!(
                     "Meadow benchmark requires a pack with habitat vegetation enabled"
                 );
@@ -165,7 +166,8 @@ impl Route {
             let river = terrain.surface_at(Self::RIVER_X, Self::Z);
             if terrain.config().seed != Self::SEED
                 || terrain.biome(Self::START_X, Self::Z) != Biome::Plains
-                || terrain.biome(Self::START_X + 40, Self::Z) != Biome::Forest
+                || terrain.biome(Self::START_X + 40, Self::Z)
+                    != Biome::MixedForest
                 || !matches!(river.water, Some((WaterBody::River, level)) if level > river.ground)
             {
                 tracing::error!(

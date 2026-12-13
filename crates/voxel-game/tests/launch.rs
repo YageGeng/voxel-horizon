@@ -48,13 +48,23 @@ fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
         Some(SaveRoot(dir.clone())),
     );
     // Register the asset types normally supplied by the renderer.
-    // Compile the pack's generator without starting chunk streaming.
-    app.add_systems(OnExit(GameState::Loading), Generator::compile)
-        .init_resource::<ChunkMap>()
-        .init_asset::<ShaderBuffer>()
-        .register_asset_loader(ImageLoader::new(
-            CompressedImageFormats::empty(),
-        ));
+    // Test seed selection without waiting for a full continent to erode.
+    app.add_systems(
+        OnExit(GameState::Loading),
+        (
+            |mut pack: ResMut<'_, voxel_assets::WorldgenSettings>| {
+                pack.0 = include_str!(
+                    "../../voxel-worldgen/tests/fixtures/flat.json"
+                )
+                .into();
+            },
+            Generator::compile,
+        )
+            .chain(),
+    )
+    .init_resource::<ChunkMap>()
+    .init_asset::<ShaderBuffer>()
+    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()));
     app.finish();
     app.cleanup();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -100,6 +110,13 @@ fn new_survival_world_uses_the_launch_seed_and_starts_empty() {
 /// Both spellings accept the full signed range, including zero.
 #[test]
 fn accepts_signed_seeds() {
+    let high =
+        LaunchOptions::parse([OsString::from("--seed=2147483648")].into_iter())
+            .expect("Veloren seed");
+    assert_eq!(
+        high.into_app(()).world().resource::<WorldSeed>().0,
+        i32::MIN
+    );
     for seed in [i32::MIN, -42, 0, 42, i32::MAX] {
         for args in [
             vec!["--seed".into(), seed.to_string()],
@@ -124,7 +141,8 @@ fn rejects_invalid_seeds() {
         vec!["--seed="],
         vec!["--seed", "abc"],
         vec!["--seed", "--native-terrain"],
-        vec!["--seed=2147483648"],
+        // Unsigned Veloren seeds through u32::MAX are valid.
+        vec!["--seed=4294967296"],
         vec!["--seed", "-2147483649"],
     ] {
         assert!(

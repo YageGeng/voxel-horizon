@@ -100,12 +100,12 @@ impl InventoryHud {
                 ChildOf(root),
             ))
             .id();
-        // Both groups of HUD slots share the same frame and spacing.
+        // Use one squared brass frame for both hands.
         let frame = Node {
             padding: UiRect::all(px(5)),
             column_gap: px(4),
             border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(8)),
+            border_radius: BorderRadius::all(px(2)),
             ..default()
         };
         let bar = commands
@@ -198,7 +198,7 @@ impl InventoryHud {
                 Node {
                     padding: UiRect::axes(px(10), px(5)),
                     border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(6)),
+                    border_radius: BorderRadius::all(px(2)),
                     ..default()
                 },
                 popup(),
@@ -206,7 +206,7 @@ impl InventoryHud {
         ));
     }
 
-    /// Builds `layout`'s mist-grey panel on demand, with each grid under its heading.
+    /// Builds `layout`'s slate panel on demand, with each grid under its heading.
     /// Crafting and furnace sections place their inputs, arrows and outputs in one row.
     pub(crate) fn panel(
         commands: &mut Commands<'_, '_>,

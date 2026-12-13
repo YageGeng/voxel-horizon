@@ -101,3 +101,140 @@ fn rejects_invalid_zlib_or_expansion() {
         Err(ProtocolError::Compression(_))
     ));
 }
+
+/// An appearance plane round-trips over a uniform baseline. One edit only clears its own decoration.
+#[test]
+fn source_colors_and_aquatic_sprites_follow_baselines_and_edits() {
+    use voxel_chunk::{CellVisual, LocalPos};
+    let mut values = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+    values[1] = CellVisual::Submerged(BlockId(82));
+    values[2] = CellVisual::Pigment([15, 64, 254]);
+    let chunk = Chunk::Uniform(BlockId(2)).with_visuals(values);
+    let snapshot = ChunkSnapshot::encode(ChunkEpoch(5), [0; 3], 7, &chunk)
+        .expect("encode");
+    snapshot.decode(81).expect_err("out-of-range underwater ID");
+    let mut received = snapshot.decode(82).expect("decode");
+    assert_eq!(received, chunk);
+    received.set(LocalPos::from_index(1).unwrap(), BlockId::AIR);
+    let decoded = received.visuals().expect("visuals");
+    assert_eq!(decoded[1], CellVisual::Plain);
+    assert_eq!(decoded[2], CellVisual::Pigment([15, 64, 254]));
+    assert_eq!(
+        chunk.visuals().unwrap()[1],
+        CellVisual::Submerged(BlockId(82))
+    );
+}
+
+/// A full sky, pigment-bearing rock and a revision boundary round-trip in a single frame.
+#[test]
+fn columns_compress_plain_runs_without_losing_appearances_or_revisions() {
+    use std::sync::Arc;
+    use voxel_chunk::{CellVisual, ChunkPos, SkyScan};
+    let mut layers =
+        vec![(0, Arc::new(Chunk::Uniform(BlockId::AIR))); SkyScan::LAYERS];
+    layers[1].0 = 7;
+    layers[2] = (
+        1,
+        Arc::new(Chunk::Uniform(BlockId(2)).with_visuals(Box::new(
+            [CellVisual::Pigment([12, 23, 34]); Chunk::VOLUME],
+        ))),
+    );
+    let data = ColumnData::builder()
+        .key([-4, 6])
+        .start(ChunkPos::MIN_Y)
+        .layers(layers)
+        .build();
+    let packets = data.encode(ChunkEpoch(17)).expect("encode");
+    assert_eq!(packets.len(), 1);
+    let StreamS2C::Column(packet) = &packets[0] else {
+        panic!("expected column")
+    };
+    assert_eq!(packet.sections.len(), 4);
+    let frame = encode_frame(&packets[0]).unwrap();
+    let StreamS2C::Column(wire) = decode_frame(&frame).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(wire.decode(2).unwrap(), data);
+    wire.decode(1).expect_err("unknown states");
+}
+
+/// Invalid or overflowing runs never expand outside one column.
+#[test]
+fn bounds_column_runs_and_requests() {
+    use voxel_chunk::ChunkPos;
+    for (start, len) in
+        [(0, 0), (ChunkPos::MAX_Y - 1, 2), (i32::MAX, 1), (0, 255)]
+    {
+        let msg = StreamS2C::Column(
+            ColumnSnapshot::builder()
+                .key([1, 1])
+                .epoch(ChunkEpoch(1))
+                .start(start)
+                .sections(vec![ColumnSection::Uniform { len, id: 0, rev: 0 }])
+                .build(),
+        );
+        encode_frame(&msg).expect_err("invalid layer span");
+    }
+    for n in [0, MAX_COLUMN_REQUESTS + 1] {
+        encode_frame(&ControlC2S::RequestColumns {
+            epoch: ChunkEpoch(1),
+            keys: vec![[0, 0]; n],
+        })
+        .expect_err("unbounded request");
+    }
+}
+
+/// Incompressible terrain may span several streams, each independently bounded and decodable.
+#[test]
+fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
+    use std::sync::Arc;
+    use voxel_chunk::{CellVisual, ChunkPos};
+    let mut seed = 53_u32;
+    let mut visuals = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+    for pixel in &mut visuals {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let [r, g, b, _] = seed.to_le_bytes();
+        *pixel = CellVisual::Pigment([r, g, b]);
+    }
+    let chunk = Arc::new(Chunk::Uniform(BlockId(4)).with_visuals(visuals));
+    // A tall split stack should pay exactly once for its horizontal biome grid.
+    let tile = Arc::new(voxel_chunk::BiomeTile {
+        cells: std::array::from_fn(|i| {
+            voxel_chunk::Biome::ALL[i % voxel_chunk::Biome::ALL.len()]
+        }),
+        colors: Some([[[12, 101, 147]; 3]; voxel_chunk::BiomeTile::SAMPLES]),
+    });
+    let column = ColumnData::builder()
+        .biomes(Some(Arc::clone(&tile)))
+        .key([-149, 58])
+        .start(ChunkPos::MIN_Y)
+        .layers(vec![(4, chunk); 13])
+        .build();
+    let packets = column.encode(ChunkEpoch(4)).unwrap();
+    assert!(packets.len() > 1);
+    let mut received = Vec::new();
+    for frame in packets {
+        assert!(encode_frame(&frame).unwrap().len() <= MAX_STREAM_FRAME_BYTES);
+        let StreamS2C::Column(packet) = frame else {
+            unreachable!()
+        };
+        assert_eq!(
+            packet.start,
+            ChunkPos::MIN_Y + i32::try_from(received.len()).unwrap()
+        );
+        assert_eq!(packet.key, column.key);
+        let decoded = packet.decode(4).unwrap();
+        if received.is_empty() {
+            assert_eq!(decoded.biomes.as_ref(), Some(&tile));
+        } else {
+            assert!(decoded.biomes.is_none());
+        }
+        received.extend(decoded.layers);
+        let mut invalid = packet;
+        invalid.key[0] += 1;
+        invalid.decode(4).expect_err("mismatched coordinates");
+    }
+    assert_eq!(received, column.layers);
+}

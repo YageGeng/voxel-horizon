@@ -1,9 +1,9 @@
 //! Additional stills collected after the timed route, including a reference plant in each frame.
 use bevy::prelude::*;
-use voxel_block::{BlockId, ResourceLocation};
+
 use voxel_player::{Look, PhysicsPos, Player};
 use voxel_world::{Generator, ReadVoxels, VoxelReader};
-use voxel_worldgen::{HabitatBlocks, TerrainGenerator};
+use voxel_worldgen::TerrainGenerator;
 
 use super::route::Route;
 
@@ -24,13 +24,13 @@ impl Habitat {
     pub(super) const VIEWS: [Self; 2] = [
         Self {
             plant: Plant::Fern,
-            camera: IVec2::new(512, 2614),
-            focus: IVec2::new(515, 2617),
+            camera: IVec2::new(-1535, -998),
+            focus: IVec2::new(-1532, -995),
         },
         Self {
             plant: Plant::Reed,
-            camera: IVec2::new(561, 2618),
-            focus: IVec2::new(559, 2615),
+            camera: IVec2::new(-1387, -1018),
+            focus: IVec2::new(-1389, -1021),
         },
     ];
     pub(super) const HOLD: u32 = 60;
@@ -53,18 +53,12 @@ impl Habitat {
         }
     }
 
-    /// Resolves the full configured block name; a pack without habitats or this plant has none.
-    fn expected<'a>(
-        &self,
-        roles: Option<&'a HabitatBlocks>,
-        air: &'a ResourceLocation,
-    ) -> Option<&'a ResourceLocation> {
-        let roles = roles?;
-        let name = match self.plant {
-            Plant::Fern => &roles.fern,
-            Plant::Reed => &roles.reed,
-        };
-        (name != air).then_some(name)
+    /// Species now share a single block and are distinguished by a state property.
+    fn species(&self) -> &'static str {
+        match self.plant {
+            Plant::Fern => "Fern",
+            Plant::Reed => "Reed",
+        }
     }
 
     /// Stands the player on the sampled surface and points the camera at the reference plant.
@@ -103,21 +97,20 @@ impl Habitat {
         let p = view.focus;
         let cell = IVec3::new(p.x, terrain.0.surface_height(p.x, p.y) + 1, p.y);
         let registry = voxels.registry();
-        let expected = view.expected(
-            terrain.0.config().habitats.as_ref(),
-            &registry.block_of(BlockId::AIR).name,
-        );
         let observed = voxels
             .view()
             .block(cell)
-            .map(|id| &registry.block_of(id).name);
-        if expected.is_none() || observed != expected {
+            .filter(|&id| {
+                Some(&registry.block_of(id).name)
+                    == terrain.config().blocks.flora.as_ref()
+            })
+            .and_then(|id| registry.property(id, "source_sprite"));
+        if observed != Some(view.species()) {
             tracing::error!(
-                "Invalid {} reference at {}: expected {:?}, found {:?}",
+                "Invalid {} reference at {}: found {:?}",
                 view.label(),
                 cell,
-                expected.map(ToString::to_string),
-                observed.map(ToString::to_string),
+                observed
             );
             exit.write(AppExit::error());
         } else {
@@ -130,25 +123,11 @@ impl Habitat {
 mod tests {
     use super::*;
 
-    /// A reference must identify the configured namespaced plant.
+    /// Route names are lowercase but source species must keep the content pack's case.
     #[test]
-    fn reference_ids_require_the_selected_pack_and_full_block_name() {
-        let air: ResourceLocation = "air".parse().unwrap();
-        let other: ResourceLocation = "other:wet_reed".parse().unwrap();
-        let roles = HabitatBlocks::builder()
-            .tall_grass("tall_grass".parse().unwrap())
-            .flower("poppy".parse().unwrap())
-            .fern("plants:wood_fern".parse().unwrap())
-            .reed("plants:wet_reed".parse().unwrap())
-            .short_grass("short_grass".parse().unwrap())
-            .seed_grass("seed_grass".parse().unwrap())
-            .build();
-        let [_, reed] = &Habitat::VIEWS;
-        assert_eq!(reed.expected(Some(&roles), &air), Some(&roles.reed));
-        assert_ne!(reed.expected(Some(&roles), &air), Some(&other));
-        assert_eq!(reed.expected(None, &air), None);
-        let mut without_reeds = roles;
-        without_reeds.reed = air.clone();
-        assert_eq!(reed.expected(Some(&without_reeds), &air), None);
+    fn reference_species_match_the_pack() {
+        let [fern, reed] = &Habitat::VIEWS;
+        assert_eq!(fern.species(), "Fern");
+        assert_eq!(reed.species(), "Reed");
     }
 }

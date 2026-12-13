@@ -1,0 +1,14 @@
+{
+  "hardness": 0.5,
+  "solid": true,
+  "render_layer": "opaque",
+  "drop": "horizon:grass",
+  "biome_tint": "grass",
+  "tints": [
+    [
+      55,
+      129,
+      58
+    ]
+  ]
+}

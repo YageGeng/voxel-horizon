@@ -12,7 +12,7 @@ mod save;
 mod sessions;
 mod ysm;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, state::app::StatesPlugin};
 use typed_builder::TypedBuilder;
@@ -61,6 +61,9 @@ pub struct ServerConfig {
     /// Operator-installed model archives advertised by this world.
     #[builder(default)]
     pub models_dir: Option<std::path::PathBuf>,
+    /// Allow the launcher to cancel before the simulation thread takes ownership of a save.
+    #[builder(default)]
+    pub preparation: Arc<voxel_world::WorldPreparation>,
 }
 
 /// Errors encountered before the simulation is ready for clients.
@@ -85,6 +88,10 @@ impl ServerConfig {
         rules: ContentRules,
         transport: ServerTransport,
     ) -> Result<App, ServerError> {
+        // A queued launch can be cancelled before the server thread even starts.
+        if self.preparation.cancelled() {
+            return Err(ServerError::Stopped);
+        }
         let mut app = App::new();
         // Both launch paths share this runner and the exact same fixed simulation step.
         let fixed =
@@ -110,6 +117,10 @@ impl ServerConfig {
             Some(WorldSeed(self.seed)),
         )
         .map_err(|e| ServerError::Generator(e.to_string()))?;
+        // Spawn placement samples just its local region when the server enters the world.
+        if self.preparation.cancelled() {
+            return Err(ServerError::Stopped);
+        }
         app.insert_resource(ysm::YsmCatalogStore::scan(
             self.models_dir.as_deref(),
         )?);
@@ -119,6 +130,9 @@ impl ServerConfig {
             .insert_resource(
                 StreamingConfig::builder()
                     .radius(i32::from(self.view_radius))
+                    // Tall columns need enough slots to finish multiple neighboring
+                    // stacks per fixed tick even on small dedicated task pools.
+                    .max_in_flight(StreamingConfig::default().max_in_flight.max(3 * voxel_chunk::SkyScan::LAYERS))
                     .unload_margin(i32::from(self.unload_margin))
                     .build(),
             )

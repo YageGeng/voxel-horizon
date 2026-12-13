@@ -76,6 +76,11 @@ pub enum ControlC2S {
     Disconnect {
         reason: String,
     },
+    /// Missing columns in the order the client expects to see them.
+    RequestColumns {
+        epoch: ChunkEpoch,
+        keys: Vec<[i32; 2]>,
+    },
     /// Requests a fresh baseline when independent streams arrive across a revision gap.
     RequestChunkResync {
         epoch: ChunkEpoch,
@@ -172,9 +177,16 @@ pub enum ControlS2C {
     PlayerLeft {
         player_id: PlayerId,
     },
-    UnloadChunks {
+    /// Open the next subscription on the same ordered stream that retires it.
+    OpenColumn {
         epoch: ChunkEpoch,
-        coords: Vec<[i32; 3]>,
+        key: [i32; 2],
+        subscription: u64,
+    },
+    /// Retire a batch of complete sky stacks at once.
+    UnloadColumns {
+        epoch: ChunkEpoch,
+        keys: Vec<[i32; 2]>,
     },
     BlockActionAck {
         cell: [i32; 3],
@@ -245,6 +257,8 @@ pub enum RejectReason {
 /// Independent revisioned terrain transfers.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum StreamS2C {
+    /// All layers for an ordinary column, or a bounded part of a very dense one.
+    Column(crate::ColumnSnapshot),
     ChunkSnapshot(ChunkSnapshot),
     ChunkDelta(ChunkDelta),
     YsmPackChunk {

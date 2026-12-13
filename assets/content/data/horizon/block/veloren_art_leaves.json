@@ -1,0 +1,14 @@
+{
+  "hardness": 0.5,
+  "solid": true,
+  "render_layer": "cutout",
+  "drop": "horizon:leaves",
+  "tints": [
+    [
+      40,
+      83,
+      0
+    ]
+  ],
+  "cull_same": true
+}

@@ -49,6 +49,8 @@ const NAMES: &[&str] = &[
     "grass",
     "gravel",
     "iron_ore",
+    // The shared stone-tier tag also includes source iron clusters.
+    "veloren_iron",
     "leaves",
     "sand",
     "snow",
@@ -57,7 +59,9 @@ const NAMES: &[&str] = &[
 ];
 
 /// Shipped ground cover represented by selectable, non-solid blocks in the player fixture.
-pub const GROUND_COVER: [&str; 9] = [
+pub const GROUND_COVER: [&str; 10] = [
+    // Include the source sprite block referenced by the shipped ground-cover tag.
+    "veloren_flora",
     "short_grass",
     "tall_grass",
     "seed_grass",
@@ -581,16 +585,12 @@ pub fn player_app_prepared(
         Duration::from_secs_f64(1.0 / 64.0),
     ));
     let registry = Arc::new(registry);
+    // Use a flat regional profile to isolate gameplay from changes to the shipping relief.
     let mut config: WorldgenConfig = WorldgenConfig::from_json(include_str!(
-        "../../../../assets/content/data/horizon/worldgen/settings.json"
+        "../../../voxel-worldgen/tests/fixtures/flat.json"
     ))
     .expect("worldgen parses");
     config.seed = 20_261_128;
-    // The fixture stages its own pickups and has no forest branch model.
-    config.loose = None;
-    if let Some(habitats) = &mut config.habitats {
-        habitats.fallen_branch = None;
-    }
     configure(&mut config);
     let generator =
         Generator::from_config(config, &registry).expect("player test terrain");

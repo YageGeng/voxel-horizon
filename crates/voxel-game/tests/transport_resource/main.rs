@@ -53,9 +53,14 @@ fn dropping_the_game_world_closes_its_integrated_server() {
         .build();
     let content =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
-    let handle = ServerHandle::from_dir(
+    // The shutdown test exercises transport lifetime, without generating a full continent.
+    let mut rules =
+        voxel_assets::ContentRules::load_dir(&content).expect("content");
+    rules.worldgen.0 =
+        include_str!("../../../voxel-worldgen/tests/fixtures/flat.json").into();
+    let handle = ServerHandle::spawn(
         config,
-        &content,
+        rules,
         ServerTransport::Integrated(ServerMux::new(server)),
     )
     .expect("start integrated world");

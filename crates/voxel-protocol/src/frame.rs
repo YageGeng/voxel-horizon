@@ -32,13 +32,37 @@ pub trait WireMessage: Serialize + DeserializeOwned {
 
 impl WireMessage for ControlC2S {
     const MAX_FRAME_BYTES: usize = MAX_CONTROL_FRAME_BYTES;
+
+    /// A request batch cannot expand into an unbounded amount of server work.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if let Self::RequestColumns { keys, .. } = self
+            && !(1..=crate::MAX_COLUMN_REQUESTS).contains(&keys.len())
+        {
+            return Err(ProtocolError::InvalidChunk("invalid request count"));
+        }
+        Ok(())
+    }
 }
 impl WireMessage for ControlS2C {
+    /// Do not expand a tiny malformed control frame into unbounded entity removals.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if let Self::UnloadColumns { keys, .. } = self
+            && (keys.is_empty() || keys.len() > crate::MAX_COLUMN_UNLOADS)
+        {
+            return Err(ProtocolError::InvalidChunk("invalid eviction count"));
+        }
+        Ok(())
+    }
+
     const MAX_FRAME_BYTES: usize = MAX_CONTROL_FRAME_BYTES;
 }
 impl WireMessage for StreamS2C {
     /// Rejects empty, oversized and out-of-range slices before transfer state is allocated.
     fn validate(&self) -> Result<(), ProtocolError> {
+        // Validate the embedded layer positions before allocating decoder tasks.
+        if let Self::Column(column) = self {
+            return column.validate();
+        }
         if let Self::YsmPackChunk {
             offset,
             total_len,

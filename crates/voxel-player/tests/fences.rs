@@ -84,7 +84,11 @@ impl FenceScene {
         let mut scene = Self(app);
         scene.wait_for(|s| s.0.world().contains_resource::<Generator>());
         let generator = scene.0.world().resource::<Generator>();
-        let mut config = generator.config().clone();
+        // These fence cases require a controllable local ore and height profile.
+        let mut config: WorldgenConfig = voxel_block::FromJson::from_json(
+            include_str!("../../voxel-worldgen/tests/fixtures/flat.json"),
+        )
+        .expect("local terrain fixture");
         configure(&mut config);
         if config != *generator.config() {
             let registry = &scene.0.world().resource::<Blocks>().0;

@@ -1,0 +1,325 @@
+{
+  "variants": {
+    "source_sprite=ShortGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=MediumGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=LongGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=LargeGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=GrassBlue": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=GrassBlueLong": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=GrassBlueMedium": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=GrassBlueShort": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=TaigaGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=SavannaGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=TallSavannaGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=WheatYellow": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=DeadPlant": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=RedSavannaGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=JungleRedGrass": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=WheatGreen": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=WildFlax": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=Flax": {
+      "model": "horizon:block/wild_tuft"
+    },
+    "source_sprite=Fern": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=LeafyPlant": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=JungleFern": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=JungleLeafyPlant": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Lettuce": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=SavannaBush": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Welwitch": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Carrot": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Corn": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Tomato": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=LillyPads": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Radish": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=Turnip": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=DeadBush": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=CavernLillypadBlue": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=LanternPlant": {
+      "model": "horizon:block/wild_leaf"
+    },
+    "source_sprite=ShortCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=MedFlatCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=ShortFlatCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=LargeCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=TallCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=BarrelCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=RoundCactus": {
+      "model": "horizon:block/wild_spike"
+    },
+    "source_sprite=BlueFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Blueberry": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=PinkFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=PurpleFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=RedFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=LingonBerry": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Apple": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=WhiteFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Cotton": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=YellowFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Sunflower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=LanternFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Pyrebloom": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Pumpkin": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Moonbell": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=LushFlower": {
+      "model": "horizon:block/wild_bloom"
+    },
+    "source_sprite=Reed": {
+      "model": "horizon:block/wild_stalk"
+    },
+    "source_sprite=Bamboo": {
+      "model": "horizon:block/wild_stalk"
+    },
+    "source_sprite=SporeReed": {
+      "model": "horizon:block/wild_stalk"
+    },
+    "source_sprite=Mushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=RockyMushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=CaveMushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=SewerMushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=LushMushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=GlowMushroom": {
+      "model": "horizon:block/wild_cap"
+    },
+    "source_sprite=Liana": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=Root": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=CeilingJungleLeafyPlant": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=EnsnaringVines": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=MycelBlue": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=CeilingLanternPlant": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=CeilingLanternFlower": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=CeilingMushroom": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=Mold": {
+      "model": "horizon:block/wild_vine"
+    },
+    "source_sprite=SeaweedTemperate": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=SeaweedTropical": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=GiantKelp": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=BullKelp": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=WavyAlgae": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=SeaGrapes": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=Seagrass": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=StonyCoral": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=SoftCoral": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=MermaidsFan": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=SeaAnemone": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=RedAlgae": {
+      "model": "horizon:block/wild_frond"
+    },
+    "source_sprite=Amethyst": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Ruby": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Bloodstone": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Sapphire": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Cobalt": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Emerald": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Gold": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Topaz": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Diamond": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Velorite": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=VeloriteFrag": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Copper": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Tin": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Silver": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Lodestone": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Mud": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Grave": {
+      "model": "horizon:block/wild_crystal"
+    },
+    "source_sprite=Beehive": {
+      "model": "horizon:block/wild_cluster"
+    },
+    "source_sprite=Coconut": {
+      "model": "horizon:block/wild_cluster"
+    },
+    "source_sprite=Seashells": {
+      "model": "horizon:block/wild_cluster"
+    }
+  }
+}

@@ -163,6 +163,7 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
     // Spawn selection uses the same flat terrain as the staged chunks, with feet at y = 0.
     let config = WorldgenConfig::from_json(
         r#"{
+        "generator_version": "regional",
         "seed": 20261128,
         "continent_frequency": 0.0, "detail_frequency": 0.0,
         "mountain_frequency": 0.0, "biome_frequency": 0.0,
@@ -170,7 +171,7 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
         "snow_line": 255, "dirt_depth": 1, "tree_chance": 0.0,
         "cave_frequency": 0.0, "cave_threshold": 0.0, "cave_min_depth": 1,
         "ores": [],
-        "blocks": {"grass":"stone", "snowy_grass":"stone", "dirt":"stone",
+        "blocks": {"grass":"stone", "dirt":"stone",
                    "stone":"stone", "sand":"stone", "snow":"stone",
                    "log":"stone", "leaves":"stone"}
     }"#,

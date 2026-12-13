@@ -16,6 +16,10 @@ pub struct Level {
     /// Format version; worlds from other versions are refused.
     #[builder(default = Level::VERSION)]
     pub version: u32,
+    /// Regenerate clean regions only with the same base terrain rules.
+    #[serde(default = "Level::first_regional_revision")]
+    #[builder(default=voxel_worldgen::TERRAIN_REVISION)]
+    pub terrain_revision: u32,
     /// Name shown in the world list.
     pub name: String,
     /// Terrain seed.
@@ -41,10 +45,15 @@ pub struct Level {
 }
 
 impl Level {
-    /// Version of the save format this game writes.
-    pub const VERSION: u32 = 2;
+    /// Regional terrain cannot be stitched onto columns from a finite-map save.
+    pub const VERSION: u32 = 3;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
+
+    /// Earlier format-three saves were produced by the first regional sampler.
+    fn first_regional_revision() -> u32 {
+        1
+    }
 
     /// The current time in seconds since the Unix epoch.
     #[must_use]
@@ -69,6 +78,13 @@ impl Level {
             ));
             tracing::warn!("cannot open world at {}: {}", dir.display(), error);
             return Err(error);
+        }
+        if level.terrain_revision != voxel_worldgen::TERRAIN_REVISION {
+            return Err(SaveError::Corrupt(format!(
+                "unsupported terrain revision {}, expected {}",
+                level.terrain_revision,
+                voxel_worldgen::TERRAIN_REVISION
+            )));
         }
         Ok(level)
     }

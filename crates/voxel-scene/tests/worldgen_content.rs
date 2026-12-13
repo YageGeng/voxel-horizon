@@ -72,12 +72,11 @@ fn loads_worldgen_with_the_pack_seed() {
     let expected: WorldgenConfig = serde_json::from_str(PACK_SETTINGS).unwrap();
     let config = app.world().resource::<Generator>().config();
     assert_eq!(config, &expected);
-    assert!(
-        config
-            .biome_colors
-            .as_ref()
-            .is_some_and(|p| p.plains != p.desert && p.forest != p.snowy)
-    );
+    assert!(config.biome_colors.as_ref().is_some_and(|p| {
+        use voxel_worldgen::Biome;
+        p[Biome::Plains] != p[Biome::Desert]
+            && p[Biome::Forest] != p[Biome::Snowy]
+    }));
 }
 
 /// Invalid worldgen is reported as a content failure without publishing a generator.
@@ -97,7 +96,7 @@ fn invalid_worldgen_exits_with_content_failure() {
         app.world()
             .resource::<ContentFailure>()
             .0
-            .contains("invalid worldgen settings JSON")
+            .contains("invalid worldgen settings")
     );
 }
 
@@ -113,7 +112,7 @@ fn loads_worldgen_with_the_requested_seed() {
 
 /// Pins the shipped world's block names and property values independently of registry IDs.
 #[test]
-fn watershed_generation_reproduces_the_reference_chunks() {
+fn regional_generation_reproduces_the_reference_chunks() {
     use std::fmt::Write;
     use voxel_block::BlockId;
     use voxel_chunk::{Chunk, ChunkPos, LocalPos};
@@ -121,8 +120,12 @@ fn watershed_generation_reproduces_the_reference_chunks() {
 
     let app = load_terrain(Some(WorldSeed(20_261_128)));
     let registry = &app.world().resource::<Blocks>().0;
-    let serial = app.world().resource::<Generator>();
-    assert_eq!(serial.config().generator_version, GeneratorVersion::V2);
+    // Exercise the same pack as the game, including several neighboring surface chunks.
+    let serial = &app.world().resource::<Generator>().0;
+    assert_eq!(
+        serial.config().generator_version,
+        GeneratorVersion::Regional
+    );
     let keys: Vec<_> = (0..registry.state_count())
         .map(|i| {
             let id = BlockId(u16::try_from(i).unwrap());
@@ -160,45 +163,23 @@ fn watershed_generation_reproduces_the_reference_chunks() {
             })
         })
     };
-    let positions = [
-        IVec3::new(0, -1, 0),
-        IVec3::new(-1, 1, -1),
-        IVec3::new(1, 1, -1),
-        IVec3::new(0, 2, 0),
-    ]
-    .map(ChunkPos);
+    let positions = [(0, 0), (-1, -1), (1, -1), (0, 2)].map(|(x, z)| {
+        ChunkPos(IVec3::new(
+            x,
+            serial.surface_height(x * 32, z * 32).div_euclid(32),
+            z,
+        ))
+    });
     let chunks = positions.map(|pos| serial.generate(pos));
-    // Preserve the original watershed fingerprints beneath the ground cover.
-    assert_eq!(
-        chunks.each_ref().map(|chunk| digest(chunk, false)),
-        [
-            0xa36d_6362_57d1_6bbc,
-            0x1042_59ad_88c0_3e90,
-            0x5306_e4d7_f5c4_e59a,
-            0x692f_2dd0_dfd9_2325
-        ]
-    );
     let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
+    // Pin the new regional biome surfaces by semantic ID, independent of registry numbering.
     assert_eq!(
         fingerprints,
         [
-            0xa36d_6362_57d1_6bbc,
-            0x6b96_23b9_3642_597f,
-            0xf93c_12ed_1d2e_f011,
-            0x692f_2dd0_dfd9_2325
-        ]
-    );
-    // Packs that omit the optional meadow still generate their original plants and pickups.
-    let mut previous = serial.config().clone();
-    previous.habitats.as_mut().expect("shipped habitats").meadow = None;
-    let previous = TerrainGenerator::new(previous, registry).unwrap();
-    assert_eq!(
-        positions.map(|pos| digest(&previous.generate(pos), true)),
-        [
-            0xa36d_6362_57d1_6bbc,
-            0x603b_cb15_ec4d_b6f0,
-            0x345c_1a4f_3aa7_ab90,
-            0x692f_2dd0_dfd9_2325
+            16195819209153186707,
+            2575400733100706798,
+            4197535099501192187,
+            11485659261656336675
         ]
     );
     let parallel =

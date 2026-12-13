@@ -2,5 +2,12 @@
   "hardness": 0.2,
   "requires_tool": true,
   "solid": true,
-  "render_layer": "opaque"
+  "render_layer": "opaque",
+  "tints": [
+    [
+      217,
+      232,
+      255
+    ]
+  ]
 }

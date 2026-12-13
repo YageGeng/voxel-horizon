@@ -19,6 +19,9 @@ pub struct StreamingConfig {
     /// Background tasks allowed at once (generation and meshing each).
     #[builder(default = StreamingConfig::default_in_flight())]
     pub max_in_flight: usize,
+    /// Limit deferred entity destruction when a large view becomes obsolete.
+    #[builder(default = 12 * voxel_chunk::SkyScan::LAYERS)]
+    pub unloads_per_frame: usize,
     /// Cached chunks inspected for smaller storage per frame. Zero disables compaction.
     #[builder(default = 8)]
     pub cache_compactions_per_frame: usize,

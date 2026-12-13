@@ -126,6 +126,12 @@ impl SaveRoot {
 }
 
 impl Level {
+    /// Accept either signed Horizon seeds or unsigned seeds with the same 32 bits.
+    pub fn numeric_seed(text: &str) -> Result<i32, std::num::ParseIntError> {
+        text.parse()
+            .or_else(|_signed| text.parse::<u32>().map(u32::cast_signed))
+    }
+
     /// Vanilla seed from the create screen's text: a random seed when blank, the number
     /// itself when it is one, and otherwise the text's `String.hashCode`.
     #[must_use]
@@ -137,7 +143,8 @@ impl Level {
             // Any 32 bits of the random hash make a seed.
             return random as i32;
         }
-        text.parse().unwrap_or_else(|_e| {
+        // Never hash a valid upstream seed just because its sign bit is set.
+        Self::numeric_seed(text).unwrap_or_else(|_e| {
             text.encode_utf16().fold(0_i32, |hash, unit| {
                 hash.wrapping_mul(31).wrapping_add(i32::from(unit))
             })
@@ -154,6 +161,11 @@ mod tests {
     fn seeds_follow_vanilla() {
         assert_eq!(Level::parse_seed(" 42 "), 42);
         assert_eq!(Level::parse_seed("-7"), -7);
+        assert_eq!(
+            Level::parse_seed("3582734543").cast_unsigned(),
+            3_582_734_543
+        );
+        assert_eq!(Level::parse_seed("4294967295"), -1);
         assert_eq!(Level::parse_seed("hello"), 99_162_322);
         assert_eq!(
             Level::parse_seed("Glacier"),

@@ -1,59 +1,56 @@
-//! Translucent mist-grey surfaces, text colors, and the shared modal layout.
+//! Cut stone, dark wood and warm metal framing for menus and inventory.
 
 use bevy::prelude::*;
 use voxel_state::GameState;
 
 use crate::settings::LocalizedText;
 
-/// Scrim behind a modal panel.
-const BACKDROP: Color = Color::srgba(0.07, 0.08, 0.10, 0.36);
+// Cool shadow planes preserve contrast over both snow and unlit caves.
+const BACKDROP: Color = Color::srgba(0.03, 0.045, 0.065, 0.54);
+pub const PANEL: Color = Color::srgba(0.075, 0.094, 0.116, 0.96);
+pub const HUD_BAR: Color = Color::srgba(0.102, 0.094, 0.091, 0.91);
+pub const SURFACE_RAISED: Color = Color::srgb_u8(75, 70, 64);
+pub const SURFACE_HOVER: Color = Color::srgb_u8(100, 85, 65);
+pub const FIELD: Color = Color::srgba(0.065, 0.078, 0.096, 0.88);
+pub const FIELD_HOVER: Color = Color::srgb_u8(65, 74, 79);
+pub const POPUP: Color = Color::srgb_u8(32, 39, 45);
+pub const TOAST: Color = Color::srgba(0.07, 0.08, 0.10, 0.95);
+pub const DEBUG_SURFACE: Color = Color::srgba(0.045, 0.061, 0.08, 0.87);
+pub const ROW_HOVER: Color = Color::srgba(0.96, 0.73, 0.39, 0.13);
+pub const RAIL: Color = Color::srgb_u8(11, 15, 21);
+pub const SWITCH_OFF: Color = Color::srgb_u8(65, 72, 76);
+pub const SWITCH_OFF_HOVER: Color = Color::srgb_u8(85, 94, 98);
 
-// Surface colors.
-pub const PANEL: Color = Color::srgba(0.91, 0.92, 0.94, 0.84);
-pub const HUD_BAR: Color = Color::srgba(0.89, 0.90, 0.92, 0.78);
-pub const SURFACE_RAISED: Color = Color::srgba(0.97, 0.98, 0.99, 0.92);
-pub const SURFACE_HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.97);
-pub const FIELD: Color = Color::srgba(0.68, 0.71, 0.75, 0.56);
-pub const FIELD_HOVER: Color = Color::srgba(0.95, 0.96, 0.98, 0.86);
-pub const POPUP: Color = Color::srgba(0.95, 0.96, 0.97, 0.96);
-pub const TOAST: Color = Color::srgba(0.11, 0.13, 0.16, 0.90);
-pub const DEBUG_SURFACE: Color = Color::srgba(0.10, 0.12, 0.15, 0.80);
-pub const ROW_HOVER: Color = Color::srgba(0.12, 0.14, 0.17, 0.06);
-pub const RAIL: Color = Color::srgba(0.12, 0.14, 0.17, 0.16);
-pub const SWITCH_OFF: Color = Color::srgba(0.12, 0.14, 0.17, 0.22);
-pub const SWITCH_OFF_HOVER: Color = Color::srgba(0.12, 0.14, 0.17, 0.30);
+// A bright upper lip and a near-black underside give flat controls a carved edge.
+pub const EDGE: Color = Color::srgb_u8(102, 89, 69);
+pub const EDGE_STRONG: Color = Color::srgb_u8(153, 120, 78);
+pub const EDGE_TOP: Color = Color::srgb_u8(229, 190, 114);
+pub const EDGE_SELECTED: Color = Color::srgb_u8(255, 204, 93);
+pub const TOAST_EDGE: Color = Color::srgb_u8(157, 125, 80);
+pub const DIVIDER: Color = Color::srgba(0.78, 0.66, 0.47, 0.37);
+pub const SHADOW_PANEL: Color = Color::srgba(0.015, 0.021, 0.035, 0.56);
+pub const SHADOW_BAR: Color = Color::srgba(0.008, 0.013, 0.023, 0.72);
+pub const SHADOW_THUMB: Color = Color::srgba(0.05, 0.05, 0.07, 0.46);
 
-// Borders, dividers, and elevation shadows.
-pub const EDGE: Color = Color::srgba(0.12, 0.14, 0.17, 0.20);
-pub const EDGE_STRONG: Color = Color::srgba(0.12, 0.14, 0.17, 0.24);
-pub const EDGE_TOP: Color = Color::srgba(1.0, 1.0, 1.0, 0.68);
-pub const EDGE_SELECTED: Color = Color::srgb(0.14, 0.16, 0.19);
-pub const TOAST_EDGE: Color = Color::srgba(1.0, 1.0, 1.0, 0.14);
-pub const DIVIDER: Color = Color::srgba(0.12, 0.14, 0.17, 0.11);
-pub const SHADOW_PANEL: Color = Color::srgba(0.05, 0.07, 0.10, 0.22);
-pub const SHADOW_BAR: Color = Color::srgba(0.05, 0.07, 0.10, 0.24);
-pub const SHADOW_THUMB: Color = Color::srgba(0.05, 0.07, 0.10, 0.20);
-
-// Text and action colors.
-pub const TEXT_BRIGHT: Color = Color::srgb(0.09, 0.11, 0.13);
-pub const TEXT: Color = Color::srgb(0.18, 0.21, 0.25);
-pub const TEXT_DIM: Color = Color::srgb(0.36, 0.40, 0.46);
-pub const TEXT_ON_DARK: Color = Color::srgb(0.97, 0.98, 0.99);
-/// A one-pixel shadow for small labels drawn over the world or item icons.
+// The upstream HUD uses light labels and turquoise highlights over dark plates.
+pub const TEXT_BRIGHT: Color = Color::srgb_u8(255, 236, 192);
+pub const TEXT: Color = Color::srgb_u8(236, 231, 218);
+pub const TEXT_DIM: Color = Color::srgb_u8(193, 193, 177);
+pub const TEXT_ON_DARK: Color = Color::srgb_u8(255, 249, 230);
 pub const TEXT_SHADOW: TextShadow = TextShadow {
     offset: Vec2::ONE,
-    color: Color::srgba(0.05, 0.06, 0.08, 0.85),
+    color: Color::srgba(0.01, 0.015, 0.025, 0.95),
 };
-pub const ACCENT: Color = Color::srgb(0.22, 0.46, 0.35);
-pub const ACCENT_HOVER: Color = Color::srgb(0.18, 0.40, 0.30);
-pub const PRIMARY_FILL: Color = Color::srgb(0.14, 0.16, 0.19);
-pub const PRIMARY_HOVER: Color = Color::srgb(0.21, 0.24, 0.28);
-pub const DANGER_FILL: Color = Color::srgba(0.96, 0.87, 0.87, 0.92);
-pub const DANGER_HOVER: Color = Color::srgba(0.95, 0.80, 0.80, 0.97);
-pub const DANGER_EDGE: Color = Color::srgba(0.73, 0.27, 0.24, 0.48);
-pub const WARNING: Color = Color::srgb(0.66, 0.18, 0.16);
-pub const GHOST_FILL: Color = Color::srgba(0.83, 0.85, 0.88, 0.55);
-pub const GHOST_HOVER: Color = Color::srgba(0.94, 0.95, 0.97, 0.85);
+pub const ACCENT: Color = Color::srgb_u8(35, 167, 163);
+pub const ACCENT_HOVER: Color = Color::srgb_u8(70, 193, 180);
+pub const PRIMARY_FILL: Color = Color::srgb_u8(26, 94, 91);
+pub const PRIMARY_HOVER: Color = Color::srgb_u8(39, 124, 117);
+pub const DANGER_FILL: Color = Color::srgb_u8(93, 40, 39);
+pub const DANGER_HOVER: Color = Color::srgb_u8(130, 52, 44);
+pub const DANGER_EDGE: Color = Color::srgb_u8(176, 94, 66);
+pub const WARNING: Color = Color::srgb_u8(255, 154, 115);
+pub const GHOST_FILL: Color = Color::srgb_u8(40, 48, 55);
+pub const GHOST_HOVER: Color = Color::srgb_u8(54, 65, 71);
 
 /// Styles a modal or floating panel with a light top border and downward shadow.
 pub fn panel() -> impl Bundle {
@@ -62,10 +59,10 @@ pub fn panel() -> impl Bundle {
         BorderColor {
             top: EDGE_TOP,
             right: EDGE,
-            bottom: EDGE,
+            bottom: SHADOW_BAR,
             left: EDGE,
         },
-        BoxShadow::new(SHADOW_PANEL, px(0), px(8), px(0), px(24)),
+        BoxShadow::new(SHADOW_PANEL, px(0), px(6), px(0), px(4)),
     )
 }
 
@@ -79,7 +76,7 @@ pub fn hud_bar() -> impl Bundle {
             bottom: EDGE_STRONG,
             left: EDGE_STRONG,
         },
-        BoxShadow::new(SHADOW_BAR, px(0), px(4), px(0), px(14)),
+        BoxShadow::new(SHADOW_BAR, px(0), px(3), px(0), px(2)),
     )
 }
 
@@ -93,7 +90,7 @@ pub fn popup() -> impl Bundle {
     )
 }
 
-/// A full-window screen with a titled mist-grey panel over a dimmed backdrop.
+/// A full-window screen with a titled dark framed panel over a dimmed backdrop.
 pub struct GlassScreen {
     /// The backdrop; despawning it closes the screen.
     pub overlay: Entity,
@@ -140,8 +137,8 @@ impl GlassScreen {
                     width,
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::axes(px(24), px(16)),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(10)),
+                    border: UiRect::all(px(2)),
+                    border_radius: BorderRadius::all(px(2)),
                     ..default()
                 },
                 panel(),

@@ -17,15 +17,14 @@ glam = { workspace = true }
 # Serialization
 serde = { workspace = true }
 
-# Terrain
-fastnoise-lite = { workspace = true }
-
 # Infrastructure
 thiserror = { workspace = true }
-tracing = { workspace = true }
 typed-builder = { workspace = true }
 
 [dev-dependencies]
+# Internal crates
+voxel-assets = { workspace = true }
+
 # Serialization
 serde_json = { workspace = true }
 

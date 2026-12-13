@@ -216,6 +216,10 @@ fn messages_roundtrip() {
             block_state: 7,
             sneaking: true,
         },
+        ControlC2S::RequestColumns {
+            epoch: ChunkEpoch(3),
+            keys: vec![[0, 1], [-2, 3]],
+        },
         ControlC2S::RequestChunkResync {
             epoch: ChunkEpoch(8),
             pos: cell,
@@ -292,9 +296,9 @@ fn messages_roundtrip() {
     roundtrip(ControlS2C::PlayerLeft {
         player_id: id.clone(),
     });
-    roundtrip(ControlS2C::UnloadChunks {
+    roundtrip(ControlS2C::UnloadColumns {
         epoch: ChunkEpoch(3),
-        coords: vec![[-5, 0, 10]],
+        keys: vec![[-5, 10]],
     });
     roundtrip(ControlS2C::DayTimeSync {
         ticks: 1500,

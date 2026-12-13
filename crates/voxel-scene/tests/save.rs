@@ -71,7 +71,8 @@ fn rejects_other_world_formats() {
     drop(folder.app());
     let path = folder.0.join("level.json");
     let mut level = Level::read(&folder.0).expect("current world format");
-    for version in [1, Level::VERSION + 1] {
+    // Refuse the old finite map before opening its working directory.
+    for version in [1, 2, Level::VERSION + 1] {
         level.version = version;
         std::fs::write(&path, serde_json::to_vec(&level).expect("level JSON"))
             .expect("write version fixture");
@@ -123,8 +124,7 @@ fn glass(app: &App) -> BlockId {
     state(app, "glass")
 }
 
-/// An edit and the untouched chunks around it read back the same in a new session, from
-/// disk rather than the generator.
+/// Only the edit needs a disk record. The generator reproduces untouched neighbors.
 #[test]
 fn saved_chunks_come_back_in_a_new_session() {
     let folder = Folder::new("session");
@@ -133,7 +133,7 @@ fn saved_chunks_come_back_in_a_new_session() {
     let (glass, before) = {
         let mut app = folder.app();
         let entity = load(&mut app, origin);
-        assert!(app.world().get::<Unsaved>(entity).is_some());
+        assert!(app.world().get::<Unsaved>(entity).is_none());
         let glass = glass(&app);
         set(&mut app, cell, glass);
         let before = app.world().get::<ChunkData>(entity).cloned();
@@ -171,8 +171,7 @@ fn quitting_saves_the_world() {
     assert_eq!(get(&mut app, cell), Some(glass));
 }
 
-/// Unloaded chunks, edited or only generated, wait in memory until their background write
-/// finishes, and come back from disk.
+/// Unloaded edits wait for their background write. Untouched neighbors regenerate cleanly.
 #[test]
 fn unloaded_chunks_are_written_behind() {
     let folder = Folder::new("behind");
@@ -205,8 +204,11 @@ fn edits_during_a_write_stay_unsaved() {
     let mut app = folder.app();
     let edited = load(&mut app, ChunkPos(IVec3::new(0, 1, 0)));
     let untouched = load(&mut app, ChunkPos(IVec3::ZERO));
-    app.world_mut().trigger(SaveWorld { wait: false });
+    // Both chunks need real edits now that freshly generated terrain stays clean.
     let glass = glass(&app);
+    set(&mut app, IVec3::new(3, 4, 5), glass);
+    set(&mut app, IVec3::new(4, 40, 5), glass);
+    app.world_mut().trigger(SaveWorld { wait: false });
     set(&mut app, IVec3::new(3, 40, 5), glass);
     let written = common::run_until(&mut app, 5000, |app| {
         app.world().get::<Unsaved>(untouched).is_none()

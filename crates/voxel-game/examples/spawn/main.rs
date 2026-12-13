@@ -239,10 +239,10 @@ impl Travel {
         mut exits: MessageReader<'_, '_, AppExit>,
     ) {
         if exits.read().any(|e| *e == AppExit::Success) {
-            let cache = generator.0.watershed_cache_stats();
+            let cache = generator.0.erosion_cache_stats();
             let last_x = travel.settled_frames.saturating_sub(61) as f32 + 0.5;
             println!(
-                "seed {}, eastward flight x=0.5..{last_x}, feet y=90 z=0.5, watershed cache {} resident plans, {} peak plans, {} builds",
+                "seed {}, eastward flight x=0.5..{last_x}, feet y=90 z=0.5, regional erosion cache {} resident plans, {} peak plans, {} builds",
                 generator.0.config().seed,
                 cache.entries,
                 cache.peak_entries,

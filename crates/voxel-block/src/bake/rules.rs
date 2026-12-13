@@ -120,6 +120,23 @@ impl BlockBaker<'_> {
                 .build();
             state.faces =
                 StateModel::from_parts(matching.iter().map(|rule| &rule.part));
+            // Shared cutouts use one species tint. Terrain RGB travels in
+            // the generated cell data and does not consume registry slots.
+            if let [("source_sprite", _)] = values.as_slice()
+                && let Some(&tint) = self.data.tints.get(offset)
+                && let StateModel::Fixed(faces) = &mut state.faces
+            {
+                let paint = self.paints.intern(crate::Paint {
+                    tint,
+                    ..Default::default()
+                })?;
+                for face in faces {
+                    face.paint = paint;
+                    if let Some(tile) = &mut face.tile {
+                        tile.paint = paint;
+                    }
+                }
+            }
             let mut used_sides = 0;
             let mut surfaces: [Vec<SurfaceRect>; 6] = Default::default();
             for rule in matching {

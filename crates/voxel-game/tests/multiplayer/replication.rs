@@ -25,7 +25,11 @@ struct Replica {
 impl Replica {
     /// Joins an idle server and installs one air chunk for deterministic local movement.
     fn new() -> Self {
-        let mut client = Client::new();
+        Self::join(Client::new())
+    }
+
+    /// Send one baseline so a title join can be observed before its whole sky is available.
+    fn join(mut client: Client) -> Self {
         let (mut server, endpoint) = local_pair(64);
         client
             .app
@@ -49,6 +53,17 @@ impl Replica {
                 },
             )
             .expect("welcome");
+        // The ordered control binds all independent packets to the initial subscription.
+        server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::OpenColumn {
+                    epoch: ChunkEpoch(1),
+                    key: [0, 0],
+                    subscription: 0,
+                },
+            )
+            .expect("open initial terrain subscription");
         server
             .send_stream(
                 ConnectionId(0),
@@ -159,6 +174,26 @@ impl Replica {
             .expect("delta");
         self.client.app.update();
     }
+}
+
+/// A Welcome and a partial column must keep cancellation available until the scene can load.
+#[test]
+fn partial_spawn_can_be_cancelled_after_welcome() {
+    let mut client = Client::new();
+    client
+        .app
+        .insert_resource(voxel_ui::ConnectionStatus::Server(
+            ([127, 0, 0, 1], 25565).into(),
+        ));
+    let mut replica = Replica::join(client);
+    replica.client.app.update();
+    assert!(!replica.client.playing());
+    replica.client.press("title.cancel");
+    let world = replica.client.app.world();
+    assert!(world.resource::<ChunkMap>().0.is_empty());
+    assert!(!world.contains_resource::<voxel_world::RemoteWorld>());
+    assert!(!world.contains_resource::<voxel_ui::ConnectionStatus>());
+    assert!(!world.contains_resource::<NetSession>());
 }
 
 /// A small offset survives deterministic replay, and a distant correction clears it.
@@ -355,9 +390,9 @@ fn unload_cancels_pending_baseline() {
         .server
         .send_control(
             ConnectionId(0),
-            ControlS2C::UnloadChunks {
+            ControlS2C::UnloadColumns {
                 epoch: ChunkEpoch(1),
-                coords: vec![pos],
+                keys: vec![[pos[0], pos[2]]],
             },
         )
         .expect("unload");
@@ -649,4 +684,84 @@ fn public_frames_drive_remote_player_components() {
         world.get::<voxel_avatar::ExtraLock>(entity),
         Some(&voxel_avatar::ExtraLock(true))
     );
+}
+
+/// A delayed snapshot and edit must not outrank the fresh revision on a return trip.
+#[test]
+fn reopened_column_rejects_old_streams_and_accepts_early_new_frames() {
+    let mut replica = Replica::new();
+    let epoch = ChunkEpoch(1);
+    let conn = ConnectionId(0);
+    replica
+        .server
+        .send_control(
+            conn,
+            ControlS2C::UnloadColumns {
+                epoch,
+                keys: vec![[0, 0]],
+            },
+        )
+        .unwrap();
+    replica.client.app.update();
+    let column = |subscription, rev, id| {
+        ColumnData::builder()
+            .key([0, 0])
+            .start(0)
+            .layers(vec![(rev, std::sync::Arc::new(Chunk::Uniform(id)))])
+            .build()
+            .encode_for(epoch, subscription)
+            .unwrap()
+            .remove(0)
+    };
+    replica
+        .server
+        .send_stream(conn, column(0, 7, BlockId(1)))
+        .unwrap();
+    replica
+        .server
+        .send_stream(conn, column(1, 0, BlockId::AIR))
+        .unwrap();
+    replica.client.app.update();
+    assert!(
+        replica
+            .client
+            .app
+            .world()
+            .resource::<ChunkMap>()
+            .0
+            .is_empty()
+    );
+    replica
+        .server
+        .send_control(
+            conn,
+            ControlS2C::OpenColumn {
+                epoch,
+                key: [0, 0],
+                subscription: 1,
+            },
+        )
+        .unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while replica
+        .client
+        .app
+        .world()
+        .resource::<ChunkMap>()
+        .0
+        .is_empty()
+    {
+        assert!(std::time::Instant::now() < until);
+        replica.client.app.update();
+    }
+    replica.delta(0, 1, 1);
+    assert_eq!(replica.block(), BlockId::AIR);
+    replica
+        .server
+        .send_stream(conn, column(0, 9, BlockId(1)))
+        .unwrap();
+    for _ in 0..8 {
+        replica.client.app.update();
+    }
+    assert_eq!(replica.block(), BlockId::AIR);
 }

@@ -1,6 +1,8 @@
 //! Block storage of one chunk.
 
 mod palette;
+mod visual;
+pub use visual::VisualStorage;
 
 use palette::ChunkPalette;
 use std::sync::{Arc, OnceLock};
@@ -9,10 +11,49 @@ use voxel_block::{BlockId, EmissionTable};
 
 use crate::{LightSources, LocalPos, light::SourceIndex};
 
+/// Additional terrain data independent of the gameplay block state. The two
+/// payloads are mutually exclusive because only water carries attached plants.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CellVisual {
+    #[default]
+    Plain,
+    Pigment([u8; 3]),
+    Submerged(BlockId),
+}
+
+impl From<CellVisual> for u32 {
+    /// Encode the optional appearance without occupying a gameplay block ID.
+    fn from(value: CellVisual) -> Self {
+        match value {
+            CellVisual::Plain => 0,
+            CellVisual::Pigment([r, g, b]) => u32::from_le_bytes([r, g, b, 1]),
+            CellVisual::Submerged(id) => 0x0200_0000 | u32::from(id.0),
+        }
+    }
+}
+
+impl TryFrom<u32> for CellVisual {
+    type Error = &'static str;
+
+    /// Reject unknown tags and oversized block IDs before installing a snapshot.
+    fn try_from(word: u32) -> Result<Self, Self::Error> {
+        match word.to_le_bytes() {
+            [0, 0, 0, 0] => Ok(Self::Plain),
+            [r, g, b, 1] => Ok(Self::Pigment([r, g, b])),
+            [lo, hi, 0, 2] => {
+                Ok(Self::Submerged(BlockId(u16::from_le_bytes([lo, hi]))))
+            },
+            _ => Err("unknown voxel appearance"),
+        }
+    }
+}
+
 /// Mixed block storage and the lazily built source index shared by all readers of this snapshot.
 #[derive(Clone, Debug)]
 pub struct IndexedStorage<T> {
     data: T,
+    // Only decorated slices allocate a visual plane. Cloned snapshots share it until an edit.
+    visuals: Option<Arc<VisualStorage>>,
     lights: OnceLock<SourceIndex>,
 }
 
@@ -21,6 +62,7 @@ impl<T> From<T> for IndexedStorage<T> {
     fn from(data: T) -> Self {
         Self {
             data,
+            visuals: None,
             lights: OnceLock::new(),
         }
     }
@@ -45,6 +87,38 @@ impl Chunk {
     pub const SIZE: i32 = 32;
     /// Number of cells in a chunk.
     pub const VOLUME: usize = 32 * 32 * 32;
+
+    /// Attach source appearances after compacting gameplay cells. Even identical
+    /// block states can have different pigments, so preserve the visual plane.
+    #[must_use]
+    pub fn with_visuals(
+        mut self,
+        values: Box<[CellVisual; Self::VOLUME]>,
+    ) -> Self {
+        // Convert once at generation/decode time, sharing the compact plane across readers.
+        let values = VisualStorage::compact(values);
+        if values.is_none() && self.visuals().is_none() {
+            return self;
+        }
+        if let Self::Uniform(id) = self {
+            self = Self::from(ChunkPalette::filled(id));
+        }
+        match &mut self {
+            Self::Uniform(_) => {},
+            Self::Dense(storage) => storage.visuals = values,
+            Self::Paletted(storage) => storage.visuals = values,
+        }
+        self
+    }
+
+    /// Return a whole visual plane for sequential meshing or serialization.
+    pub fn visuals(&self) -> Option<&VisualStorage> {
+        match self {
+            Self::Uniform(_) => None,
+            Self::Paletted(storage) => storage.visuals.as_deref(),
+            Self::Dense(storage) => storage.visuals.as_deref(),
+        }
+    }
 
     /// State at `p`.
     #[must_use]
@@ -86,6 +160,8 @@ impl Chunk {
                 if old == id {
                     return old;
                 }
+                // Changing a cell removes its generated color or attached aquatic plant.
+                VisualStorage::clear(&mut storage.visuals, index);
                 if let Some(lights) = storage.lights.get_mut() {
                     lights.replace(p, old, id);
                 }
@@ -96,15 +172,19 @@ impl Chunk {
                     cells[index] = id;
                     *self = Self::Dense(Box::new(IndexedStorage {
                         data: cells,
+                        visuals: storage.visuals.take(),
                         lights: std::mem::take(&mut storage.lights),
                     }));
-                } else if palette.uniform() {
+                } else if storage.visuals.is_none() && palette.uniform() {
                     *self = Self::Uniform(id);
                 }
                 old
             },
             Self::Dense(storage) => {
                 let old = std::mem::replace(&mut storage.data[index], id);
+                if old != id {
+                    VisualStorage::clear(&mut storage.visuals, index);
+                }
                 if let Some(lights) = storage.lights.get_mut() {
                     lights.replace(p, old, id);
                 }
@@ -141,7 +221,10 @@ impl Chunk {
     #[must_use]
     pub fn compacted(self) -> Self {
         match self {
-            Self::Dense(storage) => storage.data.into(),
+            // Source colors cannot be reconstructed from the state palette.
+            Self::Dense(storage) if storage.visuals.is_none() => {
+                storage.data.into()
+            },
             other => other,
         }
     }
@@ -175,13 +258,19 @@ impl Chunk {
     pub fn may_compact_for_cache(&self) -> bool {
         match self {
             Self::Uniform(_) => false,
-            Self::Paletted(storage) => storage.data.can_narrow(),
-            Self::Dense(_) => true,
+            Self::Paletted(storage) => {
+                storage.visuals.is_none() && storage.data.can_narrow()
+            },
+            Self::Dense(storage) => storage.visuals.is_none(),
         }
     }
 
     /// Returns a compact cache entry while any in-flight readers retain their original snapshot.
     pub fn compact_for_cache(self: &Arc<Self>) -> Arc<Self> {
+        // A painted slice was already compacted before attaching its colors.
+        if self.visuals().is_some() {
+            return Arc::clone(self);
+        }
         let compact = match self.as_ref() {
             Self::Dense(storage) => Self::compact_cells(&storage.data),
             Self::Paletted(storage) => storage.data.narrowed().map(Self::from),
@@ -276,6 +365,9 @@ impl From<Box<[BlockId; Chunk::VOLUME]>> for Chunk {
 impl PartialEq for Chunk {
     /// Compares logical cells even when edit history assigned different slots or representations.
     fn eq(&self, other: &Self) -> bool {
+        if self.visuals() != other.visuals() {
+            return false;
+        }
         match (self, other) {
             (Self::Uniform(a), Self::Uniform(b)) => a == b,
             (Self::Dense(a), Self::Dense(b)) => a.data == b.data,

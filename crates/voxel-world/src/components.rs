@@ -14,9 +14,34 @@ use crate::task::TaskOutcome;
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct StreamingAnchor;
 
+/// Optional per-anchor limit for a negotiated connection. Bare anchors use the world radius.
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StreamingRadius(pub u8);
+
+/// Snapshot per eye so a radius change at a fixed position also invalidates coverage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AnchorView {
+    pub center: ChunkPos,
+    pub radius: Option<u8>,
+}
+
+impl From<ChunkPos> for AnchorView {
+    /// Local and non-player simulation anchors inherit the configured radius.
+    fn from(center: ChunkPos) -> Self {
+        Self {
+            center,
+            radius: None,
+        }
+    }
+}
+
 /// Independent anchors can stream from their root transform without transform propagation.
-type AnchorTransform<'a> =
-    (&'a GlobalTransform, Option<&'a Transform>, Has<ChildOf>);
+type AnchorTransform<'a> = (
+    &'a GlobalTransform,
+    Option<&'a Transform>,
+    Has<ChildOf>,
+    Option<&'a StreamingRadius>,
+);
 
 /// Reads the world positions that drive terrain streaming.
 #[derive(SystemParam)]
@@ -26,19 +51,27 @@ pub(crate) struct AnchorEye<'w, 's> {
 
 impl AnchorEye<'_, '_> {
     /// Collects unique anchor chunks in a stable order independent of ECS iteration.
-    pub(crate) fn collect_chunks(&self, anchors: &mut Vec<ChunkPos>) {
+    pub(crate) fn collect_chunks(&self, anchors: &mut Vec<AnchorView>) {
         anchors.clear();
-        anchors.extend(self.anchors.iter().map(|(global, local, parented)| {
-            // A parented anchor needs its propagated world position, while a root anchor
-            // can also run in a MinimalPlugins app with only its local transform maintained.
-            let position = match (local, parented) {
-                (Some(transform), false) => transform.translation,
-                _ => global.translation(),
-            };
-            ChunkPos::from_world(position.floor().as_ivec3()).0
-        }));
-        anchors.sort_unstable_by_key(|pos| pos.0.to_array());
-        anchors.dedup();
+        anchors.extend(self.anchors.iter().map(
+            |(global, local, parented, radius)| {
+                // A parented anchor needs its propagated world position, while a root anchor
+                // can also run in a MinimalPlugins app with only its local transform maintained.
+                let position = match (local, parented) {
+                    (Some(transform), false) => transform.translation,
+                    _ => global.translation(),
+                };
+                AnchorView {
+                    center: ChunkPos::from_world(position.floor().as_ivec3()).0,
+                    radius: radius.map(|r| r.0),
+                }
+            },
+        ));
+        // Co-located players share the widest disk, including when one of them leaves.
+        anchors.sort_unstable_by_key(|view| {
+            (view.center.0.to_array(), view.radius.map(std::cmp::Reverse))
+        });
+        anchors.dedup_by_key(|view| view.center);
     }
 }
 

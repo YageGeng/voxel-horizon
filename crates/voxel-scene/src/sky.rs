@@ -271,7 +271,7 @@ struct SkyChange {
 }
 
 impl SkyChange {
-    /// Batches affected sample columns into 12-bit layer masks before touching the entity map.
+    /// Batches affected sample columns into 128-bit masks covering Veloren mountains before touching the entity map.
     #[expect(
         clippy::indexing_slicing,
         reason = "a light radius fits the three surrounding chunk columns"
@@ -284,7 +284,7 @@ impl SkyChange {
         map: &ChunkMap,
         dirty: &mut EntityHashSet,
     ) {
-        let mut layers = [[0u16; 3]; 3];
+        let mut layers = [[0u128; 3]; 3];
         for dz in -self.reach..=self.reach {
             let span = self.reach - dz.abs();
             for dx in -span..=span {
@@ -307,7 +307,7 @@ impl SkyChange {
                 if first > last {
                     continue;
                 }
-                let mask = ((1u16 << (last - first + 1)) - 1)
+                let mask = ((1u128 << (last - first + 1)) - 1)
                     << (first - ChunkPos::MIN_Y);
                 // A face can sample one cell outside the chunk on either side of a seam.
                 let lo = (sample - IVec2::ONE)

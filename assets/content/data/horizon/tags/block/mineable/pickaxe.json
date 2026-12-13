@@ -5,6 +5,14 @@
     "horizon:stone_slab",
     "horizon:coal_ore",
     "horizon:iron_ore",
-    "horizon:furnace"
+    "horizon:furnace",
+    "horizon:veloren_rock",
+    "horizon:veloren_weak_rock",
+    "horizon:veloren_glowing_rock",
+    "horizon:veloren_glowing_weak_rock",
+    "horizon:veloren_ice",
+    "horizon:veloren_misc",
+    "horizon:veloren_coal",
+    "horizon:veloren_iron"
   ]
 }

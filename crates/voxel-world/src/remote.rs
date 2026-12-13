@@ -7,7 +7,7 @@ use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::{
     BlockShapesChanged, ChunkCoord, ChunkData, ChunkEntity, ChunkMap,
-    ChunkRevision, NeedsMesh,
+    ChunkPlanner, ChunkRevision, NeedsMesh,
 };
 
 /// The server owns simulation, streaming decisions and persistence for this world.
@@ -17,6 +17,24 @@ pub struct RemoteWorld;
 /// Authoritative feet position used by the normal player and camera spawn path.
 #[derive(Resource)]
 pub struct RemoteSpawn(pub Vec3);
+
+impl RemoteSpawn {
+    /// Count installed layers for the spawn mesh and the closest visible terrain.
+    pub fn terrain_percent(&self, chunks: &ChunkMap, view_radius: u8) -> u8 {
+        // At a column edge the spawn mesh can be entirely behind the camera.
+        // Include the four adjacent meshes unless the server only streams the center.
+        let (center, _) = ChunkPos::from_world(self.0.floor().as_ivec3());
+        let radius = ChunkPlanner::spawn_radius(view_radius);
+        let mut loaded = 0_usize;
+        let mut total = 0_usize;
+        // The client mirror contains only installed layers, including split packets.
+        for key in ChunkPlanner::columns(center, radius) {
+            loaded += chunks.0.column_len(key);
+            total += voxel_chunk::SkyScan::LAYERS;
+        }
+        (100 * loaded / total) as u8
+    }
+}
 
 /// Applies each network message immediately so later messages can use its revision in the same frame.
 pub struct RemoteChunks<'a>(pub &'a mut World);
@@ -125,12 +143,25 @@ impl RemoteChunks<'_> {
 
     /// Removes departed baselines before their neighbors are considered for meshing.
     pub fn unload(&mut self, coords: &[ChunkPos]) {
+        // Remove the entire batch before marking survivors, including diagonal neighbors.
+        let mut removed = Vec::with_capacity(coords.len());
         for &pos in coords {
             if let Some(entity) =
                 self.0.resource_mut::<ChunkMap>().0.remove(&pos)
             {
                 self.0.despawn(entity);
-                self.mark(pos.neighbors().map(|(_, neighbor)| neighbor));
+                removed.push(pos);
+            }
+        }
+        let dirty: Vec<_> = self
+            .0
+            .resource::<ChunkMap>()
+            .0
+            .affected(removed.into_iter())
+            .collect();
+        for entity in dirty {
+            if self.0.get::<NeedsMesh>(entity).is_none() {
+                self.0.entity_mut(entity).insert(NeedsMesh);
             }
         }
     }
@@ -138,9 +169,45 @@ impl RemoteChunks<'_> {
     /// Invalidates only installed entities, including edge and corner sampling neighbors.
     fn mark(&mut self, positions: impl IntoIterator<Item = ChunkPos>) {
         for pos in positions {
-            if let Some(&entity) = self.0.resource::<ChunkMap>().0.get(&pos) {
+            // Neighboring snapshots frequently arrive within the same frame.
+            if let Some(&entity) = self.0.resource::<ChunkMap>().0.get(&pos)
+                && self.0.get::<NeedsMesh>(entity).is_none()
+            {
                 self.0.entity_mut(entity).insert(NeedsMesh);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wait for the first visible ring, bounded by the server and the world edges.
+    #[test]
+    fn spawn_progress_respects_the_negotiated_radius() {
+        for position in
+            [Vec3::new(-0.5, 244., -2.), Vec3::splat(i32::MIN as f32)]
+        {
+            let spawn = RemoteSpawn(position);
+            let center = ChunkPos::from_world(position.floor().as_ivec3()).0;
+            let mut chunks = ChunkMap::default();
+            for pos in ChunkPlanner::area(center, ChunkPlanner::data_radius(0))
+            {
+                chunks.0.insert(pos, Entity::PLACEHOLDER);
+            }
+            assert_eq!(spawn.terrain_percent(&chunks, 0), 100);
+            assert!(spawn.terrain_percent(&chunks, 1) < 100);
+            for pos in ChunkPlanner::area(center, ChunkPlanner::data_radius(1))
+            {
+                chunks.0.insert(pos, Entity::PLACEHOLDER);
+            }
+            assert_eq!(spawn.terrain_percent(&chunks, 16), 100);
+            // Even the final missing sky layer must prevent a false 100 percent reading.
+            chunks
+                .0
+                .remove(&ChunkPos(center.0.with_y(ChunkPos::MAX_Y - 1)));
+            assert_eq!(spawn.terrain_percent(&chunks, 16), 99);
         }
     }
 }

@@ -1,6 +1,9 @@
 //! Terrain generation tasks: dispatch, collection and neighbour marking.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -17,9 +20,25 @@ use crate::connections::GeneratedConnections;
 use crate::streaming::Streaming;
 use crate::task::TaskOutcome;
 use crate::{
-    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, ChunkPlanner, Edited,
-    GenTask, NeedsMesh, Retries, StreamingStats, Unsaved,
+    ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Edited, GenTask, NeedsMesh,
+    Retries, StreamingStats, Unsaved,
 };
+
+/// Only the integrated server owns the save while the title is waiting for startup.
+#[derive(Default)]
+pub struct WorldPreparation(AtomicBool);
+
+impl WorldPreparation {
+    /// Let an abandoned launch stop at the next save ownership boundary.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Startup no longer has a separate terrain process or generation progress stream.
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 /// Terrain rules compiled against the loaded content pack's block registry.
 #[derive(Clone, Resource)]
@@ -108,6 +127,18 @@ impl Generator {
     }
 }
 
+/// Retain ownership of a failed layer while freeing the worker slot during backoff.
+#[derive(Component)]
+pub(crate) struct RetryAfter(std::time::Duration);
+
+/// Account for ordinary, retry and biome work at one admission point per update.
+#[derive(SystemParam)]
+pub(crate) struct GenerationWorkers<'w, 's> {
+    running: Query<'w, 's, (), With<GenTask>>,
+    waiting: Query<'w, 's, (Entity, &'static ChunkCoord, &'static RetryAfter)>,
+    biomes: ResMut<'w, crate::biomes::BiomeJobs>,
+}
+
 impl GenTask {
     /// Starts a generation task for `pos`.
     fn spawn(generator: &Generator, pos: ChunkPos) -> Self {
@@ -124,13 +155,33 @@ impl GenTask {
         mut commands: Commands<'_, '_>,
         mut streaming: Streaming<'_>,
         generator: Res<'_, Generator>,
-        running: Query<'_, '_, (), With<GenTask>>,
+        mut workers: GenerationWorkers<'_, '_>,
+        time: Res<'_, Time>,
     ) {
-        streaming.spawn_queued(
-            &mut commands,
+        let mut active = workers.running.iter().len();
+        let limit = streaming.planner.allowance(streaming.config.max_in_flight);
+        if generator.is_changed() {
+            *workers.biomes = default();
+        }
+        active += workers.biomes.schedule(
+            &streaming.map,
             &generator,
-            running.iter().count(),
+            limit.saturating_sub(active),
         );
+        for (entity, coord, retry) in &workers.waiting {
+            if active >= limit {
+                break;
+            }
+            if time.elapsed() < retry.0
+                || !streaming.planner.covers_column(coord.0.0.xz(), 0)
+            {
+                continue;
+            }
+            let task = streaming.task(&generator, coord.0);
+            commands.entity(entity).remove::<RetryAfter>().insert(task);
+            active += 1;
+        }
+        streaming.spawn_queued(&mut commands, &generator, active);
     }
 
     /// Hands finished generation results to [`GenResults::finish`].
@@ -152,6 +203,17 @@ impl GenTask {
 }
 
 impl Streaming<'_> {
+    /// Retries must read the saved edit again instead of silently regenerating its original terrain.
+    fn task(&self, generator: &Generator, pos: ChunkPos) -> GenTask {
+        self.save
+            .as_deref()
+            .filter(|save| save.has(pos))
+            .map_or_else(
+                || GenTask::spawn(generator, pos),
+                |save| save.restore(generator, pos),
+            )
+    }
+
     /// Pops the nearest queued positions and spawns their chunk entities
     /// until `in_flight` generations run. Positions already loaded or no
     /// longer in range are skipped; edited chunks come back from
@@ -160,39 +222,50 @@ impl Streaming<'_> {
         &mut self,
         commands: &mut Commands<'_, '_>,
         generator: &Generator,
-        mut in_flight: usize,
+        in_flight: usize,
     ) {
-        let reach = ChunkPlanner::data_radius(self.config.radius);
-        while in_flight < self.config.max_in_flight {
-            let Some(std::cmp::Reverse((_, xyz))) = self.planner.queue.pop()
-            else {
+        // Complete whole requested stacks before speculative layers. The map
+        // deduplicates overlapping requests and obsolete entries in the heap.
+        let mut demand = std::mem::take(&mut self.planner.demand);
+        demand.sort_by_key(|(rank, _)| *rank);
+        let mut requested = demand.drain(..).flat_map(|(_, key)| {
+            (ChunkPos::MIN_Y..ChunkPos::MAX_Y)
+                .map(move |y| ChunkPos(IVec3::new(key.x, y, key.y)))
+        });
+        // Cache hits cost main-thread entity work but use no worker slots.
+        // Bound them separately so small pools can still restore a full stack.
+        let mut restores = self.planner.allowance(voxel_chunk::SkyScan::LAYERS);
+        let mut free = self
+            .planner
+            .allowance(self.config.max_in_flight)
+            .saturating_sub(in_flight);
+        while free > 0 && restores > 0 {
+            let Some(pos) = self.planner.next(&mut requested) else {
                 break;
             };
-            let pos = ChunkPos(IVec3::from_array(xyz));
-            if self.map.0.contains_key(&pos)
-                || !self.planner.within_any(pos, reach)
-            {
+            if self.map.0.contains_key(&pos) {
                 continue;
             }
             let at = Transform::from_translation(pos.origin().as_vec3());
             let mut entity = commands.spawn((ChunkEntity, ChunkCoord(pos), at));
             if let Some(data) = self.edited.0.remove(&pos) {
+                restores -= 1;
                 // A cached chunk may still be on its way to disk.
                 entity.insert((ChunkData(data), Edited, Unsaved));
-            } else if let Some(save) =
-                self.save.as_deref().filter(|save| save.has(pos))
-            {
-                // Saved data, like an edit, rechecks its borders against new neighbors.
-                entity.insert((save.restore(generator, pos), Edited));
-                in_flight += 1;
-            } else {
-                // Generated data has no saved copy yet.
-                entity.insert((GenTask::spawn(generator, pos), Unsaved));
-                in_flight += 1;
+                self.map.0.insert(pos, entity.id());
+                continue;
             }
-            self.map.0.insert(pos, entity.id());
+            // Seeded layers need no disk record. The edit transaction marks actual changes dirty.
+            free -= 1;
+            entity.insert(self.task(generator, pos));
+            if self.save.as_deref().is_some_and(|save| save.has(pos)) {
+                entity.insert(Edited);
+            }
+            self.map.0.reserve(pos, entity.id());
         }
-        self.stats.queued = self.planner.queue.len();
+        drop(requested);
+        self.planner.demand = demand;
+        self.stats.queued = self.planner.queued();
     }
 }
 
@@ -202,12 +275,11 @@ pub(crate) struct GenResults<'w, 's> {
     commands: Commands<'w, 's>,
     map: ResMut<'w, ChunkMap>,
     stats: ResMut<'w, StreamingStats>,
-    generator: Res<'w, Generator>,
+    time: Res<'w, Time>,
 }
 
 impl GenResults<'_, '_> {
-    /// Stores a generated chunk, or retries a panicked task once before
-    /// dropping the chunk.
+    /// Publish successful terrain and delay failed jobs without losing their reservations.
     fn finish(
         &mut self,
         entity: Entity,
@@ -218,6 +290,7 @@ impl GenResults<'_, '_> {
         match outcome.value {
             Ok((chunk, connections)) => {
                 self.stats.record_gen(outcome.elapsed);
+                self.map.0.finish(pos);
                 if outcome.elapsed > StreamingStats::SLOW_TASK {
                     tracing::warn!(
                         "chunk {:?} generation took {} ms",
@@ -226,28 +299,28 @@ impl GenResults<'_, '_> {
                     );
                 }
                 let mut ready = self.commands.entity(entity);
-                ready.remove::<GenTask>().insert(ChunkData(Arc::new(chunk)));
+                ready
+                    .remove::<(GenTask, Retries)>()
+                    .insert(ChunkData(Arc::new(chunk)));
                 if !connections.is_empty() {
                     ready.insert(GeneratedConnections::from(connections));
                 }
             },
-            Err(message) if retried < 1 => {
-                tracing::warn!(
-                    "chunk {:?} generation panicked, retrying: {}",
-                    pos.0,
-                    message
-                );
-                let task = GenTask::spawn(&self.generator, pos);
-                self.commands.entity(entity).insert((task, Retries(1)));
-            },
             Err(message) => {
+                // The reservation stays in the index. A moving view can safely retire it while
+                // a stationary subscriber will retry it without needing a second replan.
+                let delay =
+                    std::time::Duration::from_millis(100 << retried.min(6));
                 tracing::warn!(
-                    "chunk {:?} generation failed twice, skipping: {}",
+                    "chunk {:?} failed, retrying in {:?}: {}",
                     pos.0,
+                    delay,
                     message
                 );
-                self.commands.entity(entity).despawn();
-                self.map.0.remove(&pos);
+                self.commands.entity(entity).remove::<GenTask>().insert((
+                    RetryAfter(self.time.elapsed() + delay),
+                    Retries(retried.saturating_add(1)),
+                ));
             },
         }
     }
@@ -257,18 +330,14 @@ impl NeedsMesh {
     /// Flags new chunks and their loaded neighbours for (re)meshing.
     pub(crate) fn mark_new_chunks(
         mut commands: Commands<'_, '_>,
-        added: Query<'_, '_, (Entity, &ChunkCoord), Added<ChunkData>>,
-        loaded: Query<'_, '_, (), With<ChunkData>>,
+        added: Query<'_, '_, &ChunkCoord, Added<ChunkData>>,
+        clean: Query<'_, '_, (), (With<ChunkData>, Without<NeedsMesh>)>,
         map: Res<'_, ChunkMap>,
     ) {
-        for (entity, coord) in &added {
-            commands.entity(entity).insert(NeedsMesh);
-            for (_, neighbor) in coord.0.neighbors() {
-                if let Some(&n) = map.0.get(&neighbor)
-                    && loaded.contains(n)
-                {
-                    commands.entity(n).insert(NeedsMesh);
-                }
+        // A whole stack may arrive together. Issue at most one command per dirty mesh.
+        for entity in map.0.affected(added.iter().map(|coord| coord.0)) {
+            if clean.contains(entity) {
+                commands.entity(entity).insert(NeedsMesh);
             }
         }
     }

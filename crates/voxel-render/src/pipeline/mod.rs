@@ -15,14 +15,17 @@ use bevy::core_pipeline::schedule::Core3d;
 use bevy::pbr::MeshPipelineViewLayoutKey;
 use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
-use bevy::render::RenderApp;
 use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{
     BindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    CommandEncoder, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
+    CachedPipelineState, CommandEncoder, PipelineCache,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipeline,
+};
+use bevy::render::{
+    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
 use bevy::shader::ShaderDefVal;
 use bevy::sprite_render::Material2dPlugin;
@@ -49,6 +52,10 @@ pub(crate) enum ShaderStage {
     /// that add light over the finished scene, such as light shafts.
     Composite,
 }
+
+/// The last render frame must finish active driver calls before process teardown.
+#[derive(Resource)]
+struct FinalFrame;
 
 /// Places the shader stages in the render schedule and registers the passes this module owns.
 pub(crate) struct ShaderPipelinePlugin;
@@ -90,8 +97,63 @@ impl Plugin for ShaderPipelinePlugin {
                 .in_set(Core3dSystems::EarlyPostProcess)
                 .before(bevy::anti_alias::taa::temporal_anti_alias),
         );
+        // An immediate exit after entering a world can race Vulkan pipeline
+        // compilation on Bevy's process-wide async compute pool.
+        render
+            .add_systems(ExtractSchedule, Self::extract_exit)
+            .add_systems(
+                Render,
+                Self::finish_pipelines
+                    .in_set(RenderSystems::Cleanup)
+                    .run_if(resource_exists::<FinalFrame>),
+            );
         CameraMotion::register(render);
         ShaftsPipeline::register(render);
+    }
+}
+
+impl ShaderPipelinePlugin {
+    /// Mark shutdown during extraction, after all main-world exit writers have run.
+    fn extract_exit(
+        mut commands: Commands<'_, '_>,
+        mut exits: Extract<'_, '_, MessageReader<'_, '_, AppExit>>,
+    ) {
+        if exits.read().next().is_some() {
+            commands.insert_resource(FinalFrame);
+        }
+    }
+
+    /// Keep the driver alive until already-started compilation jobs finish.
+    /// Never queue additional work or wait for shaders that have not loaded.
+    fn finish_pipelines(cache: Res<'_, PipelineCache>) {
+        let started = std::time::Instant::now();
+        let mut pending = cache
+            .pipelines()
+            .filter_map(|pipeline| match &pipeline.state {
+                CachedPipelineState::Creating(task) if !task.is_finished() => {
+                    Some(task)
+                },
+                _ => None,
+            })
+            .peekable();
+        if pending.peek().is_none() {
+            return;
+        }
+        tracing::debug!(
+            "waiting for active pipeline compilation before renderer shutdown"
+        );
+        for task in pending {
+            while !task.is_finished() {
+                // A stalled GPU driver must not keep a closed game alive indefinitely.
+                if started.elapsed() >= std::time::Duration::from_secs(5) {
+                    tracing::warn!(
+                        "pipeline compilation did not finish within five seconds of shutdown"
+                    );
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
     }
 }
 

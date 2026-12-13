@@ -17,7 +17,6 @@
   ],
   "blocks": {
     "grass": "horizon:grass",
-    "snowy_grass": "horizon:snowy_grass",
     "dirt": "horizon:dirt",
     "stone": "horizon:stone",
     "sand": "horizon:sand",

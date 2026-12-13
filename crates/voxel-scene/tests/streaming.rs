@@ -62,9 +62,22 @@ fn moving_anchor_far_unloads_old_chunks() {
 #[test]
 fn shoreline_survives_unloading_both_neighboring_chunks() {
     let mut app = common::test_app(1);
-    // Across the z=-320 seam the sea reaches x=-1130 and the dry bank begins at x=-1128.
-    let shore = Vec3::new(-1130.0, 52.0, -320.0);
-    let chunks = [-11, -10].map(|z| ChunkPos(IVec3::new(-36, 1, z)));
+    // Scale up regional detail to create a compact shore across the z=-384 seam.
+    let mut config = app
+        .world()
+        .resource::<voxel_world::Generator>()
+        .config()
+        .clone();
+    config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+    config.detail_frequency = 0.1;
+    let g = voxel_world::Generator::from_config(
+        config,
+        &app.world().resource::<Blocks>().0,
+    )
+    .unwrap();
+    app.insert_resource(g);
+    let shore = Vec3::new(-349., 52., -384.);
+    let chunks = [-13, -12].map(|z| ChunkPos(IVec3::new(-11, 1, z)));
     let load = |app: &mut App| {
         common::move_anchor(app, shore);
         assert!(common::run_until(app, 3000, |app| {
@@ -87,9 +100,9 @@ fn shoreline_survives_unloading_both_neighboring_chunks() {
         .default_state(registry.block_by_name("water").expect("water block"));
     for (chunk, z) in first.iter().zip([31, 0]) {
         let cell = |x, y| chunk.get(LocalPos::new(x, y, z).expect("edge cell"));
-        assert_eq!(cell(22, 16), water, "wet side at sea level");
-        assert_eq!(cell(22, 17), BlockId::AIR, "air above the water");
-        assert!(registry.state(cell(24, 16)).is_full_occluder(), "dry bank");
+        assert_eq!(cell(3, 16), water, "wet side at sea level");
+        assert_eq!(cell(3, 17), BlockId::AIR, "air above the water");
+        assert!(registry.state(cell(5, 16)).is_full_occluder(), "dry bank");
     }
 
     common::move_anchor(&mut app, Vec3::new(2048.0, 52.0, 32.0));
@@ -252,7 +265,8 @@ fn incremental_sky_scan_keeps_edits_between_frames() {
     bake.refresh(ray, &scan);
     let mut budget = usize::MAX;
     let heights = bake.advance(&scan, &mut budget).unwrap();
-    assert_eq!(heights.height(ray), 256);
+    // The topmost repeated layer now reaches the higher Veloren ceiling.
+    assert_eq!(heights.height(ray), ChunkPos::MAX_Y * Chunk::SIZE);
     assert_eq!(heights.height(LocalPos::new(1, 0, 0).unwrap()), -128);
 }
 

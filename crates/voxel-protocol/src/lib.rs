@@ -2,11 +2,15 @@
 
 mod appearance;
 pub use appearance::*;
+mod biomes;
+pub use biomes::PackedBiomes;
 mod chunk;
+mod column;
 mod frame;
 mod messages;
 
 pub use chunk::*;
+pub use column::*;
 pub use frame::*;
 pub use messages::*;
 pub use voxel_core::PlayerId;
@@ -14,8 +18,8 @@ pub use voxel_core::PlayerId;
 use serde::{Deserialize, Serialize};
 use voxel_block::{BlockId, BlockRegistry};
 
-/// Wire schema selected by every versioned envelope.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// Version ten adds shared biome classifications and tint samples to column baselines.
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

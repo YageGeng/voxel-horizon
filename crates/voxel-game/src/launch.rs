@@ -17,8 +17,8 @@ pub(crate) struct LaunchName(pub String);
 #[derive(Default, Parser, TypedBuilder)]
 #[command(name = "voxel-game", args_override_self = true)]
 pub struct LaunchOptions {
-    /// Suggest this seed when creating a world.
-    #[arg(long, allow_negative_numbers = true)]
+    /// Suggest a signed Horizon seed or an unsigned 32-bit seed on the create screen.
+    #[arg(long, allow_negative_numbers = true, value_parser = voxel_world::Level::numeric_seed)]
     #[builder(default)]
     seed: Option<i32>,
     /// Use native terrain draw ordering.

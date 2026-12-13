@@ -1,5 +1,4 @@
-//! Saving the played world to disk: every generated chunk goes into region files, written
-//! behind the game on a background thread, and the rest of the world into JSON files.
+//! Persist changed chunks and publish coordinated player and world snapshots.
 
 mod checkpoint;
 mod codec;
@@ -29,9 +28,12 @@ use checkpoint::Checkpoint;
 use codec::ChunkCodec;
 pub use entities::WorldEntities;
 
-/// Requests player settlement once all staged region writes have completed.
+/// Capture players and world entities at the same simulation boundary as the chunk snapshot.
 #[derive(Event)]
-pub struct CheckpointReady;
+pub struct CheckpointReady {
+    /// Exit and disconnect barriers require publication before returning.
+    pub wait: bool,
+}
 pub use level::{ItemNames, Level, SavedComponents, SavedSlot, SavedStack};
 use region::{RegionPos, RegionStore};
 pub use root::SaveRoot;
@@ -92,7 +94,7 @@ pub struct SaveWorld {
     pub wait: bool,
 }
 
-/// Chunk data that differs from its saved copy, or was never saved.
+/// An edit or simulation change that cannot be reproduced by the seeded generator.
 #[derive(Clone, Copy, Component, Debug, Default)]
 pub struct Unsaved;
 
@@ -102,6 +104,12 @@ type Snapshot = (ChunkPos, Arc<Chunk>, Option<Entity>);
 
 /// A finished write: each snapshot and whether its region reached the disk.
 type Written = Vec<(Snapshot, bool)>;
+
+/// Results are applied on the owning ECS thread after all disk operations have completed.
+struct CompletedWrite {
+    chunks: Written,
+    manifest: Option<Checkpoint>,
+}
 
 /// The played world's folder and its chunk store. Present only while a saved world is
 /// played; without it, edited chunks stay in memory when they unload, as before.
@@ -121,9 +129,13 @@ pub struct WorldSave {
     /// Loaded chunks the next write takes along, queued by a save.
     #[builder(default)]
     requested: Vec<Snapshot>,
-    /// The background write in progress; one at a time, so no two writes share a file.
+    /// Serialize access to the working files across unloads and coordinated checkpoints.
     #[builder(default)]
-    writing: Option<Task<Written>>,
+    #[builder(setter(skip))]
+    writing: Option<Task<CompletedWrite>>,
+    /// Coalesce autosave requests while the region writer is busy.
+    #[builder(default)]
+    autosave_pending: bool,
     /// Time left before writing again after a failed write.
     #[builder(default)]
     retry_in: Duration,
@@ -276,6 +288,7 @@ impl WorldSave {
         let mut config = pack.config().clone();
         config.seed = self.level.seed;
         let generator = Generator::from_config(config, &self.registry)?;
+        // Each region will be generated lazily when the player reaches it.
         tracing::info!(
             "entering world {} with seed {} from {}",
             self.level.name,
@@ -456,6 +469,20 @@ impl WorldSave {
         }
     }
 
+    /// Keep the current clock and live edits when publishing a background checkpoint.
+    fn complete(
+        &mut self,
+        result: CompletedWrite,
+        cache: &mut EditedChunks,
+        chunks: &Query<'_, '_, &ChunkData>,
+        commands: &mut Commands<'_, '_>,
+    ) {
+        if let Some(manifest) = result.manifest {
+            self.checkpoint = Some(manifest);
+        }
+        self.finish(result.chunks, cache, chunks, commands);
+    }
+
     /// Collects the background write once it finishes and starts the next one for chunks
     /// that unloaded or were queued meanwhile.
     pub(crate) fn flush(
@@ -471,7 +498,12 @@ impl WorldSave {
                 return;
             };
             save.writing = None;
-            save.finish(written, &mut cache, &chunks, &mut commands);
+            save.complete(written, &mut cache, &chunks, &mut commands);
+        }
+        if std::mem::take(&mut save.autosave_pending) {
+            // Re-capture a coherent snapshot once the preceding write is complete.
+            commands.trigger(SaveWorld { wait: false });
+            return;
         }
         save.retry_in = save.retry_in.saturating_sub(time.delta());
         if !save.retry_in.is_zero()
@@ -483,10 +515,12 @@ impl WorldSave {
         tracing::debug!("writing {} chunks in the background", batch.len());
         let regions = Arc::clone(&save.regions);
         let registry = Arc::clone(&save.registry);
-        save.writing = Some(
-            IoTaskPool::get()
-                .spawn(async move { Self::write(&regions, &registry, batch) }),
-        );
+        save.writing = Some(IoTaskPool::get().spawn(async move {
+            CompletedWrite {
+                chunks: Self::write(&regions, &registry, batch),
+                manifest: None,
+            }
+        }));
     }
 
     /// Queues every unsaved loaded chunk; with [`SaveWorld::wait`], also waits for the
@@ -518,6 +552,12 @@ impl WorldSave {
         let Some(mut save) = save else {
             return;
         };
+        // Never block a simulation tick on a previous writer. A shutdown drains it below.
+        if !event.wait && save.writing.is_some() {
+            save.autosave_pending = true;
+            return;
+        }
+        save.autosave_pending = false;
         let started = Instant::now();
         if let Some(day) = day {
             save.level.day_time = day.ticks;
@@ -542,12 +582,17 @@ impl WorldSave {
             save.requested.len(),
             cache.0.len()
         );
-        if !event.wait && save.regions.writer.is_none() {
+        if !event.wait {
+            if save.regions.writer.is_some() {
+                // The server supplies player and entity bytes before dispatching this same batch.
+                save.requested = save.batch(&cache);
+                commands.trigger(CheckpointReady { wait: false });
+            }
             return;
         }
         if let Some(task) = save.writing.take() {
             let written = block_on(task);
-            save.finish(written, &mut cache, &chunks, &mut commands);
+            save.complete(written, &mut cache, &chunks, &mut commands);
         }
         let batch = save.batch(&cache);
         let count = batch.len();
@@ -555,7 +600,7 @@ impl WorldSave {
         let complete = written.iter().all(|(_, ok)| *ok);
         save.finish(written, &mut cache, &chunks, &mut commands);
         if save.regions.writer.is_some() && complete {
-            commands.trigger(CheckpointReady);
+            commands.trigger(CheckpointReady { wait: true });
         }
         tracing::info!(
             "saved world {}: wrote {} chunks in {} ms",

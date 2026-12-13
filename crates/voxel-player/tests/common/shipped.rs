@@ -32,7 +32,7 @@ pub fn player_app(seed: WorldSeed) -> App {
         voxel_ui::VoxelUiPlugin,
         VoxelPlayerPlugin,
     ))
-    // Compile terrain for the fixture's manually managed chunks.
+    // Gathering scenarios exercise the actual regional scatter, palette and drop tables.
     .add_systems(OnExit(GameState::Loading), Generator::compile)
     .init_asset::<ShaderBuffer>()
     .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))

@@ -34,6 +34,8 @@ pub struct VoxelScenePlugin;
 impl Plugin for VoxelScenePlugin {
     /// Installs the simulation and attaches biome, fog, mesh and lighting presentation.
     fn build(&self, app: &mut App) {
+        app.init_resource::<voxel_render::BiomeWindow>()
+            .add_systems(OnExit(GameState::InGame), biomes::clear);
         if !app.is_plugin_added::<VoxelWorldPlugin>() {
             app.add_plugins(VoxelWorldPlugin);
         }
@@ -57,7 +59,7 @@ impl Plugin for VoxelScenePlugin {
                 Update,
                 (
                     biomes::paint_biomes
-                        .in_set(StreamingSet::Plan)
+                        .in_set(StreamingSet::Apply)
                         .run_if(resource_exists::<voxel_render::BiomeMap>),
                     fog::publish_fog,
                     light_volume::feed_light_volume

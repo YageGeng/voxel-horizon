@@ -13,7 +13,6 @@ use terrain::TerrainInbox;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Blocks, WorldgenSettings};
 use voxel_avatar::AvatarAppearance;
-use voxel_chunk::ChunkPos;
 use voxel_net::{ClientEvent, NetClient};
 use voxel_player::{
     LocalIdentity, LocalPlayer, Look, PhysicsPos, Player, PlayerIdentity,
@@ -21,8 +20,8 @@ use voxel_player::{
 use voxel_protocol::*;
 use voxel_server::ServerHandle;
 use voxel_state::{DayTime, GameState, WorldSeed};
-use voxel_ui::{LanHostStatus, MultiplayerMenu};
-use voxel_world::{Generator, RemoteSpawn, RemoteWorld};
+use voxel_ui::{ConnectionStatus, LanHostStatus, MultiplayerMenu};
+use voxel_world::{ChunkMap, Generator, RemoteSpawn, RemoteWorld};
 
 /// Owns the transport, optional simulation thread and replicated identities until world exit.
 #[derive(Resource, TypedBuilder)]
@@ -90,6 +89,12 @@ impl NetSession {
         self.client.poll_events(&mut events);
         for event in events {
             match event {
+                // An integrated endpoint orders shared snapshots after the Welcome.
+                ClientEvent::SharedColumn { epoch, column } => {
+                    if self.epoch == Some(epoch) {
+                        self.terrain.enqueue(column)?;
+                    }
+                },
                 ClientEvent::Control(control) => {
                     self.control(world, control)?
                 },
@@ -131,7 +136,46 @@ impl NetSession {
         self.avatars
             .apply(world, &self.players, &mut self.pending_controls);
         self.possessions.apply_inventory(world);
-        self.terrain.install_ready(world)
+        self.terrain.install_ready(world)?;
+        if world.resource::<State<GameState>>().get() == &GameState::Title {
+            self.enter_when_ready(world);
+        }
+        Ok(())
+    }
+
+    /// Keep the cancellable loading panel until the renderer can build the first mesh.
+    fn enter_when_ready(&self, world: &mut World) {
+        if self.epoch.is_none() {
+            return;
+        }
+        // Embedded sessions can supply their own scene without a title-screen request.
+        if let Some(ConnectionStatus::Receiving { view_radius, .. }) =
+            world.get_resource::<ConnectionStatus>()
+        {
+            let progress = world
+                .resource::<RemoteSpawn>()
+                .terrain_percent(world.resource::<ChunkMap>(), *view_radius);
+            if progress < 100 {
+                if let ConnectionStatus::Receiving { percent, .. } =
+                    &mut *world.resource_mut::<ConnectionStatus>()
+                {
+                    *percent = progress;
+                }
+                return;
+            }
+            world.remove_resource::<ConnectionStatus>();
+        }
+        world.resource_mut::<MultiplayerMenu>().connecting = false;
+        if let Err(error) = super::identity::Profile::remember(world) {
+            tracing::warn!("cannot save player name: {}", error);
+        }
+        world
+            .resource_mut::<NextState<GameState>>()
+            .set(GameState::InGame);
+        tracing::info!(
+            "joined multiplayer world with seed {}",
+            world.resource::<WorldSeed>().0
+        );
     }
 
     /// Sends each authoritative body to its local replay or remote playback timeline.
@@ -169,7 +213,9 @@ impl NetSession {
     ) -> Result<(), String> {
         match control {
             ControlS2C::Welcome {
+                world_name,
                 seed,
+                view_radius,
                 spawn,
                 day_time,
                 advance_time,
@@ -194,6 +240,8 @@ impl NetSession {
                 if self.integrated.is_some() {
                     world.init_resource::<LanHostStatus>();
                 }
+                // Client demand cannot exceed the radius negotiated by the authoritative server.
+                self.terrain.requests.radius = view_radius;
                 self.epoch = Some(chunk_epoch);
                 self.last_tick = Some(server_tick);
                 for stream in std::mem::take(&mut self.early) {
@@ -204,14 +252,15 @@ impl NetSession {
                         &mut self.pending_controls,
                     )?;
                 }
-                world.resource_mut::<MultiplayerMenu>().connecting = false;
-                if let Err(error) = super::identity::Profile::remember(world) {
-                    tracing::warn!("cannot save player name: {}", error);
+                // Welcome establishes the spawn coordinates before any chunks are guaranteed.
+                if world.contains_resource::<ConnectionStatus>() {
+                    world.insert_resource(ConnectionStatus::Receiving {
+                        name: world_name,
+                        seed,
+                        view_radius,
+                        percent: 0,
+                    });
                 }
-                world
-                    .resource_mut::<NextState<GameState>>()
-                    .set(GameState::InGame);
-                tracing::info!("joined multiplayer world with seed {}", seed);
             },
             ControlS2C::YsmCatalog { packs } if self.epoch.is_some() => {
                 self.avatars.catalog(world, packs)?;
@@ -359,12 +408,24 @@ impl NetSession {
                     world.insert_resource(next);
                 }
             },
-            ControlS2C::UnloadChunks { epoch, coords }
+            ControlS2C::OpenColumn {
+                epoch,
+                key,
+                subscription,
+            } if self.epoch == Some(epoch) => {
+                self.terrain.open(
+                    world,
+                    epoch,
+                    key,
+                    subscription,
+                    &mut self.pending_controls,
+                )?;
+            },
+            // Remove whole columns and cancel both decoding and queued installation.
+            ControlS2C::UnloadColumns { epoch, keys }
                 if self.epoch == Some(epoch) =>
             {
-                let coords: Vec<_> =
-                    coords.into_iter().map(|p| ChunkPos(p.into())).collect();
-                self.terrain.unload(world, &coords);
+                self.terrain.unload(world, keys);
             },
             _ => {},
         }

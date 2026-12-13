@@ -58,6 +58,27 @@ impl SessionContext<'_, '_> {
                         view_radius,
                     );
                 },
+                // The client's ordered list is a hint. Only the authoritative player
+                // position and the negotiated view radius grant terrain interest.
+                ServerEvent::Control {
+                    conn,
+                    message: ControlC2S::RequestColumns { epoch, keys },
+                } => {
+                    if let Some(session) = self
+                        .sessions
+                        .peers
+                        .get_mut(&conn)
+                        .and_then(|peer| peer.session.as_mut())
+                        && let Ok((player, _)) =
+                            self.players.get(session.anchor)
+                    {
+                        let center = ChunkPos::from_world(
+                            player.motion.position.floor().as_ivec3(),
+                        )
+                        .0;
+                        session.chunks.request_columns(epoch, center, &keys);
+                    }
+                },
                 ServerEvent::Control {
                     conn,
                     message: ControlC2S::RequestChunkResync { epoch, pos },
@@ -419,11 +440,15 @@ mod tests {
     /// A joining peer retains its suffix while another online peer can leave in the same poll.
     #[test]
     fn deferred_anchor_only_blocks_its_own_events() {
-        let rules = ContentRules::load_dir(
+        let mut rules = ContentRules::load_dir(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../assets/content"),
         )
         .expect("pack");
+        // Handshake ordering does not depend on generating a whole continent.
+        rules.worldgen.0 =
+            include_str!("../../../voxel-worldgen/tests/fixtures/flat.json")
+                .into();
         let (server, _client) = local_pair(8);
         let mut app = ServerConfig::builder()
             .world_name("test".into())

@@ -373,7 +373,8 @@ fn consecutive_edits_converge_to_latest() {
     settle(&mut app, &[IVec3::ZERO]);
     let e = entity(&app, IVec3::ZERO).expect("test setup");
     let before = app.world().get::<MeshSeq>(e).expect("test setup").0;
-    let id = stone(&app);
+    // Both cells are solid deep rock in the regional flat profile.
+    let id = BlockId::AIR;
     set(&mut app, IVec3::new(3, 3, 3), id).expect("test setup");
     app.update();
     set(&mut app, IVec3::new(4, 3, 3), id).expect("test setup");

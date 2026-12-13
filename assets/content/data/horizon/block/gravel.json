@@ -1,5 +1,12 @@
 {
   "hardness": 0.6,
   "solid": true,
-  "render_layer": "opaque"
+  "render_layer": "opaque",
+  "tints": [
+    [
+      91,
+      111,
+      150
+    ]
+  ]
 }

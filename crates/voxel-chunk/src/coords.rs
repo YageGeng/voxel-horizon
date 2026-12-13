@@ -11,8 +11,20 @@ pub struct ChunkPos(pub IVec3);
 impl ChunkPos {
     /// Lowest chunk y that holds terrain (block y -128).
     pub const MIN_Y: i32 = -4;
-    /// Chunk y above the world (exclusive; block y 256).
-    pub const MAX_Y: i32 = 8;
+    /// Leave room for the upstream mountain range without rescaling elevations.
+    pub const MAX_Y: i32 = 112;
+
+    /// Map an in-world layer to its bit in the streaming and occupancy masks.
+    #[must_use]
+    pub fn layer_bit(self) -> u128 {
+        const _: () =
+            assert!(ChunkPos::MAX_Y - ChunkPos::MIN_Y <= u128::BITS as i32);
+        if (Self::MIN_Y..Self::MAX_Y).contains(&self.0.y) {
+            1u128 << (self.0.y - Self::MIN_Y)
+        } else {
+            0
+        }
+    }
 
     /// Minimum Manhattan distance from a chunk-relative cell to the mesh and its sampled border.
     #[must_use]
@@ -192,7 +204,9 @@ mod tests {
 
     #[test]
     fn chunk_y_outside_world_is_not_in_world() {
-        assert!(!ChunkPos(IVec3::new(0, 8, 0)).in_world());
+        // Exercise the upper bound after opening the mountain layers.
+        assert!(!ChunkPos(IVec3::new(0, ChunkPos::MAX_Y, 0)).in_world());
+        assert!(ChunkPos(IVec3::new(0, ChunkPos::MAX_Y - 1, 0)).in_world());
         assert!(ChunkPos(IVec3::new(0, -4, 0)).in_world());
         assert!(!ChunkPos(IVec3::new(0, -5, 0)).in_world());
     }

@@ -7,9 +7,7 @@ use std::{
 };
 use typed_builder::TypedBuilder;
 use voxel_net::{ClientEvent, NetClient, NetError};
-use voxel_protocol::{
-    ChunkDelta, ControlC2S, ControlS2C, DatagramC2S, StreamS2C,
-};
+use voxel_protocol::{ControlC2S, ControlS2C, DatagramC2S, StreamS2C};
 
 pub(super) const STEP: Duration = Duration::from_micros(15_625);
 
@@ -17,8 +15,6 @@ pub(super) const STEP: Duration = Duration::from_micros(15_625);
 pub(super) struct Traffic {
     #[builder(default)]
     pub acks: VecDeque<([i32; 3], bool)>,
-    #[builder(default)]
-    pub deltas: Vec<ChunkDelta>,
     #[builder(default)]
     pub clock: Option<u64>,
     #[builder(default)]
@@ -128,9 +124,7 @@ impl NetClient for ImpairedClient {
                 ClientEvent::Stream(StreamS2C::YsmPackChunk { .. }) => {
                     traffic.model_chunks += 1
                 },
-                ClientEvent::Stream(StreamS2C::ChunkDelta(delta)) => {
-                    traffic.deltas.push(delta.clone())
-                },
+                // Transport-specific delta checks live in the dedicated replication tests.
                 _ => {},
             }
             out.push(event);

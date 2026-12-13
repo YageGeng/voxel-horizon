@@ -1,0 +1,13 @@
+{
+  "hardness": 0.5,
+  "solid": true,
+  "render_layer": "opaque",
+  "drop": "horizon:sand",
+  "tints": [
+    [
+      204,
+      191,
+      128
+    ]
+  ]
+}

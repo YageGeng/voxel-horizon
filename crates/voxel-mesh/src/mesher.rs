@@ -190,6 +190,8 @@ impl ChunkMesher<'_> {
                 scratch.last_translucent_quads,
             ))
             .build();
+        // Resolve the optional visual plane once per chunk rather than per face.
+        let visuals = self.neighborhood.center().visuals();
         for y in 0..32 {
             for z in 0..32 {
                 // Rows are contiguous in x, so one lookup per row suffices.
@@ -200,10 +202,38 @@ impl ChunkMesher<'_> {
                     let id = blocks.at(index);
                     if id != BlockId::AIR {
                         let cell = IVec3::new(x, y, z);
+                        let visual = visuals
+                            .and_then(|values| {
+                                values.get(
+                                    (x + 32 * z + 1024 * y).cast_unsigned()
+                                        as usize,
+                                )
+                            })
+                            .copied()
+                            .unwrap_or_default();
+                        let rgb = match visual {
+                            voxel_chunk::CellVisual::Pigment(rgb) => Some(rgb),
+                            voxel_chunk::CellVisual::Submerged(plant)
+                                if registry.state(id).fluid.is_some()
+                                    && registry.state(plant).layer
+                                        == Layer::Cutout =>
+                            {
+                                // A plant contributes a separate cutout, keeping the water volume intact.
+                                emitter.emit(
+                                    index,
+                                    cell,
+                                    (plant, None),
+                                    &mut data,
+                                    &mut scratch.mask,
+                                );
+                                None
+                            },
+                            _ => None,
+                        };
                         if let Some(height) = emitter.emit(
                             index,
                             cell,
-                            id,
+                            (id, rgb),
                             &mut data,
                             &mut scratch.mask,
                         ) {
@@ -276,7 +306,7 @@ impl FaceEmitter<'_> {
         &self,
         index: usize,
         cell: IVec3,
-        id: BlockId,
+        (id, rgb): (BlockId, Option<[u8; 3]>),
         data: &mut ChunkMeshData,
         mask: &mut FaceMask,
     ) -> Option<f32> {
@@ -317,7 +347,7 @@ impl FaceEmitter<'_> {
                     && l1 == l2
                     && l2 == l3
                 {
-                    mask.insert(cell, tile, l0, cutout);
+                    mask.insert(cell, tile, l0, cutout, rgb);
                     continue;
                 }
                 if translucent {
@@ -332,6 +362,17 @@ impl FaceEmitter<'_> {
                     data.cutout.push_face(origin, face, levels);
                 } else {
                     data.solid.push_face(origin, face, levels);
+                }
+                // Match the greedy path for faces split by AO or transparency.
+                if let Some(color) = rgb {
+                    let target = if translucent {
+                        &mut data.translucent
+                    } else if cutout {
+                        &mut data.cutout
+                    } else {
+                        &mut data.solid
+                    };
+                    target.color_last_quad(color);
                 }
             }
         });
@@ -1038,6 +1079,23 @@ mod tests {
             assert_eq!(mesh.translucent.quad_count(), 6);
             assert!(mesh.translucent.decoded().all(|v| v.water == water));
         }
+    }
+
+    /// A submerged plant adds cutout faces while leaving the fluid surface and volume intact.
+    #[test]
+    fn underwater_cutout_and_fluid_share_one_cell() {
+        let r = registry();
+        let p = LocalPos::new(6, 7, 8).unwrap();
+        let mut visual =
+            Box::new([voxel_chunk::CellVisual::Plain; Chunk::VOLUME]);
+        visual[p.index()] =
+            voxel_chunk::CellVisual::Submerged(id(&r, "leaves"));
+        let chunk =
+            chunk_with(&[([6, 7, 8], water_level(&r, 0))]).with_visuals(visual);
+        let output = mesh_hood(&r, &ChunkNeighborhood::new(Arc::new(chunk)));
+        assert!(!output.cutout.is_empty());
+        assert!(!output.water.is_empty());
+        assert!(!output.translucent.is_empty());
     }
 
     /// State of the shipped water at `level`.

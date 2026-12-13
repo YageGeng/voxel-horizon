@@ -15,14 +15,14 @@ use voxel_world::{
 use super::crafting::{RESULT, crafting_layout, grid};
 use super::*;
 
-/// The loose branch on the generated riverbank near spawn in seed 65.
-const FALLEN_BRANCH: IVec3 = IVec3::new(-8, 50, 19);
+/// The loose branch on the generated regional hillside in seed 65.
+const FALLEN_BRANCH: IVec3 = IVec3::new(108, 163, -499);
 
-/// Loads the shipped pack and a naturally generated forested riverbank near spawn.
+/// Loads the shipped pack and a naturally generated woodland.
 fn survival_scene() -> App {
     let mut app = common::shipped::player_app(WorldSeed(65));
-    // This one chunk contains two riverbank flints, a fallen branch and an oak trunk.
-    let pos = ChunkPos(IVec3::new(-1, 1, 0));
+    // This one chunk contains two flints, a fallen branch and a tree trunk.
+    let pos = ChunkPos(IVec3::new(3, 5, -16));
     let terrain = app.world().resource::<Generator>().generate(pos);
     let chunk = app
         .world_mut()
@@ -32,7 +32,7 @@ fn survival_scene() -> App {
         .resource_mut::<ChunkMap>()
         .0
         .insert(pos, chunk);
-    common::place_player(&mut app, Vec3::new(-6.5, 50., 17.5));
+    common::place_player(&mut app, Vec3::new(108.5, 163., -497.5));
     app.update();
     app
 }
@@ -68,9 +68,9 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     let flint = common::item(&app, "flint");
     let head = common::item(&app, "flint_axe_head");
     let log = common::item(&app, "log");
-    let near = IVec3::new(-6, 49, 18);
-    let far = IVec3::new(-6, 49, 19);
-    let trunk = IVec3::new(-9, 50, 19);
+    let near = IVec3::new(115, 166, -490);
+    let far = IVec3::new(117, 166, -489);
+    let trunk = IVec3::new(114, 167, -491);
 
     assert_eq!(*common::inventory(&app), Inventory::default());
     // Looking between the prongs must still let the player target the ground underneath.
@@ -100,7 +100,7 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
         Some(BlockId::AIR)
     );
 
-    // Approach the two flints on the bank, where the hillside grass no longer crosses the pick ray.
+    // Approach the two flints on this slope from above.
     common::place_player(&mut app, near.as_vec3() + Vec3::new(0.5, 0., 0.5));
     app.update();
     // Keep the gathered stick in slot zero and pick up one flint for each hand.
@@ -119,7 +119,8 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     );
 
     // Select the shipped axe recipe by its output, independently of the other recipes' order.
-    common::place_player(&mut app, Vec3::new(-4.5, 49., 17.5));
+    // Look above the new tree canopy to open the air-only knapping action.
+    common::place_player(&mut app, Vec3::new(115.5, 185., -489.5));
     let world = app.world_mut();
     *world
         .query_filtered::<&mut Look, With<Player>>()
@@ -171,7 +172,7 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     tap(&mut app, KeyCode::Digit1);
 
     // At 10 Hz, one second is enough for the axe and well short of a bare hand's three.
-    common::place_player(&mut app, Vec3::new(-6.5, 50., 18.5));
+    common::place_player(&mut app, Vec3::new(115.5, 166., -489.5));
     app.update();
     face(&mut app, trunk);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);

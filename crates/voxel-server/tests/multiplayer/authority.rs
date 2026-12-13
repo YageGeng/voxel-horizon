@@ -1,5 +1,6 @@
 //! Wire-level authority checks using a manually advanced server clock.
 
+// Use the same bounded simulation on both peers.
 use super::*;
 use bevy::time::TimeUpdateStrategy;
 use voxel_block::{BlockId, Face};
@@ -23,7 +24,7 @@ impl Simulation {
 
     /// Uses the same authoritative clients and terrain fixture for persistent worlds.
     fn with_save(folder: Option<&Path>) -> Self {
-        let rules = ContentRules::load_dir(&content()).expect("pack");
+        let rules = fixture_rules();
         let fingerprint = digest(&rules);
         let (local, client) = local_pair(2048);
         let listener = QuicServer::bind(loopback()).expect("listener");
@@ -69,7 +70,8 @@ impl Simulation {
             fingerprint,
         );
         let (chunk, _) = ChunkPos::from_world(Self::CELL);
-        let baseline = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos == chunk.0.to_array());
+        let baseline =
+            |event: &ClientEvent| baseline_at(event, chunk).is_some();
         host.take(|| app.update(), baseline);
         guest.take(|| app.update(), baseline);
         let mut sim = Self { app, host, guest };
@@ -392,7 +394,7 @@ fn fluid_daytime_and_chunk_resync() {
     else {
         unreachable!()
     };
-    let baseline = |e: &ClientEvent| matches!(e,ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos==pos);
+    let baseline = |e: &ClientEvent| baseline_at(e, chunk).is_some();
     sim.host
         .io
         .send_control(ControlC2S::RequestChunkResync {
@@ -408,11 +410,10 @@ fn fluid_daytime_and_chunk_resync() {
         .send_control(ControlC2S::RequestChunkResync { epoch, pos })
         .expect("resync");
     let event = sim.host.take(|| sim.app.update(), baseline);
-    let ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) = event else {
-        unreachable!()
-    };
-    assert_eq!(s.epoch, epoch);
-    assert_eq!(s.decode(u16::MAX).expect("snapshot").get(local), water);
+    let (current, _, data) =
+        baseline_at(&event, chunk).expect("repaired column");
+    assert_eq!(current, epoch);
+    assert_eq!(data.get(local), water);
     sim.advance(16);
     sim.host.io.poll_events(&mut sim.host.inbox);
     sim.guest.io.poll_events(&mut sim.guest.inbox);
@@ -894,7 +895,7 @@ fn knapping_rejections_and_disconnect_settlement() {
             QuicClient::connect(mux.local_addr().expect("listener"))
                 .expect("reconnect"),
             "actor",
-            digest(&ContentRules::load_dir(&content()).expect("pack")),
+            digest(&fixture_rules()),
         );
         let baseline = resumed.take(
             || sim.app.update(),
@@ -1155,7 +1156,7 @@ impl RecoveryFolder {
         open: ControlC2S,
     ) {
         use voxel_world::{Level, WorldSave};
-        let rules = ContentRules::load_dir(&content()).expect("fresh pack");
+        let rules = fixture_rules();
         let fingerprint = digest(&rules);
         let save = WorldSave::open(
             self.0.clone(),
@@ -1210,7 +1211,7 @@ impl RecoveryFolder {
         assert_eq!(bag, u8::from(case != RecoveryBoundary::BeforePublication));
         assert_eq!(slots.len(), usize::from(bag));
         let chunk = ChunkPos::from_world(Simulation::CELL).0;
-        client.take(|| app.update(), |e| matches!(e, ClientEvent::Stream(StreamS2C::ChunkSnapshot(s)) if s.pos==chunk.0.to_array()));
+        client.take(|| app.update(), |e| baseline_at(e, chunk).is_some());
         client.io.send_control(open).expect("open restored block");
         let contents = client.take(
             || app.update(),
@@ -1496,7 +1497,7 @@ fn public_actions_reach_observers_and_late_joiners() {
         QuicClient::connect(mux.local_addr().expect("listener"))
             .expect("connect"),
         "later",
-        digest(&ContentRules::load_dir(&content()).expect("pack")),
+        digest(&fixture_rules()),
     );
     later.take(|| sim.app.update(), visible);
     let replay = later.take(|| sim.app.update(), changed);

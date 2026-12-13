@@ -272,7 +272,13 @@ impl NetServer for QuicServer {
     }
 }
 
-/// Direct-IP client with synchronous setup and non-blocking tick operations.
+/// The driver stays owned by the pending handshake so cancellation closes its endpoint.
+struct Handshake {
+    driver: Driver,
+    ready: oneshot::Receiver<Result<Peer<ClientEvent>, NetError>>,
+}
+
+/// Direct-IP client with synchronous or cancellable setup and non-blocking ticks.
 pub struct QuicClient {
     _driver: Driver,
     peer: Peer<ClientEvent>,
@@ -282,6 +288,28 @@ pub struct QuicClient {
 impl QuicClient {
     /// Completes the handshake on the I/O thread before returning the client.
     pub fn connect(addr: SocketAddr) -> Result<Self, NetError> {
+        let Handshake { driver, ready } = Self::handshake(addr)?;
+        let peer = ready.blocking_recv().map_err(NetError::transport)??;
+        Ok(Self {
+            _driver: driver,
+            peer,
+            notified: false,
+        })
+    }
+
+    /// Let a title-screen task release its QUIC driver immediately when cancelled.
+    pub async fn connect_async(addr: SocketAddr) -> Result<Self, NetError> {
+        let Handshake { driver, ready } = Self::handshake(addr)?;
+        let peer = ready.await.map_err(NetError::transport)??;
+        Ok(Self {
+            _driver: driver,
+            peer,
+            notified: false,
+        })
+    }
+
+    /// Launch the driver and transfer its ownership to the waiting caller.
+    fn handshake(addr: SocketAddr) -> Result<Handshake, NetError> {
         let local = if addr.is_ipv4() {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         } else {
@@ -291,15 +319,13 @@ impl QuicClient {
         let driver =
             Driver::start(|| Endpoint::client(SocketAddr::new(local, 0)))?;
         let endpoint = driver.endpoint.clone();
-        let (ready, result) = std::sync::mpsc::sync_channel(1);
+        let (ready, result) = oneshot::channel();
         driver
             .runtime
             .spawn(Self::run(endpoint, config, addr, ready));
-        let peer = result.recv().map_err(NetError::transport)??;
-        Ok(Self {
-            _driver: driver,
-            peer,
-            notified: false,
+        Ok(Handshake {
+            driver,
+            ready: result,
         })
     }
     /// Delivers the handshake outcome to the caller and drives all inbound channels.
@@ -307,7 +333,7 @@ impl QuicClient {
         endpoint: Endpoint,
         config: quinn::ClientConfig,
         addr: SocketAddr,
-        ready: std::sync::mpsc::SyncSender<Result<Peer<ClientEvent>, NetError>>,
+        ready: oneshot::Sender<Result<Peer<ClientEvent>, NetError>>,
     ) {
         let setup: Result<_, NetError> = async {
             let connection = endpoint

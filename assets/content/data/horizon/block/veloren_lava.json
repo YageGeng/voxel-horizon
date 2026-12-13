@@ -1,0 +1,13 @@
+{
+  "hardness": 0.5,
+  "solid": false,
+  "render_layer": "opaque",
+  "light_emission": 15,
+  "tints": [
+    [
+      255,
+      65,
+      0
+    ]
+  ]
+}

@@ -184,17 +184,12 @@ pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
     app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()));
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
     app.init_resource::<VoxelMaterials>();
+    // Use a flat regional profile to isolate gameplay from changes to the shipping relief.
     let mut config = voxel_worldgen::WorldgenConfig::from_json(include_str!(
-        "../../../../assets/content/data/horizon/worldgen/settings.json"
+        "../../../voxel-worldgen/tests/fixtures/flat.json"
     ))
     .expect("worldgen settings parse");
     config.seed = 20_261_128;
-    // This synthetic block registry only defines the base habitat plants.
-    config.loose = None;
-    if let Some(habitats) = &mut config.habitats {
-        habitats.fallen_branch = None;
-        habitats.meadow = None;
-    }
     let terrain = voxel_worldgen::TerrainGenerator::new(config, &registry)
         .expect("test terrain");
     app.insert_resource(Generator(Arc::new(terrain)));

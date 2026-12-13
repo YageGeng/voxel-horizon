@@ -130,7 +130,8 @@ impl Skin {
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(6)),
+                // Mirror the squared corners of the inventory frames.
+                border_radius: BorderRadius::all(px(2)),
                 ..default()
             },
             children![(
@@ -311,7 +312,7 @@ impl Skin {
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(6)),
+            border_radius: BorderRadius::all(px(2)),
             ..default()
         }
     }

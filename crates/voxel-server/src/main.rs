@@ -20,8 +20,8 @@ struct Cli {
     /// UDP address and port to bind the QUIC listener on.
     #[arg(long, default_value = "127.0.0.1:25565")]
     bind: SocketAddr,
-    /// Terrain generation seed for a new world.
-    #[arg(long, default_value_t = 0)]
+    /// Use the same full 32-bit seed range as the client.
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true, value_parser = Level::numeric_seed)]
     seed: i32,
     /// Optional world save directory to open or create.
     #[arg(long)]

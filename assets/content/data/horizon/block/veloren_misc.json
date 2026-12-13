@@ -1,0 +1,13 @@
+{
+  "hardness": 1.5,
+  "solid": true,
+  "render_layer": "opaque",
+  "requires_tool": true,
+  "tints": [
+    [
+      128,
+      109,
+      96
+    ]
+  ]
+}

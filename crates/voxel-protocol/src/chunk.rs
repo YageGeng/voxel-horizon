@@ -9,15 +9,18 @@ use std::{
 };
 use typed_builder::TypedBuilder;
 use voxel_block::BlockId;
-use voxel_chunk::Chunk;
+use voxel_chunk::{CellVisual, Chunk};
 
-/// Maximum raw size: LE u16 count, one u16 per distinct cell and one u16 per index.
-pub const MAX_UNCOMPRESSED_CHUNK_BYTES: usize = 2 + 4 * Chunk::VOLUME;
+/// Palette and indices plus an optional tagged, four-byte-per-cell appearance plane.
+pub const MAX_UNCOMPRESSED_CHUNK_BYTES: usize = 4 + 8 * Chunk::VOLUME;
 
 /// Baseline for one chunk in a particular subscription.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
 pub struct ChunkSnapshot {
     pub epoch: ChunkEpoch,
+    /// Connection-local identity assigned by the ordered OpenColumn control.
+    #[builder(default)]
+    pub subscription: u64,
     pub pos: [i32; 3],
     pub rev: u64,
     pub uncompressed_len: u32,
@@ -28,6 +31,9 @@ pub struct ChunkSnapshot {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
 pub struct ChunkDelta {
     pub epoch: ChunkEpoch,
+    /// Connection-local identity assigned by the ordered OpenColumn control.
+    #[builder(default)]
+    pub subscription: u64,
     pub pos: [i32; 3],
     pub base_rev: u64,
     pub new_rev: u64,
@@ -79,6 +85,13 @@ impl ChunkSnapshot {
         };
         let mut raw =
             Vec::with_capacity(2 + palette.len() * 2 + indices.len() * width);
+        // Zero is not a valid palette count. Use it to introduce the appearance plane.
+        if let Some(visuals) = chunk.visuals() {
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend(
+                visuals.iter().flat_map(|&v| u32::from(v).to_le_bytes()),
+            );
+        }
         raw.extend_from_slice(&(palette.len() as u16).to_le_bytes());
         for id in &palette {
             raw.extend_from_slice(&id.0.to_le_bytes());
@@ -118,6 +131,30 @@ impl ChunkSnapshot {
         if raw.len() != expected || !inflater.into_inner().is_empty() {
             return Err(InvalidChunk("incorrect length or trailing zlib data"));
         }
+        // Decode appearances only after checking the zlib bounds. Reject invalid overlay IDs.
+        let (visuals, raw) = if let Some(rest) = raw.strip_prefix(&[0, 0]) {
+            let (plane, rest) = rest
+                .split_at_checked(Chunk::VOLUME * 4)
+                .ok_or(InvalidChunk("truncated appearances"))?;
+            let mut visuals = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+            for (slot, &bytes) in
+                visuals.iter_mut().zip(plane.as_chunks::<4>().0)
+            {
+                *slot = CellVisual::try_from(u32::from_le_bytes(bytes))
+                    .map_err(InvalidChunk)?;
+                if matches!(*slot,CellVisual::Submerged(BlockId(id)) if id>max_block_id)
+                {
+                    return Err(InvalidChunk("unknown underwater sprite"));
+                }
+            }
+            (Some(visuals), rest)
+        } else {
+            (None, raw.as_slice())
+        };
+        let with_visuals = |chunk: Chunk| match visuals {
+            Some(values) => chunk.with_visuals(values),
+            None => chunk,
+        };
         let (count, body) = raw
             .split_first_chunk::<2>()
             .ok_or(InvalidChunk("missing palette count"))?;
@@ -138,7 +175,7 @@ impl ChunkSnapshot {
         }
         if let [only] = palette.as_slice() {
             return if cells.is_empty() {
-                Ok(Chunk::Uniform(*only))
+                Ok(with_visuals(Chunk::Uniform(*only)))
             } else {
                 Err(InvalidChunk("uniform chunk contains cells"))
             };
@@ -159,6 +196,6 @@ impl ChunkSnapshot {
                 .get(usize::from(slot))
                 .ok_or(InvalidChunk("invalid palette slot"))?;
         }
-        Ok(Chunk::from(decoded))
+        Ok(with_visuals(Chunk::from(decoded)))
     }
 }

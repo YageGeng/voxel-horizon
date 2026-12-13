@@ -1,12 +1,15 @@
 //! Cubic chunk storage, coordinates and neighbourhood snapshots.
 
+mod biome;
 mod chunk;
 mod coords;
 mod light;
 mod neighborhood;
 mod sky;
 
-pub use chunk::Chunk;
+pub use biome::{Biome, BiomeChanges, BiomeTile, BiomeTints};
+// Mesh, save and network paths preserve the same optional appearance.
+pub use chunk::{CellVisual, Chunk, VisualStorage};
 pub use coords::{ChunkPos, LocalPos};
 pub use light::LightSources;
 pub use neighborhood::{ChunkNeighborhood, PaddedBlocks};

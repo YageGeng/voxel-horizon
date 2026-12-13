@@ -54,7 +54,7 @@ impl InventorySlot {
         }
     }
 
-    /// Spawns a rounded, outlined square well with independent overlays for the key and
+    /// Spawns a recessed square well with independent overlays for the key and
     /// amount; the HUD and the panel draw cells alike. Panel cells have a `menu` slot.
     pub(super) fn spawn(
         commands: &mut Commands<'_, '_>,
@@ -102,7 +102,7 @@ impl InventorySlot {
                     max_width: px(44),
                     max_height: px(44),
                     border: UiRect::all(px(2)),
-                    border_radius: BorderRadius::all(px(5)),
+                    border_radius: BorderRadius::all(px(1)),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..default()

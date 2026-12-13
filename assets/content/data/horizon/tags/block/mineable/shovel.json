@@ -5,6 +5,11 @@
     "horizon:snowy_grass",
     "horizon:sand",
     "horizon:gravel",
-    "horizon:snow"
+    "horizon:snow",
+    "horizon:veloren_grass",
+    "horizon:veloren_snow",
+    "horizon:veloren_art_snow",
+    "horizon:veloren_earth",
+    "horizon:veloren_sand"
   ]
 }

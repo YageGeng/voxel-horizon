@@ -7,6 +7,7 @@
     "horizon:fence",
     "horizon:fence_gate",
     "horizon:chest",
-    "horizon:crafting_table"
+    "horizon:crafting_table",
+    "horizon:veloren_wood"
   ]
 }

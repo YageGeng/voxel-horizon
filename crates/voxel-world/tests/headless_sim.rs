@@ -31,9 +31,12 @@ fn headless_app() -> App {
         .insert_resource(WorldSeed(7));
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
-    ContentRules::load_dir(&root)
-        .expect("compile shipped rules")
-        .insert(app.world_mut());
+    // Use the local fixture for bounded streaming and checkpoint tests.
+    let mut rules =
+        ContentRules::load_dir(&root).expect("compile shipped rules");
+    rules.worldgen.0 =
+        include_str!("../../voxel-worldgen/tests/fixtures/flat.json").into();
+    rules.insert(app.world_mut());
     app.world_mut()
         .resource_mut::<NextState<GameState>>()
         .set(GameState::InGame);
@@ -321,4 +324,185 @@ fn checkpoint_retains_only_referenced_files() {
     save.commit_checkpoint(&level, b"{}", &both)
         .expect("replace both");
     assert!(!old.exists());
+}
+
+/// Teleports must leave time for new terrain, even if the old view has thousands of layers.
+#[test]
+fn teleport_reclaims_in_batches_and_rechecks_the_return_view() {
+    let mut app = headless_app();
+    let anchor = app
+        .world_mut()
+        .spawn((StreamingAnchor, Transform::default()))
+        .id();
+    app.update();
+    let mut old = Vec::new();
+    for x in 10..50 {
+        for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
+            let pos = ChunkPos(IVec3::new(x, y, 0));
+            let id = app
+                .world_mut()
+                .spawn((
+                    voxel_world::ChunkCoord(pos),
+                    ChunkData(Arc::new(voxel_chunk::Chunk::Uniform(
+                        BlockId::AIR,
+                    ))),
+                    voxel_world::Edited,
+                ))
+                .id();
+            app.world_mut().resource_mut::<ChunkMap>().0.insert(pos, id);
+            old.push((pos, id));
+        }
+    }
+    app.world_mut()
+        .get_mut::<Transform>(anchor)
+        .unwrap()
+        .translation = Vec3::X * 32000.;
+    app.update();
+    let chunks = &app.world().resource::<ChunkMap>().0;
+    assert!(
+        chunks.contains_key(&ChunkPos(IVec3::new(1000, 0, 0))),
+        "old terrain blocked the new anchor"
+    );
+    let survivors = old.iter().filter(|(p, _)| chunks.contains_key(p)).count();
+    assert!(
+        (1..=app.world().resource::<StreamingConfig>().unloads_per_frame)
+            .contains(&(old.len() - survivors)),
+        "evicted {} of {} in one update",
+        old.len() - survivors,
+        old.len()
+    );
+    let &(returned, id) =
+        old.iter().find(|(p, _)| chunks.contains_key(p)).unwrap();
+    app.world_mut()
+        .get_mut::<Transform>(anchor)
+        .unwrap()
+        .translation = returned.origin().as_vec3();
+    for _ in 0..16 {
+        app.update();
+    }
+    let chunks = &app.world().resource::<ChunkMap>().0;
+    assert_eq!(
+        chunks.get(&returned),
+        Some(&id),
+        "stale eviction reclaimed a live chunk"
+    );
+    let cached = &app.world().resource::<voxel_world::EditedChunks>().0;
+    for (pos, _) in old {
+        assert!(
+            chunks.contains_key(&pos) || cached.contains_key(&pos),
+            "lost edit at {pos:?}"
+        );
+        if pos.0.x.abs_diff(returned.0.x) > 4 {
+            assert!(!chunks.contains_key(&pos));
+        }
+    }
+}
+
+/// A return to a cached world must not bypass the dispatch limit on the main thread.
+#[test]
+fn restoring_edited_chunks_has_a_separate_bounded_window() {
+    let mut app = headless_app();
+    let world = app.world_mut();
+    world.spawn((StreamingAnchor, Transform::default()));
+    let data = Arc::new(voxel_chunk::Chunk::Uniform(BlockId::AIR));
+    for pos in voxel_world::ChunkPlanner::area(ChunkPos::default(), 1.5) {
+        world
+            .resource_mut::<voxel_world::EditedChunks>()
+            .0
+            .insert(pos, Arc::clone(&data));
+    }
+    let limit = world.resource::<StreamingConfig>().max_in_flight;
+    app.update();
+    let count = app.world().resource::<ChunkMap>().0.len();
+    assert!(
+        count > limit && count <= voxel_chunk::SkyScan::LAYERS,
+        "restored {count} entries with a {limit}-slot worker pool"
+    );
+    for _ in 0..72 {
+        app.update();
+        if app
+            .world()
+            .resource::<voxel_world::EditedChunks>()
+            .0
+            .is_empty()
+        {
+            return;
+        }
+    }
+    panic!("cache restoration stopped before the view was ready");
+}
+
+/// An injected second failure must recover without ever leaving the active view.
+#[test]
+fn failed_layer_retries_inside_an_overlapping_view() {
+    let mut app = headless_app();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(50),
+    ));
+    let anchor = app
+        .world_mut()
+        .spawn((StreamingAnchor, Transform::default()))
+        .id();
+    app.update();
+    let pos = ChunkPos::default();
+    let entity = app.world().resource::<ChunkMap>().0[&pos];
+    let failed = bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
+        voxel_world::TaskOutcome {
+            value: Err("transient failure".to_owned()),
+            elapsed: Duration::ZERO,
+        }
+    });
+    app.world_mut()
+        .entity_mut(entity)
+        .insert((voxel_world::Retries(1), voxel_world::GenTask(failed)));
+    app.update();
+    app.world_mut()
+        .get_mut::<Transform>(anchor)
+        .unwrap()
+        .translation
+        .x = 32.;
+    await_chunks(&mut app, &[pos]);
+    assert_eq!(app.world().resource::<ChunkMap>().0[&pos], entity);
+    assert!(app.world().get::<voxel_world::Retries>(entity).is_none());
+}
+
+/// Different radii share one union. Removing a wider view at the same anchor shrinks coverage.
+#[test]
+fn mixed_views_deduplicate_overlap_and_track_radius_changes() {
+    use voxel_world::{ChunkPlanner, StreamingRadius, StreamingStats};
+    let mut app = headless_app();
+    let mut cfg = app.world_mut().resource_mut::<StreamingConfig>();
+    cfg.radius = 12;
+    cfg.max_in_flight = 0;
+    let origin = ChunkPos::default();
+    let second = ChunkPos(IVec3::X * 5);
+    let [narrow, wide, _other] =
+        [(origin, 1), (origin, 4), (second, 2)].map(|(pos, radius)| {
+            app.world_mut()
+                .spawn((
+                    StreamingAnchor,
+                    StreamingRadius(radius),
+                    Transform::from_translation(pos.origin().as_vec3()),
+                ))
+                .id()
+        });
+    for radius in [4, 1, 6] {
+        if radius == 1 {
+            assert!(app.world_mut().despawn(wide));
+        }
+        if radius == 6 {
+            app.world_mut()
+                .entity_mut(narrow)
+                .insert(StreamingRadius(6));
+        }
+        app.update();
+        let union: std::collections::HashSet<_> =
+            ChunkPlanner::area(origin, ChunkPlanner::data_radius(radius))
+                .chain(ChunkPlanner::area(second, ChunkPlanner::data_radius(2)))
+                .collect();
+        assert_eq!(
+            app.world().resource::<StreamingStats>().queued,
+            union.len()
+        );
+    }
 }

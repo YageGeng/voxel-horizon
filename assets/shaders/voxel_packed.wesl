@@ -1,7 +1,7 @@
 // Decodes the 16-byte packed voxel vertex shared by the forward and prepass vertex entries.
 // The 128-bit layout must match `PackedVertex` in crates/voxel-mesh/src/packed.rs:
 // x 0..20, y 20..40, z 40..60, u 60..74, v 74..88, layer 88..100, face 100..103,
-// water 103, item light 104, light + AO 105..115, paint 115..127, flowing 127.
+// water 103, item light 104, light + AO 105..115, paint 115..127, flowing water or raw source color 127.
 
 import bevy_render::color_operations::srgb_to_linear;
 
@@ -58,12 +58,29 @@ fn face_normal(code: u32) -> vec3<f32> {
     return normal;
 }
 
+// Calibrate source terrain identically after expanding the mesh for editing.
+fn terrain_color(srgb: vec3<f32>, bank: bool) -> vec4<f32> {
+    // Source pigments are calibrated for a different lighting curve. A little
+    // diffuse sky fill keeps dark green surfaces readable under PBR shadows.
+    let pigment = srgb_to_linear(srgb);
+    let lightness = dot(pigment, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let fill = vec3<f32>(1.06, 1.02, 0.94) * lightness;
+    let albedo = mix(pigment, fill, 0.28) * 1.14;
+    return vec4<f32>(albedo, select(1.0, 2.0, bank));
+}
+
 // Restores position, normal, UVs, signed light and paint exactly as the mesher encoded them.
 fn unpack(vertex: VoxelInput) -> Unpacked {
     @if(EDITABLE_VOXEL) {
         var color = vec4<f32>(1.0);
-        @if(EDITABLE_PAINT)
-        color = vec4<f32>(srgb_to_linear(vertex.color.rgb), vertex.color.a);
+        @if(EDITABLE_PAINT) {
+            // Match the two reserved byte markers in IntoEditableMesh.
+            let mode = round(vertex.color.a * 255.0);
+            color = vec4<f32>(srgb_to_linear(vertex.color.rgb), vertex.color.a);
+            if mode == 127.0 || mode == 128.0 {
+                color = terrain_color(vertex.color.rgb, mode == 128.0);
+            }
+        }
         return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color, 0u);
     }
     @else {
@@ -94,7 +111,25 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
     }
     // A negative layer, -(layer + 1), selects the fluid texture array for flowing water.
     let layer = f32(bits(w, 88u, 12u));
-    out.uv_b = vec2<f32>(select(layer, -layer - 1.0, bits(w, 127u, 1u) == 1u), light);
+    let special = bits(w, 127u, 1u) == 1u;
+    out.uv_b = vec2<f32>(select(layer, -layer - 1.0, special && light < 0.0), light);
+    // For colored terrain, the 24-bit pigment occupies the cube UV payload.
+    // Planar UVs remain seamless when matching faces merge across blocks.
+    if special && light > 0.0 {
+        let channels = bits(w, 60u, 24u);
+        let srgb = unpack4x8unorm(channels).rgb;
+        let material = paints[min(bits(w, 115u, 12u), arrayLength(&paints) - 1u)];
+        // The grass tag selects a turf edge independently of the source pigment.
+        // Alpha above one is a flat material marker, not a texture opacity.
+        let bank = ((material >> 25u) & 3u) == 1u && out.normal.y < 0.5;
+        out.color = terrain_color(srgb, bank);
+        out.biome = 0u;
+        let n = abs(out.normal);
+        let u = select(out.position.x, out.position.z, n.x > 0.5);
+        let v = select(-out.position.y, out.position.z, n.y > 0.5);
+        out.uv = vec2<f32>(u, v) + vec2<f32>(8.0, 40.0);
+        return out;
+    }
 
     // Clamp so a corrupt index can never read past the palette. Paint is constant per quad,
     // so linearizing per vertex matches per-fragment conversion at a fraction of the cost.
