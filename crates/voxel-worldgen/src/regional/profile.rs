@@ -86,9 +86,10 @@ impl From<Biome> for BiomeProfile {
         use Biome::*;
         let base = Self::builder();
         match biome {
-            Plains => base.trees(0.055).crown(Crown::Round).soil(0).build(),
+            // Keep building clearings open while retaining occasional timber.
+            Plains => base.trees(0.016).crown(Crown::Round).soil(0).build(),
             Meadow => base
-                .trees(0.12)
+                .trees(0.065)
                 .crown(Crown::Round)
                 .soil(1)
                 .scatter(Scatter::Flowers)

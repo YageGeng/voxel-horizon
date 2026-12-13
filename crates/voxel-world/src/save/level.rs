@@ -68,7 +68,7 @@ impl Level {
     /// # Errors
     /// [`SaveError`] when the file is missing, malformed or from another version.
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
-        let mut level: Self =
+        let level: Self =
             serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
         if level.version != Self::VERSION {
             let error = SaveError::Corrupt(format!(
@@ -79,11 +79,7 @@ impl Level {
             tracing::warn!("cannot open world at {}: {}", dir.display(), error);
             return Err(error);
         }
-        // Revisions two and three share the current height and drainage model.
-        // Leave stored edits intact and apply current habitats to unmodified terrain.
-        if matches!(level.terrain_revision, 2 | 3) {
-            level.terrain_revision = 4;
-        }
+        // The new drainage and elevation fields cannot be joined to old edited columns.
         if level.terrain_revision != voxel_worldgen::TERRAIN_REVISION {
             return Err(SaveError::Corrupt(format!(
                 "unsupported terrain revision {}, expected {}",

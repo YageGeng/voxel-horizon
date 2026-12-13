@@ -181,7 +181,50 @@ fn surface_queries_agree_with_real_materials_and_water_depths() {
     }
 }
 
-/// A cliff or a tree at the origin must not bury the player or cover their first view.
+/// Return the elevation range of a dry 32-by-32 building footprint.
+fn dry_site(g: &Generator, x0: i32, z0: i32) -> Option<(i32, i32)> {
+    let mut low = i32::MAX;
+    let mut high = i32::MIN;
+    for z in z0..z0 + 32 {
+        for x in x0..x0 + 32 {
+            let s = g.surface_at(x, z);
+            if s.water.is_some() {
+                return None;
+            }
+            low = low.min(s.ground);
+            high = high.max(s.ground);
+        }
+    }
+    Some((low, high))
+}
+
+/// Measure buildable land directly, since a Plains label alone says nothing about slope.
+#[test]
+fn regional_land_has_both_level_building_sites_and_rare_peaks() {
+    let (mut dry, mut flat, mut peaks) = (0, 0, 0);
+    for seed in [-1980697397, 20261128, 123456789] {
+        let g = generator(seed);
+        let sea = g.config().sea_level.unwrap();
+        // Vary the offset in each region to avoid sampling one phase of the noise grid.
+        for z in -5_i32..5 {
+            for x in -5_i32..5 {
+                let x0 = x * 1024 + (11 * x + 7 * z).rem_euclid(31) * 32;
+                let z0 = z * 1024 + (3 * x - 13 * z).rem_euclid(31) * 32;
+                let Some((low, high)) = dry_site(&g, x0, z0) else {
+                    continue;
+                };
+                dry += 1;
+                flat += i32::from(high - low <= 4);
+                peaks += i32::from(high - sea >= 260);
+            }
+        }
+    }
+    assert!(dry > 120, "only {dry} dry sites");
+    assert!(flat * 5 >= dry, "{flat}/{dry} level sites");
+    assert!(peaks > 0 && peaks * 8 < dry, "{peaks}/{dry} high sites");
+}
+
+/// Check the building footprint as well as the player's floor and first view.
 #[test]
 fn regional_spawn_has_a_floor_and_clear_forward_view() {
     let rules = ContentRules::load_dir(
@@ -191,6 +234,11 @@ fn regional_spawn_has_a_floor_and_clear_forward_view() {
     for seed in [-1980697397, 20261128, 123456789] {
         let g = generator(seed);
         let feet = g.spawn_cell(&rules.blocks.0);
+        // The resource survey should stay within the four regions around the origin.
+        assert!(g.0.erosion_cache_stats().builds <= 4);
+        let (low, high) =
+            dry_site(&g, feet.x - 16, feet.z - 16).expect("dry spawn");
+        assert!(high - low <= 4, "seed {seed}, spawn relief {low}..{high}");
         let read = |p| {
             let (chunk, local) = ChunkPos::from_world(p);
             g.generate(chunk).get(local)

@@ -77,7 +77,12 @@ fn optional_pickups_have_support_and_do_not_move_trees() {
     config.blocks.pickups = None;
     let plain =
         TerrainGenerator::new(config, registry).expect("without pickups");
-    let pos = ChunkPos(IVec3::new(3, 5, -16));
+    // Follow the woodland surface even when relief changes its vertical slice.
+    let pos = ChunkPos(IVec3::new(
+        3,
+        g.surface_height(108, -499).div_euclid(Chunk::SIZE),
+        -16,
+    ));
     let a = g.generate(pos);
     let b = plain.generate(pos);
     let mut pickups = 0;

@@ -3,6 +3,7 @@ use super::{
     climate::Climate,
     erosion::{Node, Region, STEP},
     field::noise,
+    landform,
     profile::{BiomeProfile, Cover, Ground},
 };
 use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
@@ -162,18 +163,14 @@ impl Region {
         config: &WorldgenConfig,
         world: I64Vec2,
     ) -> Surface {
-        self.surface_with(config, world, |anchor| {
-            self.land_biome(config, anchor)
-        })
+        // A standalone probe needs only one slot. Tile generation supplies a shared grid.
+        let mut site = None;
+        self.surface_with(config, world, |_| &mut site)
     }
 
     /// A site can straddle the coast. Resolve its dry habitat independently of
     /// the water in the anchor cell so a neighboring shore never becomes ocean.
-    pub(super) fn land_biome(
-        &self,
-        config: &WorldgenConfig,
-        anchor: I64Vec2,
-    ) -> Biome {
+    fn land_biome(&self, config: &WorldgenConfig, anchor: I64Vec2) -> Biome {
         let (mut terrain, climate) = self.sample(config, anchor);
         terrain.water = None;
         climate.resolve(config, anchor, terrain)
@@ -205,9 +202,9 @@ impl Region {
         let detail = coord * f64::from(config.detail_frequency);
         let variation = noise(config.seed, detail, 35);
         let ripple = noise(config.seed, detail * 3.4, 36);
-        let ruggedness = (height / 240.).clamp(0., 1.);
-        let terrain =
-            height + (variation + 0.28 * ripple) * (2.7 + 12. * ruggedness);
+        // Apply the post-erosion amplitudes before the river cuts its channel.
+        let terrain = height
+            + (variation + 0.28 * ripple) * landform::detail_scale(height);
         let terrain = channel
             .as_ref()
             .map_or(terrain, |river| river.carve(terrain));
@@ -247,17 +244,26 @@ impl Region {
     }
 
     /// Resolve land once per site, but never move a river, lake or shore to a site center.
-    pub(super) fn surface_with(
+    pub(super) fn surface_with<'a>(
         &self,
         config: &WorldgenConfig,
         world: I64Vec2,
-        land: impl FnOnce(I64Vec2) -> Biome,
+        site: impl FnOnce(I64Vec2) -> &'a mut Option<Biome>,
     ) -> Surface {
         let (surface, climate) = self.sample(config, world);
         let biome = if surface.water.is_some() {
             climate.resolve(config, world, surface)
         } else {
-            land(Climate::land_site(config.seed, world))
+            let anchor = Climate::land_site(config.seed, world);
+            // Check the tile cache first. Spawn probes often land on the anchor
+            // itself and can skip a second interpolation and channel search.
+            *site(anchor).get_or_insert_with(|| {
+                if anchor == world {
+                    climate.resolve(config, world, surface)
+                } else {
+                    self.land_biome(config, anchor)
+                }
+            })
         };
         let profile = BiomeProfile::get(biome);
         // Height noise and hardness choose geometry and materials only. The renderer
@@ -281,5 +287,32 @@ impl Region {
             .profile(profile)
             .moisture(climate.moisture)
             .build()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An anchor and the neighboring probes must agree even when the anchor fills the cache first.
+    #[test]
+    fn dry_anchor_reuses_its_site_across_adjacent_columns() {
+        let mut config: WorldgenConfig = serde_json::from_str(include_str!(
+            "../../../../assets/content/data/horizon/worldgen/settings.json"
+        ))
+        .unwrap();
+        config.sea_level = None;
+        let region = Region::build(&config, (0, 0));
+        let anchor = I64Vec2::splat(16);
+        let neighbor = anchor + I64Vec2::ONE;
+        let mut site = None;
+        let sample = region.surface_with(&config, anchor, |_| &mut site);
+        assert_eq!(site, Some(region.land_biome(&config, anchor)));
+        assert_eq!(site, Some(sample.biome));
+        let next = region.surface_with(&config, neighbor, |key| {
+            assert_eq!(key, anchor);
+            &mut site
+        });
+        assert_eq!(next, region.surface(&config, neighbor));
     }
 }

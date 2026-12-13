@@ -68,7 +68,8 @@ fn shoreline_survives_unloading_both_neighboring_chunks() {
         .resource::<voxel_world::Generator>()
         .config()
         .clone();
-    config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+    // Keep the shoreline within the reduced lowland detail amplitude.
+    config.height_spline = vec![[-1., -0.06], [1., -0.06]];
     config.detail_frequency = 0.1;
     let g = voxel_world::Generator::from_config(
         config,

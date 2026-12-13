@@ -16,8 +16,8 @@ pub use geography::{
 };
 pub use terrain::TerrainGenerator;
 
-/// Revision four groups dry biomes into continuous patches without changing elevations.
-pub const TERRAIN_REVISION: u32 = 4;
+/// Revision five changes the terrain elevation and drainage model.
+pub const TERRAIN_REVISION: u32 = 5;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

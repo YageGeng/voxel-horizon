@@ -197,7 +197,8 @@ fn flooded_origin_relocates_spawn_and_chest_independently_of_stream_order() {
             |config| {
                 // The first dry site is one block east of this flooded origin.
                 config.seed = 0;
-                config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+                // Keep the shoreline within the reduced lowland detail amplitude.
+                config.height_spline = vec![[-1., -0.06], [1., -0.06]];
                 config.detail_frequency = 0.1;
             },
         );
@@ -309,7 +310,8 @@ fn relocated_chest_faces_the_spawn_on_an_edited_site() {
         |config| {
             // The first dry site is one block east of this flooded origin.
             config.seed = 0;
-            config.height_spline = vec![[-1., -0.25], [1., -0.25]];
+            // Keep the shoreline within the reduced lowland detail amplitude.
+            config.height_spline = vec![[-1., -0.06], [1., -0.06]];
             config.detail_frequency = 0.1;
         },
     );

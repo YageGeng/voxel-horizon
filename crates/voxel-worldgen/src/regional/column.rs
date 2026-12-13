@@ -64,9 +64,8 @@ impl Tile {
                     let local = (anchor - origin) / Climate::SITE_SPACING;
                     let i = local.y.cast_unsigned() as usize * SIDE
                         + local.x.cast_unsigned() as usize;
-                    *sites[i].get_or_insert_with(|| {
-                        region.land_biome(config, anchor)
-                    })
+                    // Let the sampler reuse this column's climate on anchor misses.
+                    &mut sites[i]
                 });
                 biomes.cells[index] = surface.biome;
                 let feature = surface.scatter(config.seed, p, ids);

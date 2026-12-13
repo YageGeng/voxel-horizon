@@ -1,5 +1,5 @@
 //! Resolve continuous climate into ecological niches after drainage, before placing vegetation.
-use super::field::{hash, noise};
+use super::field::{Band, hash, noise};
 use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
 use glam::I64Vec2;
 use typed_builder::TypedBuilder;
@@ -23,19 +23,6 @@ struct Transition {
     #[builder(default)]
     selected: Biome,
     pick: f32,
-}
-
-/// A smooth transition from zero to full coverage in the sampled physical quantity.
-#[derive(Clone, Copy)]
-struct Band(f32, f32);
-
-impl Band {
-    /// Keep both endpoints flat so a neighboring band never introduces a slope discontinuity.
-    #[inline]
-    fn weight(self, value: f32) -> f32 {
-        let t = ((value - self.0) / (self.1 - self.0)).clamp(0., 1.);
-        t * t * (3. - 2. * t)
-    }
 }
 
 impl Transition {
@@ -62,7 +49,8 @@ impl Climate {
     const REEF_MIN_DEPTH: Band = Band(1., 5.);
     const REEF_MAX_DEPTH: Band = Band(11., 20.);
     const REEF_SLOPE: Band = Band(0.3, 1.1);
-    const ALPINE_HEIGHT: Band = Band(245., 400.);
+    // Reserve exposed peaks and alpine habitats for the new, lower mountain belts.
+    const ALPINE_HEIGHT: Band = Band(135., 210.);
     const STEEP_SLOPE: Band = Band(0.58, 1.38);
     const COAST_HEIGHT: Band = Band(1., 5.);
     const TROPICAL_WARMTH: Band = Band(0.26, 0.52);
@@ -71,8 +59,12 @@ impl Climate {
     const SNOW_TEMPERATURE: Band = Band(-0.88, -0.66);
     const SATURATION: Band = Band(0.64, 0.9);
     const DRAINING_SLOPE: Band = Band(0.06, 0.35);
+    // Habitat eligibility uses the actual post-erosion height and slope.
+    const PLAIN_SLOPE: Band = Band(0.06, 0.22);
+    const PLAIN_HEIGHT: Band = Band(40., 90.);
+    const PLAIN_COVERAGE: f32 = 0.74;
     const LOWLAND_HEIGHT: Band = Band(18., 90.);
-    const GLACIER_HEIGHT: Band = Band(490., 626.);
+    const GLACIER_HEIGHT: Band = Band(318., 390.);
     const ICE_TEMPERATURE: Band = Band(-1.09, -0.84);
     const SNOW_LINE_OFFSET: Band = Band(-24., 0.);
     const SWAMP_WARMTH: Band = Band(0.02, 0.30);
@@ -206,10 +198,21 @@ impl Climate {
         mix.add(Taiga, 1. - Self::TAIGA_WARMTH.weight(t));
         mix.add(Rainforest, warmth * Self::JUNGLE_MOISTURE.weight(m));
         mix.add(Savanna, warmth * (1. - Self::SAVANNA_MOISTURE.weight(m)));
+        // Favor open grassland on dry, gentle lowlands, leaving riparian and
+        // cold habitats intact. Steep uplands must not be labeled as plains.
+        let gentle = 1. - Self::PLAIN_SLOPE.weight(self.slope);
+        let low = 1. - Self::PLAIN_HEIGHT.weight(self.altitude);
+        mix.add(
+            Plains,
+            low * gentle
+                * (1. - Self::FOREST_MOISTURE.weight(m))
+                * Self::PLAIN_COVERAGE,
+        );
         mix.add(Forest, Self::FOREST_MOISTURE.weight(m));
         mix.add(MixedForest, Self::MIXED_WOODS_MOISTURE.weight(m));
         mix.add(Meadow, Self::MEADOW_MOISTURE.weight(m));
-        mix.add(Plains, 1.);
+        mix.add(Plains, gentle * low);
+        mix.add(Meadow, 1.);
     }
 }
 

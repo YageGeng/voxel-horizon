@@ -3,6 +3,19 @@ use crate::WorldgenConfig;
 use glam::{DVec2, I64Vec2, Vec2};
 use typed_builder::TypedBuilder;
 
+/// A smooth transition from zero to full coverage in the sampled physical quantity.
+#[derive(Clone, Copy)]
+pub(super) struct Band(pub f32, pub f32);
+
+impl Band {
+    /// Keep both endpoints flat so a neighboring band never introduces a slope discontinuity.
+    #[inline]
+    pub(super) fn weight(self, value: f32) -> f32 {
+        let t = ((value - self.0) / (self.1 - self.0)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+}
+
 /// Bedrock response and forcing remain fixed through one erosion solve.
 #[derive(Clone, Copy, TypedBuilder)]
 pub(super) struct Geology {
@@ -51,7 +64,7 @@ pub(super) fn noise(seed: i32, p: DVec2, channel: u64) -> f32 {
 }
 
 /// Combine three decorrelated octaves while retaining broad mountain shoulders.
-fn relief(seed: i32, p: DVec2, salt: u64) -> f32 {
+pub(super) fn relief(seed: i32, p: DVec2, salt: u64) -> f32 {
     let q = DVec2::new(1.6 * p.x + 1.2 * p.y, 1.6 * p.y - 1.2 * p.x);
     noise(seed, p, salt) * 0.68
         + noise(seed, q, salt + 1) * 0.32
@@ -69,35 +82,19 @@ impl Geology {
         );
         let continent = relief(seed, scale + warp * 0.16, 5);
         let ridge = world * f64::from(config.mountain_frequency) + warp * 0.26;
-        let chaos = (0.49
-            + relief(seed, scale * 1.32 + DVec2::new(7.7, 12.3), 11))
-        .clamp(0., 1.);
-        // Fold the uplift field at a second scale before drainage. Erosion
-        // should see the foothills that divert tributaries, not just the final shading.
-        let fault = DVec2::new(
-            f64::from(noise(seed, ridge * 2.2, 23)),
-            f64::from(noise(seed, ridge * 2.2, 24)),
-        );
-        let folds = 1. - relief(seed, ridge + fault * 0.17, 17).abs().min(1.);
-        // Disabling the mountain field removes both uplift and foothills from flat packs.
-        let uplift = if config.mountain_frequency == 0. {
-            0.
-        } else {
-            chaos
-                * chaos
-                * folds
-                * folds
-                * ((continent + 0.2) * 3.).clamp(0., 1.)
-        };
         let hardness =
             (0.5 + noise(seed, ridge * 2.7, 20) * 0.65).clamp(0., 1.);
+        // Establish the broad landform before the erosion solve so channels and
+        // lakes respond to the same gradient the player sees.
+        let (rise, uplift) = if config.mountain_frequency == 0. {
+            (0., 0.)
+        } else {
+            Self::landform(seed, scale, ridge, continent, hardness)
+        };
         let rain = (1.
             + noise(seed, world * f64::from(config.biome_frequency), 21))
         .max(0.15);
-        let base = config.spline_height(continent);
-        let foothills =
-            relief(seed, ridge * 4.8, 25) * (19. + uplift.sqrt() * 51.);
-        let altitude = base + uplift * (480. + hardness * 340.) + foothills;
+        let altitude = config.spline_height(continent) + rise;
         // Sub-grid rock fractures break equal grades on broad hillsides. The
         // multiplier is positive, so a channel still follows a descending spill.
         let fracture =

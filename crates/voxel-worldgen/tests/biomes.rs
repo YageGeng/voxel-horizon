@@ -16,36 +16,36 @@ fn pack() -> (ContentRules, WorldgenConfig) {
     (rules, config)
 }
 
-/// Revision-four sites cover all habitats on the shipping seed, including narrow reefs and ice caps.
+/// Revision-five sites cover all habitats on the shipping seed, including narrow reefs and ice caps.
 #[test]
 fn all_classes_are_reachable_in_one_world() {
     let (rules, config) = pack();
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
     let sites = [
-        (-4112, -4704),
-        (-5024, -5120),
-        (-4016, -5120),
-        (-5144, -4816),
-        (4704, -5120),
-        (-5112, -5112),
-        (-5120, -4824),
-        (-5088, -5144),
-        (-4112, -4840),
-        (-2296, -5032),
-        (-4176, -5120),
-        (-2432, -4696),
-        (-2272, -4784),
-        (240, -5104),
+        (-5104, -5120),
+        (-3376, -5120),
+        (-3920, -5120),
+        (2896, -5120),
+        (4608, -5120),
         (-5088, -5120),
-        (-4992, -5120),
-        (400, -4624),
-        (-4928, -5120),
-        (-1560, -4728),
-        (-4256, -5120),
-        (-4944, -5120),
-        (2536, -4784),
-        (-144, -4672),
-        (4976, -4872),
+        (4496, -5120),
+        (-3600, -5120),
+        (-3712, -5120),
+        (-2240, -5008),
+        (-4096, -5120),
+        (-2480, -4640),
+        (-2096, -4784),
+        (3824, -5120),
+        (-5056, -5120),
+        (-2608, -5120),
+        (2544, -5120),
+        (-4864, -5120),
+        (-1392, -5120),
+        (1232, -5104),
+        (-4912, -5120),
+        (1712, -5120),
+        (2000, -5120),
+        (4720, -5120),
     ];
     let mut water = std::collections::BTreeSet::new();
     for (biome, (x, z)) in Biome::ALL.into_iter().zip(sites) {
@@ -178,8 +178,8 @@ fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
     );
     let g = TerrainGenerator::new(config, registry).unwrap();
     for (x, z, biome) in [
-        (-2432, -4696, Biome::Badlands),
-        (-2272, -4784, Biome::RedCanyon),
+        (-2480, -4640, Biome::Badlands),
+        (-2096, -4784, Biome::RedCanyon),
     ] {
         assert_eq!(g.biome(x, z), biome);
         let top = g.surface_height(x, z);

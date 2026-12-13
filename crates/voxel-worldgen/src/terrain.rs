@@ -79,6 +79,13 @@ impl TerrainGenerator {
         self.0.surface(x, z).biome
     }
 
+    /// Read relief and habitat together, avoiding a second regional lookup during spawn surveys.
+    #[must_use]
+    pub fn habitat_at(&self, x: i32, z: i32) -> (TerrainSurface, Biome) {
+        let sample = self.0.surface(x, z);
+        (sample.terrain, sample.biome)
+    }
+
     /// Read an already sampled stack without starting work on a presentation or simulation thread.
     pub fn resident_tile(&self, key: (i32, i32)) -> Option<Arc<BiomeTile>> {
         self.0.resident_tile(key)

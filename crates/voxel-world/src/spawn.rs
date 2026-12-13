@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use voxel_block::{BlockId, BlockRegistry, ViewMedium};
 use voxel_chunk::{Chunk, ChunkPos};
 use voxel_physics::PlayerMotion;
+use voxel_worldgen::{Biome, TerrainSurface};
 
 impl Generator {
     /// Resolve a new world's spawn once. Callers retain the saved cell on later joins.
@@ -77,8 +78,29 @@ impl SpawnSearch<'_> {
         })
     }
 
+    /// Check the most promising clearings against generated collision geometry.
+    fn preferred_site(&mut self) -> Option<IVec3> {
+        let ranked = SpawnSurvey::from(self.terrain).ranked_sites();
+        for (_, _, x, z) in ranked.into_iter().take(12) {
+            for (dx, dz) in [(0, 0), (2, 0), (-2, 0), (0, 2), (0, -2)] {
+                if let Some(feet) = self.dry_site(x + dx, z + dz)
+                    && self.clear_view(feet)
+                {
+                    return Some(feet);
+                }
+            }
+        }
+        None
+    }
+
     /// Search nearby rings deterministically. Bound extra view checks even in dense forests.
     fn select(&mut self) -> IVec3 {
+        // Custom flat worlds keep their near-origin spawn convention.
+        if self.terrain.config().mountain_frequency != 0.
+            && let Some(site) = self.preferred_site()
+        {
+            return site;
+        }
         const RADIUS: i32 = 64;
         let mut fallback = None;
         for radius in 0..=RADIUS {
@@ -114,5 +136,116 @@ impl SpawnSearch<'_> {
             feet_y
         );
         IVec3::new(0, feet_y, 0)
+    }
+}
+
+/// A temporary grid for one spawn search. Candidate centers are 32 blocks
+/// apart, leaving a 96-block resource survey margin within four erosion regions.
+struct SpawnSurvey {
+    cells: Vec<(TerrainSurface, Biome)>,
+}
+
+impl From<&Generator> for SpawnSurvey {
+    /// Share each height and habitat probe across all overlapping neighborhoods.
+    fn from(terrain: &Generator) -> Self {
+        let axis = -Self::LIMIT..=Self::LIMIT;
+        let cells = axis
+            .clone()
+            .flat_map(|z| {
+                axis.clone().map(move |x| {
+                    terrain.0.habitat_at(x * Self::STEP, z * Self::STEP)
+                })
+            })
+            .collect();
+        Self { cells }
+    }
+}
+
+impl SpawnSurvey {
+    const STEP: i32 = 16;
+    const LIMIT: i32 = 31;
+    const REACH: i32 = 6;
+
+    /// Resolve a sampled grid point inside the search margin.
+    fn at(&self, x: i32, z: i32) -> (TerrainSurface, Biome) {
+        let index = (z + Self::LIMIT) * (2 * Self::LIMIT + 1) + x + Self::LIMIT;
+        self.cells
+            .get(index.cast_unsigned() as usize)
+            .copied()
+            .expect("bounded spawn survey")
+    }
+
+    /// Prefer broad dry clearings. A forest just outside the footprint is useful,
+    /// whereas trees inside it make a poor starting site for construction.
+    fn score(&self, x: i32, z: i32) -> Option<i32> {
+        let (center, biome) = self.at(x, z);
+        if center.water.is_some() {
+            return None;
+        }
+        let (mut low, mut high) = (center.ground, center.ground);
+        let mut water = Self::REACH + 2;
+        let mut woods = Self::REACH + 2;
+        let mut wooded_cells = 0;
+        for dz in -Self::REACH..=Self::REACH {
+            for dx in -Self::REACH..=Self::REACH {
+                let (terrain, habitat) = self.at(x + dx, z + dz);
+                let distance = dx.abs().max(dz.abs());
+                let forest = matches!(
+                    habitat,
+                    Biome::Forest
+                        | Biome::MixedForest
+                        | Biome::Taiga
+                        | Biome::Rainforest
+                );
+                if distance <= 1 {
+                    if terrain.water.is_some() {
+                        return None;
+                    }
+                    low = low.min(terrain.ground);
+                    high = high.max(terrain.ground);
+                    wooded_cells += i32::from(forest);
+                }
+                if terrain.water.is_some() {
+                    water = water.min(distance);
+                }
+                if forest {
+                    woods = woods.min(distance);
+                }
+            }
+        }
+        let habitat_cost = match biome {
+            Biome::Plains => 0,
+            Biome::Meadow | Biome::Savanna => 5,
+            _ => 24,
+        };
+        // One block of relief costs about as much as walking another 64 blocks to water.
+        Some(
+            16 * (high - low)
+                + 4 * water
+                + 3 * woods
+                + 4 * wooded_cells
+                + habitat_cost,
+        )
+    }
+
+    /// Sort ties by squared distance and coordinates, independently of worker order.
+    fn ranked_sites(&self) -> Vec<(i32, i32, i32, i32)> {
+        let extent = Self::LIMIT - Self::REACH;
+        let axis = (-extent..=extent).step_by(2);
+        let mut ranked = Vec::new();
+        for z in axis.clone() {
+            for x in axis.clone() {
+                if let Some(cost) = self.score(x, z) {
+                    ranked.push((
+                        cost,
+                        x * x + z * z,
+                        x * Self::STEP,
+                        z * Self::STEP,
+                    ));
+                }
+            }
+        }
+        ranked.sort_unstable();
+        ranked
     }
 }

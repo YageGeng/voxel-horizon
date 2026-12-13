@@ -172,14 +172,14 @@ fn regional_generation_reproduces_the_reference_chunks() {
     });
     let chunks = positions.map(|pos| serial.generate(pos));
     let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
-    // Pin revision-four habitats by semantic ID, independent of registry numbering.
+    // Pin revision-five habitats by semantic ID, independent of registry numbering.
     assert_eq!(
         fingerprints,
         [
-            13517594101451487057,
-            7901299249770203893,
-            4197535099501192187,
-            1561816297009940710
+            10564783624514426903,
+            9674143084247931595,
+            1244002885672446542,
+            18049883295038129278
         ]
     );
     let parallel =
