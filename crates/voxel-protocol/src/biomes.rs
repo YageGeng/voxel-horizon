@@ -4,12 +4,12 @@ use flate2::{Compression, bufread::ZlibDecoder, write::ZlibEncoder};
 use std::io::{Read, Write};
 use voxel_chunk::{Biome, BiomeTile};
 
-/// Raw IDs followed by optional RGB samples; the compressed frame is never a vertical layer.
+/// One lossless grid of biome identifiers, independent of rendering and texture packs.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackedBiomes(Vec<u8>);
 
 impl PackedBiomes {
-    const BYTES: usize = BiomeTile::CELLS + BiomeTile::SAMPLES * 9;
+    const BYTES: usize = BiomeTile::CELLS;
 
     /// Bound compressed input independently of the larger voxel payload.
     pub(crate) fn encoded_size(&self) -> Result<usize, ProtocolError> {
@@ -28,27 +28,16 @@ impl PackedBiomes {
             .by_ref()
             .take(Self::BYTES as u64 + 1)
             .read_to_end(&mut raw)?;
-        if !matches!(raw.len(), BiomeTile::CELLS | Self::BYTES)
-            || !inflater.into_inner().is_empty()
-        {
+        if raw.len() != Self::BYTES || !inflater.into_inner().is_empty() {
             return Err(ProtocolError::InvalidChunk(
                 "invalid biome tile length",
             ));
         }
-        let (ids, tail) = raw.split_at(BiomeTile::CELLS);
         let mut cells = [Biome::Plains; BiomeTile::CELLS];
-        for (cell, &id) in cells.iter_mut().zip(ids) {
+        for (cell, id) in cells.iter_mut().zip(raw) {
             *cell = Biome::try_from(id).map_err(ProtocolError::InvalidChunk)?;
         }
-        let colors = (!tail.is_empty()).then(|| {
-            let mut samples = [[[0; 3]; 3]; BiomeTile::SAMPLES];
-            samples
-                .as_flattened_mut()
-                .as_flattened_mut()
-                .copy_from_slice(tail);
-            samples
-        });
-        Ok(BiomeTile { cells, colors })
+        Ok(BiomeTile { cells })
     }
 }
 
@@ -58,9 +47,6 @@ impl TryFrom<&BiomeTile> for PackedBiomes {
     fn try_from(tile: &BiomeTile) -> Result<Self, Self::Error> {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(&tile.cells.map(|b| b as u8))?;
-        if let Some(colors) = &tile.colors {
-            encoder.write_all(colors.as_flattened().as_flattened())?;
-        }
         Ok(Self(encoder.finish()?))
     }
 }

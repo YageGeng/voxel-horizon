@@ -69,7 +69,10 @@ fn continuous_edits_do_not_starve_the_initial_column() {
             }
             if let ClientEvent::Stream(StreamS2C::ChunkDelta(delta)) = event
                 && delta.pos == pos.0.to_array()
-                && delta.edits.contains(&(local.index() as u16, glass.0))
+                && delta.edits.contains(&(
+                    local.index() as u16,
+                    voxel_chunk::CellEdit::Set(glass),
+                ))
             {
                 latest = Some(latest.unwrap_or(0).max(delta.new_rev));
             }

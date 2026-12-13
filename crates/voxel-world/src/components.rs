@@ -100,8 +100,8 @@ pub struct ChunkEdited {
     pub pos: ChunkPos,
     /// Revision after the edit was committed.
     pub rev: ChunkRevision,
-    /// Updated states in local storage order.
-    pub edits: Vec<(LocalPos, BlockId)>,
+    /// State writes and overlay removals in local storage order.
+    pub edits: Vec<(LocalPos, voxel_chunk::CellEdit)>,
 }
 
 /// Geometry changes that can invalidate client lighting and section visibility.

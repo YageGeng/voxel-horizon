@@ -5,8 +5,8 @@ use super::{
     field::noise,
     profile::{BiomeProfile, Cover, Ground},
 };
-use crate::{Biome, BiomeColors, TerrainSurface, WaterBody, WorldgenConfig};
-use glam::{I64Vec2, Vec2, Vec3};
+use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
+use glam::{I64Vec2, Vec2};
 use typed_builder::TypedBuilder;
 use voxel_chunk::{Chunk, ChunkPos};
 
@@ -16,12 +16,8 @@ pub(crate) struct Surface {
     pub(crate) terrain: TerrainSurface,
     pub(crate) biome: Biome,
     pub(super) cover: Cover,
-    pub(super) color: [u8; 3],
-    pub(super) rock: [u8; 3],
     pub(super) profile: &'static BiomeProfile,
     pub(super) moisture: f32,
-    #[builder(default)]
-    pub(crate) colors: Option<BiomeColors>,
 }
 
 struct Channel {
@@ -160,12 +156,35 @@ impl Region {
         row(1).lerp(row(2), p.y).length() / (2. * STEP as f32)
     }
 
-    /// Use identical interpolation for a point probe, a neighboring tree root and a loaded tile.
+    /// Single-point probes and tree roots use the same land sites as a whole tile.
     pub(super) fn surface(
         &self,
         config: &WorldgenConfig,
         world: I64Vec2,
     ) -> Surface {
+        self.surface_with(config, world, |anchor| {
+            self.land_biome(config, anchor)
+        })
+    }
+
+    /// A site can straddle the coast. Resolve its dry habitat independently of
+    /// the water in the anchor cell so a neighboring shore never becomes ocean.
+    pub(super) fn land_biome(
+        &self,
+        config: &WorldgenConfig,
+        anchor: I64Vec2,
+    ) -> Biome {
+        let (mut terrain, climate) = self.sample(config, anchor);
+        terrain.water = None;
+        climate.resolve(config, anchor, terrain)
+    }
+
+    /// Preserve physical shoreline, channel and height detail at block resolution.
+    fn sample(
+        &self,
+        config: &WorldgenConfig,
+        world: I64Vec2,
+    ) -> (TerrainSurface, Climate) {
         let (nodes, p) = self.stencil(world);
         let sample = |field: fn(Node) -> f32| {
             interpolate(nodes.map(|row| interpolate(row.map(field), p.x)), p.y)
@@ -216,63 +235,51 @@ impl Region {
         } else {
             0.
         };
-        let (biome, colors) = Climate::builder()
+        let climate = Climate::builder()
             .temperature(temperature)
             .moisture(moisture)
             .altitude(terrain)
             .hardness(hard)
             .slope(slope)
             .bank(bank)
-            .build()
-            .resolve(config, world, surface);
-        let profile = BiomeProfile::get(biome);
-        let rock = Vec3::new(93., 103., 129.)
-            .lerp(Vec3::new(154., 131., 109.), hard)
-            + Vec3::splat(variation * 12.);
-        let cliff = slope > 0.88 + hard * 0.55;
-        let sand =
-            Vec3::new(191., 164., 111.).lerp(Vec3::new(226., 205., 152.), hard);
-        let grass = colors.map_or_else(
-            || {
-                Vec3::new(188., 164., 76.)
-                    .lerp(Vec3::new(51., 134., 74.), moisture)
-            },
-            |c| Vec3::from_array(c.grass.map(f32::from)),
-        );
-        // Cliffs override soft soil, but retain exposed red strata and ice on steep slopes.
-        let (cover, base) = match profile.ground {
-            Ground::RedRock => (
-                Cover::RedRock,
-                Vec3::new(180., 89., 49.)
-                    .lerp(Vec3::new(223., 145., 73.), hard),
-            ),
-            Ground::Ice => (Cover::Ice, Vec3::new(170., 211., 233.)),
-            Ground::Rock => (Cover::Cliff, rock),
-            _ if cliff => (Cover::Cliff, rock),
-            Ground::Snow => (Cover::Snow, Vec3::new(217., 231., 250.)),
-            Ground::Sand => (Cover::Sand, sand),
-            Ground::Seabed => (Cover::Cliff, rock * 0.76),
-            Ground::Mud => (Cover::Mud, Vec3::new(99., 95., 55.)),
-            Ground::Bank if surface.water.is_some() => {
-                (Cover::Sand, sand * 0.86)
-            },
-            Ground::Bank | Ground::Grass => (Cover::Meadow, grass),
+            .build();
+        (surface, climate)
+    }
+
+    /// Resolve land once per site, but never move a river, lake or shore to a site center.
+    pub(super) fn surface_with(
+        &self,
+        config: &WorldgenConfig,
+        world: I64Vec2,
+        land: impl FnOnce(I64Vec2) -> Biome,
+    ) -> Surface {
+        let (surface, climate) = self.sample(config, world);
+        let biome = if surface.water.is_some() {
+            climate.resolve(config, world, surface)
+        } else {
+            land(Climate::land_site(config.seed, world))
         };
-        let rgb = |v: Vec3| {
-            v.clamp(Vec3::ZERO, Vec3::splat(255.))
-                .as_uvec3()
-                .to_array()
-                .map(|c| c as u8)
+        let profile = BiomeProfile::get(biome);
+        // Height noise and hardness choose geometry and materials only. The renderer
+        // owns the biome palette and each block's fixed material color.
+        let cliff = climate.slope > 0.88 + climate.hardness * 0.55;
+        let cover = match profile.ground {
+            Ground::RedRock => Cover::RedRock,
+            Ground::Ice => Cover::Ice,
+            Ground::Rock | Ground::Seabed => Cover::Cliff,
+            _ if cliff => Cover::Cliff,
+            Ground::Snow => Cover::Snow,
+            Ground::Sand => Cover::Sand,
+            Ground::Mud => Cover::Mud,
+            Ground::Bank if surface.water.is_some() => Cover::Sand,
+            Ground::Bank | Ground::Grass => Cover::Meadow,
         };
         Surface::builder()
             .terrain(surface)
             .cover(cover)
             .biome(biome)
             .profile(profile)
-            .moisture(moisture)
-            .colors(colors)
-            .rock(rgb(rock))
-            .color(rgb(base + Vec3::splat(variation * 18. + ripple * 7.)))
+            .moisture(climate.moisture)
             .build()
     }
 }

@@ -1,4 +1,4 @@
-//! Reconciles horizontal block connections when neighboring chunk data becomes available.
+//! Reconcile neighbor connections and provisional attachments when a chunk arrives.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -68,7 +68,7 @@ pub(crate) struct LoadedConnections<'w, 's> {
 }
 
 impl LoadedConnections<'_, '_> {
-    /// Rechecks horizontal borders before new chunk data can be meshed.
+    /// Recheck all newly joined faces before a chunk can be meshed.
     pub(crate) fn reconcile(
         mut access: ParamSet<
             '_,
@@ -93,33 +93,44 @@ impl LoadedConnections<'_, '_> {
             if let Some(mut generated) = generated {
                 generated.collect_new(coord.0.origin(), cells);
             }
-            for side in Face::HORIZONTAL {
+            for side in Face::ALL {
                 let other = ChunkPos(coord.0.0 + side.normal());
                 let Some(&neighbor) = self.map.0.get(&other) else {
                     continue;
                 };
-                if !self.loaded.contains(neighbor) {
+                let Ok((_, _, neighbor_edited)) = self.loaded.get(neighbor)
+                else {
                     continue;
-                }
-                // Edited data keeps its internal states while cached. Only a newly
-                // available neighbor can have changed the saved border connections.
-                if edited {
+                };
+                let both_new = self.added.contains(neighbor);
+                if edited || neighbor_edited {
+                    // Either side may own the attachment. Visit each pair only once
+                    // when two independently loaded layers arrive in the same frame.
+                    if both_new && entity > neighbor {
+                        continue;
+                    }
                     self.collect_border(entity, coord.0, side, cells);
-                }
-                // A second new chunk queues its own candidates in this same batch.
-                if !self.added.contains(neighbor) {
                     self.collect_border(
                         neighbor,
                         other,
                         side.opposite(),
                         cells,
                     );
+                } else if !both_new
+                    && let Ok((_, Some(previous), _)) =
+                        self.loaded.get(neighbor)
+                    && let Some(border) =
+                        previous.borders.get(side.opposite().index())
+                {
+                    // Untouched procedural terrain is internally consistent. Only
+                    // generated links require another visit when the neighbor arrives.
+                    cells.extend_from_slice(border);
                 }
             }
         }
     }
 
-    /// Reads exact generated border candidates, or checks current blocks on an edited face.
+    /// Only a connection or a support pointing across this seam needs reevaluation.
     fn collect_border(
         &self,
         entity: Entity,
@@ -127,41 +138,39 @@ impl LoadedConnections<'_, '_> {
         side: Face,
         cells: &mut Vec<IVec3>,
     ) {
-        let Ok((data, generated, edited)) = self.loaded.get(entity) else {
+        let Ok((data, _, _)) = self.loaded.get(entity) else {
             return;
         };
-        if !edited {
-            if let Some(border) =
-                generated.and_then(|g| g.borders.get(side.index()))
-            {
-                cells.extend_from_slice(border);
-            }
+        let registry = &self.registry.0;
+        let dependent = |id| {
+            registry.has_connections(id)
+                || registry
+                    .support(id)
+                    .is_some_and(|(holder, _)| holder == side)
+        };
+        if data.0.uniform().is_some_and(|id| !dependent(id)) {
             return;
         }
-        if data
-            .0
-            .uniform()
-            .is_some_and(|id| !self.registry.0.has_connections(id))
-        {
-            return;
-        }
-        // The cache can include placements and removals made after generation.
+        let normal = side.normal();
         let edge = Chunk::SIZE as u32;
-        let xs = match side {
-            Face::West => 0..1,
-            Face::East => edge - 1..edge,
+        let span = |v| match v {
+            -1 => 0..1,
+            1 => edge - 1..edge,
             _ => 0..edge,
         };
-        let zs = match side {
-            Face::North => 0..1,
-            Face::South => edge - 1..edge,
-            _ => 0..edge,
-        };
-        for y in 0..edge {
-            for z in zs.clone() {
-                for x in xs.clone() {
-                    if let Some(local) = LocalPos::new(x, y, z)
-                        && self.registry.0.has_connections(data.0.get(local))
+        for y in span(normal.y) {
+            for z in span(normal.z) {
+                for x in span(normal.x) {
+                    let local = LocalPos::new(x, y, z)
+                        .expect("bounded border coordinate");
+                    let id = data.0.get(local);
+                    if dependent(id)
+                        || (side == Face::Down
+                            && registry.state(id).fluid.is_some()
+                            && data
+                                .0
+                                .visuals()
+                                .is_some_and(|v| v.at(local).is_some()))
                     {
                         cells.push(pos.origin() + local.as_ivec3());
                     }

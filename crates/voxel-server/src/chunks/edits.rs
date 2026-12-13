@@ -35,7 +35,8 @@ impl ChunkReplicator {
                 .edits(
                     edit.edits
                         .iter()
-                        .map(|(pos, id)| (pos.index() as u16, id.0))
+                        // Preserve the operation when translating the local coordinate.
+                        .map(|&(pos, op)| (pos.index() as u16, op))
                         .collect(),
                 )
                 .build(),

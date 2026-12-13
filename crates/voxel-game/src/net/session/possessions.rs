@@ -5,6 +5,7 @@ use voxel_assets::Items;
 use voxel_inventory::{Container, ItemStack, PLAYER_INVENTORY_SLOTS};
 use voxel_player::{HotbarSelection, Inventory, LocalPlayer};
 use voxel_protocol::{DropPose, NetEntityId, Tick, WireItemStack};
+use voxel_scene::DropPlayback;
 use voxel_world::DroppedItem;
 
 struct InventoryFrame {
@@ -16,7 +17,7 @@ struct InventoryFrame {
 #[derive(Default)]
 pub(super) struct Possessions {
     pending: Option<InventoryFrame>,
-    drops: HashMap<NetEntityId, (Entity, Option<Tick>)>,
+    drops: HashMap<NetEntityId, (Entity, Tick)>,
 }
 
 impl Possessions {
@@ -77,22 +78,29 @@ impl Possessions {
     pub(super) fn spawn(
         &mut self,
         world: &mut World,
-        id: NetEntityId,
+        tick: Tick,
         stack: WireItemStack,
-        position: [f32; 3],
-        velocity: [f32; 3],
+        pose: DropPose,
     ) -> Result<(), String> {
+        let id = pose.id;
+        let position = Vec3::from(pose.position);
         let drop = DroppedItem::mirrored(
             Self::resolve(world, stack)?,
-            position.into(),
-            velocity.into(),
+            position,
+            pose.velocity.into(),
         )
         .ok_or("invalid drop pose")?;
         self.remove(world, id);
+        // A separate render timeline survives replacements of the authoritative stack.
+        let playback = DropPlayback::new(
+            world.resource::<Time<Real>>().elapsed_secs_f64(),
+            &drop,
+        );
         let entity = world
-            .spawn((drop, Transform::from_translation(position.into())))
+            .spawn((drop, playback, Transform::from_translation(position)))
             .id();
-        self.drops.insert(id, (entity, None));
+        // Anchor even the first datagram to server simulation time.
+        self.drops.insert(id, (entity, tick));
         Ok(())
     }
 
@@ -121,9 +129,10 @@ impl Possessions {
         tick: Tick,
         poses: Vec<DropPose>,
     ) {
+        let now = world.resource::<Time<Real>>().elapsed_secs_f64();
         for pose in poses {
             if let Some((entity, last)) = self.drops.get_mut(&pose.id)
-                && last.is_none_or(|t| tick.0 >= t.0)
+                && tick.0 > last.0
                 && let Some(drop) = world.get::<DroppedItem>(*entity)
                 && let Some(next) = DroppedItem::mirrored(
                     drop.stack(),
@@ -131,13 +140,24 @@ impl Possessions {
                     pose.velocity.into(),
                 )
             {
-                // Replacement refreshes the drop index. Keep rotation and scale owned by the renderer.
-                world.entity_mut(*entity).insert(next);
-                if let Some(mut transform) = world.get_mut::<Transform>(*entity)
+                // Resting poses are periodically rebroadcast for loss recovery. Keep
+                // the ordering watermark but avoid waking the index or restarting the bob.
+                let previous = std::mem::replace(last, tick);
+                if drop.at_rest()
+                    && next.at_rest()
+                    && drop.position() == next.position()
                 {
-                    transform.translation = pose.position.into();
+                    continue;
                 }
-                *last = Some(tick);
+                // Replacing the physical component updates the spatial index immediately.
+                // Only the animation system writes the visible transform between packets.
+                let mut replica = world.entity_mut(*entity);
+                if let Some(mut playback) = replica.get_mut::<DropPlayback>() {
+                    let interval = (tick.0 - previous.0) as f64
+                        / f64::from(voxel_physics::PLAYER_FIXED_HZ);
+                    playback.push(now, interval, &next);
+                }
+                replica.insert(next);
             }
         }
     }

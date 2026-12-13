@@ -18,8 +18,8 @@ pub use voxel_core::PlayerId;
 use serde::{Deserialize, Serialize};
 use voxel_block::{BlockId, BlockRegistry};
 
-/// Version ten adds shared biome classifications and tint samples to column baselines.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// Version thirteen timestamps drop spawns and uses sparse overlays and explicit cell edits.
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

@@ -172,14 +172,14 @@ fn regional_generation_reproduces_the_reference_chunks() {
     });
     let chunks = positions.map(|pos| serial.generate(pos));
     let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
-    // Pin the new regional biome surfaces by semantic ID, independent of registry numbering.
+    // Pin revision-four habitats by semantic ID, independent of registry numbering.
     assert_eq!(
         fingerprints,
         [
-            16195819209153186707,
-            2575400733100706798,
+            13517594101451487057,
+            7901299249770203893,
             4197535099501192187,
-            11485659261656336675
+            1561816297009940710
         ]
     );
     let parallel =

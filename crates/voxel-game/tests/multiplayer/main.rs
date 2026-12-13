@@ -494,7 +494,7 @@ fn integrated_and_quic_clients_request_distant_columns() {
         guest.playing() && complete(host) && complete(guest)
     });
     // Only the authoritative server should run erosion. Shared and compressed
-    // columns must decode to the same blocks, pigments and submerged sprites.
+    // columns must decode to the same blocks and submerged sprites.
     let local = host.app.world();
     let remote = guest.app.world();
     for client in [local, remote] {
@@ -507,8 +507,7 @@ fn integrated_and_quic_clients_request_distant_columns() {
             0
         );
     }
-    // Verify one exact classification and tint grid per horizontal subscription, including
-    // cold client generators. A plain-tint fallback cannot satisfy these checks.
+    // Both client transports must receive the same biome IDs without running terrain generation.
     let spawn = local.resource::<voxel_world::RemoteSpawn>().0;
     let center = voxel_chunk::ChunkPos::from_world(spawn.floor().as_ivec3()).0;
     let mut labels = std::collections::HashSet::new();
@@ -524,14 +523,12 @@ fn integrated_and_quic_clients_request_distant_columns() {
             .biomes(key)
             .expect("QUIC tile");
         assert_eq!(tile, peer, "biome metadata differs at {key}");
-        assert!(tile.colors.is_some());
         labels.extend(tile.cells);
     }
     assert!(
         labels.len() > 1,
         "expected distinct biomes in the regional view"
     );
-    let mut colored = 0;
     for (pos, entity) in &local.resource::<ChunkMap>().0 {
         let other = remote
             .resource::<ChunkMap>()
@@ -541,9 +538,7 @@ fn integrated_and_quic_clients_request_distant_columns() {
         let a = &local.get::<voxel_world::ChunkData>(*entity).unwrap().0;
         let b = &remote.get::<voxel_world::ChunkData>(*other).unwrap().0;
         assert_eq!(a, b, "terrain mismatch at {pos:?}");
-        colored += usize::from(a.visuals().is_some());
     }
-    assert!(colored > 0);
     guest.leave();
     host.leave();
 }

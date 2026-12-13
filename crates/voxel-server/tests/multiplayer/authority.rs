@@ -169,7 +169,7 @@ impl Simulation {
     /// Requires the exact cell edit on both independent bulk streams.
     fn delta(&mut self, cell: IVec3, state: BlockId) {
         let (pos, local) = ChunkPos::from_world(cell);
-        let matches = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkDelta(d)) if d.pos == pos.0.to_array() && d.edits.contains(&(local.index() as u16,state.0)) && d.new_rev == d.base_rev + 1);
+        let matches = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkDelta(d)) if d.pos == pos.0.to_array() && d.edits.contains(&(local.index() as u16,voxel_chunk::CellEdit::Set(state))) && d.new_rev == d.base_rev + 1);
         self.host.take(|| self.app.update(), matches);
         self.guest.take(|| self.app.update(), matches);
     }
@@ -1528,4 +1528,128 @@ fn public_actions_reach_observers_and_late_joiners() {
         })
         .expect("stop");
     sim.guest.take(|| sim.app.update(), |event| matches!(event, ClientEvent::Control(ControlS2C::PlayerActionUpdated {player_id, action}) if player_id.as_str()=="actor" && action.swing_tick.is_some() && action.extra_anim.is_none()));
+}
+
+/// A harvested plant retains its identity on both transports and cannot place a sibling sprite.
+#[test]
+fn harvested_flower_round_trips_with_authoritative_species() {
+    let mut sim = Simulation::new();
+    let grass = sim.state("veloren_flora");
+    // A real flower now needs a holder for both the initial planting and replant.
+    let floor = sim.state("veloren_grass");
+    let world = sim.app.world_mut();
+    let flower = world
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .with_property(grass, "source_sprite", "RedFlower")
+        .expect("red flower");
+    let item = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(flower)
+        .expect("flower item");
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain
+                .set_block(Simulation::CELL - IVec3::Y, floor)
+                .expect("soil");
+            terrain.set_block(Simulation::CELL, flower).expect("plant");
+        })
+        .expect("seed test cell");
+    sim.delta(Simulation::CELL, flower);
+    let cell = Simulation::CELL.to_array();
+    sim.action(
+        ControlC2S::StartMining {
+            cell,
+            expected_state: flower.0,
+            tool_slot: 0,
+        },
+        true,
+    );
+    sim.action(
+        ControlC2S::FinishMining {
+            cell,
+            expected_state: flower.0,
+        },
+        true,
+    );
+    sim.delta(Simulation::CELL, BlockId::AIR);
+    let visible = |event: &ClientEvent| matches!(event, ClientEvent::Control(ControlS2C::DropSpawned { stack, .. }) if stack.item == item.id() && stack.count == 1);
+    sim.host.take(|| sim.app.update(), visible);
+    sim.guest.take(|| sim.app.update(), visible);
+    sim.locate("actor", [5.5, 240., 4.5]);
+    sim.host.take(
+        || sim.app.update(),
+        |event| {
+            matches!(
+                event,
+                ClientEvent::Control(ControlS2C::DropDespawned { .. })
+            )
+        },
+    );
+    sim.locate("actor", [3.5, 240., 4.5]);
+    sim.place(grass, false);
+    sim.place(flower, true);
+    sim.delta(Simulation::CELL, flower);
+}
+
+/// Mining natural snow by hand, picking it up and placing it must not turn
+/// the next bare-handed break into a no-drop action.
+#[test]
+fn snow_survives_repeated_bare_handed_harvests() {
+    let mut sim = Simulation::new();
+    let natural = sim.state("veloren_snow");
+    let placed = sim.state("snow");
+    let floor = sim.state("stone");
+    let world = sim.app.world_mut();
+    let snow = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(natural)
+        .unwrap();
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain
+                .set_block(Simulation::CELL - IVec3::Y, floor)
+                .expect("floor");
+            terrain.set_block(Simulation::CELL, natural).expect("snow");
+        })
+        .unwrap();
+    let cell = Simulation::CELL.to_array();
+    for state in [natural, placed] {
+        sim.delta(Simulation::CELL, state);
+        sim.action(
+            ControlC2S::StartMining {
+                cell,
+                expected_state: state.0,
+                tool_slot: 0,
+            },
+            true,
+        );
+        sim.advance(72);
+        sim.action(
+            ControlC2S::FinishMining {
+                cell,
+                expected_state: state.0,
+            },
+            true,
+        );
+        sim.delta(Simulation::CELL, BlockId::AIR);
+        let world = sim.app.world_mut();
+        let drop =
+            world
+                .query::<&DroppedItem>()
+                .single(world)
+                .unwrap_or_else(|err| {
+                    panic!("expected one snow drop from {state:?}: {err}")
+                });
+        assert_eq!(drop.stack(), voxel_inventory::ItemStack::new(snow, 1));
+        if state == natural {
+            // Transfer the actual drop to the actor and consume that same stack.
+            sim.locate("actor", [5.5, 240., 4.5]);
+            sim.advance(48);
+            sim.locate("actor", [3.5, 240., 4.5]);
+            sim.place(placed, true);
+        }
+    }
 }

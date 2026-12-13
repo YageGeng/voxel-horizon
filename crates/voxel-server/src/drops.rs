@@ -151,6 +151,8 @@ impl DropReplication<'_, '_> {
         {
             return;
         }
+        // Baselines and pose updates must share the same clock even when delivery is delayed.
+        let server_tick = Tick(ctx.sessions.tick);
         for peer in ctx.sessions.peers.values_mut() {
             let Some(session) = &mut peer.session else {
                 continue;
@@ -173,6 +175,7 @@ impl DropReplication<'_, '_> {
                 let stack = drop.stack();
                 match session.known_drops.insert(id.0, stack) {
                     None => peer.controls.push_back(ControlS2C::DropSpawned {
+                        server_tick,
                         id: id.0,
                         stack: stack.into(),
                         position: drop.position().to_array(),

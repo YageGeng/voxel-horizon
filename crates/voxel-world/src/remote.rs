@@ -2,7 +2,6 @@
 
 use bevy::prelude::*;
 use std::{collections::HashSet, sync::Arc};
-use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
 use crate::{
@@ -106,7 +105,7 @@ impl RemoteChunks<'_> {
         pos: ChunkPos,
         base_rev: ChunkRevision,
         new_rev: ChunkRevision,
-        edits: &[(u16, u16)],
+        edits: &[(u16, voxel_chunk::CellEdit)],
     ) -> bool {
         let Some(&entity) = self.0.resource::<ChunkMap>().0.get(&pos) else {
             return false;
@@ -123,11 +122,19 @@ impl RemoteChunks<'_> {
         let chunk = Arc::make_mut(&mut data.0);
         let mut neighbors = HashSet::new();
         let mut changes = Vec::new();
-        for &(i, id) in edits {
+        for &(i, edit) in edits {
             if let Some(local) = LocalPos::from_index(usize::from(i)) {
-                let after = BlockId(id);
-                let before = chunk.set(local, after);
-                changes.push((pos.origin() + local.as_ivec3(), before, after));
+                // Overlay edits only invalidate meshes, never the underlying voxel shape.
+                let before = chunk.apply_edit(local, edit);
+                if let voxel_chunk::CellEdit::Set(after) = edit
+                    && before != after
+                {
+                    changes.push((
+                        pos.origin() + local.as_ivec3(),
+                        before,
+                        after,
+                    ));
+                }
                 neighbors.extend(
                     local
                         .border_offsets()
@@ -137,7 +144,9 @@ impl RemoteChunks<'_> {
         }
         self.0.entity_mut(entity).insert((new_rev, NeedsMesh));
         self.mark(neighbors);
-        self.0.trigger(BlockShapesChanged(changes));
+        if !changes.is_empty() {
+            self.0.trigger(BlockShapesChanged(changes));
+        }
         true
     }
 

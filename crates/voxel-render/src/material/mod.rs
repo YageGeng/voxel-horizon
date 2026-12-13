@@ -205,11 +205,12 @@ pub struct VoxelExt {
     /// Packed `FacePaint` entries indexed by each vertex's palette field; read in the vertex stage.
     #[storage(104, read_only)]
     pub paints: Handle<ShaderBuffer>,
-    /// [`BiomeMap`] colors that biome-tinted terrain samples in the vertex stage, and water in
-    /// the fragment stage.
-    #[texture(105, dimension = "2d_array")]
-    #[sampler(106)]
+    /// A one-byte biome ID per column and a small palette shared across the whole world.
+    #[texture(105)]
     pub biome: Handle<Image>,
+    #[texture(106)]
+    #[builder(default)]
+    pub biome_palette: Handle<Image>,
     /// Haze and border fog applied after lighting: the shared [`FogBuffer`].
     #[storage(107, read_only)]
     #[builder(default)]
@@ -572,6 +573,7 @@ impl VoxelBindings<'_> {
                 .water_normal(self.normals.0.clone())
                 .paints(textures.paints.clone())
                 .biome(self.biome.image.clone())
+                .biome_palette(self.biome.palette.clone())
                 .fluid(textures.fluid_array.clone())
                 .fluid_animations(textures.fluid_animations.clone())
                 .build(),

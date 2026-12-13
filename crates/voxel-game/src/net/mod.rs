@@ -84,6 +84,8 @@ impl Plugin for ClientNetPlugin {
                     .after(Self::connected)
                     // Keep the last progress frame until the following state transition.
                     .after(voxel_ui::TitleContent)
+                    // The renderer samples the newest drop history once, after all packets.
+                    .before(voxel_world::DropSync)
                     .before(StreamingSet::Plan)
                     .run_if(resource_exists::<NetSession>),
             )

@@ -1,15 +1,12 @@
-import super::biome_grid::biome_uv;
+import super::biome_grid::biome_swatch;
 
-// Grass, foliage and water colors around the streaming anchor (`BiomeMap`) on the grid of
-// `biome_grid.wesl`. Unwritten texels are transparent.
-// Terrain materials and the underwater pass bind the map at the same slots.
+// One ID per block column. The second texture contains the entire pack palette.
 @group(constants::MATERIAL_BIND_GROUP) @binding(105)
-var biome_map: texture_2d_array<f32>;
+var biome_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106)
-var biome_sampler: sampler;
+var biome_palette: texture_2d<f32>;
 
-// Linear color of the `BiomeTint` code `tint` at block column `xz`, transparent where the
-// map has none yet.
+// Row zero is transparent until the corresponding column arrives.
 fn biome_color(xz: vec2<f32>, tint: u32) -> vec4<f32> {
-    return textureSampleLevel(biome_map, biome_sampler, biome_uv(xz), i32(tint - 1u), 0.0);
+    return biome_swatch(biome_map, biome_palette, xz, tint);
 }

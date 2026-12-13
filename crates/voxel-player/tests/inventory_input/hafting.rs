@@ -70,7 +70,8 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     let log = common::item(&app, "log");
     let near = IVec3::new(115, 166, -490);
     let far = IVec3::new(117, 166, -489);
-    let trunk = IVec3::new(114, 167, -491);
+    // The revision-four habitat lattice moved this stand of generated trees.
+    let trunk = IVec3::new(112, 165, -496);
 
     assert_eq!(*common::inventory(&app), Inventory::default());
     // Looking between the prongs must still let the player target the ground underneath.
@@ -172,7 +173,7 @@ fn gathered_branch_and_flint_become_an_axe_that_harvests_a_log() {
     tap(&mut app, KeyCode::Digit1);
 
     // At 10 Hz, one second is enough for the axe and well short of a bare hand's three.
-    common::place_player(&mut app, Vec3::new(115.5, 166., -489.5));
+    common::place_player(&mut app, Vec3::new(112.5, 164., -494.5));
     app.update();
     face(&mut app, trunk);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);

@@ -9,7 +9,7 @@ use crate::WorldgenConfig;
 use glam::{I64Vec2, IVec2};
 use typed_builder::TypedBuilder;
 use voxel_block::BlockId;
-use voxel_chunk::{CellVisual, Chunk};
+use voxel_chunk::Chunk;
 
 /// A jittered world-space root owns its whole crown, even across a region boundary.
 #[derive(TypedBuilder)]
@@ -19,7 +19,6 @@ pub(super) struct Tree {
     height: i32,
     radius: i32,
     crown: Crown,
-    color: [u8; 3],
     seed: u64,
 }
 
@@ -80,10 +79,6 @@ impl Tree {
                     },
                     _ => 7 + ((bits >> 20) % 10) as i32,
                 };
-                let mut color = s.colors.map_or([67, 132, 65], |c| c.foliage);
-                if crown == Crown::Conifer {
-                    color = color.map(|c| c.saturating_sub(16));
-                }
                 trees.push(
                     Self::builder()
                         .root(delta.as_ivec2())
@@ -91,7 +86,6 @@ impl Tree {
                         .height(height)
                         .radius(3 + ((bits >> 27) % 3) as i32)
                         .crown(crown)
-                        .color(color)
                         .seed(bits)
                         .build(),
                 );
@@ -105,7 +99,8 @@ impl Tree {
         self.ground + self.height + 2
     }
 
-    /// Clip the crown in tile-local coordinates to avoid overflow at the edge of i32 space.
+    /// Clip geometry in tile-local coordinates. Leaf and trunk colors are material
+    /// properties, so crossing a tile needs no additional appearance writes.
     #[expect(
         clippy::indexing_slicing,
         reason = "Clipped x, y and z are each in 0..32."
@@ -115,7 +110,6 @@ impl Tree {
         bottom: i32,
         ids: &Palette,
         cells: &mut [BlockId],
-        colors: &mut [CellVisual],
     ) {
         let top = self.top();
         let first = (self.ground + 1).max(bottom);
@@ -170,7 +164,6 @@ impl Tree {
                     // displace a scatter sprite or a leaf from an earlier crown.
                     if trunk {
                         cells[index] = ids.wood;
-                        colors[index] = CellVisual::Pigment([83, 59, 41]);
                     } else if cells[index] == BlockId::AIR
                         && (r > 0 || self.crown == Crown::Conifer && below == 0)
                     {
@@ -188,10 +181,6 @@ impl Tree {
                             continue;
                         }
                         cells[index] = ids.leaves;
-                        let shade = ((bits >> 13) % 17) as u8;
-                        colors[index] = CellVisual::Pigment(
-                            self.color.map(|v| v.saturating_add(shade)),
-                        );
                     }
                 }
             }

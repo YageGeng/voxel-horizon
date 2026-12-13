@@ -1,6 +1,8 @@
 //! Inventory images shared by every slot holding the same item: sprites as drawn, blocks
 //! rendered isometrically, and element items such as tools in their `gui` pose.
 
+use std::collections::HashMap;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::math::USizeVec2;
@@ -8,7 +10,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
-use voxel_block::{BakedFace, BlockRegistry, DisplayTransform, TextureRef};
+use voxel_block::{
+    BakedFace, BiomeTint, BlockRegistry, DisplayTransform, TextureRef,
+};
 use voxel_inventory::Item;
 
 use crate::{ItemRegistry, TextureArray};
@@ -34,9 +38,17 @@ impl ItemIcons {
         textures: &TextureArray,
         images: &mut Assets<Image>,
     ) -> Self {
+        // Registry-level interning is shared with held and dropped meshes.
+        let mut shared = HashMap::<_, Handle<Image>>::new();
         let icons: Vec<_> = items
             .iter()
             .map(|def| {
+                let faces = def.model.faces.as_slice();
+                let cutout = def.block.is_some()
+                    && def.model.layer == voxel_block::Layer::Cutout;
+                if let Some(icon) = shared.get(&def.model_id) {
+                    return (def.item, Some(icon.clone()));
+                }
                 let image = match (def.model.sprite, def.block) {
                     (Some(sprite), _) => Self::sprite(textures, sprite),
                     (None, block) => Some(
@@ -51,10 +63,14 @@ impl ItemIcons {
                             .pixels(vec![[0; 4]; IconCanvas::PIXELS])
                             .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
                             .build()
-                            .render(&def.model.faces),
+                            .render(faces, cutout),
                     ),
                 };
-                (def.item, image.map(|image| images.add(image)))
+                let handle = image.map(|image| images.add(image));
+                if let Some(icon) = &handle {
+                    shared.insert(def.model_id, icon.clone());
+                }
+                (def.item, handle)
             })
             .collect();
         tracing::debug!(
@@ -144,7 +160,7 @@ impl IconCanvas<'_> {
     const PIXELS: usize = Self::EDGE * Self::EDGE;
 
     /// Centers the model's faces in the icon and paints those turned toward the viewer.
-    fn render(mut self, faces: &[BakedFace]) -> Image {
+    fn render(mut self, faces: &[BakedFace], cutout: bool) -> Image {
         let bounds = faces.iter().flat_map(|face| face.corners).fold(
             Rect::EMPTY,
             |bounds, point| {
@@ -163,10 +179,17 @@ impl IconCanvas<'_> {
                 }
             }
         }
+        // Cropping transparent margins lets thin plants fill a slot without
+        // resampling their material or changing their size in the world.
+        let edge = if cutout {
+            self.trim_transparent_border()
+        } else {
+            Self::EDGE
+        };
         let mut image = Image::new(
             Extent3d {
-                width: Self::EDGE as u32,
-                height: Self::EDGE as u32,
+                width: edge as u32,
+                height: edge as u32,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
@@ -176,6 +199,33 @@ impl IconCanvas<'_> {
         );
         image.sampler = ImageSampler::nearest();
         image
+    }
+
+    /// Compacts a cutout into a square with a one-pixel gutter, reusing the canvas buffer.
+    fn trim_transparent_border(&mut self) -> usize {
+        let mut min = USizeVec2::splat(Self::EDGE);
+        let mut max = USizeVec2::ZERO;
+        for (i, pixel) in self.pixels.iter().enumerate() {
+            if pixel[3] != 0 {
+                let point = USizeVec2::new(i % Self::EDGE, i / Self::EDGE);
+                min = min.min(point);
+                max = max.max(point);
+            }
+        }
+        if min.x > max.x {
+            return Self::EDGE;
+        }
+        let edge = ((max - min).max_element() + 3).min(Self::EDGE);
+        let start = ((min + max + USizeVec2::ONE) / 2)
+            .saturating_sub(USizeVec2::splat(edge / 2))
+            .min(USizeVec2::splat(Self::EDGE - edge));
+        for row in 0..edge {
+            // Each destination precedes its source, so later rows are still intact.
+            let offset = (start.y + row) * Self::EDGE + start.x;
+            self.pixels.copy_within(offset..offset + edge, row * edge);
+        }
+        self.pixels.truncate(edge * edge);
+        edge
     }
 
     /// Samples each covered pixel through the baked quad's affine UV and depth gradients.
@@ -207,6 +257,17 @@ impl IconCanvas<'_> {
         };
         let tint =
             Vec3::from_array(paint.tint.map(f32::from)) * (light / 255.0);
+        // Match the turf material in voxel.wesl. Only exposed sides need soil in
+        // the isometric view. Fixed tint keeps all biome colors in one icon.
+        let soil = (paint.biome == Some(BiomeTint::Turf)
+            && face.normal.y < 0.5)
+            .then(|| {
+                let green =
+                    Srgba::gamma_function(f32::from(paint.tint[1]) / 255.0);
+                (Vec3::new(0.115, 0.069, 0.044) * (0.65 + 1.7 * green))
+                    .map(Srgba::gamma_function_inverse)
+                    * light
+            });
         // The extreme corners of the projected parallelogram bound every covered pixel.
         let min = (origin
             + basis.x_axis.min(Vec2::ZERO)
@@ -242,7 +303,19 @@ impl IconCanvas<'_> {
                 if let Some(&[r, g, b, alpha]) = texels.get(xy.y * edge + xy.x)
                     && alpha != 0
                 {
-                    let rgb = Vec3::from_array([r, g, b].map(f32::from)) * tint;
+                    // Use the same texture-driven lip and smoothstep as the world.
+                    let color = if let Some(soil) = soil {
+                        let lip = 0.18
+                            + 0.31
+                                * Srgba::gamma_function(f32::from(g) / 255.0);
+                        let t = ((uv.y.rem_euclid(1.0) - lip + 0.06) / 0.12)
+                            .clamp(0.0, 1.0);
+                        tint.lerp(soil, t * t * (3.0 - 2.0 * t))
+                    } else {
+                        tint
+                    };
+                    let rgb =
+                        Vec3::from_array([r, g, b].map(f32::from)) * color;
                     let [r, g, b] = rgb.round().as_u8vec3().to_array();
                     *pixel = [r, g, b, alpha];
                     *depth = z;

@@ -1,7 +1,1 @@
-{
-  "parent": "horizon:block/cube_column",
-  "textures": {
-    "end": "horizon:block/trunk_top",
-    "side": "horizon:block/trunk_side"
-  }
-}
+{"parent":"horizon:block/bark"}

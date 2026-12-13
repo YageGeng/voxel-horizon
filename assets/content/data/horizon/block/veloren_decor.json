@@ -2,6 +2,13 @@
   "hardness": 0.4,
   "solid": false,
   "render_layer": "cutout",
+  "behaviors": {
+    "needs_support": true,
+    "ceiling_sprites": [
+      "HangingBasket",
+      "HangingSign"
+    ]
+  },
   "properties": {
     "source_sprite": [
       "Anvil",

@@ -447,7 +447,7 @@ fn remote_baselines_and_boundary_edits_rebuild_visible_meshes() {
     let blocks = &world.resource::<Blocks>().0;
     let stone = blocks
         .default_state(blocks.block_by_name("stone").expect("fixture stone"));
-    let edit = [(0, stone.0)];
+    let edit = [(0, voxel_chunk::CellEdit::Set(stone))];
     world.entity_mut(west).remove::<NeedsMesh>();
     assert!(!RemoteChunks(world).apply_delta(
         pos,

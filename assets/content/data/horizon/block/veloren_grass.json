@@ -3,7 +3,7 @@
   "solid": true,
   "render_layer": "opaque",
   "drop": "horizon:grass",
-  "biome_tint": "grass",
+  "biome_tint": "turf",
   "tints": [
     [
       55,

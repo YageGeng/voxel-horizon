@@ -64,7 +64,9 @@ def write(assets):
         for sprite in species:
             variants["source_sprite=" + sprite] = {"model": f"horizon:block/{name}"}
     states = sorted(sprite for group in groups.values() for sprite in group)
+    # Shared furniture models stand on a floor except for suspended props.
     block = {"hardness": .4, "solid": False, "render_layer": "cutout",
+             "behaviors": {"needs_support": True, "ceiling_sprites": ["HangingBasket", "HangingSign"]},
              "properties": {"source_sprite": states}}
     (root / "data/horizon/block/veloren_decor.json").write_text(json.dumps(block, indent=2) + "\n")
     (art / "blockstates/veloren_decor.json").write_text(json.dumps({"variants": variants}, indent=2) + "\n")

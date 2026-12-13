@@ -202,6 +202,8 @@ pub enum ControlS2C {
         carried: Option<WireItemStack>,
     },
     DropSpawned {
+        /// Simulation time of this baseline, including when entering an existing subscription.
+        server_tick: Tick,
         id: NetEntityId,
         stack: WireItemStack,
         position: [f32; 3],

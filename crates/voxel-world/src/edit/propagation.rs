@@ -1,9 +1,10 @@
 //! Stages neighbor-dependent block states against a read-only chunk snapshot: fence
-//! connections, and blocks that break once the block below stops holding them.
+//! connections and attachments that break when a supporting face disappears.
 
 use bevy::platform::collections::{HashMap, hash_map::Entry};
 use bevy::prelude::IVec3;
 use voxel_block::{BlockId, Face};
+use voxel_chunk::ChunkPos;
 
 use super::{EditError, WorldView};
 
@@ -12,6 +13,19 @@ use super::{EditError, WorldView};
 pub(super) struct BlockChange {
     pub(super) before: BlockId,
     pub(super) after: BlockId,
+    /// Item source when the holder is gone. A submerged sprite is distinct from its fluid.
+    pub(super) detached: Option<BlockId>,
+}
+
+impl BlockChange {
+    /// The detached species is separate from its host only for a submerged overlay.
+    pub(super) fn edit(self) -> voxel_chunk::CellEdit {
+        if self.detached.is_some_and(|id| id != self.before) {
+            voxel_chunk::CellEdit::RemoveOverlay
+        } else {
+            voxel_chunk::CellEdit::Set(self.after)
+        }
+    }
 }
 
 pub(super) type BlockChanges = HashMap<IVec3, BlockChange>;
@@ -54,25 +68,18 @@ impl ConnectionUpdate<'_, '_> {
     /// Whether `id` at `cell` hangs on a neighbor whose face toward it is not sturdy enough.
     /// An unloaded holder keeps the block, like an unloaded side keeps a connection.
     pub(super) fn unsupported(&self, cell: IVec3, id: BlockId) -> bool {
-        let registry = self.view.registry;
-        registry.support(id).is_some_and(|(side, support)| {
+        // Read staged edits first so cascades see the same supports as placement.
+        !self.view.registry.is_supported(id, |side| {
             cell.checked_add(side.normal())
                 .and_then(|holder| self.block(holder))
-                .is_some_and(|holder| {
-                    !registry
-                        .state(holder)
-                        .is_face_sturdy(side.opposite(), support)
-                })
         })
     }
 
-    /// Queues the cells that depend on `cell`'s type: its horizontal sides for connections
-    /// and wall-hung blocks, and the cell above for blocks standing on it.
+    /// A holder may have a plant on top, a torch on a wall, or a vine underneath.
     fn notify(&mut self, cell: IVec3) {
         self.pending.extend(
-            Face::HORIZONTAL
+            Face::ALL
                 .into_iter()
-                .chain([Face::Up])
                 .filter_map(|side| cell.checked_add(side.normal())),
         );
     }
@@ -86,9 +93,28 @@ impl ConnectionUpdate<'_, '_> {
     ) {
         let after = self.connected_state(cell, requested);
         if before != after {
-            self.changes.insert(cell, BlockChange { before, after });
+            self.changes.insert(
+                cell,
+                BlockChange {
+                    before,
+                    after,
+                    detached: None,
+                },
+            );
             self.notify(cell);
         }
+    }
+
+    /// Resolve the real supported state without mistaking an aquatic plant for its water.
+    fn detached(&self, cell: IVec3, id: BlockId) -> Option<BlockId> {
+        let supported = if self.view.registry.state(id).fluid.is_some() {
+            let (pos, local) = ChunkPos::from_world(cell);
+            let visuals = self.view.chunk(pos)?.0.visuals()?;
+            visuals.at(local)?
+        } else {
+            id
+        };
+        self.unsupported(cell, supported).then_some(supported)
     }
 
     /// Recomputes one cell and reports whether it changed a previously staged entry.
@@ -97,13 +123,14 @@ impl ConnectionUpdate<'_, '_> {
             return false;
         };
         let registry = self.view.registry;
-        // A block that lost its support breaks; any other block only reconnects.
-        let after = if self.unsupported(cell, before) {
+        // Removing a submerged overlay leaves the host fluid untouched.
+        let detached = self.detached(cell, before);
+        let after = if detached == Some(before) {
             BlockId::AIR
         } else {
             self.connected_state(cell, before)
         };
-        if before == after {
+        if before == after && detached.is_none() {
             return false;
         }
         let old = registry.state(before);
@@ -123,11 +150,17 @@ impl ConnectionUpdate<'_, '_> {
         }
         match self.changes.entry(cell) {
             Entry::Occupied(mut previous) => {
-                previous.get_mut().after = after;
+                let change = previous.get_mut();
+                change.after = after;
+                change.detached = detached;
                 true
             },
             Entry::Vacant(slot) => {
-                slot.insert(BlockChange { before, after });
+                slot.insert(BlockChange {
+                    before,
+                    after,
+                    detached,
+                });
                 false
             },
         }
@@ -168,8 +201,9 @@ impl ConnectionUpdate<'_, '_> {
             }
         }
         if revisited {
-            self.changes
-                .retain(|_, change| change.before != change.after);
+            self.changes.retain(|_, change| {
+                change.before != change.after || change.detached.is_some()
+            });
         }
         Ok(self.changes)
     }

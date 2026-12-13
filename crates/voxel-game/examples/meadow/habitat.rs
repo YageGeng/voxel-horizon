@@ -21,16 +21,17 @@ pub(super) struct Habitat {
 }
 
 impl Habitat {
+    // Reference plants were sampled again after grouping land columns into patches.
     pub(super) const VIEWS: [Self; 2] = [
         Self {
             plant: Plant::Fern,
-            camera: IVec2::new(-1535, -998),
-            focus: IVec2::new(-1532, -995),
+            camera: IVec2::new(-1397, -1021),
+            focus: IVec2::new(-1394, -1018),
         },
         Self {
             plant: Plant::Reed,
-            camera: IVec2::new(-1387, -1018),
-            focus: IVec2::new(-1389, -1021),
+            camera: IVec2::new(-1389, -1026),
+            focus: IVec2::new(-1391, -1029),
         },
     ];
     pub(super) const HOLD: u32 = 60;

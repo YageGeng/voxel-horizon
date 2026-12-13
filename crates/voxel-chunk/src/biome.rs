@@ -69,23 +69,17 @@ impl TryFrom<u8> for Biome {
     }
 }
 
-/// Three RGB layers in grass, foliage, water order, at the same spacing as the terrain shader.
-pub type BiomeTints = [[u8; 3]; 3];
-
-/// Exact cell classifications for gameplay and a smaller color grid for bilinear filtering.
+/// Exact biome classifications shared by simulation and rendering. Palette
+/// colors are loaded once for the world, never duplicated per column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BiomeTile {
     pub cells: [Biome; Self::CELLS],
-    pub colors: Option<[BiomeTints; Self::SAMPLES]>,
 }
 
 impl BiomeTile {
-    /// One classification per horizontal cell.
-    pub const CELLS: usize = (Chunk::SIZE * Chunk::SIZE) as usize;
-    /// Align the grid to world multiples of four, even for negative coordinates.
-    pub const SPACING: i32 = 4;
-    pub const SIDE: usize = (Chunk::SIZE / Self::SPACING) as usize;
-    pub const SAMPLES: usize = Self::SIDE * Self::SIDE;
+    /// One ID per block column in row-major order.
+    pub const SIDE: usize = Chunk::SIZE as usize;
+    pub const CELLS: usize = Self::SIDE * Self::SIDE;
 
     /// Sample this tile using world coordinates after the caller resolves its owning column.
     #[must_use]

@@ -257,7 +257,8 @@ struct StorageSpills {
 }
 
 /// Committed cell edits grouped in chunk coordinate order for publication.
-type WrittenChunks = BTreeMap<[i32; 3], (Entity, Vec<(LocalPos, BlockId)>)>;
+type WrittenChunks =
+    BTreeMap<[i32; 3], (Entity, Vec<(LocalPos, voxel_chunk::CellEdit)>)>;
 
 /// Effects of a terrain write that are published once all changed cells are readable.
 #[derive(typed_builder::TypedBuilder)]
@@ -535,11 +536,11 @@ impl VoxelWorld<'_, '_> {
         let record_edits = self.edited.is_some();
         // Blocks that broke because their support went; the explicit cell drops by its editor.
         for (&cell, change) in changes {
+            // A detached overlay drops its own species and leaves the underlying fluid in place.
             if explicit != Some(cell)
-                && change.after == BlockId::AIR
-                && self.blocks.0.needs_support(change.before)
+                && let Some(id) = change.detached
             {
-                committed.broken.push((cell, change.before));
+                committed.broken.push((cell, id));
             }
             let (pos, local) = ChunkPos::from_world(cell);
             // Staging read every changed cell using this same system borrow. Chunk
@@ -556,13 +557,20 @@ impl VoxelWorld<'_, '_> {
             let light_range = self.edit_light_range(pos, local, change);
             let mut data =
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
-            Arc::make_mut(&mut data.0).set(local, change.after);
+            // Publish the exact operation applied here so observers never have to
+            // infer an overlay removal from a repeated fluid state.
+            let edit = change.edit();
+            Arc::make_mut(&mut data.0).apply_edit(local, edit);
             // Every written chunk needs a revision. Only message consumers need cell details.
             if record_edits {
-                edits.push((local, change.after));
+                edits.push((local, edit));
+            }
+            // Preserve both player changes and detached items in memory. Pure
+            // fence links are derived and must not pin untouched terrain.
+            if explicit == Some(cell) || change.detached.is_some() {
+                self.commands.entity(entity).insert(Edited);
             }
             if explicit == Some(cell) {
-                self.commands.entity(entity).insert(Edited);
                 tracing::debug!(
                     "block {}: {:?} -> {:?}",
                     cell,
@@ -624,9 +632,10 @@ impl VoxelWorld<'_, '_> {
                     self.blocks.0.block(kind).name,
                     cell
                 );
+                // Losing support must yield the same species as mining this state.
                 if let Some(drop) = items
                     .0
-                    .block_drop(kind)
+                    .block_drop(id)
                     .and_then(|item| DroppedItem::mined(item, cell, Face::Up))
                 {
                     self.drops.index.spill(drop, &mut self.commands);

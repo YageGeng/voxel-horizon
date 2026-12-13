@@ -2,7 +2,7 @@
 use glam::IVec3;
 use std::path::Path;
 use voxel_assets::ContentRules;
-use voxel_chunk::{Biome, BiomeTile, ChunkPos};
+use voxel_chunk::{Biome, ChunkPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
 /// Load the actual registry and keep all configured ecological roles enabled.
@@ -16,7 +16,7 @@ fn pack() -> (ContentRules, WorldgenConfig) {
     (rules, config)
 }
 
-/// Reference locations were sampled from the shipping seed, including rare reefs and ice caps.
+/// Revision-four sites cover all habitats on the shipping seed, including narrow reefs and ice caps.
 #[test]
 fn all_classes_are_reachable_in_one_world() {
     let (rules, config) = pack();
@@ -25,37 +25,37 @@ fn all_classes_are_reachable_in_one_world() {
         (-4112, -4704),
         (-5024, -5120),
         (-4016, -5120),
-        (-5104, -4832),
+        (-5144, -4816),
         (4704, -5120),
-        (-5120, -5120),
-        (-5104, -4816),
-        (-5072, -5120),
-        (-4112, -4848),
-        (-2288, -5040),
+        (-5112, -5112),
+        (-5120, -4824),
+        (-5088, -5144),
+        (-4112, -4840),
+        (-2296, -5032),
         (-4176, -5120),
-        (-2464, -4720),
+        (-2432, -4696),
         (-2272, -4784),
         (240, -5104),
         (-5088, -5120),
         (-4992, -5120),
         (400, -4624),
         (-4928, -5120),
-        (-1552, -4736),
+        (-1560, -4728),
         (-4256, -5120),
         (-4944, -5120),
-        (2528, -4800),
+        (2536, -4784),
         (-144, -4672),
-        (4976, -4880),
+        (4976, -4872),
     ];
     let mut water = std::collections::BTreeSet::new();
     for (biome, (x, z)) in Biome::ALL.into_iter().zip(sites) {
         assert_eq!(g.biome(x, z), biome, "at {x},{z}");
-        water.insert(g.biome_colors(x, z).unwrap().water);
+        water.insert(g.config().biome_colors.as_ref().unwrap()[biome].water);
     }
     assert!(water.len() >= 16);
 }
 
-/// IDs are precise even at negative edges. Colors use the exact world-aligned shader sample.
+/// The complete ID grid is precise even along negative chunk edges.
 #[test]
 fn tiles_match_point_queries_and_reuse_all_layers() {
     let (rules, config) = pack();
@@ -68,17 +68,10 @@ fn tiles_match_point_queries_and_reuse_all_layers() {
             &tile,
             &g.biome_tile(ChunkPos(pos.0 + IVec3::Y)).unwrap()
         ));
-        let grid = tile.colors.unwrap();
         for z in 0..32 {
             for x in 0..32 {
                 let (wx, wz) = (key.0 * 32 + x, key.1 * 32 + z);
                 assert_eq!(tile.at(wx, wz), g.biome(wx, wz));
-                if x % BiomeTile::SPACING == 0 && z % BiomeTile::SPACING == 0 {
-                    let index = (x / 4 + 8 * (z / 4)).cast_unsigned() as usize;
-                    let expected: voxel_chunk::BiomeTints =
-                        g.biome_colors(wx, wz).unwrap().into();
-                    assert_eq!(grid[index], expected);
-                }
             }
         }
     }
@@ -86,13 +79,16 @@ fn tiles_match_point_queries_and_reuse_all_layers() {
 
 /// Missing palettes retain classifications and never silently substitute a single tint.
 #[test]
-fn packs_without_colors_omit_the_tint_grid() {
+fn packs_without_colors_still_classify_biomes() {
     let (rules, mut config) = pack();
     config.biome_colors = None;
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
-    assert_eq!(g.biome_colors(0, 0), None);
+    assert!(g.config().biome_colors.is_none());
     assert_eq!(g.erosion_cache_stats().builds, 0);
-    assert!(g.biome_tile(ChunkPos::default()).unwrap().colors.is_none());
+    assert_eq!(
+        g.biome_tile(ChunkPos::default()).unwrap().at(0, 0),
+        g.biome(0, 0)
+    );
 }
 
 /// Metadata must never wrap across either horizontal boundary or simulate invalid layers.
@@ -151,4 +147,104 @@ fn badlands_contain_both_litter_and_dead_bushes() {
         bushes > 0 && rocks > bushes,
         "bushes={bushes}, rocks={rocks}"
     );
+}
+
+/// A red cliff is a stack of registered materials at absolute heights, including across
+/// vertical slice boundaries. Both red habitats use the same ordering and thickness.
+#[test]
+fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
+    let (rules, mut config) = pack();
+    let registry = &rules.blocks.0;
+    // Keep the reference column solid so every horizon can be checked.
+    config.cave_threshold = 0.;
+    let expected: Vec<_> = config
+        .blocks
+        .strata
+        .iter()
+        .flat_map(|band| {
+            let kind = registry.block_by_id(&band.block).unwrap();
+            std::iter::repeat_n(
+                registry.default_state(kind),
+                usize::from(band.thickness.get()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        5
+    );
+    let g = TerrainGenerator::new(config, registry).unwrap();
+    for (x, z, biome) in [
+        (-2432, -4696, Biome::Badlands),
+        (-2272, -4784, Biome::RedCanyon),
+    ] {
+        assert_eq!(g.biome(x, z), biome);
+        let top = g.surface_height(x, z);
+        let period = i32::try_from(expected.len()).unwrap();
+        let mut layers = std::collections::HashMap::new();
+        for y in (top - period)..=top {
+            let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, z));
+            let chunk = layers.entry(pos).or_insert_with(|| g.generate(pos));
+            let state = chunk.get(local);
+            if y == top - period {
+                assert_eq!(
+                    &registry.block_of(state).name,
+                    &g.config().blocks.stone
+                );
+            } else {
+                assert_eq!(
+                    state,
+                    expected[y.rem_euclid(period) as usize],
+                    "{biome:?} at {y}"
+                );
+            }
+        }
+        assert!(layers.len() > 1);
+    }
+}
+
+/// Neighboring dry blocks in the same minimum patch cannot be independently dithered.
+/// Check two sides of both negative chunk and region seams without moving any water.
+#[test]
+fn dry_habitats_have_no_isolated_columns() {
+    let (rules, config) = pack();
+    let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
+    for (x, z) in [(-5120, -4864), (-4972, -4412), (0, 0), (512, -512)] {
+        for dz in (-48..48).step_by(2) {
+            for dx in (-48..48).step_by(2) {
+                let mut land = None;
+                for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let (wx, wz) = (x + dx + a, z + dz + b);
+                    let tile = g
+                        .biome_tile(
+                            ChunkPos::from_world(IVec3::new(wx, 0, wz)).0,
+                        )
+                        .unwrap();
+                    let id = tile.at(wx, wz);
+                    match g.water_at(wx, wz) {
+                        Some((voxel_worldgen::WaterBody::River, _)) => {
+                            assert_eq!(id, Biome::RiverValley)
+                        },
+                        Some((voxel_worldgen::WaterBody::Lake, _)) => {
+                            assert_eq!(id, Biome::Lake)
+                        },
+                        Some(_) => assert!(matches!(
+                            id,
+                            Biome::ShallowOcean
+                                | Biome::DeepOcean
+                                | Biome::CoralReef
+                        )),
+                        None => assert_eq!(
+                            *land.get_or_insert(id),
+                            id,
+                            "split dry patch at {wx},{wz}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
 }

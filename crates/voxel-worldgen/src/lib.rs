@@ -7,15 +7,17 @@ mod geography;
 mod regional;
 mod terrain;
 
-pub use config::{GeneratorVersion, OreConfig, WorldgenBlocks, WorldgenConfig};
+pub use config::{
+    GeneratorVersion, OreConfig, Stratum, WorldgenBlocks, WorldgenConfig,
+};
 pub use error::WorldgenError;
 pub use geography::{
     Biome, BiomeColors, BiomePalette, TerrainSurface, WaterBody,
 };
 pub use terrain::TerrainGenerator;
 
-/// Increment when seeds start yielding different terrain. Saved edits require the original base.
-pub const TERRAIN_REVISION: u32 = 2;
+/// Revision four groups dry biomes into continuous patches without changing elevations.
+pub const TERRAIN_REVISION: u32 = 4;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

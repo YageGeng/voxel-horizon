@@ -68,7 +68,7 @@ impl Level {
     /// # Errors
     /// [`SaveError`] when the file is missing, malformed or from another version.
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
-        let level: Self =
+        let mut level: Self =
             serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
         if level.version != Self::VERSION {
             let error = SaveError::Corrupt(format!(
@@ -78,6 +78,11 @@ impl Level {
             ));
             tracing::warn!("cannot open world at {}: {}", dir.display(), error);
             return Err(error);
+        }
+        // Revisions two and three share the current height and drainage model.
+        // Leave stored edits intact and apply current habitats to unmodified terrain.
+        if matches!(level.terrain_revision, 2 | 3) {
+            level.terrain_revision = 4;
         }
         if level.terrain_revision != voxel_worldgen::TERRAIN_REVISION {
             return Err(SaveError::Corrupt(format!(
@@ -165,11 +170,14 @@ impl ItemNames<'_> {
     /// and `None` for a stack the item cannot hold.
     #[must_use]
     pub fn load(&self, saved: &SavedStack) -> Option<ItemStack> {
-        let item = saved
-            .item
-            .parse()
-            .ok()
-            .and_then(|name| self.0.by_name(&name));
+        // The two historical family names always denoted these species. Resolve
+        // them only at the save boundary, independent of the current sprite order.
+        let name = match saved.item.as_str() {
+            "horizon:veloren_decor" => "horizon:veloren_decor/anvil",
+            "horizon:veloren_flora" => "horizon:veloren_flora/shortgrass",
+            other => other,
+        };
+        let item = name.parse().ok().and_then(|name| self.0.by_name(&name));
         let Some(item) = item else {
             tracing::warn!(
                 "dropping {} saved {} that this content pack lacks",

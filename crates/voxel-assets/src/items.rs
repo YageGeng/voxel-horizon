@@ -1,32 +1,78 @@
-//! The item registry: one block item per block, then the pack's other items.
+//! Stable block and tool IDs followed by the individual species of shared sprite blocks.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-use bevy::math::IVec3;
+use bevy::math::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    BlockRegistry, ItemDataFile, ItemDisplay, ItemElementBaker, ItemModel,
-    ItemShape, ModelResolver, ResourceLocation, TagId, TextureTable, ToolFile,
+    BlockId, BlockRegistry, Face, ItemDataFile, ItemDisplay, ItemElementBaker,
+    ItemModel, ItemShape, ModelResolver, ResourceLocation, TagId, TextureTable,
+    ToolFile,
 };
 use voxel_inventory::Item;
 
 use crate::{ContentError, OpaqueTexels};
 
+/// Pack-local key for immutable model data. It never enters inventory, saves or the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ItemModelId(u16);
+
 /// One registered item.
 #[derive(Debug, TypedBuilder)]
 pub struct ItemDef {
-    /// Item id; block items share their block's id.
+    /// Stable name used in saves and translations.
     pub name: ResourceLocation,
     /// The handle stored in stacks.
     pub item: Item,
     /// Block placed by this item; `None` for items that cannot be placed.
     #[builder(default)]
-    pub block: Option<u16>,
+    pub block: Option<BlockItem>,
     /// Dropped and held geometry with its display poses.
-    pub model: ItemModel,
+    pub model: Arc<ItemModel>,
+    /// Shared cache key for the complete model, independent of the stack identity.
+    pub model_id: ItemModelId,
     /// The blocks this item mines faster and harvests; `None` for items that are not tools.
     #[builder(default)]
     pub tool: Option<Tool>,
+}
+
+/// Placement identity of a stack. Color belongs to the world cell, never the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockItem {
+    /// Shared block kind, also used for orientation and support rules.
+    pub kind: u16,
+    /// Only a distinct sprite species pins its exact state on placement.
+    variant: Option<BlockId>,
+}
+
+impl BlockItem {
+    /// Chooses the harvested species or applies normal placement rules for oriented blocks.
+    #[must_use]
+    pub fn placement_state(
+        self,
+        blocks: &BlockRegistry,
+        face: Face,
+        look: Vec3,
+    ) -> BlockId {
+        self.variant
+            .unwrap_or_else(|| blocks.placement_state(self.kind, face, look))
+    }
+
+    /// Prevents clients from substituting a different species of the same block kind.
+    #[must_use]
+    pub fn allows(self, blocks: &BlockRegistry, state: BlockId) -> bool {
+        self.variant.map_or_else(
+            || blocks.state(state).block == self.kind,
+            |id| id == state,
+        )
+    }
+
+    /// Resolves the state to sample for held light without applying a placement orientation.
+    #[must_use]
+    pub fn default_state(self, blocks: &BlockRegistry) -> BlockId {
+        self.variant
+            .unwrap_or_else(|| blocks.default_state(self.kind))
+    }
 }
 
 /// A tool's blocks, speed and tier, resolved against the block registry.
@@ -108,13 +154,13 @@ pub struct ItemRegistry {
     defs: Vec<ItemDef>,
     /// Item by id.
     names: HashMap<ResourceLocation, Item>,
-    /// Item mined from a block, by block index, for blocks that do not drop themselves.
-    drops: HashMap<u16, Item>,
+    /// Final drops by state, including intentional conversions such as ore to raw metal.
+    drops: Vec<Option<Item>>,
 }
 
 impl ItemRegistry {
     /// Registers a block item for every non-air block, posed by `poses`, then `generated`
-    /// items by name.
+    /// items by name. Extra species come last to preserve existing item numbers.
     ///
     /// # Errors
     /// The errors of `poses`, and [`ContentError::Item`] for a name already taken, a stack size outside `1..=64`, a
@@ -128,25 +174,26 @@ impl ItemRegistry {
         >,
     ) -> Result<Self, ContentError> {
         let mut registry = Self::default();
-        for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
+        let mut families = Vec::new();
+        for kind in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
         {
-            let name = &blocks.block(block).name;
-            let state = blocks.item_model(block);
-            let mut faces = Vec::new();
-            state.for_each_face_group(IVec3::ZERO, |group| {
-                faces.extend_from_slice(group);
-            });
-            let model = ItemModel::builder()
-                .faces(faces)
-                .layer(state.layer)
-                .display(poses.poses(name)?)
-                .build();
-            registry.push(
-                name.clone(),
-                &ItemDataFile::BLOCK,
-                Some(block),
-                None,
-                model,
+            let def = blocks.block(kind);
+            let display = poses.poses(&def.name)?;
+            // Preserve the block's numeric slot, but always persist the species by name.
+            let (variant, name) = if let Some(sprites) = def.sprite_variants() {
+                let first = sprites.first().ok_or_else(|| {
+                    ContentError::item(&def.name, "empty sprite list")
+                })?;
+                families.push((kind, sprites, display));
+                (Some(def.first_state), Self::sprite_name(&def.name, first)?)
+            } else {
+                (None, def.name.clone())
+            };
+            registry.push_block(
+                blocks,
+                BlockItem { kind, variant },
+                name,
+                display,
             )?;
         }
         let mut generated: Vec<_> = generated.into_iter().collect();
@@ -159,21 +206,116 @@ impl ItemRegistry {
                 .transpose()?;
             registry.push(name, &data, None, tool, model)?;
         }
-        // Drops resolve last, since a block may drop an item registered after it.
-        for block in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
-        {
-            let def = blocks.block(block);
-            if let Some(name) = &def.drop {
-                let item = registry.by_name(name).ok_or_else(|| {
+        // Append only extra species. No biome names or transient block properties
+        // enter the item name, so equal harvests share both their stack and cached model.
+        for (kind, sprites, display) in families {
+            let def = blocks.block(kind);
+            for (offset, sprite) in (0..def.state_count).zip(sprites).skip(1) {
+                let id = BlockId(def.first_state.0 + offset);
+                let name = Self::sprite_name(&def.name, sprite)?;
+                let block = BlockItem {
+                    kind,
+                    variant: Some(id),
+                };
+                registry.push_block(blocks, block, name, display)?;
+            }
+        }
+        registry.share_block_models();
+        registry.resolve_drops(blocks)?;
+        Ok(registry)
+    }
+
+    /// Name every sprite identically regardless of its order in the blockstate file.
+    fn sprite_name(
+        family: &ResourceLocation,
+        species: &str,
+    ) -> Result<ResourceLocation, ContentError> {
+        let path =
+            format!("{}/{}", family.path(), species.to_ascii_lowercase());
+        ResourceLocation::new(family.namespace(), &path)
+            .map_err(|err| ContentError::item(family, err))
+    }
+
+    /// Intern block models once at load time. The first material narrows the search;
+    /// all colliding candidates remain available and equality includes every face and pose.
+    fn share_block_models(&mut self) {
+        let mut buckets: HashMap<_, Vec<(ItemModelId, Arc<ItemModel>)>> =
+            HashMap::new();
+        for def in self.defs.iter_mut().filter(|d| d.block.is_some()) {
+            let faces = &def.model.faces;
+            let key =
+                (faces.len(), faces.first().map(|f| (f.texture, f.paint)));
+            let candidates = buckets.entry(key).or_default();
+            if let Some((id, model)) =
+                candidates.iter().find(|(_, other)| **other == *def.model)
+            {
+                def.model = Arc::clone(model);
+                def.model_id = *id;
+            } else {
+                candidates.push((def.model_id, Arc::clone(&def.model)));
+            }
+        }
+    }
+
+    /// Resolves names after every item is registered. Ordinary items cover a whole
+    /// range of orientations, sprite items cover one state, and explicit drops always win.
+    fn resolve_drops(
+        &mut self,
+        blocks: &BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let mut drops = vec![None; blocks.state_count()];
+        for entry in &self.defs {
+            let Some(block) = entry.block else { continue };
+            let def = blocks.block(block.kind);
+            let drop = match &def.drop {
+                Some(name) => self.by_name(name).ok_or_else(|| {
                     ContentError::item(
                         &def.name,
                         format_args!("block data drops unknown item {name}"),
                     )
-                })?;
-                registry.drops.insert(block, item);
-            }
+                })?,
+                None => entry.item,
+            };
+            let first = usize::from(block.default_state(blocks).0);
+            let count = if block.variant.is_some() {
+                1
+            } else {
+                usize::from(def.state_count)
+            };
+            drops
+                .get_mut(first..first + count)
+                .ok_or_else(|| {
+                    ContentError::item(&def.name, "states outside registry")
+                })?
+                .fill(Some(drop));
         }
-        Ok(registry)
+        self.drops = drops;
+        Ok(())
+    }
+
+    /// Bakes the species' real faces once for icons, drops and both hands. Ordinary
+    /// blocks keep the registry's presentation model, including connected fence rails.
+    fn push_block(
+        &mut self,
+        blocks: &BlockRegistry,
+        block: BlockItem,
+        name: ResourceLocation,
+        display: ItemDisplay,
+    ) -> Result<(), ContentError> {
+        let state = block.variant.map_or_else(
+            || blocks.item_model(block.kind),
+            |id| blocks.state(id),
+        );
+        let mut faces = Vec::new();
+        state.for_each_face_group(IVec3::ZERO, |group| {
+            faces.extend_from_slice(group)
+        });
+        let model = ItemModel::builder()
+            .faces(faces)
+            .layer(state.layer)
+            .display(display)
+            .build();
+        self.push(name, &ItemDataFile::BLOCK, Some(block), None, model)
     }
 
     /// Appends the next item after checking its name, slot limit and wear limit.
@@ -181,7 +323,7 @@ impl ItemRegistry {
         &mut self,
         name: ResourceLocation,
         data: &ItemDataFile,
-        block: Option<u16>,
+        block: Option<BlockItem>,
         tool: Option<Tool>,
         model: ItemModel,
     ) -> Result<(), ContentError> {
@@ -221,7 +363,8 @@ impl ItemRegistry {
                 .name(name)
                 .item(item)
                 .block(block)
-                .model(model)
+                .model(Arc::new(model))
+                .model_id(ItemModelId(id))
                 .tool(tool)
                 .build(),
         );
@@ -235,21 +378,19 @@ impl ItemRegistry {
         (def.item == item).then_some(def)
     }
 
-    /// The item that mining `block` yields: its data's drop, otherwise its block item; `None`
-    /// for air and unknown blocks.
+    /// Looks up the complete pre-break state so a shared block kind never loses its species.
     #[must_use]
-    pub fn block_drop(&self, block: u16) -> Option<Item> {
-        self.drops
-            .get(&block)
-            .copied()
-            .or_else(|| self.block_item(block))
+    pub fn block_drop(&self, state: BlockId) -> Option<Item> {
+        self.drops.get(usize::from(state.0)).copied().flatten()
     }
 
     /// The item that places `block`; `None` for air and unknown blocks.
     #[must_use]
     pub fn block_item(&self, block: u16) -> Option<Item> {
         let def = self.defs.get(usize::from(block).checked_sub(1)?)?;
-        (def.block == Some(block)).then_some(def.item)
+        def.block
+            .filter(|placement| placement.kind == block)
+            .map(|_| def.item)
     }
 
     /// Resolves a numeric wire identifier to its registry-owned metadata.
@@ -521,7 +662,8 @@ mod tests {
         let stone = blocks.block_by_name("stone").unwrap();
         let item = items.block_item(stone).unwrap();
         assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
-        assert_eq!(items.get(item).unwrap().block, Some(stone));
+        // A stable base ID still identifies the same placeable block.
+        assert_eq!(items.get(item).unwrap().block.unwrap().kind, stone);
         assert_eq!(items.get(item).unwrap().name, id("stone"));
         assert_eq!(items.block_item(0), None);
     }
@@ -647,10 +789,20 @@ mod tests {
         .unwrap();
         let [dirt, stone] =
             ["dirt", "stone"].map(|name| blocks.block_by_name(name).unwrap());
-        assert_eq!(items.block_drop(stone), items.by_name(&id("pebble")));
-        assert_ne!(items.block_drop(stone), items.block_item(stone));
-        assert_eq!(items.block_drop(dirt), items.block_item(dirt));
-        assert_eq!(items.block_drop(0), None);
+        // Resolve the actual mined states, including the explicit resource conversion.
+        assert_eq!(
+            items.block_drop(blocks.default_state(stone)),
+            items.by_name(&id("pebble"))
+        );
+        assert_ne!(
+            items.block_drop(blocks.default_state(stone)),
+            items.block_item(stone)
+        );
+        assert_eq!(
+            items.block_drop(blocks.default_state(dirt)),
+            items.block_item(dirt)
+        );
+        assert_eq!(items.block_drop(voxel_block::BlockId::AIR), None);
         let err = ItemRegistry::build(&blocks, ItemDisplay::default(), [])
             .unwrap_err();
         assert!(

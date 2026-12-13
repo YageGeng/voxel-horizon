@@ -422,7 +422,17 @@ impl Scene {
         // Shaded white at index zero and unshaded white at `UNSHADED`, as a registry would bake them.
         let paints = world.resource_mut::<Assets<ShaderBuffer>>().add(
             ShaderBuffer::new(
-                vec![0x01FF_FFFF_u32, 0x00FF_FFFF],
+                // A third unshaded paint exercises biome lookup without sunlight changing the reference.
+                vec![
+                    0x01FF_FFFF_u32,
+                    0x00FF_FFFF,
+                    voxel_block::Paint {
+                        tint: [255; 3],
+                        biome: Some(voxel_block::BiomeTint::Grass),
+                        shade: false,
+                    }
+                    .packed(),
+                ],
                 RenderAssetUsages::all(),
             ),
         );

@@ -17,8 +17,8 @@ use voxel_state::GameState;
 use voxel_world::{ChunkMap, StreamingSet, VoxelWorldPlugin};
 
 pub use drops::{
-    DroppedItemPlugin, ItemModels, ItemPose, ItemRenderer, ItemVisual,
-    LightFrom,
+    DropPlayback, DroppedItemPlugin, ItemModels, ItemPose, ItemRenderer,
+    ItemVisual, LightFrom,
 };
 pub use lighting::{ChunkIllumination, LightDemand};
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};

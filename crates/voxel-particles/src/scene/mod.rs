@@ -172,11 +172,16 @@ impl Default for SceneLayout {
                     (3, storage_buffer_read_only_sized(false, None)),
                     (
                         105,
-                        texture_2d_array(TextureSampleType::Float {
+                        texture_2d(TextureSampleType::Float {
                             filterable: true,
                         }),
                     ),
-                    (106, sampler(SamplerBindingType::Filtering)),
+                    (
+                        106,
+                        texture_2d(TextureSampleType::Float {
+                            filterable: true,
+                        }),
+                    ),
                     (111, storage_buffer_read_only_sized(false, None)),
                 ),
             ),
@@ -195,7 +200,7 @@ struct SceneBindings {
         BufferId,
         BufferId,
         TextureViewId,
-        SamplerId,
+        TextureViewId,
     ),
 }
 
@@ -243,7 +248,8 @@ impl SceneBindings {
                 water.scene.id(),
                 water.sky.id(),
                 water.biome.texture_view.id(),
-                water.biome.sampler.id(),
+                // A palette replacement must invalidate the cached scene bindings.
+                water.palette.texture_view.id(),
             );
             if existing.is_some_and(|existing| existing.inputs == inputs) {
                 continue;
@@ -257,7 +263,7 @@ impl SceneBindings {
                     (2, shadow_sampler),
                     (3, water.scene.as_entire_binding()),
                     (105, &water.biome.texture_view),
-                    (106, &water.biome.sampler),
+                    (106, &water.palette.texture_view),
                     (111, water.sky.as_entire_binding()),
                 )),
             );

@@ -11,13 +11,20 @@ use voxel_block::{BlockId, EmissionTable};
 
 use crate::{LightSources, LocalPos, light::SourceIndex};
 
-/// Additional terrain data independent of the gameplay block state. The two
-/// payloads are mutually exclusive because only water carries attached plants.
+/// A committed edit is explicit even when the underlying fluid state does not change.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize,
+)]
+pub enum CellEdit {
+    Set(BlockId),
+    RemoveOverlay,
+}
+
+/// Aquatic vegetation shares the water cell without affecting its physics.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CellVisual {
     #[default]
     Plain,
-    Pigment([u8; 3]),
     Submerged(BlockId),
 }
 
@@ -26,7 +33,6 @@ impl From<CellVisual> for u32 {
     fn from(value: CellVisual) -> Self {
         match value {
             CellVisual::Plain => 0,
-            CellVisual::Pigment([r, g, b]) => u32::from_le_bytes([r, g, b, 1]),
             CellVisual::Submerged(id) => 0x0200_0000 | u32::from(id.0),
         }
     }
@@ -39,7 +45,6 @@ impl TryFrom<u32> for CellVisual {
     fn try_from(word: u32) -> Result<Self, Self::Error> {
         match word.to_le_bytes() {
             [0, 0, 0, 0] => Ok(Self::Plain),
-            [r, g, b, 1] => Ok(Self::Pigment([r, g, b])),
             [lo, hi, 0, 2] => {
                 Ok(Self::Submerged(BlockId(u16::from_le_bytes([lo, hi]))))
             },
@@ -88,15 +93,21 @@ impl Chunk {
     /// Number of cells in a chunk.
     pub const VOLUME: usize = 32 * 32 * 32;
 
-    /// Attach source appearances after compacting gameplay cells. Even identical
-    /// block states can have different pigments, so preserve the visual plane.
+    /// Convert dense imported data only at the compatibility boundary.
     #[must_use]
-    pub fn with_visuals(
-        mut self,
-        values: Box<[CellVisual; Self::VOLUME]>,
-    ) -> Self {
-        // Convert once at generation/decode time, sharing the compact plane across readers.
-        let values = VisualStorage::compact(values);
+    pub fn with_visuals(self, values: Box<[CellVisual; Self::VOLUME]>) -> Self {
+        self.with_storage(VisualStorage::compact(values))
+    }
+
+    /// Attach sparse vegetation without allocating a full plane.
+    #[must_use]
+    pub fn with_overlays(self, overlays: VisualStorage) -> Self {
+        let occupied = overlays.entries().len() != 0;
+        self.with_storage(occupied.then(|| Arc::new(overlays)))
+    }
+
+    /// Uniform water needs a mixed snapshot only while it carries attachments.
+    fn with_storage(mut self, values: Option<Arc<VisualStorage>>) -> Self {
         if values.is_none() && self.visuals().is_none() {
             return self;
         }
@@ -111,7 +122,7 @@ impl Chunk {
         self
     }
 
-    /// Return a whole visual plane for sequential meshing or serialization.
+    /// Borrow the sparse overlays shared with mesh workers and serializers.
     pub fn visuals(&self) -> Option<&VisualStorage> {
         match self {
             Self::Uniform(_) => None,
@@ -140,6 +151,25 @@ impl Chunk {
         }
     }
 
+    /// Apply a committed edit. Ordinary state writes stay idempotent, including water.
+    pub fn apply_edit(&mut self, p: LocalPos, edit: CellEdit) -> BlockId {
+        match edit {
+            CellEdit::Set(id) => self.set(p, id),
+            CellEdit::RemoveOverlay => {
+                match self {
+                    Self::Uniform(_) => {},
+                    Self::Paletted(storage) => {
+                        VisualStorage::clear(&mut storage.visuals, p.index())
+                    },
+                    Self::Dense(storage) => {
+                        VisualStorage::clear(&mut storage.visuals, p.index())
+                    },
+                }
+                self.get(p)
+            },
+        }
+    }
+
     /// Writes `id` at `p` and returns the previous state.
     #[expect(
         clippy::indexing_slicing,
@@ -160,7 +190,7 @@ impl Chunk {
                 if old == id {
                     return old;
                 }
-                // Changing a cell removes its generated color or attached aquatic plant.
+                // Changing a cell removes its attached aquatic plant.
                 VisualStorage::clear(&mut storage.visuals, index);
                 if let Some(lights) = storage.lights.get_mut() {
                     lights.replace(p, old, id);

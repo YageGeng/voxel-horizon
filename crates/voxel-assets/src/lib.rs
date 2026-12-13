@@ -39,7 +39,9 @@ pub use content::{
 pub use error::ContentError;
 #[cfg(feature = "client")]
 pub use icons::ItemIcons;
-pub use items::{BlockItemPoses, ItemDef, ItemRegistry, Tool};
+pub use items::{
+    BlockItem, BlockItemPoses, ItemDef, ItemModelId, ItemRegistry, Tool,
+};
 pub use lang::Translations;
 #[cfg(feature = "client")]
 pub use loader::{TextAsset, TextLoadError, TextLoader};

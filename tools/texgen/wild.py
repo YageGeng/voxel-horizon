@@ -122,7 +122,10 @@ def write(assets):
                 sprites.append(sprite)
                 colors.append(list(bytes.fromhex(color)))
                 variants["source_sprite=" + sprite] = {"model": f"horizon:block/{name}"}
+    # Vines are drawn from the top edge. Other sprites stand on the floor.
+    hanging = [sprite for group in HABITS["vine"].values() for sprite in group.split()]
     block = {"hardness": 0, "solid": False, "render_layer": "cutout",
+             "behaviors": {"needs_support": True, "ceiling_sprites": hanging},
              "properties": {"source_sprite": sprites}, "tints": colors}
     (root / "data/horizon/block/veloren_flora.json").write_text(json.dumps(block, indent=2) + "\n")
     (art / "blockstates/veloren_flora.json").write_text(json.dumps({"variants": variants}, indent=2) + "\n")

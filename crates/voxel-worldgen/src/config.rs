@@ -132,6 +132,14 @@ pub struct OreConfig {
     pub chance: f32,
 }
 
+/// One fixed material and its vertical thickness in the repeating canyon sequence.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Stratum {
+    pub block: ResourceLocation,
+    pub thickness: std::num::NonZeroU8,
+}
+
 /// Block ids for each terrain role.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +156,10 @@ pub struct WorldgenBlocks {
     pub dirt: ResourceLocation,
     /// Bedrock-free underground filler.
     pub stone: ResourceLocation,
+    /// Bottom-to-top bands. Minimal packs can omit them and keep ordinary stone.
+    #[serde(default)]
+    #[builder(default)]
+    pub strata: Vec<Stratum>,
     /// Desert surface and soil.
     pub sand: ResourceLocation,
     /// Surface at or above the snow line.

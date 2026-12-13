@@ -14,29 +14,21 @@ struct MaskCell {
     /// channels and AO, and 26–31 orientation.
     geometry: u32,
     paint: FacePaint,
-    // Two source colors must never share one greedy rectangle.
-    rgb: Option<[u8; 3]>,
 }
 
 impl MaskCell {
     /// Bit marking faces that belong to the alpha-tested cutout mesh.
     const CUTOUT: u32 = 1 << 15;
 
-    /// Packs a face once; the greedy scan compares the complete key, so
+    /// Biome IDs are sampled per fragment. Only geometry and paint need to agree, so
     /// opaque and cutout faces never merge into one quad.
-    fn new(
-        tile: TileKey,
-        shade: u16,
-        cutout: bool,
-        rgb: Option<[u8; 3]>,
-    ) -> Self {
+    fn new(tile: TileKey, shade: u16, cutout: bool) -> Self {
         Self {
             geometry: u32::from(tile.layer & FaceMask::MAX_LAYER)
                 | if cutout { Self::CUTOUT } else { 0 }
                 | (u32::from(shade) << 16)
                 | (u32::from(tile.orientation) << 26),
             paint: tile.paint,
-            rgb,
         }
     }
 
@@ -75,7 +67,7 @@ impl PaintedTiles {
 
     /// Leaves plain tiles inline; only painted keys allocate a reusable palette entry.
     fn encode(&mut self, key: MaskCell) -> u32 {
-        if key.paint == FacePaint::default() && key.rgb.is_none() {
+        if key.paint == FacePaint::default() {
             return key.geometry;
         }
         *self.codes.entry(key).or_insert_with(|| {
@@ -92,7 +84,6 @@ impl PaintedTiles {
             MaskCell {
                 geometry: code,
                 paint: FacePaint::default(),
-                rgb: None,
             }
         } else {
             self.keys
@@ -174,7 +165,6 @@ impl FaceMask {
         tile: TileKey,
         shade: u16,
         cutout: bool,
-        rgb: Option<[u8; 3]>,
     ) {
         let [d, a, b] = tile.side.plane(cell.as_uvec3());
         let index = FaceMask::index(tile.side, d, a, b);
@@ -182,8 +172,7 @@ impl FaceMask {
             self.cells.get_mut(index),
             self.slices.get_mut(tile.side.index()),
         ) {
-            *slot =
-                self.painted.encode(MaskCell::new(tile, shade, cutout, rgb));
+            *slot = self.painted.encode(MaskCell::new(tile, shade, cutout));
             *bits |= 1 << d;
         }
     }
@@ -291,9 +280,6 @@ impl SliceMerger<'_> {
             &mut *self.solid
         };
         target.push_tile(origin, cell.tile(self.side), extent, cell.shade());
-        if let Some(rgb) = cell.rgb {
-            target.color_last_quad(rgb);
-        }
     }
 }
 
@@ -355,7 +341,7 @@ mod tests {
             .unwrap();
         let mut tile = up_tile();
         tile.paint = paint;
-        let cell = MaskCell::new(tile, 3, false, None);
+        let cell = MaskCell::new(tile, 3, false);
         let mut paints = PaintedTiles::default();
         let encoded = paints.encode(cell);
         assert_ne!(paint.index(), 0);
@@ -376,17 +362,17 @@ mod tests {
         };
         let mut mask = FaceMask::default();
         let mut tile = up_tile();
-        mask.insert(IVec3::ZERO, tile, 3, false, None);
+        mask.insert(IVec3::ZERO, tile, 3, false);
         tile.paint = palette.intern(tint).unwrap();
-        mask.insert(IVec3::X, tile, 3, false, None);
-        mask.insert(IVec3::X * 2, tile, 3, false, None);
+        mask.insert(IVec3::X, tile, 3, false);
+        mask.insert(IVec3::X * 2, tile, 3, false);
         tile.paint = palette
             .intern(voxel_block::Paint {
                 shade: false,
                 ..tint
             })
             .unwrap();
-        mask.insert(IVec3::X * 3, tile, 3, false, None);
+        mask.insert(IVec3::X * 3, tile, 3, false);
         let mut mesh = MeshBuffers::default();
         mask.merge_into(&mut mesh, &mut MeshBuffers::default());
         assert_eq!(mesh.quad_count(), 3);
@@ -406,40 +392,12 @@ mod tests {
         assert_eq!(paints, [0, 1, 2]);
     }
 
-    /// One bit of source color must split a rectangle and survive packing across word boundaries.
-    #[test]
-    fn full_rgb_drives_merge_boundaries() {
-        let mut mask = FaceMask::default();
-        for (x, r) in [17, 17, 18].into_iter().enumerate() {
-            mask.insert(
-                IVec3::X * x as i32,
-                up_tile(),
-                3,
-                false,
-                Some([r, 123, 201]),
-            );
-        }
-        let mut mesh = MeshBuffers::default();
-        mask.merge_into(&mut mesh, &mut MeshBuffers::default());
-        assert_eq!(mesh.quad_count(), 2);
-        for (quad, r) in mesh.vertices().as_chunks::<4>().0.iter().zip([17, 18])
-        {
-            for &[_, y, z, w] in quad {
-                assert_ne!(w >> 31, 0);
-                assert_eq!(
-                    ((y >> 28) | (z << 4)) & 0xffffff,
-                    u32::from_le_bytes([r, 123, 201, 0])
-                );
-            }
-        }
-    }
-
     /// A mask left dirty by a panicked build is empty after `begin`.
     #[test]
     fn begin_clears_cells_left_by_a_panicked_build() {
         let mut mask = FaceMask::default();
         // A build that recorded a face and then panicked before merging.
-        mask.insert(IVec3::ZERO, up_tile(), 3, false, None);
+        mask.insert(IVec3::ZERO, up_tile(), 3, false);
         mask.begin();
         let mut solid = MeshBuffers::default();
         mask.merge_into(&mut solid, &mut MeshBuffers::default());
@@ -452,7 +410,7 @@ mod tests {
         let mut mask = FaceMask::default();
         for x in 0..4 {
             for z in 0..4 {
-                mask.insert(IVec3::new(x, 5, z), up_tile(), 3, false, None);
+                mask.insert(IVec3::new(x, 5, z), up_tile(), 3, false);
             }
         }
         let mut solid = MeshBuffers::default();

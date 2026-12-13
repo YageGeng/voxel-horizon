@@ -1,6 +1,5 @@
 // Shared vertex entry for forward rendering, depth prepasses and shadows.
 
-import voxel_render::voxel_biome::biome_color;
 import super::voxel_io::VoxelOutput;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
@@ -52,12 +51,8 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
     }
     @if(!PREPASS_PIPELINE && VERTEX_COLORS) {
         out.color = v.color;
-        // Terrain takes the biome color where the map has one; item models (zero light)
-        // keep their fixed tint wherever they are drawn.
-        if v.biome != 0u && v.uv_b.y != 0.0 {
-            let biome = biome_color(world_position.xz, v.biome);
-            out.color = vec4<f32>(mix(v.color.rgb, biome.rgb, biome.a), v.color.a);
-        }
+        // Shared inventory, held and dropped models keep their fixed material.
+        out.biome = select(v.biome, 0u, v.uv_b.y == 0.0);
     }
     @if(!PREPASS_PIPELINE)
     out.instance_index = vertex.instance_index;

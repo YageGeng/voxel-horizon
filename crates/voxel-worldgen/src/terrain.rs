@@ -1,7 +1,7 @@
 //! Public interface for the regional terrain generator.
 use crate::{
-    Biome, BiomeColors, TerrainCacheStats, TerrainSurface, WaterBody,
-    WorldgenConfig, WorldgenError, regional,
+    Biome, TerrainCacheStats, TerrainSurface, WaterBody, WorldgenConfig,
+    WorldgenError, regional,
 };
 use std::sync::Arc;
 use voxel_block::BlockRegistry;
@@ -77,12 +77,6 @@ impl TerrainGenerator {
     /// Resolve local climate and vegetation class.
     pub fn biome(&self, x: i32, z: i32) -> Biome {
         self.0.surface(x, z).biome
-    }
-
-    /// Authoritative blended colors for one cell. Presentation uses the sampled tile instead.
-    pub fn biome_colors(&self, x: i32, z: i32) -> Option<BiomeColors> {
-        self.0.config.biome_colors.as_ref()?;
-        self.0.surface(x, z).colors
     }
 
     /// Read an already sampled stack without starting work on a presentation or simulation thread.

@@ -124,7 +124,15 @@ fn rules_match_the_full_asset_load() {
     assert_eq!(rules_blocks.block_count(), client_blocks.block_count());
     for index in 0..client_blocks.block_count() {
         let id = u16::try_from(index).unwrap();
-        assert_eq!(rules_items.block_drop(id), client_items.block_drop(id));
+        // The headless server and client must agree for non-default sprites too.
+        let block = client_blocks.block(id);
+        for offset in 0..block.state_count {
+            let state = BlockId(block.first_state.0 + offset);
+            assert_eq!(
+                rules_items.block_drop(state),
+                client_items.block_drop(state)
+            );
+        }
         assert_eq!(rules_items.block_item(id), client_items.block_item(id));
     }
     assert_eq!(
@@ -165,8 +173,8 @@ fn real_content_reaches_in_game() {
     }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    // Each filled Veloren kind has its own gameplay material.
-    assert_eq!(blocks.0.block_count(), 59);
+    // Each of the five terracotta bands adds a distinct mineable block.
+    assert_eq!(blocks.0.block_count(), 64);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -303,7 +311,9 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
     run_until_settled(&mut app);
     let registry = &app.world().resource::<Blocks>().0;
     for (name, biome) in [
-        ("grass", BiomeTint::Grass),
+        // Only cubes with turf use the soil edge. Crossed plants still use plain grass.
+        ("grass", BiomeTint::Turf),
+        ("veloren_grass", BiomeTint::Turf),
         ("short_grass", BiomeTint::Grass),
         ("tall_grass", BiomeTint::Grass),
         ("fern", BiomeTint::Grass),
@@ -338,10 +348,8 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
     assert_eq!(paints, [([128, 167, 85], None)].into());
 }
 
-/// The shipped stone pickaxe, axe and shovel cover vanilla blocks of their kind at stone
-/// speed. Only stone, ore, the furnace and snow need a tool to drop: vanilla hardness gives a bare hand the
-/// slow no-drop time on them, the usual time elsewhere, and the right tool a quarter of the
-/// harvesting time. Ores yield stackable coal and raw iron; other blocks drop themselves.
+/// Verify harvest requirements and mining times for the shipped stone tools.
+/// Snow is collectible by hand both before and after placement. Shovels speed up digging.
 #[test]
 fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     let mut app = app_for("../../assets");
@@ -381,10 +389,13 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             (
                 "pickaxe",
                 vec![
+                    "brown_terracotta",
                     "coal_ore",
                     "cobblestone",
                     "furnace",
                     "iron_ore",
+                    "orange_terracotta",
+                    "red_terracotta",
                     "stone",
                     "stone_slab",
                     "veloren_coal",
@@ -394,7 +405,9 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "veloren_iron",
                     "veloren_misc",
                     "veloren_rock",
-                    "veloren_weak_rock"
+                    "veloren_weak_rock",
+                    "white_terracotta",
+                    "yellow_terracotta"
                 ]
             ),
             (
@@ -438,11 +451,13 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     assert_eq!(
         needed,
         [
+            "brown_terracotta",
             "coal_ore",
             "cobblestone",
             "furnace",
             "iron_ore",
-            "snow",
+            "orange_terracotta",
+            "red_terracotta",
             "stone",
             "stone_slab",
             "veloren_coal",
@@ -452,7 +467,9 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             "veloren_iron",
             "veloren_misc",
             "veloren_rock",
-            "veloren_weak_rock"
+            "veloren_weak_rock",
+            "white_terracotta",
+            "yellow_terracotta"
         ]
     );
     // Wooden tools, like vanilla `incorrect_for_wooden_tool`, mine only iron ore without
@@ -488,27 +505,29 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         ("crafting_table", 3.75, 0.9375, "crafting_table"),
         ("dirt", 0.75, 0.1875, "dirt"),
         ("gravel", 0.9, 0.225, "gravel"),
-        ("snow", 1.0, 0.075, "snow"),
+        ("veloren_snow", 0.75, 0.1875, "snow"),
+        ("veloren_art_snow", 0.75, 0.1875, "snow"),
+        ("snow", 0.3, 0.075, "snow"),
     ] {
         let kind = blocks.block_by_name(name).unwrap();
-        let item = items.block_drop(kind).unwrap();
+        // Check the drop table, effective tool and harvest permission for the same state.
+        let state = blocks.default_state(kind);
+        let item = items.block_drop(state).unwrap();
         let def = items.get(item).unwrap();
         assert_eq!(def.name.path(), drop, "{name}");
         assert_eq!((item.max_stack_size(), def.tool), (64, None), "{name}");
-        // The tool whose tag holds the block, as mining picks it.
         let (tool_kind, tool) = tools
             .iter()
-            .find(|(_, tool)| {
-                blocks.has_tag(blocks.default_state(kind), tool.blocks)
-            })
+            .find(|(_, tool)| blocks.has_tag(state, tool.blocks))
             .expect("every timed block has a tool");
-        let block = blocks.block(kind);
-        let seconds = [
-            block.hardness.duration(1.0, !block.requires_tool),
-            block.hardness.duration(tool.speed, true),
-        ]
-        .map(|duration| duration.as_secs_f64());
-        // Hardness is stored as f32, so 0.6 and 0.2 land a few nanoseconds off.
+        let (hand_time, hand_drop) =
+            voxel_assets::Tool::breaking(blocks, state, None);
+        let (tool_time, tool_drop) =
+            voxel_assets::Tool::breaking(blocks, state, Some(*tool));
+        assert_eq!(hand_drop, !needed.contains(&name), "{name} by hand");
+        assert!(tool_drop, "{name} with {tool_kind}");
+        let seconds = [hand_time.as_secs_f64(), tool_time.as_secs_f64()];
+        // Mining durations are rounded to nanoseconds before conversion to seconds.
         assert!(
             (seconds[0] - bare).abs() < 1e-6
                 && (seconds[1] - tooled).abs() < 1e-6,
@@ -811,10 +830,14 @@ fn loose_ground_finds_load() {
             "{name}"
         );
         let item = shipped(items, pickup);
-        assert_eq!(items.block_drop(block), Some(item), "{name}");
+        assert_eq!(items.block_drop(state), Some(item), "{name}");
         assert_eq!(item.max_stack_size(), 64, "{name}");
         let def = items.get(item).unwrap();
-        assert_eq!(def.block, (name == pickup).then_some(block), "{pickup}");
+        assert_eq!(
+            def.block.map(|placement| placement.kind),
+            (name == pickup).then_some(block),
+            "{pickup}"
+        );
         if def.block.is_some() {
             assert_eq!(
                 def.model.display.third_person.scale,
@@ -1325,4 +1348,239 @@ fn notes_files_in_pack_are_ignored() {
         *app.world().resource::<State<GameState>>().get(),
         GameState::InGame
     );
+}
+
+/// Every sprite must survive mining, saving by name, wire IDs, and replanting in either direction.
+#[test]
+fn every_sprite_keeps_its_world_faces_and_placement() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let icons = world.resource::<ItemIcons>();
+    let images = world.resource::<Assets<Image>>();
+    let mut seen = std::collections::HashSet::new();
+    for family in ["veloren_flora", "veloren_decor"] {
+        let kind = blocks.block_by_name(family).unwrap();
+        let def = blocks.block(kind);
+        let base = items.block_item(kind).unwrap();
+        for offset in 0..def.state_count {
+            let id = BlockId(def.first_state.0 + offset);
+            let species = blocks.property(id, "source_sprite").unwrap();
+            let item = items.block_drop(id).unwrap();
+            assert!(seen.insert(item), "{family}/{species} lost its identity");
+            let entry = items.get(item).unwrap();
+            // Even the first member must save with a permanent species name.
+            assert_eq!(
+                entry.name.path(),
+                format!("{family}/{}", species.to_ascii_lowercase())
+            );
+            assert_eq!(items.by_name(&entry.name), Some(item));
+            assert_eq!(items.by_id(item.id()), Some(item));
+            let stack = ItemStack::new(item, 1);
+            assert!(
+                stack.stacks_with(ItemStack::new(
+                    items.block_drop(id).unwrap(),
+                    2
+                ))
+            );
+            assert_eq!(stack.stacks_with(ItemStack::new(base, 1)), offset == 0);
+            let placement = entry.block.unwrap();
+            assert_eq!(
+                placement.placement_state(blocks, Face::West, Vec3::Z),
+                id
+            );
+            assert!(placement.allows(blocks, id));
+            assert_eq!(placement.allows(blocks, def.first_state), offset == 0);
+            let state = blocks.state(id);
+            let mut faces = Vec::new();
+            state.for_each_face_group(IVec3::ZERO, |group| {
+                faces.extend_from_slice(group)
+            });
+            assert_eq!(entry.model.faces, faces, "{species}");
+            assert_eq!(entry.model.layer, state.layer);
+            let icon = images.get(icons.get(item).unwrap()).unwrap();
+            assert!(
+                icon.data
+                    .as_ref()
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[3] != 0),
+                "{species}"
+            );
+        }
+    }
+}
+
+/// Matching models reuse their image without merging the underlying species.
+/// A small flower fills its slot and keeps its own paint instead of the default grass tint.
+#[test]
+fn identical_sprite_models_share_icons_without_losing_identity() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let items = &world.resource::<Items>().0;
+    let icons = world.resource::<ItemIcons>();
+    let images = world.resource::<Assets<Image>>();
+    let [grass, medium, red, blue] = [
+        "veloren_flora/shortgrass",
+        "veloren_flora/mediumgrass",
+        "veloren_flora/redflower",
+        "veloren_flora/blueflower",
+    ]
+    .map(|name| shipped(items, name));
+    // These doors collided with other entries sharing only the first material.
+    let [a, b] = ["veloren_decor/bonekeydoor", "veloren_decor/door"]
+        .map(|s| shipped(items, s));
+    assert_ne!(a, b);
+    assert_eq!(icons.get(a), icons.get(b));
+    assert!(std::sync::Arc::ptr_eq(
+        &items.get(a).unwrap().model,
+        &items.get(b).unwrap().model
+    ));
+    assert_ne!(grass, medium);
+    assert_eq!(icons.get(grass), icons.get(medium));
+    assert_ne!(icons.get(red), icons.get(blue));
+    assert_ne!(icons.get(red), icons.get(grass));
+    let icon = images.get(icons.get(red).unwrap()).unwrap();
+    let edge = icon.width() as usize;
+    let pixels = icon.data.as_ref().unwrap().as_chunks::<4>().0;
+    // The longest visible axis should leave only the one-pixel gutter on each end.
+    let red_columns: std::collections::HashSet<_> = pixels
+        .iter()
+        .enumerate()
+        .filter(|(_, [r, g, b, a])| *a > 0 && r > g && r > b)
+        .map(|(i, _)| i % edge)
+        .collect();
+    assert_eq!(red_columns.iter().min(), Some(&1));
+    assert_eq!(red_columns.iter().max(), Some(&(edge - 2)));
+}
+
+/// Natural materials share the ordinary block's texture and stack. Orientation,
+/// illumination and connection properties never create extra item variants.
+#[test]
+fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    for kind in (1..=u16::MAX).take(blocks.block_count() - 1) {
+        let def = blocks.block(kind);
+        if def.sprite_variants().is_some() {
+            continue;
+        }
+        let name = def.name.path();
+        let expected = match name {
+            "coal_ore" | "veloren_coal" => "coal",
+            "iron_ore" | "veloren_iron" => "raw_iron",
+            "fallen_branch" => "stick",
+            "stone"
+            | "veloren_rock"
+            | "veloren_glowing_rock"
+            | "veloren_weak_rock"
+            | "veloren_glowing_weak_rock" => "cobblestone",
+            "veloren_art_leaves" | "veloren_leaves" => "leaves",
+            "veloren_art_snow" | "veloren_snow" => "snow",
+            "veloren_wood" => "log",
+            "veloren_grass" => "grass",
+            "veloren_earth" => "dirt",
+            "veloren_sand" => "sand",
+            _ => name,
+        };
+        let item = shipped(items, expected);
+        for offset in 0..def.state_count {
+            let state = BlockId(def.first_state.0 + offset);
+            assert_eq!(
+                items.block_drop(state),
+                Some(item),
+                "{name} + {offset}"
+            );
+        }
+        // Exclude intentional resource conversions, whose item appearance differs by design.
+        if !matches!(expected, "coal" | "raw_iron" | "stick" | "cobblestone") {
+            let entry = items.get(item).unwrap();
+            let mut textures = Vec::new();
+            blocks
+                .item_model(kind)
+                .for_each_face_group(IVec3::ZERO, |group| {
+                    textures.extend(group.iter().map(|f| f.texture));
+                });
+            assert!(
+                entry.model.faces.iter().map(|f| f.texture).eq(textures),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// The baked icon must show grass on the top and brown soil below its lip on both sides.
+#[test]
+fn grass_icon_has_an_earthen_base() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let item = shipped(&world.resource::<Items>().0, "grass");
+    let handle = world.resource::<ItemIcons>().get(item).unwrap();
+    let image = world.resource::<Assets<Image>>().get(handle).unwrap();
+    let pixels = image.data.as_ref().unwrap();
+    for (x, y, green) in [
+        (32, 16, true),
+        (16, 30, true),
+        (48, 30, true),
+        (16, 47, false),
+        (48, 47, false),
+    ] {
+        let i = (y * image.width() as usize + x) * 4;
+        let [r, g, b, a] = pixels[i..i + 4] else {
+            unreachable!()
+        };
+        assert_ne!(a, 0);
+        assert!(
+            if green {
+                g > r && g > b
+            } else {
+                r > g && g > b
+            },
+            "{x},{y} = {r},{g},{b}"
+        );
+    }
+}
+
+/// Terracotta color identifies the item itself. Crafting, pickup, and placement must
+/// not collapse two bands into the same stack or change a band's fixed material.
+#[test]
+fn terracotta_bands_keep_distinct_pickaxe_drops_and_fixed_colors() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let registry = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let pick = items.get(shipped(items, "stone_pickaxe")).unwrap().tool;
+    let mut swatches = std::collections::HashSet::new();
+    let mut icons = std::collections::HashSet::new();
+    for hue in ["brown", "orange", "red", "white", "yellow"] {
+        let name = format!("{hue}_terracotta");
+        let state =
+            registry.default_state(registry.block_by_name(&name).unwrap());
+        assert!(voxel_assets::Tool::breaking(registry, state, pick).1);
+        assert!(!voxel_assets::Tool::breaking(registry, state, None).1);
+        let item = items.block_drop(state).unwrap();
+        assert_eq!(item, shipped(items, &name));
+        let def = items.get(item).unwrap();
+        let placed =
+            def.block
+                .unwrap()
+                .placement_state(registry, Face::Up, Vec3::NEG_Z);
+        assert_eq!(placed, state);
+        let paint = registry.paint(def.model.faces[0].paint);
+        assert!(paint.biome.is_none());
+        assert!(swatches.insert(paint.tint));
+        assert!(
+            icons.insert(world.resource::<ItemIcons>().get(item).unwrap().id())
+        );
+    }
 }

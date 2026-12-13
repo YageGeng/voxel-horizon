@@ -13,6 +13,11 @@
     "horizon:veloren_ice",
     "horizon:veloren_misc",
     "horizon:veloren_coal",
-    "horizon:veloren_iron"
+    "horizon:veloren_iron",
+    "horizon:brown_terracotta",
+    "horizon:orange_terracotta",
+    "horizon:red_terracotta",
+    "horizon:white_terracotta",
+    "horizon:yellow_terracotta"
   ]
 }

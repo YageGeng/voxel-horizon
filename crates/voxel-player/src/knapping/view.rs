@@ -221,7 +221,8 @@ impl KnapCore {
         let chips = item
             .block
             .zip(blocks.as_deref())
-            .map(|(block, blocks)| blocks.0.default_state(block));
+            // Use the held item's own state for the fragment material.
+            .map(|(block, blocks)| block.default_state(&blocks.0));
         let outline = assets.outline_material();
         let flake = assets.meshes.add(Self::mesh(work.removed, Some(texture)));
         let keep = assets.meshes.add(Self::mesh(recipe.pattern.waste(), None));

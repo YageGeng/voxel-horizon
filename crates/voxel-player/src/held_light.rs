@@ -26,12 +26,11 @@ impl Inventory {
         >,
         mut light: ResMut<'_, HeldLight>,
     ) {
-        // A placeable light source lights with its block's default state; anything else
-        // gives no light.
+        // Sample the held species even when multiple sprites share one block kind.
         let hand = |item: Option<Item>| {
             let registry: &BlockRegistry = &blocks.0;
             item.and_then(|item| items.0.get(item)?.block)
-                .map(|block| registry.default_state(block))
+                .map(|block| block.default_state(registry))
                 .map_or_else(HandLight::default, |state| HandLight {
                     level: f32::from(registry.emissions().level(state)),
                     color: registry.light_color(state),

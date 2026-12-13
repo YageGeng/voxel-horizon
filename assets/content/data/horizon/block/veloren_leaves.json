@@ -3,6 +3,7 @@
   "solid": true,
   "render_layer": "cutout",
   "drop": "horizon:leaves",
+  "biome_tint": "foliage",
   "tints": [
     [
       20,

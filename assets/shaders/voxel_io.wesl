@@ -14,6 +14,10 @@ struct VoxelOutput {
     @location(3) uv_b: vec2<f32>,
     @if(!PREPASS_PIPELINE && VERTEX_COLORS)
     @location(4) color: vec4<f32>,
+    // Carry a constant role across the quad. Interpolating vertex colors would
+    // produce a gradient wherever the mesh crosses a biome boundary.
+    @if(!PREPASS_PIPELINE && VERTEX_COLORS)
+    @location(9) @interpolate(flat) biome: u32,
     @if(!PREPASS_PIPELINE)
     @location(5) @interpolate(flat) instance_index: u32,
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)

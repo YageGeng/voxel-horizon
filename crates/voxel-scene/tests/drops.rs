@@ -887,3 +887,24 @@ fn floating_stacks_merge() {
         .collect();
     assert_eq!(left, [3]);
 }
+
+/// A local landing should finish the last partial sweep before the sleeping body
+/// collapses its endpoints on the following fixed step.
+#[test]
+fn local_landing_keeps_the_final_interpolation_step() {
+    let mut app = scene();
+    let start = Vec3::new(2., 0.652, 2.);
+    let id = spawn(&mut app, "stone", 1, start);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.5 / 64.),
+    ));
+    app.update();
+    let drop = app.world().get::<DroppedItem>(id).unwrap();
+    assert!(drop.at_rest());
+    let end = drop.position();
+    assert!(end.y < start.y);
+    assert_eq!(drop.interpolated_position(0.5), start.lerp(end, 0.5));
+    app.update();
+    let drop = app.world().get::<DroppedItem>(id).unwrap();
+    assert_eq!(drop.interpolated_position(0.), end);
+}

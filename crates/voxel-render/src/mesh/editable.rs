@@ -62,14 +62,13 @@ impl IntoEditableMesh for MeshBuffers {
             };
             positions.push(v.position.to_array());
             uvs.push(v.uv.to_array());
-            // Alpha 0/255 is the existing shade flag. Reserve 127/128 for pigmented cubes/banks.
-            colors.push(if let Some([r, g, b]) = v.pigment {
-                let bank = paint.biome == Some(voxel_block::BiomeTint::Grass)
-                    && v.normal().y < 0.5;
-                [r, g, b, if bank { 128 } else { 127 }]
-            } else {
-                paint.vertex()
-            });
+            // Preserve material metadata without embedding sampled terrain colors.
+            // Untinted faces retain their standard 0/255 lighting flags.
+            let [r, g, b, shade] = paint.vertex();
+            let mode = paint
+                .biome
+                .map_or(shade, |kind| 2 * (kind as u8) + u8::from(paint.shade));
+            colors.push([r, g, b, mode]);
 
             normals.push(v.normal().to_array());
             // A negative layer addresses the flowing-water texture, just as in packed mode.

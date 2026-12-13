@@ -9,7 +9,7 @@ use crate::menu::{MenuBlock, OpenBlockMenu};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::{Items, KnappingRecipes};
+use voxel_assets::{BlockItem, Items, KnappingRecipes};
 use voxel_block::{
     BlockId, BlockRegistry, BlockState, Face, SupportType, TagId,
 };
@@ -286,8 +286,9 @@ impl Target {
             }
             next
         };
+        // Preserve the selected species in both local edits and remote requests.
         let state =
-            world.registry().placement_state(block, hit.face, direction);
+            block.placement_state(world.registry(), hit.face, direction);
         // A block that attaches, like a torch, tries each side until one holds it.
         let clicked = (cell != hit.cell).then_some(hit.face);
         let candidates =
@@ -296,14 +297,9 @@ impl Target {
             // Choose the same first supported orientation without touching chunks or inventory.
             let registry = world.registry();
             if let Some(state) = candidates.into_iter().find(|&id| {
-                registry.support(id).is_none_or(|(side, support)| {
+                registry.is_supported(id, |side| {
                     cell.checked_add(side.normal())
                         .and_then(|at| world.block(at))
-                        .is_none_or(|holder| {
-                            registry
-                                .state(holder)
-                                .is_face_sturdy(side.opposite(), support)
-                        })
                 })
             }) {
                 view.remote.actions.write(RemoteBlockAction::PlaceBlock {
@@ -390,9 +386,10 @@ impl HeldBlock<'_, '_> {
         hand: Hand,
         can_set_stone: bool,
         registry: &BlockRegistry,
-    ) -> Option<(Item, u16)> {
-        let (item, block) = self.block(hand)?;
-        let loose = registry.is_loose(registry.default_state(block));
+    ) -> Option<(Item, BlockItem)> {
+        let item = self.inventory.held(hand, &self.selection)?;
+        let block = self.items.0.get(item)?.block?;
+        let loose = registry.is_loose(block.default_state(registry));
         (!loose || can_set_stone).then_some((item, block))
     }
 
@@ -404,8 +401,8 @@ impl HeldBlock<'_, '_> {
         cell: IVec3,
         state: BlockId,
     ) -> bool {
-        let kind = world.registry().state(state).block;
-        let Some(item) = self.items.0.block_drop(kind) else {
+        // Use the same state-aware lookup as mining.
+        let Some(item) = self.items.0.block_drop(state) else {
             return false;
         };
         if !self.inventory.room_for(item) {
@@ -421,13 +418,6 @@ impl HeldBlock<'_, '_> {
                 false
             },
         }
-    }
-
-    /// The item `hand` holds and the block index it places; `None` for an empty hand and
-    /// for items, such as tools, that place nothing.
-    fn block(&self, hand: Hand) -> Option<(Item, u16)> {
-        let item = self.inventory.held(hand, &self.selection)?;
-        Some((item, self.items.0.get(item)?.block?))
     }
 
     /// Wears the selected tool by one use, as mining a block that takes time to break does

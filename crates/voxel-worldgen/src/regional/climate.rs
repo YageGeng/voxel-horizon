@@ -1,12 +1,10 @@
 //! Resolve continuous climate into ecological niches after drainage, before placing vegetation.
 use super::field::{hash, noise};
-use crate::{
-    Biome, BiomeColors, BiomePalette, TerrainSurface, WaterBody, WorldgenConfig,
-};
-use glam::{I64Vec2, Vec3};
+use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
+use glam::I64Vec2;
 use typed_builder::TypedBuilder;
 
-/// Sample once for the terrain, its tree roots and the colors sent to clients.
+/// Classify habitat once for terrain, vegetation and the replicated biome tile.
 #[derive(Clone, Copy, TypedBuilder)]
 pub(super) struct Climate {
     pub temperature: f32,
@@ -17,14 +15,9 @@ pub(super) struct Climate {
     pub bank: f32,
 }
 
-/// Ordered fractional coverage leaves the remaining weight for lower-priority habitats.
-/// Ground selection uses a patchy threshold, whereas pigments use the continuous weights.
+/// The patch threshold selects one habitat. Material colors belong to the chosen biome.
 #[derive(TypedBuilder)]
-struct Transition<'a> {
-    #[builder(default)]
-    palette: Option<&'a BiomePalette>,
-    #[builder(default)]
-    layers: [Vec3; 3],
+struct Transition {
     #[builder(default)]
     coverage: f32,
     #[builder(default)]
@@ -45,45 +38,25 @@ impl Band {
     }
 }
 
-impl Transition<'_> {
-    /// Choose a material once, continuing to mix the pigments of all overlapping habitats.
+impl Transition {
+    /// Preserve habitat boundaries while stopping as soon as the ordered weights select a class.
     fn add(&mut self, kind: Biome, fraction: f32) {
-        if fraction > 0. && self.coverage < 1. {
-            let weight = (1. - self.coverage) * fraction;
-            if self.coverage < self.pick && self.pick <= self.coverage + weight
-            {
+        if fraction > 0. && self.coverage < self.pick {
+            self.coverage += (1. - self.coverage) * fraction;
+            if self.pick <= self.coverage {
                 self.selected = kind;
             }
-            self.coverage += weight;
-            if let Some(palette) = self.palette {
-                let colors: [[u8; 3]; 3] = palette[kind].into();
-                for (target, rgb) in self.layers.iter_mut().zip(colors) {
-                    *target += Vec3::from_array(rgb.map(f32::from)) * weight;
-                }
-            }
         }
-    }
-
-    /// Round once, after all contributions have been accumulated in the pack's sRGB space.
-    fn colors(self) -> Option<BiomeColors> {
-        self.palette?;
-        let [grass, foliage, water] = self
-            .layers
-            .map(|v| v.round().as_uvec3().to_array().map(|x| x.min(255) as u8));
-        Some(BiomeColors {
-            grass,
-            foliage,
-            water,
-        })
     }
 }
 
 impl Climate {
     // Altitudes, depth and the snow-line offset use blocks. Slopes use rise over run.
     // Climate and hardness bands use the normalized fields in the regional sampler.
-    const EDGE_SCALE: f64 = 19.;
+    // Jitter the shared sites, never the individual block decisions.
+    pub(super) const SITE_SPACING: i64 = 8;
+    const EDGE_SCALE: f64 = 48.;
     const PATCH_WEIGHT: f32 = 0.42;
-    const JITTER_WEIGHT: f32 = 0.26;
     const DEEP_WATER: Band = Band(18., 38.);
     const REEF_WARMTH: Band = Band(0.30, 0.56);
     const REEF_MIN_DEPTH: Band = Band(1., 5.);
@@ -114,35 +87,54 @@ impl Climate {
     const MIXED_WOODS_MOISTURE: Band = Band(0.45, 0.60);
     const MEADOW_MOISTURE: Band = Band(0.28, 0.47);
 
+    /// Pick the nearest of four land sites. Moving each site by at most one
+    /// block breaks up grid lines while leaving a connected core to every patch.
+    /// Return the unshifted anchor so climate samples are shared across tile seams.
+    pub(super) fn land_site(seed: i32, world: I64Vec2) -> I64Vec2 {
+        let spacing = I64Vec2::splat(Self::SITE_SPACING);
+        let base = world.div_euclid(spacing);
+        // Classify a 2x2 patch at its center, in half-block units. This removes
+        // single-cell tips at Voronoi junctions, including at negative coordinates.
+        let center = world.div_euclid(I64Vec2::splat(2)) * 4 + I64Vec2::ONE;
+        let mut best = (i64::MAX, I64Vec2::ZERO);
+        for offset in [I64Vec2::ZERO, I64Vec2::X, I64Vec2::Y, I64Vec2::ONE] {
+            let key = base + offset;
+            let bits = hash(seed, key, 47);
+            let shift = I64Vec2::new(
+                (bits % 3) as i64 - 1,
+                ((bits >> 8) % 3) as i64 - 1,
+            );
+            let anchor = key * spacing;
+            let distance = (center - (anchor + shift) * 2).length_squared();
+            if distance < best.0 {
+                best = (distance, anchor);
+            }
+        }
+        best.1
+    }
+
     /// Prefer water, snow and high relief before resolving lowland climate and forest cover.
     pub(super) fn resolve(
         self,
         config: &WorldgenConfig,
         world: I64Vec2,
         surface: TerrainSurface,
-    ) -> (Biome, Option<BiomeColors>) {
+    ) -> Biome {
         // Shared absolute coordinates keep patch boundaries identical on both sides of a tile.
         let patch = noise(config.seed, world.as_dvec2() / Self::EDGE_SCALE, 46);
-        let jitter =
-            (hash(config.seed, world, 47) >> 40) as f32 / 16_777_216. - 0.5;
-        let pick =
-            (0.5 + patch * Self::PATCH_WEIGHT + jitter * Self::JITTER_WEIGHT)
-                .clamp(0.01, 0.99);
-        let mut mix = Transition::builder()
-            .palette(config.biome_colors.as_ref())
-            .pick(pick)
-            .build();
+        let pick = (0.5 + patch * Self::PATCH_WEIGHT).clamp(0.01, 0.99);
+        let mut mix = Transition::builder().pick(pick).build();
         match surface.water {
             Some((body, level)) => {
                 self.water(&mut mix, body, (level - surface.ground) as f32)
             },
             None => self.land(&mut mix, config, surface.ground),
         }
-        (mix.selected, mix.colors())
+        mix.selected
     }
 
     /// Resolve reef suitability and deep-ocean attenuation without evaluating land habitats.
-    fn water(self, mix: &mut Transition<'_>, body: WaterBody, depth: f32) {
+    fn water(self, mix: &mut Transition, body: WaterBody, depth: f32) {
         use Biome::*;
         let t = self.temperature;
         match body {
@@ -163,12 +155,7 @@ impl Climate {
     }
 
     /// Cover the remaining area in decreasing order of environmental constraints.
-    fn land(
-        self,
-        mix: &mut Transition<'_>,
-        config: &WorldgenConfig,
-        ground: i32,
-    ) {
+    fn land(self, mix: &mut Transition, config: &WorldgenConfig, ground: i32) {
         use Biome::*;
         let t = self.temperature;
         let m = self.moisture;
@@ -241,9 +228,9 @@ mod tests {
             .build()
     }
 
-    /// Patch noise interleaves neighboring habitats without making the palette flicker.
+    /// Patch noise still interleaves neighboring habitats even without color blending.
     #[test]
-    fn ecotone_shares_color_and_interleaves_materials() {
+    fn ecotone_interleaves_materials() {
         let config: WorldgenConfig = serde_json::from_str(include_str!(
             "../../../../assets/content/data/horizon/worldgen/settings.json"
         ))
@@ -252,38 +239,12 @@ mod tests {
             ground: 221,
             water: None,
         };
-        let mut seen = std::collections::HashSet::new();
-        let mut colors = std::collections::HashSet::new();
-        for x in -128..128 {
-            let (kind, palette) =
-                lowland(0.525).resolve(&config, I64Vec2::new(x, 12), dry);
-            seen.insert(kind);
-            colors.insert(palette.unwrap().grass);
-        }
+        let seen: std::collections::HashSet<_> = (-128..128)
+            .map(|x| lowland(0.525).resolve(&config, I64Vec2::new(x, 12), dry))
+            .collect();
         assert!(
             seen.contains(&Biome::Meadow) && seen.contains(&Biome::MixedForest)
         );
-        assert_eq!(colors.len(), 1);
-        let profile: Vec<_> = (0..=256)
-            .map(|n| {
-                let (_, tints) = lowland(n as f32 / 256.).resolve(
-                    &config,
-                    I64Vec2::ZERO,
-                    dry,
-                );
-                let layers: voxel_chunk::BiomeTints = tints.unwrap().into();
-                layers
-            })
-            .collect();
-        assert_ne!(profile.first(), profile.last());
-        for (a, b) in profile.iter().zip(profile.iter().skip(1)) {
-            for (left, right) in a.iter().flatten().zip(b.iter().flatten()) {
-                assert!(
-                    left.abs_diff(*right) <= 4,
-                    "abrupt palette change {left} to {right}"
-                );
-            }
-        }
     }
 
     /// An identical warm ocean column has reef habitat in the shallows and open water at depth.
@@ -307,9 +268,11 @@ mod tests {
         };
         let reef = sea(0.7, 8);
         let deep = sea(0.7, 41);
-        assert_eq!(reef.0, Biome::CoralReef);
-        assert_eq!(deep.0, Biome::DeepOcean);
-        assert_eq!(sea(-0.4, 8).0, Biome::ShallowOcean);
-        assert_ne!(reef.1.unwrap().water, deep.1.unwrap().water);
+        assert_eq!(reef, Biome::CoralReef);
+        assert_eq!(deep, Biome::DeepOcean);
+        assert_eq!(sea(-0.4, 8), Biome::ShallowOcean);
+        // Color selection follows the resolved class, independently of climate weights.
+        let palette = config.biome_colors.unwrap();
+        assert_ne!(palette[reef].water, palette[deep].water);
     }
 }

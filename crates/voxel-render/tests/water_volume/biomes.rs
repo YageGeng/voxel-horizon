@@ -1,4 +1,4 @@
-//! Read back an already allocated three-layer atlas to exercise partial texture transfers.
+//! Read back the allocated one-byte ID window to exercise partial texture transfers.
 use super::Scene;
 use bevy::{
     prelude::*,
@@ -29,9 +29,7 @@ fn read(app: &App, handle: &Handle<Image>) -> Vec<u8> {
     let size = gpu.texture_descriptor.size;
     let buffer = device.create_buffer(&BufferDescriptor {
         label: Some("biome verification"),
-        size: u64::from(
-            size.width * size.height * size.depth_or_array_layers * 4,
-        ),
+        size: u64::from(size.width * size.height),
         mapped_at_creation: false,
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
     });
@@ -42,7 +40,7 @@ fn read(app: &App, handle: &Handle<Image>) -> Vec<u8> {
             buffer: &buffer,
             layout: TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size.width * 4),
+                bytes_per_row: Some(size.width),
                 rows_per_image: Some(size.height),
             },
         },
@@ -66,7 +64,7 @@ fn read(app: &App, handle: &Handle<Image>) -> Vec<u8> {
     bytes
 }
 
-/// Compare all layers, including clearing one column without disturbing its wrapped neighbor.
+/// Clear one column without disturbing its wrapped neighbor.
 #[test]
 #[ignore = "requires an offscreen graphics adapter with texture readback"]
 fn biome_patch_round_trip() {
@@ -83,14 +81,11 @@ fn biome_patch_round_trip() {
     let blank = read(&app, &map.image);
     assert_eq!(
         blank.len(),
-        BiomeMap::SIZE as usize * BiomeMap::SIZE as usize * 3 * 4
+        BiomeMap::SIZE as usize * BiomeMap::SIZE as usize
     );
     assert!(blank.iter().all(|&value| value == 0));
     let tile = Arc::new(BiomeTile {
         cells: [Biome::Taiga; BiomeTile::CELLS],
-        colors: Some(std::array::from_fn(|i| {
-            [[i as u8, 2, 3], [4, 5, i as u8], [90, i as u8, 204]]
-        })),
     });
     let mut changes = BiomeChanges::default();
     for remaining in [2, 1, 0] {
@@ -132,8 +127,100 @@ fn biome_patch_round_trip() {
         );
         assert_eq!(gpu.len(), cpu.len());
         assert_eq!(
-            gpu.iter().filter(|&&byte| byte == 255).count(),
-            remaining * BiomeTile::SAMPLES * 3
+            gpu.iter()
+                .filter(|&&byte| byte == Biome::Taiga as u8 + 1)
+                .count(),
+            remaining * BiomeTile::CELLS
         );
+    }
+}
+
+/// A single large quad spans two biomes at x=0. Neighboring pixels must switch
+/// directly from one swatch to the other without a coordinate gradient.
+#[test]
+#[ignore = "requires an offscreen graphics adapter with texture readback"]
+fn merged_faces_switch_biomes_without_interpolating_colors() {
+    use super::{PLAIN, View, light, tiled_rectangle};
+    use voxel_mesh::PackedVertex;
+    use voxel_render::VoxelMaterials;
+    let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
+    let camera = scene.views[0].1;
+    scene.clear_fixture();
+    let world = scene.app.world_mut();
+    let map = world.resource::<BiomeMap>().clone();
+    let mut window = BiomeWindow::default();
+    let left = Arc::new(BiomeTile {
+        cells: [Biome::Badlands; BiomeTile::CELLS],
+    });
+    let right = Arc::new(BiomeTile {
+        cells: [Biome::Meadow; BiomeTile::CELLS],
+    });
+    {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        map.set_palette(&mut images, |biome| {
+            let grass = if biome == Biome::Badlands {
+                [224, 32, 16]
+            } else {
+                [16, 224, 32]
+            };
+            Some([grass, [0, 0, 255], [0, 0, 255]])
+        });
+        window.follow(
+            IVec2::ZERO,
+            &BiomeChanges::default(),
+            &map,
+            &mut images,
+            |p| match p.to_array() {
+                [-1, -1] => Some(&left),
+                [0, -1] => Some(&right),
+                // Reverse the pair immediately behind the wall so a wrong side is visible.
+                [-1, 0] => Some(&right),
+                [0, 0] => Some(&left),
+                _ => None,
+            },
+        );
+    }
+    world.insert_resource(window);
+    let material = world.resource::<VoxelMaterials>().solid.clone();
+    let vertex = PackedVertex::builder()
+        .layer(PLAIN)
+        .light(light(0))
+        .paint(2)
+        .build();
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(tiled_rectangle(
+        4.,
+        4.,
+        Vec2::splat(4.),
+        vertex,
+    ));
+    let face = world
+        .spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_xyz(0., 0., -3.5),
+        ))
+        .id();
+    scene.readback("biome boundary", |_, image| {
+        let color = |x| {
+            image
+                .get_color_at(x, View::CENTER)
+                .unwrap()
+                .to_linear()
+                .to_vec3()
+        };
+        let a = color(View::CENTER - 1);
+        let b = color(View::CENTER + 1);
+        assert!(a.x > 4. * a.y && b.y > 4. * b.x, "boundary {a:?} to {b:?}");
+        assert!(
+            a.abs_diff_eq(color(7), 0.02) && b.abs_diff_eq(color(57), 0.02)
+        );
+    });
+    // Preserve the same wrap seam far beyond the precision of a 0.001 offset.
+    for z in [0., 33792., 65536., 131072., -65536.] {
+        let world = scene.app.world_mut();
+        world.get_mut::<Transform>(camera).unwrap().translation.z = z + 3.5;
+        world.get_mut::<Transform>(face).unwrap().translation.z = z;
+        let color = scene.pixel("distant wall", View::CENTER - 1, View::CENTER);
+        assert!(color.x > 4. * color.y, "wrong biome at z={z}: {color:?}");
     }
 }

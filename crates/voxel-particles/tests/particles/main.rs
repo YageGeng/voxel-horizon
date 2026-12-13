@@ -287,7 +287,7 @@ fn first_knapping_hit_survives_cold_async_pipelines() {
 #[ignore = "requires a graphics adapter with compute and render readback"]
 fn shipped_particle_surfaces_preserve_color_and_alpha() {
     let mut scene = Scene::new(true);
-    // Compare the materials under neutral noon light; dawn intentionally reddens even grey stone.
+    // Compare under neutral noon light so dawn does not warm the slate texture.
     scene.app.insert_resource(voxel_state::DayTime {
         ticks: 6000,
         advance: false,
@@ -321,16 +321,19 @@ fn shipped_particle_surfaces_preserve_color_and_alpha() {
             );
             match name {
                 "stone" => {
-                    let neutral = image
+                    // The pack's stone uses the blue-grey SHALE ramp. Verify its actual
+                    // channel order so a grass or water swatch cannot substitute for it.
+                    let slate = image
                         .pixels
                         .iter()
                         .filter(|(_, c)| {
-                            c.max_element() - c.min_element() < 0.12
+                            c.z > c.y && c.y > c.x && c.z > c.x * 1.1
                         })
                         .count();
                     assert!(
-                        neutral * 2 > image.pixels.len(),
-                        "stone should sample a predominantly grey texture"
+                        slate * 2 > image.pixels.len(),
+                        "stone lost its fixed blue-grey tint: {slate}/{}",
+                        image.pixels.len()
                     );
                     verified = true;
                 },

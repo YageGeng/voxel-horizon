@@ -53,9 +53,10 @@ impl Transect {
 impl Route {
     pub(super) const SEED: i32 = 20_261_128;
     // Regional forest edge with a dry approach to the crossing.
-    const START_X: i32 = -1230;
-    const Z: i32 = -980;
-    const RIVER_X: i32 = -1180;
+    // Keep the same 50-block plains-to-forest river transect under the new habitats.
+    const START_X: i32 = -1138;
+    const Z: i32 = -1107;
+    const RIVER_X: i32 = -1088;
     const ENTER: u32 = 302;
     const WALK: u32 = 430;
     pub(super) const END: u32 = Self::WALK + 300;

@@ -132,7 +132,6 @@ fn eviction_and_full_signed_coordinates_preserve_seeded_terrain() {
 /// Classify a broad coastline and verify each kind of water against the materialized slice.
 #[test]
 fn surface_queries_agree_with_real_materials_and_water_depths() {
-    use voxel_chunk::CellVisual;
     use voxel_worldgen::WaterBody;
     let g = generator(20261128);
     let mut samples = [None; 4];
@@ -164,10 +163,8 @@ fn surface_queries_agree_with_real_materials_and_water_depths() {
         let (pos, local) = ChunkPos::from_world(IVec3::new(x, s.ground, z));
         let chunk = g.generate(pos);
         assert!(rules.blocks.0.state(chunk.get(local)).solid);
-        assert!(matches!(
-            chunk.visuals().unwrap()[local.index()],
-            CellVisual::Pigment(_)
-        ));
+        // No solid terrain material should carry a cell appearance.
+        assert_eq!(chunk.visuals().and_then(|v| v.at(local)), None);
         assert_eq!(g.surface_at(x, z), s);
         if let Some((kind, y)) = s.water {
             assert_eq!(g.0.water_column(x, z), Some((kind, s.ground + 1..=y)));

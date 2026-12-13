@@ -4,10 +4,10 @@
   "render_layer": "opaque",
   "tints": [
     [
-      145,
-      189,
-      89
+      55,
+      129,
+      58
     ]
   ],
-  "biome_tint": "grass"
+  "biome_tint": "turf"
 }

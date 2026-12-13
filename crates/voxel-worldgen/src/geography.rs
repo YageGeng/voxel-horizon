@@ -24,7 +24,7 @@ pub struct TerrainSurface {
     pub water: Option<(WaterBody, i32)>,
 }
 
-/// Grass, foliage and water sRGB colors of one biome, or of a blend of several.
+/// Grass, foliage and water sRGB swatches shared throughout one biome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BiomeColors {
@@ -37,7 +37,7 @@ pub struct BiomeColors {
 }
 
 impl From<BiomeColors> for [[u8; 3]; 3] {
-    /// Grass, foliage and water, in `BiomeTint` code order.
+    /// The palette columns follow the grass, foliage and water texture roles.
     fn from(colors: BiomeColors) -> Self {
         [colors.grass, colors.foliage, colors.water]
     }

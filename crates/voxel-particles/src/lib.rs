@@ -237,7 +237,9 @@ impl FragmentEffects {
                 shapes,
                 renderer.textures.array.clone(),
                 surface,
+                // Keep Hanabi slots in lockstep with the biome ID and swatch bindings.
                 renderer.biome.image.clone(),
+                renderer.biome.palette.clone(),
             ];
             let (entity, instance) =
                 renderer.pool.claim(&mut renderer.commands, effect);

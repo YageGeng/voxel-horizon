@@ -655,7 +655,11 @@ impl<C: NetClient> StressHarness<C> {
                             })
                             .map(|(_, (_, state))| *state)
                             .collect();
-                        assert_eq!(history, [self.dirt.0, BlockId::AIR.0]);
+                        assert_eq!(
+                            history,
+                            [self.dirt, BlockId::AIR]
+                                .map(voxel_chunk::CellEdit::Set)
+                        );
                     }
                 }
             }

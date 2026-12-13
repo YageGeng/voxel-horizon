@@ -102,8 +102,9 @@ impl TerrainInbox {
                 }
             },
             StreamS2C::ChunkDelta(delta) if epoch == Some(delta.epoch) => {
-                if delta.edits.iter().any(|&(index, id)| {
-                    id > max_id
+                // Validate the whole operation list before touching a replicated revision.
+                if delta.edits.iter().any(|&(index, edit)| {
+                    matches!(edit, voxel_chunk::CellEdit::Set(id) if id.0 > max_id)
                         || usize::from(index) >= voxel_chunk::Chunk::VOLUME
                 }) {
                     return Err("invalid terrain delta".into());

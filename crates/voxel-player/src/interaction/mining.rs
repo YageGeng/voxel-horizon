@@ -107,9 +107,10 @@ impl MinedBlock {
                     hit.cell,
                     if event.drops { "" } else { " without a drop" }
                 );
+                // Keep the mined species when its kind shares several sprite models.
                 if event.drops
                     && let Some(drop) =
-                        held.items.0.block_drop(kind).and_then(|item| {
+                        held.items.0.block_drop(old).and_then(|item| {
                             DroppedItem::mined(item, hit.cell, hit.face)
                         })
                 {

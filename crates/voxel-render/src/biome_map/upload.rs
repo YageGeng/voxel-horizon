@@ -53,7 +53,7 @@ impl PendingUploads {
         }
     }
 
-    /// A single write covers the grass, leaf and water layers at this column's texel origin.
+    /// A single 1 KiB write replaces the exact biome IDs for this horizontal chunk.
     fn write(
         mut pending: ResMut<'_, Self>,
         images: Res<'_, RenderAssets<GpuImage>>,
@@ -81,13 +81,13 @@ impl PendingUploads {
                 &data[..],
                 TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(side * BiomeMap::TEXEL as u32),
+                    bytes_per_row: Some(side),
                     rows_per_image: Some(side),
                 },
                 Extent3d {
                     width: side,
                     height: side,
-                    depth_or_array_layers: BiomeMap::LAYERS as u32,
+                    depth_or_array_layers: 1,
                 },
             );
         }

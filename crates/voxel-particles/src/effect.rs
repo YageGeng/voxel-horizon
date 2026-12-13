@@ -145,7 +145,9 @@ impl Scatter {
         module.add_texture_slot("shapes", SlotDimension::D2);
         module.add_texture_slot("block_array", SlotDimension::D2Array);
         module.add_texture_slot("pack_surface", SlotDimension::D2);
-        module.add_texture_slot("biome_map", SlotDimension::D2Array);
+        // Match the unfiltered classification and palette pair used for terrain.
+        module.add_texture_slot("biome_map", SlotDimension::D2);
+        module.add_texture_slot("biome_palette", SlotDimension::D2);
         let mut effect = EffectAsset::new(
             count,
             SpawnerSettings::once((count as f32).into())

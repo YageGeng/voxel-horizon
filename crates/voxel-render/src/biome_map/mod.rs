@@ -1,103 +1,106 @@
-//! Biome colors around the streaming anchor, sampled by terrain vertices.
+//! A rolling map of biome IDs and one shared color palette for the entire world.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{
-    ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
-};
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
 use std::sync::{Arc, Weak};
-use voxel_chunk::{BiomeChanges, BiomeTile};
+use voxel_chunk::{Biome, BiomeChanges, BiomeTile};
 pub(crate) mod upload;
 
-/// A wrapping texture of grass, foliage and water colors, one texel every
-/// [`BiomeMap::SPACING`] blocks. Cell `c` lives at texel `c mod SIZE`, so moving the window
-/// rewrites only the cells that enter it, and the repeating linear sampler blends across
-/// the wrap seam. Texels not yet written are transparent, which shaders read as "keep the
-/// block's fixed tint".
+/// The ID texture wraps around the anchor. Index zero and transparent palette
+/// entries use the material's fixed tint; valid biome IDs are stored one-based.
 #[derive(Clone, Debug, ExtractResource, Resource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct BiomeMap {
-    /// Grass, foliage and water layers, in [`voxel_block::BiomeTint`] code order.
+    /// One R8 texel per block column, with no interpolated coordinates or RGB data.
     pub image: Handle<Image>,
+    /// One sRGB row per biome, plus the transparent fallback row.
+    pub palette: Handle<Image>,
 }
 
 impl BiomeMap {
-    /// Texels per side. Must match `BIOME_SIZE` in `biome_grid.wesl`, which a test checks.
-    pub const SIZE: u32 = 256;
-    /// Blocks between neighboring texels. Must match `BIOME_SPACING` in `biome_grid.wesl`,
-    /// which a test checks.
-    pub const SPACING: i32 = BiomeTile::SPACING;
-    /// Grass, foliage and water.
-    const LAYERS: usize = 3;
-    /// Bytes per texel.
-    const TEXEL: usize = 4;
+    /// Thirty-two chunks per side, addressed modulo the texture dimensions in WESL.
+    pub const SIZE: u32 = BiomeTile::SIDE as u32 * 32;
+    const PATCH_BYTES: usize = BiomeTile::CELLS;
+    const SWATCHES: usize = 3;
 
-    /// A fully transparent map; the first [`BiomeWindow::follow`] fills it.
+    /// Allocate the rolling ID window separately so changing terrain never copies the palette.
     pub(crate) fn new(images: &mut Assets<Image>) -> Self {
-        let side = Self::SIZE;
-        let mut image = Image::new(
+        let image = Image::new_fill(
             Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: Self::LAYERS as u32,
+                width: Self::SIZE,
+                height: Self::SIZE,
+                depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            vec![0; Self::LAYERS * (side * side) as usize * Self::TEXEL],
-            TextureFormat::Rgba8UnormSrgb,
-            // Kept in the main world too, so later windows only rewrite their new cells.
+            &[0],
+            TextureFormat::R8Unorm,
             RenderAssetUsages::default(),
         );
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            ..default()
-        });
+        let palette = Image::new_fill(
+            Extent3d {
+                width: Self::SWATCHES as u32,
+                height: Biome::ALL.len() as u32 + 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0; 4],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
         Self {
             image: images.add(image),
+            palette: images.add(palette),
         }
     }
 
-    /// Each patch contains three tightly packed 8 by 8 RGBA layers.
-    const PATCH_BYTES: usize = BiomeTile::SAMPLES * Self::TEXEL * Self::LAYERS;
+    /// Update only when a world or pack changes. Zero alpha keeps the authored
+    /// material tint when a world has no biome palette.
+    pub fn set_palette(
+        &self,
+        images: &mut Assets<Image>,
+        colors: impl Fn(Biome) -> Option<[[u8; 3]; Self::SWATCHES]>,
+    ) {
+        if let Some(mut image) = images.get_mut(&self.palette)
+            && let Some(bytes) = image.data.as_mut()
+        {
+            let pixels = bytes.as_chunks_mut::<4>().0;
+            for (row, biome) in pixels
+                .as_chunks_mut::<{ Self::SWATCHES }>()
+                .0
+                .iter_mut()
+                .skip(1)
+                .zip(Biome::ALL)
+            {
+                *row = colors(biome)
+                    .map_or([[0; 4]; Self::SWATCHES], |swatches| {
+                        swatches.map(|[r, g, b]| [r, g, b, 255])
+                    });
+            }
+        }
+    }
 
-    /// Keep the CPU copy current for device recreation, without marking the entire asset dirty.
+    /// Keep the CPU copy current for GPU recreation and upload only changed columns.
     fn patch(
         pixels: &mut [u8],
         origin: UVec2,
         tile: Option<&BiomeTile>,
     ) -> [u8; Self::PATCH_BYTES] {
-        let mut patch = [0; Self::PATCH_BYTES];
-        let row_bytes = BiomeTile::SIDE * Self::TEXEL;
-        let side = Self::SIZE as usize;
-        let samples = tile.and_then(|t| t.colors.as_ref());
-        for (line, row) in patch.chunks_exact_mut(row_bytes).enumerate() {
-            let layer = line / BiomeTile::SIDE;
-            let z = line % BiomeTile::SIDE;
-            if let Some(grid) = samples {
-                for (x, pixel) in row
-                    .as_chunks_mut::<{ Self::TEXEL }>()
-                    .0
-                    .iter_mut()
-                    .enumerate()
-                {
-                    if let Some([r, g, b]) = grid
-                        .get(z * BiomeTile::SIDE + x)
-                        .and_then(|colors| colors.get(layer))
-                    {
-                        pixel.copy_from_slice(&[*r, *g, *b, 255]);
-                    }
-                }
-            }
-            let offset = ((layer * side + origin.y as usize + z) * side
-                + origin.x as usize)
-                * Self::TEXEL;
-            if let Some(dst) = pixels.get_mut(offset..offset + row_bytes) {
+        let patch = tile
+            .map_or([0; Self::PATCH_BYTES], |t| t.cells.map(|id| id as u8 + 1));
+        for (z, row) in patch
+            .as_chunks::<{ BiomeTile::SIDE }>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let offset = (origin.y as usize + z) * Self::SIZE as usize
+                + origin.x as usize;
+            if let Some(dst) = pixels.get_mut(offset..offset + BiomeTile::SIDE)
+            {
                 dst.copy_from_slice(row);
             }
         }
@@ -204,7 +207,7 @@ impl BiomeWindow {
                 let Some(slot) = self.slots.get_mut(index) else {
                     continue;
                 };
-                let next = lookup(key).filter(|tile| tile.colors.is_some());
+                let next = lookup(key);
                 if match (slot.as_ref(), next) {
                     (Some(prev), Some(tile)) => {
                         std::ptr::eq(prev.as_ptr(), Arc::as_ptr(tile))
@@ -229,7 +232,6 @@ impl BiomeWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxel_chunk::Biome;
 
     /// An unmoving camera must see late tiles, negative coordinates, eviction and wraparound.
     #[test]
@@ -241,10 +243,6 @@ mod tests {
         let mut changes = BiomeChanges::default();
         let tile = Arc::new(BiomeTile {
             cells: [Biome::Taiga; BiomeTile::CELLS],
-            colors: Some(
-                [[[11, 28, 19], [42, 64, 89], [90, 170, 204]];
-                    BiomeTile::SAMPLES],
-            ),
         });
         assert_eq!(
             window.follow(key, &changes, &map, &mut images, |_| None),
@@ -257,7 +255,7 @@ mod tests {
             1
         );
         let pixels = images.get(&map.image).unwrap().data.as_ref().unwrap();
-        assert_eq!(pixels.last_chunk::<4>().unwrap(), &[90, 170, 204, 255]);
+        assert_eq!(pixels.last(), Some(&(Biome::Taiga as u8 + 1)));
         assert_eq!(
             window.follow(key, &changes, &map, &mut images, |_| panic!(
                 "idle lookup"
@@ -315,10 +313,6 @@ mod tests {
         let key = IVec2::new(-4, 1);
         let tile = Arc::new(BiomeTile {
             cells: [Biome::Plains; BiomeTile::CELLS],
-            colors: Some(
-                [[[21, 32, 85], [40, 110, 65], [80, 150, 211]];
-                    BiomeTile::SAMPLES],
-            ),
         });
         let n = Cell::new(0);
         let lookup = |at| {
@@ -333,18 +327,10 @@ mod tests {
         let [(origin, data)] = window.patches.as_slice() else {
             panic!("one column patch")
         };
-        assert_eq!(*origin, UVec2::new(224, 8));
-        assert_eq!(data.len(), 768);
-        for (layer, rgb) in
-            [[21, 32, 85, 255], [40, 110, 65, 255], [80, 150, 211, 255]]
-                .iter()
-                .enumerate()
-        {
-            assert_eq!(
-                data.get(layer * 256..layer * 256 + 4),
-                Some(rgb.as_slice())
-            );
-        }
+        // IDs occupy a single byte for each column, including negative world positions.
+        assert_eq!(*origin, UVec2::new(896, 32));
+        assert_eq!(data.len(), BiomeTile::CELLS);
+        assert!(data.iter().all(|&id| id == Biome::Plains as u8 + 1));
         assert_eq!(
             window.follow(
                 key + IVec2::ONE,
@@ -373,16 +359,32 @@ mod tests {
         assert_eq!(n.get(), 1024);
     }
 
-    /// Shaders address the map on the same grid as [`BiomeWindow::follow`] writes.
+    /// Updating a palette replaces its rows without changing the classification map.
     #[test]
-    fn shader_samples_the_map_grid() {
-        let shader = include_str!("../biome_grid.wesl");
-        for (name, value) in [
-            ("BIOME_SPACING", BiomeMap::SPACING as f32),
-            ("BIOME_SIZE", BiomeMap::SIZE as f32),
-        ] {
-            let line = format!("const {name}: f32 = {value:.1};");
-            assert!(shader.contains(&line), "biome_grid.wesl lacks `{line}`");
+    fn all_biomes_share_a_single_palette_with_fixed_material_fallback() {
+        let mut images = Assets::<Image>::default();
+        let map = BiomeMap::new(&mut images);
+        map.set_palette(&mut images, |kind| Some([[kind as u8, 91, 50]; 3]));
+        let bytes = images.get(&map.palette).unwrap().data.as_ref().unwrap();
+        assert_eq!(bytes.len(), (Biome::ALL.len() + 1) * 12);
+        assert_eq!(&bytes[..12], &[0; 12]);
+        for kind in Biome::ALL {
+            let row = (kind as usize + 1) * 12;
+            assert_eq!(
+                &bytes[row..row + 12],
+                [[kind as u8, 91, 50, 255]; 3].as_flattened()
+            );
         }
+        map.set_palette(&mut images, |_| None);
+        assert!(
+            images
+                .get(&map.palette)
+                .unwrap()
+                .data
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|&b| b == 0)
+        );
     }
 }

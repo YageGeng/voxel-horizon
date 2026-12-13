@@ -25,7 +25,7 @@ def grain(seed, ramp, cells=(8, 8), strength=.75):
 
 
 def natural():
-    """Neutral detail multiplies each imported RGB. Canopy holes allow light through the crown."""
+    """Neutral grain preserves each material or biome swatch. Canopy holes pass light."""
     chalk = Ramp("#bababa", "#d5d5d5", "#eaeaea", "#fafafa", "#ffffff")
     out = {"veloren": grain(130, chalk, (16, 16), .48),
            "strata": grain(131, chalk, (5, 15), .76),

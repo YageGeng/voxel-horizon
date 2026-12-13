@@ -346,7 +346,11 @@ fn rejection_and_revisioned_edit() {
                 && delta.pos == pos.0.to_array()
                 && delta.base_rev == revision
                 && delta.new_rev == revision + 1
-                && delta.edits == [(local.index() as u16, stone.0)]
+                && delta.edits
+                    == [(
+                        local.index() as u16,
+                        voxel_chunk::CellEdit::Set(stone),
+                    )]
         };
         if index == 0 {
             host.take(|| app.update(), matches_delta);

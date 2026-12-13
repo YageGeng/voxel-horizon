@@ -104,11 +104,11 @@ fn rejects_invalid_zlib_or_expansion() {
 
 /// An appearance plane round-trips over a uniform baseline. One edit only clears its own decoration.
 #[test]
-fn source_colors_and_aquatic_sprites_follow_baselines_and_edits() {
+fn aquatic_sprites_follow_baselines_and_edits() {
     use voxel_chunk::{CellVisual, LocalPos};
     let mut values = Box::new([CellVisual::Plain; Chunk::VOLUME]);
     values[1] = CellVisual::Submerged(BlockId(82));
-    values[2] = CellVisual::Pigment([15, 64, 254]);
+    values[2] = CellVisual::Submerged(BlockId(15));
     let chunk = Chunk::Uniform(BlockId(2)).with_visuals(values);
     let snapshot = ChunkSnapshot::encode(ChunkEpoch(5), [0; 3], 7, &chunk)
         .expect("encode");
@@ -117,15 +117,16 @@ fn source_colors_and_aquatic_sprites_follow_baselines_and_edits() {
     assert_eq!(received, chunk);
     received.set(LocalPos::from_index(1).unwrap(), BlockId::AIR);
     let decoded = received.visuals().expect("visuals");
-    assert_eq!(decoded[1], CellVisual::Plain);
-    assert_eq!(decoded[2], CellVisual::Pigment([15, 64, 254]));
+    let pos = LocalPos::from_index(1).unwrap();
+    assert_eq!(decoded.at(pos), None);
     assert_eq!(
-        chunk.visuals().unwrap()[1],
-        CellVisual::Submerged(BlockId(82))
+        decoded.at(LocalPos::from_index(2).unwrap()),
+        Some(BlockId(15))
     );
+    assert_eq!(chunk.visuals().unwrap().at(pos), Some(BlockId(82)));
 }
 
-/// A full sky, pigment-bearing rock and a revision boundary round-trip in a single frame.
+/// A full sky, decorated water and a revision boundary round-trip in a single frame.
 #[test]
 fn columns_compress_plain_runs_without_losing_appearances_or_revisions() {
     use std::sync::Arc;
@@ -136,7 +137,7 @@ fn columns_compress_plain_runs_without_losing_appearances_or_revisions() {
     layers[2] = (
         1,
         Arc::new(Chunk::Uniform(BlockId(2)).with_visuals(Box::new(
-            [CellVisual::Pigment([12, 23, 34]); Chunk::VOLUME],
+            [CellVisual::Submerged(BlockId(1)); Chunk::VOLUME],
         ))),
     );
     let data = ColumnData::builder()
@@ -189,14 +190,15 @@ fn bounds_column_runs_and_requests() {
 fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
     use std::sync::Arc;
     use voxel_chunk::{CellVisual, ChunkPos};
+    // Incompressible underwater sprite IDs exercise the same bounded split path
+    // without inventing a separate per-cell color payload.
     let mut seed = 53_u32;
     let mut visuals = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-    for pixel in &mut visuals {
+    for cell in &mut visuals {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
-        let [r, g, b, _] = seed.to_le_bytes();
-        *pixel = CellVisual::Pigment([r, g, b]);
+        *cell = CellVisual::Submerged(BlockId((seed as u16).max(1)));
     }
     let chunk = Arc::new(Chunk::Uniform(BlockId(4)).with_visuals(visuals));
     // A tall split stack should pay exactly once for its horizontal biome grid.
@@ -204,13 +206,12 @@ fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
         cells: std::array::from_fn(|i| {
             voxel_chunk::Biome::ALL[i % voxel_chunk::Biome::ALL.len()]
         }),
-        colors: Some([[[12, 101, 147]; 3]; voxel_chunk::BiomeTile::SAMPLES]),
     });
     let column = ColumnData::builder()
         .biomes(Some(Arc::clone(&tile)))
         .key([-149, 58])
         .start(ChunkPos::MIN_Y)
-        .layers(vec![(4, chunk); 13])
+        .layers(vec![(4, chunk); 22])
         .build();
     let packets = column.encode(ChunkEpoch(4)).unwrap();
     assert!(packets.len() > 1);
@@ -225,7 +226,7 @@ fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
             ChunkPos::MIN_Y + i32::try_from(received.len()).unwrap()
         );
         assert_eq!(packet.key, column.key);
-        let decoded = packet.decode(4).unwrap();
+        let decoded = packet.decode(u16::MAX).unwrap();
         if received.is_empty() {
             assert_eq!(decoded.biomes.as_ref(), Some(&tile));
         } else {
@@ -234,7 +235,32 @@ fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
         received.extend(decoded.layers);
         let mut invalid = packet;
         invalid.key[0] += 1;
-        invalid.decode(4).expect_err("mismatched coordinates");
+        invalid
+            .decode(u16::MAX)
+            .expect_err("mismatched coordinates");
     }
     assert_eq!(received, column.layers);
+}
+
+/// Only the count, marker and occupied slot cross the wire. A repeated water write
+/// is a no-op until an explicit removal arrives.
+#[test]
+fn one_plant_costs_eight_bytes_and_survives_no_op_writes() {
+    use voxel_chunk::{CellEdit, LocalPos};
+    let water = BlockId(2);
+    let pos = LocalPos::from_index(157).unwrap();
+    let chunk = Chunk::Uniform(water);
+    let encode =
+        |c: &Chunk| ChunkSnapshot::encode(ChunkEpoch(1), [0; 3], 0, c).unwrap();
+    let plain = encode(&chunk);
+    let overlay =
+        chunk.with_overlays([(pos, BlockId(3))].into_iter().collect());
+    let packet = encode(&overlay);
+    assert_eq!(packet.uncompressed_len, plain.uncompressed_len + 8);
+    let mut decoded = packet.decode(3).unwrap();
+    decoded.apply_edit(pos, CellEdit::Set(water));
+    assert_eq!(decoded.visuals().unwrap().at(pos), Some(BlockId(3)));
+    decoded.apply_edit(pos, CellEdit::RemoveOverlay);
+    assert!(decoded.visuals().is_none());
+    assert_eq!(decoded.get(pos), water);
 }

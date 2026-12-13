@@ -119,9 +119,9 @@ impl BlockActions<'_, '_> {
             return false;
         }
         let registry = world.registry();
+        // Resolve the species from the authoritative pre-break state.
         if harvests
-            && let Some(item) =
-                self.items.0.block_drop(registry.state(state).block)
+            && let Some(item) = self.items.0.block_drop(state)
             && let Some(drop) = DroppedItem::mined(item, cell, Face::Up)
         {
             drop.spawn(&mut self.commands);
@@ -163,12 +163,11 @@ impl BlockActions<'_, '_> {
         }
         let world = self.terrain.p0();
         let registry = world.registry();
+        // Matching just the kind would let a client place any plant using one grass stack.
+        let held = player.inventory.stack(player.hotbar.into())?;
+        let block = self.items.0.get(held.item)?.block?;
         if usize::from(state.0) >= registry.state_count()
-            || player
-                .inventory
-                .stack(player.hotbar.into())
-                .and_then(|s| self.items.0.get(s.item)?.block)
-                != Some(registry.state(state).block)
+            || !block.allows(registry, state)
         {
             return None;
         }

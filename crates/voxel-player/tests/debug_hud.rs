@@ -88,10 +88,8 @@ fn f3_tracks_the_biome_within_a_chunk() {
     );
     map.set_biomes(
         key,
-        std::sync::Arc::new(voxel_chunk::BiomeTile {
-            cells,
-            colors: None,
-        }),
+        // The HUD and the GPU consume the same classification data.
+        std::sync::Arc::new(voxel_chunk::BiomeTile { cells }),
     );
     common::place_player(&mut app, Vec3::new(-369.5, 5.0, -499.5));
     press(&mut app, KeyCode::F3, Key::F3);

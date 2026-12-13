@@ -7,8 +7,8 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     binding_types::{
-        sampler, storage_buffer_read_only_sized, texture_2d, texture_2d_array,
-        texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
+        storage_buffer_read_only_sized, texture_2d, texture_depth_2d,
+        texture_depth_2d_multisampled, uniform_buffer,
     },
     *,
 };
@@ -62,11 +62,16 @@ impl WaterPipeline {
                         (2, storage_buffer_read_only_sized(false, None)),
                         (
                             105,
-                            texture_2d_array(TextureSampleType::Float {
+                            texture_2d(TextureSampleType::Float {
                                 filterable: true,
                             }),
                         ),
-                        (106, sampler(SamplerBindingType::Filtering)),
+                        (
+                            106,
+                            texture_2d(TextureSampleType::Float {
+                                filterable: true,
+                            }),
+                        ),
                         (111, storage_buffer_read_only_sized(false, None)),
                     ),
                 ),
@@ -217,7 +222,14 @@ pub(super) struct WaterPipelines {
 /// Caches a view's GPU bindings across frames and across waterline crossings.
 #[derive(Component)]
 pub(super) struct WaterBindings {
-    sources: (TextureViewId, BufferId, BufferId, BufferId, TextureViewId),
+    sources: (
+        TextureViewId,
+        BufferId,
+        BufferId,
+        BufferId,
+        TextureViewId,
+        TextureViewId,
+    ),
     pub(super) pipelines: WaterPipelines,
     pub(super) group: BindGroup,
 }
@@ -245,13 +257,15 @@ pub struct WaterSceneBindings<'w> {
 }
 
 /// The GPU side of [`WaterSceneBindings`], borrowed for one frame's bind groups.
+#[derive(typed_builder::TypedBuilder)]
 pub struct WaterGpu<'a> {
     /// Water bounds, bound where `WATER_SCENE_BINDING` says.
     pub scene: &'a Buffer,
     /// [`SkyLight`], bound at 111.
     pub sky: &'a Buffer,
-    /// [`BiomeMap`]: its view bound at 105 and its sampler at 106.
+    /// Bind exact IDs and palette rows separately, matching terrain and debris shaders.
     pub biome: &'a GpuImage,
+    pub palette: &'a GpuImage,
 }
 
 impl WaterSceneBindings<'_> {
@@ -259,12 +273,15 @@ impl WaterSceneBindings<'_> {
     pub fn bindings(&self) -> Option<WaterGpu<'_>> {
         let scene = self.buffers.get(&self.scene.as_ref()?.0)?;
         let sky = self.buffers.get(&self.sky.as_ref()?.0)?;
-        let biome = self.images.get(&self.biome.as_ref()?.image)?;
-        Some(WaterGpu {
-            scene: &scene.buffer,
-            sky: &sky.buffer,
-            biome,
-        })
+        let map = self.biome.as_ref()?;
+        Some(
+            WaterGpu::builder()
+                .scene(&scene.buffer)
+                .sky(&sky.buffer)
+                .biome(self.images.get(&map.image)?)
+                .palette(self.images.get(&map.palette)?)
+                .build(),
+        )
     }
 }
 
@@ -329,6 +346,7 @@ impl WaterBindings {
                 water.scene.id(),
                 water.sky.id(),
                 water.biome.texture_view.id(),
+                water.palette.texture_view.id(),
             );
             let stage = if *msaa == Msaa::Sample4 {
                 WaterStage::Resolve
@@ -353,7 +371,7 @@ impl WaterBindings {
                     (1, depth),
                     (2, water.scene.as_entire_binding()),
                     (105, &water.biome.texture_view),
-                    (106, &water.biome.sampler),
+                    (106, &water.palette.texture_view),
                     (111, water.sky.as_entire_binding()),
                 )),
             );

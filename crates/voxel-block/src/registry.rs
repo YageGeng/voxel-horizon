@@ -58,6 +58,16 @@ impl BlockDef {
     /// Highest block-light level supported by propagation and the vertex format.
     pub const MAX_LIGHT: u8 = 15;
 
+    /// Returns the species in state order when a sprite alone defines each state.
+    /// Orientation and connectivity properties must never split inventory stacks.
+    #[must_use]
+    pub fn sprite_variants(&self) -> Option<&[String]> {
+        match self.properties.as_slice() {
+            [(property, values)] if property == "source_sprite" => Some(values),
+            _ => None,
+        }
+    }
+
     /// Decodes the value index of every property for state offset
     /// `offset`, in property order.
     fn value_indices(&self, offset: usize) -> impl Iterator<Item = usize> {

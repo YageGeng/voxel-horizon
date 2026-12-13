@@ -87,7 +87,7 @@ impl Terrain {
         self.tiles.ready(key).map(|tile| Arc::clone(&tile.biomes))
     }
 
-    /// Retain only the small classification and tint arrays when the heavy tile is evicted.
+    /// Retain only the small classification array when the heavy tile is evicted.
     pub(crate) fn biome_tile(&self, pos: ChunkPos) -> Arc<BiomeTile> {
         Arc::clone(&self.tile(pos).biomes)
     }

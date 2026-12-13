@@ -1,4 +1,4 @@
-//! Present authoritative colors without enabling world generation on a client.
+//! Pair authoritative biome IDs with the loaded palette without generating terrain on a client.
 use crate::eye::RenderAnchor;
 use bevy::prelude::*;
 use voxel_render::{BiomeMap, BiomeWindow};
@@ -8,10 +8,19 @@ use voxel_world::ChunkMap;
 pub(crate) fn paint_biomes(
     anchor: RenderAnchor<'_, '_>,
     chunks: Res<'_, ChunkMap>,
+    generator: Option<Res<'_, voxel_world::Generator>>,
     map: Res<'_, BiomeMap>,
     mut images: ResMut<'_, Assets<Image>>,
     mut window: ResMut<'_, BiomeWindow>,
 ) {
+    // The terrain generator supplies pack configuration only. Local and remote
+    // renderers both use the authoritative biome IDs without sampling climate.
+    if map.is_changed() || generator.as_ref().is_some_and(|g| g.is_changed()) {
+        let palette = generator
+            .as_ref()
+            .and_then(|g| g.config().biome_colors.as_ref());
+        map.set_palette(&mut images, |kind| palette.map(|p| p[kind].into()));
+    }
     if let Some(anchor) = anchor.chunk() {
         window.follow(
             anchor.0.xz(),

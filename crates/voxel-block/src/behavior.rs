@@ -56,6 +56,10 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub needs_support: bool,
+    /// Named sprite variants held by the face above instead of the floor.
+    #[serde(default)]
+    #[builder(default)]
+    pub ceiling_sprites: Vec<String>,
     /// Lies loose on the ground, like a pebble: using it picks it up by hand, and its item
     /// is set down only deliberately, with Shift held, on the top of a block.
     #[serde(default)]
@@ -153,6 +157,8 @@ pub(crate) struct BlockBehavior {
     chest: bool,
     crafting_table: bool,
     needs_support: bool,
+    /// Indexed by state offset; ordinary plants and torches allocate no table.
+    ceiling: Box<[bool]>,
     loose: bool,
 }
 
@@ -186,6 +192,27 @@ impl BlockBehavior {
             .as_deref()
             .map(|name| Property::resolve(def, name, Self::ATTACH))
             .transpose()?;
+        // Resolve per-species exceptions once, keeping support checks free of string lookups.
+        let mut ceiling = Vec::new();
+        if !file.ceiling_sprites.is_empty() {
+            let sprites = def.sprite_variants().filter(|_| file.needs_support && attach.is_none())
+                .ok_or_else(|| RegistryError::BadBehavior {
+                    block: def.name.to_string(),
+                    reason: "ceiling_sprites requires a supported sprite block without attach".into(),
+                })?;
+            ceiling.resize(sprites.len(), false);
+            for name in &file.ceiling_sprites {
+                let flag = sprites
+                    .iter()
+                    .position(|s| s == name)
+                    .and_then(|i| ceiling.get_mut(i))
+                    .ok_or_else(|| RegistryError::BadBehavior {
+                        block: def.name.to_string(),
+                        reason: format!("unknown ceiling sprite {name}"),
+                    })?;
+                *flag = true;
+            }
+        }
         let links = if let Some(tag) = &file.connects_to {
             // Neighbor updates rewrite every side, so a user toggle needs its own property.
             if let Some(property) = file.toggle.as_deref()
@@ -242,6 +269,7 @@ impl BlockBehavior {
             .chest(file.chest)
             .crafting_table(file.crafting_table)
             .needs_support(file.needs_support)
+            .ceiling(ceiling.into_boxed_slice())
             .loose(file.loose)
             .build())
     }
@@ -401,15 +429,36 @@ impl BlockRegistry {
         self.support(id).is_some()
     }
 
+    /// Apply the same support rule to local previews, staged edits and newly loaded seams.
+    /// Unknown terrain is provisional until its chunk arrives.
+    pub fn is_supported(
+        &self,
+        id: BlockId,
+        neighbor: impl FnOnce(Face) -> Option<BlockId>,
+    ) -> bool {
+        self.support(id).is_none_or(|(side, support)| {
+            neighbor(side).is_none_or(|holder| {
+                self.state(holder).is_face_sturdy(side.opposite(), support)
+            })
+        })
+    }
+
     /// The side of the cell whose neighbor holds this state, and how much of that
     /// neighbor's face toward it must be sturdy; `None` for states that need no holder.
     #[must_use]
     pub fn support(&self, id: BlockId) -> Option<(Face, SupportType)> {
-        let behavior = self.block_of(id).behavior.as_ref()?;
+        let def = self.block_of(id);
+        let behavior = def.behavior.as_ref()?;
         let Some(p) = &behavior.attach else {
-            return behavior
-                .needs_support
-                .then_some((Face::Down, SupportType::Full));
+            // Stand on a sturdy top or hang from a sturdy underside, using the same
+            // rule for placement and for later edits to the holder.
+            let offset = usize::from(id.0 - def.first_state.0);
+            let side = if behavior.ceiling.get(offset) == Some(&true) {
+                Face::Up
+            } else {
+                Face::Down
+            };
+            return behavior.needs_support.then_some((side, SupportType::Full));
         };
         let value = p.indices.iter().position(|&i| i == p.digit(id))?;
         Some(match BlockBehavior::ATTACH_SIDES.get(value)? {

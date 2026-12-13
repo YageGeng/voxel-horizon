@@ -6,6 +6,8 @@ use voxel_block::{BlockId, BlockRegistry};
 #[derive(TypedBuilder)]
 pub(super) struct Palette {
     pub rock: BlockId,
+    /// Expanded once per pack for constant-time lookup at any signed world height.
+    pub strata: Box<[BlockId]>,
     pub earth: BlockId,
     pub grass: BlockId,
     pub sand: BlockId,
@@ -51,6 +53,26 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
                 .ok_or_else(|| missing(&name.to_string()))
         };
         let roles = &config.blocks;
+        // A sequence never needs more layers than the entire supported world height.
+        let mut strata = Vec::new();
+        for band in &roles.strata {
+            let count = usize::from(band.thickness.get());
+            if strata.len() + count
+                > voxel_chunk::SkyScan::LAYERS
+                    * voxel_chunk::Chunk::SIZE as usize
+            {
+                return Err(WorldgenError::InvalidSettings {
+                    details: "strata exceed the world height".into(),
+                });
+            }
+            let id = role(&band.block)?;
+            if !blocks.state(id).solid {
+                return Err(WorldgenError::InvalidSettings {
+                    details: format!("stratum {} must be solid", band.block),
+                });
+            }
+            strata.extend(std::iter::repeat_n(id, count));
+        }
         let water = match &roles.water {
             Some(name) => role(name)?,
             None if config.sea_level.is_some() => {
@@ -73,13 +95,10 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
         let sprites = match flora {
             None => None,
             Some(definition) => {
-                let [(property, variants)] = definition.properties.as_slice()
-                else {
-                    return Err(missing("source_sprite"));
-                };
-                if property != "source_sprite" {
-                    return Err(missing("source_sprite"));
-                }
+                // Bind the same ordered species that the item registry uses for harvests.
+                let variants = definition
+                    .sprite_variants()
+                    .ok_or_else(|| missing("source_sprite"))?;
                 Some((definition.first_state, variants))
             },
         };
@@ -103,6 +122,7 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
         let dead_bush = plant("DeadBush")?;
         Ok(Self::builder()
             .rock(role(&roles.stone)?)
+            .strata(strata.into_boxed_slice())
             .earth(role(&roles.dirt)?)
             .grass(role(&roles.grass)?)
             .sand(role(&roles.sand)?)
@@ -189,6 +209,7 @@ impl Palette {
         ]
         .into_iter()
         .chain(self.ores.iter().copied())
+        .chain(self.strata.iter().copied())
         .chain(self.loose)
         .chain(self.flowers)
         .chain(self.grasses)

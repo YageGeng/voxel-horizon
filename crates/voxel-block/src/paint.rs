@@ -35,7 +35,8 @@ impl Paint {
     }
 
     /// Packs the palette entry uploaded for shaders: RGB in bytes 0-2, the shade switch in
-    /// bit 24 and the [`BiomeTint`](crate::BiomeTint) code (zero for none) in bits 25-26.
+    /// bit 24 and the [`BiomeTint`](crate::BiomeTint) code in bits 25-27.
+    /// The three-bit role identifies a palette column or turf, without storing a location.
     #[must_use]
     pub fn packed(self) -> u32 {
         let [r, g, b] = self.tint.map(u32::from);
@@ -170,5 +171,11 @@ mod tests {
             biome: None,
         };
         assert_eq!(paint.packed(), 0x0103_0201);
+        // The soil marker is independent of the palette role shared with grass.
+        let turf = Paint {
+            biome: Some(crate::BiomeTint::Turf),
+            ..paint
+        };
+        assert_eq!(turf.packed(), 0x0b03_0201);
     }
 }

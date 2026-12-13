@@ -6,13 +6,13 @@ use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
-use voxel_assets::Items;
+use voxel_assets::{ItemModelId, Items};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_inventory::Item;
 use voxel_mesh::MeshBuffers;
 use voxel_render::{ItemSurface, MeshBuffersExt};
 
-use super::lighting::ItemLight;
+use super::{DropPlayback, lighting::ItemLight};
 use voxel_world::DroppedItem;
 
 /// The GPU model of one item and the poses it takes in each context.
@@ -54,9 +54,9 @@ impl ItemPose for DisplayTransform {
     }
 }
 
-/// Models built so far in this session, keyed by item.
+/// Models built so far in this session, shared across visually identical items.
 #[derive(Default, Resource)]
-pub struct ItemModels(HashMap<Item, ItemVisual>);
+pub struct ItemModels(HashMap<ItemModelId, ItemVisual>);
 
 /// Builds and caches item models from the loaded pack's registry.
 #[derive(SystemParam)]
@@ -69,14 +69,15 @@ pub struct ItemRenderer<'w> {
 impl ItemRenderer<'_> {
     /// The shared model of `item`, built on first use; `None` for items not in the pack.
     pub fn visual(&mut self, item: Item) -> Option<ItemVisual> {
-        if let Some(visual) = self.models.0.get(&item) {
-            return Some(visual.clone());
-        }
         let Some(def) = self.items.0.get(item) else {
             tracing::debug!("item {:?} is not in the loaded pack", item);
             return None;
         };
-        let geometry = MeshBuffers::from(&def.model);
+        // A new species with the same geometry and poses reuses the existing GPU mesh.
+        if let Some(visual) = self.models.0.get(&def.model_id) {
+            return Some(visual.clone());
+        }
+        let geometry = MeshBuffers::from(def.model.as_ref());
         tracing::debug!(
             "built item model for {} with {} faces",
             def.name,
@@ -90,14 +91,18 @@ impl ItemRenderer<'_> {
             ),
             surface: ItemSurface(def.model.layer),
         };
-        self.models.0.insert(item, visual.clone());
+        self.models.0.insert(def.model_id, visual.clone());
         Some(visual)
     }
 }
 
 /// A dropped stack's model pose relative to its physical box.
 #[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct GroundPose(pub(crate) Transform);
+pub(crate) struct GroundPose {
+    model: Transform,
+    /// Smooth the transition to and from idle bobbing without moving the collision box.
+    lift: f32,
+}
 
 impl From<DisplayTransform> for GroundPose {
     /// Applies the model's `ground` pose, then lifts or lowers the scaled model so its bottom
@@ -105,7 +110,10 @@ impl From<DisplayTransform> for GroundPose {
     fn from(display: DisplayTransform) -> Self {
         let mut pose = display.pose();
         pose.translation.y += 0.5 * (pose.scale.y - 1.);
-        Self(pose)
+        Self {
+            model: pose,
+            lift: 0.,
+        }
     }
 }
 
@@ -114,24 +122,40 @@ impl ItemModels {
     pub(super) fn animate(
         time: Res<'_, Time>,
         fixed: Res<'_, Time<Fixed>>,
+        real: Res<'_, Time<Real>>,
         mut drops: Query<
             '_,
             '_,
-            (&DroppedItem, &mut Transform, Option<&GroundPose>),
+            (
+                &DroppedItem,
+                &mut Transform,
+                Option<&mut GroundPose>,
+                Option<&DropPlayback>,
+            ),
         >,
     ) {
-        let time = time.elapsed_secs();
+        let now = real.elapsed_secs_f64();
         let fraction = fixed.overstep_fraction();
-        for (item, mut transform, pose) in &mut drops {
-            let mut center = item.interpolated_position(fraction);
-            if item.at_rest() {
-                center.y += 0.025 * (1. + (time * 2.4).sin());
-            }
-            let body = Transform::from_translation(center)
-                .with_rotation(Quat::from_rotation_y(time * 1.8))
+        // Share the spin and bob phase; ease into the bob to avoid a jump at touchdown.
+        let rotation = Quat::from_rotation_y(time.elapsed_secs() * 1.8);
+        let bob = 0.025 * (1. + (time.elapsed_secs() * 2.4).sin());
+        let blend = 1. - (-time.delta_secs() * 20.).exp();
+        for (item, mut transform, pose, playback) in &mut drops {
+            let (center, resting) = match playback {
+                Some(history) => history.sample(now),
+                None => (item.interpolated_position(fraction), item.at_rest()),
+            };
+            let mut body = Transform::from_translation(center)
+                .with_rotation(rotation)
                 .with_scale(Vec3::splat(DroppedItem::SIZE));
-            // Apply the model pose after spinning the body so its offset rotates with it.
-            *transform = pose.map_or(body, |pose| body * pose.0);
+            // Rotate the authored ground offset with the model, never the physical center.
+            if let Some(mut pose) = pose {
+                let target = if resting { bob } else { 0. };
+                pose.lift += (target - pose.lift) * blend;
+                body.translation.y += pose.lift;
+                body = body * pose.model;
+            }
+            *transform = body;
         }
     }
 

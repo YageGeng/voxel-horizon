@@ -9,7 +9,7 @@ use std::{
 use bevy::{ecs::system::RunSystemOnce, prelude::*, state::app::StatesPlugin};
 use voxel_assets::{Blocks, ContentRules};
 use voxel_block::BlockId;
-use voxel_chunk::ChunkPos;
+use voxel_chunk::{CellEdit, ChunkPos};
 use voxel_state::{GameState, WorldSeed};
 use voxel_world::{
     ChunkData, ChunkEdited, ChunkMap, ChunkRevision, Level, NeedsMesh,
@@ -162,7 +162,7 @@ fn committed_delta_persists_in_a_fresh_app() {
     let delta = published.first().unwrap();
     assert_eq!(
         (delta.pos, delta.rev, delta.edits.as_slice()),
-        (pos, expected, &[(local, stone)][..])
+        (pos, expected, &[(local, CellEdit::Set(stone))][..])
     );
 
     world.trigger(SaveWorld { wait: true });
@@ -231,8 +231,8 @@ fn propagated_support_edits_publish_each_changed_chunk_once() {
             .read(world.resource::<Messages<ChunkEdited>>())
             .map(|edit| (edit.pos, edit.rev, edit.edits.as_slice()))
             .collect();
-        let support_edit = (support_local, BlockId::AIR);
-        let flower_edit = (flower_local, BlockId::AIR);
+        let support_edit = (support_local, CellEdit::Set(BlockId::AIR));
+        let flower_edit = (flower_local, CellEdit::Set(BlockId::AIR));
         if support_pos == flower_pos {
             assert_eq!(
                 entries,
@@ -504,5 +504,236 @@ fn mixed_views_deduplicate_overlap_and_track_radius_changes() {
             app.world().resource::<StreamingStats>().queued,
             union.len()
         );
+    }
+}
+
+/// Removing a grass block at a chunk seam must drop the actual flower exactly once.
+#[test]
+fn breaking_a_holder_drops_the_supported_species_across_chunks() {
+    use voxel_world::{DroppedItem, EditError, ReadVoxels};
+    let mut app = headless_app();
+    let holder = IVec3::new(3, 223, 2);
+    let plant = holder + IVec3::Y;
+    app.world_mut().spawn((
+        StreamingAnchor,
+        Transform::from_translation(holder.as_vec3()),
+    ));
+    await_chunks(
+        &mut app,
+        &[
+            ChunkPos::from_world(holder).0,
+            ChunkPos::from_world(plant).0,
+        ],
+    );
+    let blocks = &app.world().resource::<Blocks>().0;
+    let state =
+        |name| blocks.default_state(blocks.block_by_name(name).unwrap());
+    let grass = state("veloren_grass");
+    let flower = blocks
+        .with_property(state("veloren_flora"), "source_sprite", "BlueFlower")
+        .unwrap();
+    let expected = app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(flower)
+        .unwrap();
+    app.world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain.set_block(holder, grass).unwrap();
+            terrain.set_block(plant, flower).unwrap();
+            terrain.set_block(holder, BlockId::AIR).unwrap();
+            assert_eq!(terrain.block(plant), Some(BlockId::AIR));
+            assert!(matches!(
+                terrain.set_block(plant, flower),
+                Err(EditError::Unsupported(_))
+            ));
+        })
+        .unwrap();
+    let world = app.world_mut();
+    let drop = world.query::<&DroppedItem>().single(world).unwrap();
+    assert_eq!(drop.stack(), voxel_inventory::ItemStack::new(expected, 1));
+    // A session without a save must retain the indirect edit through eviction.
+    let above = ChunkPos::from_world(plant).0;
+    let anchor = world
+        .query_filtered::<Entity, With<StreamingAnchor>>()
+        .single(world)
+        .unwrap();
+    let away = holder + IVec3::X * 512;
+    world.get_mut::<Transform>(anchor).unwrap().translation = away.as_vec3();
+    await_chunks(&mut app, &[ChunkPos::from_world(away).0]);
+    assert!(!app.world().resource::<ChunkMap>().0.contains_key(&above));
+    app.world_mut()
+        .get_mut::<Transform>(anchor)
+        .unwrap()
+        .translation = holder.as_vec3();
+    await_chunks(&mut app, &[above, ChunkPos::from_world(holder).0]);
+    let world = app.world_mut();
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(terrain.block(plant), Some(BlockId::AIR));
+            terrain.set_block(plant + IVec3::X, grass).unwrap();
+        })
+        .unwrap();
+    assert_eq!(
+        world
+            .query::<&DroppedItem>()
+            .iter(world)
+            .map(|d| u32::from(d.stack().count))
+            .sum::<u32>(),
+        1
+    );
+}
+
+/// A single edit can break support on opposite sides. Only the aquatic sprite
+/// detaches from its water cell, including on the mirror replaying the delta.
+#[test]
+fn hanging_and_submerged_sprites_detach_without_removing_water() {
+    use voxel_chunk::{CellVisual, Chunk};
+    use voxel_world::{DroppedItem, RemoteChunks};
+    let mut app = headless_app();
+    let holder = IVec3::new(4, 228, 3);
+    let (pos, local) = ChunkPos::from_world(holder);
+    let water_cell = ChunkPos::from_world(holder + IVec3::Y).1;
+    let ceiling_cell = ChunkPos::from_world(holder - IVec3::Y).1;
+    app.world_mut().spawn((
+        StreamingAnchor,
+        Transform::from_translation(holder.as_vec3()),
+    ));
+    await_chunks(&mut app, &[pos]);
+    let world = app.world_mut();
+    let blocks = &world.resource::<Blocks>().0;
+    let state =
+        |name| blocks.default_state(blocks.block_by_name(name).unwrap());
+    let flora = state("veloren_flora");
+    let seagrass = blocks
+        .with_property(flora, "source_sprite", "Seagrass")
+        .unwrap();
+    let hanging = blocks
+        .with_property(flora, "source_sprite", "CeilingMushroom")
+        .unwrap();
+    let water = state("water");
+    let mut plane = Box::new([CellVisual::Plain; Chunk::VOLUME]);
+    plane[water_cell.index()] = CellVisual::Submerged(seagrass);
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    chunk.set(local, state("stone"));
+    chunk.set(water_cell, water);
+    chunk.set(ceiling_cell, hanging);
+    let initial = Arc::new(chunk.with_visuals(plane));
+    let entity = world.resource::<ChunkMap>().0[&pos];
+    world.get_mut::<ChunkData>(entity).unwrap().0 = Arc::clone(&initial);
+    let mut cursor = world
+        .resource::<Messages<ChunkEdited>>()
+        .get_cursor_current();
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain.set_block(holder, BlockId::AIR).unwrap();
+        })
+        .unwrap();
+    let chunk = &world.get::<ChunkData>(entity).unwrap().0;
+    assert_eq!(chunk.get(ceiling_cell), BlockId::AIR);
+    assert_eq!(chunk.get(water_cell), water);
+    assert!(chunk.visuals().is_none());
+    let mut peer = World::new();
+    peer.init_resource::<ChunkMap>();
+    RemoteChunks(&mut peer).install_snapshot(pos, ChunkRevision(0), initial);
+    let edits: Vec<_> = cursor
+        .read(world.resource::<Messages<ChunkEdited>>())
+        .flat_map(|event| &event.edits)
+        .map(|&(p, edit)| (p.index() as u16, edit))
+        .collect();
+    assert_eq!(edits.len(), 3);
+    assert!(
+        edits.contains(&(water_cell.index() as u16, CellEdit::RemoveOverlay))
+    );
+    assert!(RemoteChunks(&mut peer).apply_delta(
+        pos,
+        ChunkRevision(0),
+        ChunkRevision(1),
+        &edits
+    ));
+    let mirrored = peer.resource::<ChunkMap>().0[&pos];
+    assert_eq!(&peer.get::<ChunkData>(mirrored).unwrap().0, chunk);
+    let items = &world.resource::<voxel_assets::Items>().0;
+    let expected = [hanging, seagrass].map(|id| items.block_drop(id).unwrap());
+    let actual: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .map(|d| d.stack().item)
+        .collect();
+    assert_eq!(actual.len(), 2);
+    assert!(expected.iter().all(|i| actual.contains(i)));
+}
+
+/// A missing neighbor during the break defers a support check until that layer arrives.
+#[test]
+fn late_flower_layer_rechecks_an_already_removed_holder() {
+    use voxel_chunk::Chunk;
+    use voxel_world::{ChunkCoord, DroppedItem, ReadVoxels};
+    let mut app = headless_app();
+    app.update();
+    let blocks = &app.world().resource::<Blocks>().0;
+    let state =
+        |name| blocks.default_state(blocks.block_by_name(name).unwrap());
+    let flower = blocks
+        .with_property(state("veloren_flora"), "source_sprite", "BlueFlower")
+        .unwrap();
+    let grass = state("grass");
+    let holder = IVec3::new(1, 223, 2);
+    let above = holder + IVec3::Y;
+    let load = |app: &mut App, cell: IVec3, id| {
+        let (pos, p) = ChunkPos::from_world(cell);
+        let mut chunk = Chunk::Uniform(BlockId::AIR);
+        chunk.set(p, id);
+        let entity = app
+            .world_mut()
+            .spawn((ChunkCoord(pos), ChunkData(Arc::new(chunk))))
+            .id();
+        app.world_mut()
+            .resource_mut::<ChunkMap>()
+            .0
+            .insert(pos, entity);
+        app.update();
+    };
+    load(&mut app, holder, grass);
+    app.world_mut()
+        .run_system_once(move |mut t: VoxelWorld<'_, '_>| {
+            t.set_block(holder, BlockId::AIR)
+        })
+        .unwrap()
+        .unwrap();
+    load(&mut app, above, flower);
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .run_system_once(move |t: VoxelWorld<'_, '_>| t.block(above))
+            .unwrap(),
+        Some(BlockId::AIR)
+    );
+    let dropped = world.query::<&DroppedItem>().single(world).unwrap().stack();
+    assert_eq!(
+        Some(dropped.item),
+        world.resource::<voxel_assets::Items>().0.block_drop(flower)
+    );
+}
+
+/// The old bare names denote specific species even if later content sorts before them.
+#[test]
+fn legacy_stacks_rewrite_to_stable_species_names() {
+    use voxel_world::{ItemNames, SavedStack};
+    let app = headless_app();
+    let names = ItemNames(&app.world().resource::<voxel_assets::Items>().0);
+    for (family, species) in
+        [("veloren_decor", "anvil"), ("veloren_flora", "shortgrass")]
+    {
+        let old = SavedStack {
+            item: format!("horizon:{family}"),
+            count: 3,
+            components: default(),
+        };
+        let stack = names.load(&old).unwrap();
+        let saved = names.save(stack).unwrap();
+        assert_eq!(saved.item, format!("horizon:{family}/{species}"));
+        assert_eq!(names.load(&saved), Some(stack));
     }
 }

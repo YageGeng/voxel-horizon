@@ -158,6 +158,7 @@ fn messages_roundtrip() {
             remaining: 12,
         },
         ControlS2C::DropSpawned {
+            server_tick: Tick(13),
             id: id_drop,
             stack,
             position: [1.; 3],
@@ -319,7 +320,10 @@ fn messages_roundtrip() {
             .pos([-2, 1, 0])
             .base_rev(80)
             .new_rev(81)
-            .edits(vec![(700, 256)])
+            .edits(vec![
+                (700, voxel_chunk::CellEdit::Set(voxel_block::BlockId(256))),
+                (701, voxel_chunk::CellEdit::RemoveOverlay),
+            ])
             .build(),
     ));
     roundtrip(DatagramS2C::WorldSnapshot {

@@ -9,10 +9,10 @@ use std::{
 };
 use typed_builder::TypedBuilder;
 use voxel_block::BlockId;
-use voxel_chunk::{CellVisual, Chunk};
+use voxel_chunk::{Chunk, VisualStorage};
 
-/// Palette and indices plus an optional tagged, four-byte-per-cell appearance plane.
-pub const MAX_UNCOMPRESSED_CHUNK_BYTES: usize = 4 + 8 * Chunk::VOLUME;
+/// Two palette headers and an overlay count plus at most four bytes per overlay.
+pub const MAX_UNCOMPRESSED_CHUNK_BYTES: usize = 6 + 8 * Chunk::VOLUME;
 
 /// Baseline for one chunk in a particular subscription.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
@@ -37,7 +37,8 @@ pub struct ChunkDelta {
     pub pos: [i32; 3],
     pub base_rev: u64,
     pub new_rev: u64,
-    pub edits: Vec<(u16, u16)>,
+    /// Indexed operations preserve the difference between state and overlay edits.
+    pub edits: Vec<(u16, voxel_chunk::CellEdit)>,
 }
 
 impl ChunkSnapshot {
@@ -85,12 +86,10 @@ impl ChunkSnapshot {
         };
         let mut raw =
             Vec::with_capacity(2 + palette.len() * 2 + indices.len() * width);
-        // Zero is not a valid palette count. Use it to introduce the appearance plane.
+        // Zero introduces the optional sparse list before the block palette.
         if let Some(visuals) = chunk.visuals() {
             raw.extend_from_slice(&0u16.to_le_bytes());
-            raw.extend(
-                visuals.iter().flat_map(|&v| u32::from(v).to_le_bytes()),
-            );
+            visuals.encode(&mut raw);
         }
         raw.extend_from_slice(&(palette.len() as u16).to_le_bytes());
         for id in &palette {
@@ -131,28 +130,21 @@ impl ChunkSnapshot {
         if raw.len() != expected || !inflater.into_inner().is_empty() {
             return Err(InvalidChunk("incorrect length or trailing zlib data"));
         }
-        // Decode appearances only after checking the zlib bounds. Reject invalid overlay IDs.
-        let (visuals, raw) = if let Some(rest) = raw.strip_prefix(&[0, 0]) {
-            let (plane, rest) = rest
-                .split_at_checked(Chunk::VOLUME * 4)
-                .ok_or(InvalidChunk("truncated appearances"))?;
-            let mut visuals = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-            for (slot, &bytes) in
-                visuals.iter_mut().zip(plane.as_chunks::<4>().0)
-            {
-                *slot = CellVisual::try_from(u32::from_le_bytes(bytes))
-                    .map_err(InvalidChunk)?;
-                if matches!(*slot,CellVisual::Submerged(BlockId(id)) if id>max_block_id)
-                {
-                    return Err(InvalidChunk("unknown underwater sprite"));
-                }
-            }
-            (Some(visuals), rest)
+        // Decode only occupied indices and validate the entire list before use.
+        let mut raw = raw.as_slice();
+        let visuals = if let Some(rest) = raw.strip_prefix(&[0, 0]) {
+            raw = rest;
+            Some(
+                VisualStorage::decode(&mut raw, |id| {
+                    (id != 0 && id <= max_block_id).then_some(BlockId(id))
+                })
+                .map_err(InvalidChunk)?,
+            )
         } else {
-            (None, raw.as_slice())
+            None
         };
         let with_visuals = |chunk: Chunk| match visuals {
-            Some(values) => chunk.with_visuals(values),
+            Some(values) => chunk.with_overlays(values),
             None => chunk,
         };
         let (count, body) = raw

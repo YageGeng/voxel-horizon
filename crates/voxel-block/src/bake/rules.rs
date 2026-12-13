@@ -120,8 +120,8 @@ impl BlockBaker<'_> {
                 .build();
             state.faces =
                 StateModel::from_parts(matching.iter().map(|rule| &rule.part));
-            // Shared cutouts use one species tint. Terrain RGB travels in
-            // the generated cell data and does not consume registry slots.
+            // A species swatch stays fixed on every copy of its shared cutout.
+            // Biome-tinted materials use the separate renderer palette.
             if let [("source_sprite", _)] = values.as_slice()
                 && let Some(&tint) = self.data.tints.get(offset)
                 && let StateModel::Fixed(faces) = &mut state.faces

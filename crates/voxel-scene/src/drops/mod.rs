@@ -1,6 +1,7 @@
 //! Presentation for active ground stacks.
 
 mod lighting;
+mod playback;
 mod render;
 
 use bevy::prelude::*;
@@ -11,6 +12,7 @@ use voxel_world::{DropSimPlugin, DropSync, StreamingSet};
 use crate::lighting::ChunkLightingPlugin;
 use lighting::ItemLight;
 pub use lighting::LightFrom;
+pub use playback::DropPlayback;
 pub use render::{ItemModels, ItemPose, ItemRenderer, ItemVisual};
 
 /// Installs simulation and rendering for dropped items, sharing the item models with held items.
@@ -28,11 +30,12 @@ impl Plugin for DroppedItemPlugin {
             .add_systems(
                 Update,
                 (
-                    ItemModels::animate,
+                    // Attach first so newly spawned tools use their model pose on frame one.
                     ItemModels::attach
                         .run_if(resource_exists::<VoxelMaterials>)
                         .run_if(resource_exists::<Assets<Mesh>>)
                         .run_if(resource_exists::<voxel_assets::Items>),
+                    ItemModels::animate,
                 )
                     .chain()
                     .after(DropSync)

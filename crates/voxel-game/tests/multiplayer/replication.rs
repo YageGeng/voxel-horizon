@@ -167,7 +167,7 @@ impl Replica {
             .pos([0; 3])
             .base_rev(base)
             .new_rev(next)
-            .edits(vec![(0, state)])
+            .edits(vec![(0, voxel_chunk::CellEdit::Set(BlockId(state)))])
             .build();
         self.server
             .send_stream(ConnectionId(0), StreamS2C::ChunkDelta(delta))
@@ -433,6 +433,7 @@ fn ordered_stack_changes_and_reordered_poses() {
         .send_control(
             conn,
             ControlS2C::DropSpawned {
+                server_tick: Tick(0),
                 id,
                 stack,
                 position: [8.; 3],
@@ -764,4 +765,105 @@ fn reopened_column_rejects_old_streams_and_accepts_early_new_frames() {
         replica.client.app.update();
     }
     assert_eq!(replica.block(), BlockId::AIR);
+}
+
+/// A 128 Hz client should render steady flight between the server's 20 Hz snapshots,
+/// even when one datagram is lost and the stack count changes during the flight.
+#[test]
+fn drop_playback_keeps_authority_and_renders_between_packets() {
+    use voxel_world::DroppedItem;
+
+    let mut replica = Replica::join(Client::configured(|app| {
+        app.add_plugins(voxel_scene::DroppedItemPlugin);
+    }));
+    let app = &mut replica.client.app;
+    let item = app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .iter()
+        .find(|def| def.item.max_stack_size() >= 2)
+        .unwrap()
+        .item;
+    let stack = WireItemStack::from(voxel_inventory::ItemStack::new(item, 2));
+    let id = NetEntityId(91);
+    let conn = ConnectionId(0);
+    let velocity = [4., 0., 0.];
+    replica
+        .server
+        .send_control(
+            conn,
+            ControlS2C::DropSpawned {
+                server_tick: Tick(0),
+                id,
+                stack,
+                position: [4., 8., 4.],
+                velocity,
+            },
+        )
+        .unwrap();
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 128.),
+    ));
+    let mut server_x = 4.;
+    let mut frames = Vec::new();
+    for frame in 1..=96 {
+        // A 50 ms timer sampled by a 64 Hz server alternates between three and four ticks.
+        if frame % 2 == 0
+            && frame * 20 / 128 != (frame - 2) * 20 / 128
+            && frame != 52
+        {
+            server_x = 4. + frame as f32 / 32.;
+            let pose = DropPose::builder()
+                .id(id)
+                .position([server_x, 8., 4.])
+                .velocity(velocity)
+                .build();
+            replica
+                .server
+                .send_datagram(
+                    conn,
+                    DatagramS2C::DropsSnapshot {
+                        server_tick: Tick(frame / 2),
+                        drops: vec![pose],
+                    },
+                )
+                .unwrap();
+        }
+        if frame == 40 {
+            replica
+                .server
+                .send_control(
+                    conn,
+                    ControlS2C::DropUpdated {
+                        id,
+                        stack: WireItemStack { count: 1, ..stack },
+                    },
+                )
+                .unwrap();
+        }
+        app.update();
+        let world = app.world_mut();
+        let (drop, transform) = world
+            .query::<(&DroppedItem, &Transform)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(drop.position().x, server_x);
+        assert_eq!(drop.stack().count, if frame < 40 { 2 } else { 1 });
+        assert!((transform.scale.x - DroppedItem::SIZE).abs() < 1e-5);
+        // Include the launch frame so buffering cannot introduce a visible stall.
+        frames.push(transform.translation.x);
+    }
+    assert!(frames[0] > 4.);
+    let steps = frames.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+    let frozen = steps.iter().filter(|&&dx| dx.abs() < 1e-5).count();
+    let largest = steps.iter().copied().fold(0., f32::max);
+    assert!(
+        steps.iter().all(|&dx| (0.015..0.05).contains(&dx)) &&
+        // Once primed, the steady 4 blocks/s stream should advance exactly 1/32 per frame.
+        steps[15..].iter().all(|&dx| (dx - 1. / 32.).abs() < 1e-5),
+        "{frozen}/{} stationary frames, largest step {largest} blocks",
+        steps.len()
+    );
 }

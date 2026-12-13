@@ -350,13 +350,21 @@ impl NetSession {
                 self.possessions.inventory(world, hotbar, slots, carried)?
             },
             ControlS2C::DropSpawned {
+                server_tick,
                 id,
                 stack,
                 position,
                 velocity,
-            } if self.epoch.is_some() => self
-                .possessions
-                .spawn(world, id, stack, position, velocity)?,
+            } if self.epoch.is_some() => self.possessions.spawn(
+                world,
+                server_tick,
+                stack,
+                voxel_protocol::DropPose::builder()
+                    .id(id)
+                    .position(position)
+                    .velocity(velocity)
+                    .build(),
+            )?,
             ControlS2C::DropUpdated { id, stack } => {
                 self.possessions.update(world, id, stack)?
             },

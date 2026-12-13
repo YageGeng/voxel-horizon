@@ -18,6 +18,7 @@ import voxel_render::classic::{classic_fog, classic_light, face_shade};
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
+import voxel_render::voxel_biome::biome_color;
 import super::voxel_normal::surface_normal;
 import super::voxel_sun::{beyond_shadows, daylight, sun_visible};
 import voxel_render::cell_light::{LAMP_COLOR, LightShares, illuminate_cell, lamp_dim, light_shares, relative_exposure};
@@ -149,6 +150,16 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     @if(VERTEX_COLORS) {
         // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
         var pigment = in.color.rgb;
+        if in.biome != 0u {
+            // Integer wall planes belong to the block on their inner side.
+            // Subtract a whole column only after rounding the normal axis;
+            // sub-texel offsets disappear at distant world coordinates.
+            let normal = in.world_normal.xz;
+            let wall = round(in.world_position.xz) - step(vec2<f32>(0.5), normal);
+            let cell = select(in.world_position.xz, wall, abs(normal) > vec2<f32>(0.999));
+            let swatch = biome_color(cell, in.biome);
+            pigment = mix(pigment, swatch.rgb, swatch.a);
+        }
         // Earth shows beneath the grassy lip on steep banks. Derive its
         // irregular edge from the tile, so merged quads still repeat per cell.
         if in.color.a > 1.5 {
@@ -156,7 +167,8 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
             let lip = 0.18 + 0.31 * texel.g;
             let soil = vec3<f32>(0.115, 0.069, 0.044) * (0.65 + 1.7 * pigment.g);
             let cover = 1.0 - smoothstep(lip - 0.06, lip + 0.06, depth);
-            pigment = mix(soil, pigment, cover * max(vertex.world_normal.y + 1.0, 0.0));
+            // Bottom faces stay bare soil even when the item tilts in the player's hand.
+            pigment = mix(soil, pigment, select(cover, 0.0, in.color.a > 2.5));
         }
         modulation *= pigment;
         shaded = in.color.a > 0.5;

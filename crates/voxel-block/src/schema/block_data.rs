@@ -18,6 +18,8 @@ pub enum BiomeTint {
     Foliage = 2,
     /// Water surfaces.
     Water = 3,
+    /// Grass-tinted soil shares the grass swatch but also exposes an earthen edge.
+    Turf = 5,
 }
 
 /// Render layer of a block.

@@ -83,8 +83,8 @@ impl DropMotion {
         let at_ceiling = self.position.y >= high;
         self.position.y = self.position.y.clamp(low, high);
         if velocity.y < 0. && (hit.blocked.y || at_floor) {
+            // Keep the final swept segment visible until the next fixed step.
             self.velocity = None;
-            self.previous = self.position;
         } else {
             velocity = Vec3::select(hit.blocked, Vec3::ZERO, velocity);
             if at_ceiling {
@@ -159,6 +159,10 @@ impl DroppedItem {
         let registry = world.registry();
         let dt = time.delta_secs();
         for (id, mut item, indexed) in &mut drops {
+            // Collapse a finished landing once, after rendering the last partial step.
+            if item.at_rest() && item.motion.previous != item.motion.position {
+                item.motion.previous = item.motion.position;
+            }
             // A resting stack checks only its own cell, so dry stacks stay asleep cheaply.
             let in_fluid = view
                 .block(item.position().floor().as_ivec3())
