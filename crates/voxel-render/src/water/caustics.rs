@@ -38,7 +38,7 @@ use typed_builder::TypedBuilder;
 
 use super::WaterNormals;
 use crate::pipeline::FullscreenPass;
-use crate::{CameraEnvironment, DayTime, DayTimeVisuals};
+use crate::{CameraEnvironment, DayTimeVisuals, SkyFrame};
 
 /// Draws caustics on the underwater scene of this world camera; shader options insert it
 /// while water optics and caustics are on.
@@ -120,7 +120,8 @@ struct CausticResources<'w> {
     keys: Res<'w, ViewKeyCache>,
     normals: Option<Res<'w, WaterNormals>>,
     images: Res<'w, RenderAssets<GpuImage>>,
-    time: Option<Res<'w, DayTime>>,
+    // Render passes must follow the predicted sun even between server packets.
+    time: Option<Res<'w, SkyFrame>>,
 }
 
 impl CausticsPipeline {

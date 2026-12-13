@@ -17,7 +17,7 @@ use bevy_hanabi::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BakedFace, BlockId, BlockRegistry, BlockState, Paint};
-use voxel_render::{DayTimeVisuals, Daylight};
+use voxel_render::{DayTimeVisuals, Daylight, SkyFrame};
 use voxel_state::DayTime;
 
 /// One immutable texture of face records and eligible texels, plus lazy geometry by state.
@@ -290,12 +290,12 @@ pub(super) struct SurfaceModifier;
 impl SurfaceModifier {
     /// The sample that lights fragments the classic way while shaders are off: no sun
     /// direction, which a real sun never has, and [`DayTime::sky_factor`], 1 without a clock.
-    pub(super) fn classic_sunlight(time: Option<&DayTime>) -> Vec4 {
+    pub(super) fn classic_sunlight(time: Option<&SkyFrame>) -> Vec4 {
         Vec4::new(0., 0., 0., time.map_or(1., |time| time.sky_factor()))
     }
 
-    /// Sun direction and moonlit ambient strength from the world clock, with neutral noon for standalone scenes.
-    pub(super) fn sunlight(time: Option<&DayTime>) -> Vec4 {
+    /// Sun direction and moonlit ambient strength from the same sky frame as the shadow caster, with neutral noon for standalone scenes.
+    pub(super) fn sunlight(time: Option<&SkyFrame>) -> Vec4 {
         time.map_or(Vec3::Y.extend(0.), |time| {
             (time.sky_rotation() * Vec3::Y).extend(time.night())
         })

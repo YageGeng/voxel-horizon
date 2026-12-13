@@ -21,7 +21,7 @@ use typed_builder::TypedBuilder;
 use voxel_state::GameState;
 
 pub use daylight::{Daylight, SkyLight};
-pub use daytime::DayTimeVisuals;
+pub use daytime::{DayTimeVisuals, SkyFrame};
 pub use exposure::EyeAdaptation;
 pub(crate) use fog::VoidSkirt;
 pub use fog::{BorderFog, FogBuffer, FogSettings, HeightLayer, TerrainFog};

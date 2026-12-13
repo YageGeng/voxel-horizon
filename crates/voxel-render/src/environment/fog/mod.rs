@@ -10,12 +10,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
-use voxel_state::DayTime;
 
 pub use layers::{BorderFog, HeightLayer, TerrainFog};
 pub(crate) use void::VoidSkirt;
 
-use super::{CameraEnvironment, DayTimeVisuals};
+use super::{CameraEnvironment, DayTimeVisuals, SkyFrame};
 use crate::ShaderOptions;
 
 /// What the loaded world tells the fog: where its terrain ends and where its sea lies.
@@ -75,7 +74,8 @@ impl FogBuffer {
 #[derive(SystemParam)]
 pub(crate) struct FogInputs<'w, 's> {
     settings: Res<'w, FogSettings>,
-    time: Res<'w, DayTime>,
+    // Mist transitions share the phase used to light the fog.
+    time: Res<'w, SkyFrame>,
     options: Option<Res<'w, ShaderOptions>>,
     cameras: Query<'w, 's, (&'static Camera, &'static CameraEnvironment)>,
 }
@@ -135,10 +135,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(AssetPlugin::default())
             .init_asset::<ShaderBuffer>()
-            .insert_resource(DayTime {
-                ticks: 0,
-                advance: false,
-            })
+            .init_resource::<SkyFrame>()
             .add_systems(
                 Update,
                 FogBuffer::follow.run_if(

@@ -50,6 +50,8 @@ impl Default for DayTime {
 }
 
 impl DayTime {
+    /// Shared step for simulation ticks and client-side solar motion.
+    pub const TICK: std::time::Duration = std::time::Duration::from_millis(50);
     /// Game ticks in a day.
     pub const DAY: u64 = 24_000;
     /// The tick whose sun the scenery was tuned under; examples stop the clock here so

@@ -12,9 +12,9 @@ use bevy::light::NotShadowCaster;
 use bevy::math::Affine2;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use voxel_state::{DayTime, GameState};
+use voxel_state::GameState;
 
-use super::{CameraEnvironment, DayTimeVisuals};
+use super::{CameraEnvironment, DayTimeVisuals, SkyFrame};
 use crate::ShaderOptions;
 
 /// The dome of stars, the moon and the classic sun, with the materials whose color and phase
@@ -29,6 +29,18 @@ pub(crate) struct SkyDome {
     night: [Entity; 2],
     /// The classic sun, shown only while shaders are off and the sun is up.
     sun: Entity,
+    /// Keep the last visible state on this dome so a new world always refreshes it.
+    #[builder(default)]
+    appearance: Option<DomeAppearance>,
+}
+
+/// Only changes to these values need material or visibility work.
+#[derive(Clone, Copy, PartialEq, typed_builder::TypedBuilder)]
+pub(crate) struct DomeAppearance {
+    classic: bool,
+    show_sun: bool,
+    brightness: f32,
+    phase: u64,
 }
 
 impl SkyDome {
@@ -104,7 +116,7 @@ impl SkyDome {
     }
 
     /// The classic sun: a square of half-width [`Self::SUN_HALF`] at the sky frame's +Y,
-    /// toward which [`DayTime::sky_rotation`] turns the real sun, facing the dome's center.
+    /// toward which [`SkyFrame::sky_rotation`] turns the real sun, facing the dome's center.
     fn sun() -> Mesh {
         let half = Self::SUN_HALF;
         let corners = [
@@ -236,13 +248,10 @@ impl SkyDome {
         );
     }
 
-    /// Centers the dome on the active world camera every frame. When the clock or the
-    /// options changed, or the dome is new, it also turns the dome to the time of day, shows
-    /// the stars and the moon only while the stars are out and the classic sun only while
-    /// shaders are off and the sun is up, and updates the stars' brightness and the moon's
-    /// gain and phase when they change.
+    /// Center and rotate the dome every frame. Refresh visibility, brightness and
+    /// moon phase only when their displayed values or the dome change.
     pub(crate) fn follow(
-        time: Res<'_, DayTime>,
+        sky: Res<'_, SkyFrame>,
         options: Option<Res<'_, ShaderOptions>>,
         cameras: Query<
             '_,
@@ -250,30 +259,38 @@ impl SkyDome {
             (&Camera, &GlobalTransform),
             With<CameraEnvironment>,
         >,
-        dome: Single<'_, '_, (Ref<'_, Self>, &mut Transform)>,
+        dome: Single<'_, '_, (&mut Self, &mut Transform)>,
         mut parts: Query<'_, '_, &mut Visibility>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
-        let (dome, mut transform) = dome.into_inner();
+        let (mut dome, mut transform) = dome.into_inner();
         if let Some((_, camera)) =
             cameras.iter().find(|(camera, _)| camera.is_active)
         {
             transform.translation = camera.translation();
         }
-        let options_changed = options.as_ref().is_some_and(|o| o.is_changed());
-        if !time.is_changed() && !dome.is_added() && !options_changed {
+        // Horizon crossings are frame-sensitive even when the server clock is unchanged.
+        transform.rotation = sky.sky_rotation();
+        let classic = options.is_some_and(|options| options.classic);
+        let show_sun = classic && (transform.rotation * Vec3::Y).y > 0.;
+        let phase = sky.moon_phase();
+        let brightness = sky.star_brightness();
+        let appearance = DomeAppearance::builder()
+            .classic(classic)
+            .show_sun(show_sun)
+            .brightness(brightness)
+            .phase(phase)
+            .build();
+        if dome.appearance == Some(appearance) {
             return;
         }
-        let classic = options.is_some_and(|options| options.classic);
+        dome.appearance = Some(appearance);
         let (star_gain, moon_gain) = if classic {
             (Self::CLASSIC_GAIN, Self::CLASSIC_GAIN)
         } else {
             (Self::STAR_GAIN, Self::MOON_GAIN)
         };
-        let rotation = time.sky_rotation();
-        transform.rotation = rotation;
-        let star = time.star_brightness() * star_gain;
-        let sun_up = (rotation * Vec3::Y).y > 0.;
+        let star = brightness * star_gain;
         // While the stars are out the moon is below the horizon, so by day neither shows.
         let shown = |on: bool| {
             if on {
@@ -285,7 +302,7 @@ impl SkyDome {
         for (entity, on) in [
             (dome.night[0], star > 0.),
             (dome.night[1], star > 0.),
-            (dome.sun, classic && sun_up),
+            (dome.sun, show_sun),
         ] {
             if let Ok(mut visibility) = parts.get_mut(entity) {
                 visibility.set_if_neq(shown(on));
@@ -308,7 +325,6 @@ impl SkyDome {
             material.base_color = moon;
         }
         // Four phases to a row of the texture, two rows.
-        let phase = time.moon_phase();
         let cell = Affine2::from_scale_angle_translation(
             Vec2::new(0.25, 0.5),
             0.,
@@ -320,11 +336,7 @@ impl SkyDome {
             && let Some(mut material) = materials.get_mut(&dome.moon)
         {
             material.uv_transform = cell;
-            tracing::info!(
-                "moon phase {} on day {}",
-                phase,
-                time.ticks / DayTime::DAY
-            );
+            tracing::info!("moon phase {} on day {}", phase, sky.day_index());
         }
     }
 }

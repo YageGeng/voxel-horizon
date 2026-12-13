@@ -11,9 +11,6 @@ use voxel_state::DayTime;
 use crate::VoxelWorld;
 
 impl VoxelWorld<'_, '_> {
-    /// One vanilla game tick.
-    const TICK: Duration = Duration::from_millis(50);
-
     /// Runs the game ticks this fixed step completes, carrying the remainder in `clock`.
     pub(crate) fn run_ticks(
         time: Res<'_, Time>,
@@ -23,8 +20,9 @@ impl VoxelWorld<'_, '_> {
         mut world: VoxelWorld<'_, '_>,
     ) {
         *clock += time.delta();
-        while *clock >= Self::TICK {
-            *clock -= Self::TICK;
+        // Use the same tick duration as the client sky between clock samples.
+        while *clock >= DayTime::TICK {
+            *clock -= DayTime::TICK;
             // Reading `advance` first leaves a stopped clock unchanged for change detection.
             if let Some(day) = day.as_mut().filter(|day| day.advance) {
                 day.tick();

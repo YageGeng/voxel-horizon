@@ -10,7 +10,7 @@ use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
 use voxel_state::DayTime;
 
-use super::{CameraEnvironment, DayTimeVisuals};
+use super::{CameraEnvironment, DayTimeVisuals, SkyFrame};
 use crate::ShaderOptions;
 
 /// Share of the midday sun's light that crosses the game's atmosphere, by solar elevation:
@@ -91,7 +91,7 @@ impl Daylight {
     /// share, plus [`DayTime::NIGHT_SKY`] as night falls. About white at noon and a dark blue
     /// at midnight, as vanilla's lightmap dims open ground.
     #[must_use]
-    pub fn sky_light(&self, time: DayTime) -> Vec3 {
+    pub fn sky_light(&self, time: impl DayTimeVisuals) -> Vec3 {
         let sun = time.sky_rotation() * Vec3::Y;
         self.share(sun.y) + DayTime::NIGHT_SKY * time.night()
     }
@@ -125,7 +125,7 @@ impl SkyLight {
     /// The buffer's two `vec4`s at `time`, midday without one, and `cave_brightness`.
     fn contents(
         daylight: &Daylight,
-        time: Option<DayTime>,
+        time: Option<SkyFrame>,
         cave_brightness: f32,
     ) -> [Vec4; 2] {
         let (light, day, sky_factor) =
@@ -149,9 +149,37 @@ impl SkyLight {
         time: Option<DayTime>,
         cave_brightness: f32,
     ) {
+        self.write(
+            buffers,
+            Self::contents(daylight, time.map(SkyFrame::from), cave_brightness),
+            0.,
+        );
+    }
+
+    /// Compare against the last upload so small changes accumulate without dirtying
+    /// an otherwise constant buffer or changing its binding.
+    fn write(
+        &self,
+        buffers: &mut Assets<ShaderBuffer>,
+        parts: [Vec4; 2],
+        tolerance: f32,
+    ) {
+        if buffers
+            .get(&self.0)
+            .and_then(ShaderBuffer::cast_slice::<Vec4>)
+            .is_some_and(|old| {
+                old.len() == parts.len()
+                    && old
+                        .iter()
+                        .zip(parts)
+                        .all(|(a, b)| a.abs_diff_eq(b, tolerance))
+            })
+        {
+            return;
+        }
         if let Some(mut buffer) = buffers.get_mut(&self.0) {
             buffer.clear();
-            for part in Self::contents(daylight, time, cave_brightness) {
+            for part in parts {
                 buffer.extend(part.to_array());
             }
         }
@@ -160,15 +188,28 @@ impl SkyLight {
     /// Follows the time of day and the cave brightness option; runs only when the clock or
     /// the options changed, or the buffer was created.
     pub(crate) fn follow(
-        time: Res<'_, DayTime>,
+        time: Res<'_, SkyFrame>,
         options: Option<Res<'_, ShaderOptions>>,
         sky: Res<'_, Self>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         daylight: Local<'_, Daylight>,
     ) {
-        let cave =
-            options.map_or(1., |options| options.lighting.cave_brightness);
-        sky.set(&mut buffers, &daylight, Some(*time), cave);
+        let cave = options
+            .as_ref()
+            .map_or(1., |options| options.lighting.cave_brightness);
+        // Preserve exact settings and new bindings. In motion, throttle only changes
+        // smaller than one part in 4096, retaining full frame cadence at twilight.
+        let tolerance =
+            if sky.is_added() || options.is_some_and(|o| o.is_changed()) {
+                0.
+            } else {
+                1. / 4096.
+            };
+        sky.write(
+            &mut buffers,
+            Self::contents(&daylight, Some(*time), cave),
+            tolerance,
+        );
     }
 }
 
@@ -182,6 +223,29 @@ mod tests {
             ticks,
             advance: true,
         })
+    }
+
+    /// Sub-threshold changes accumulate against the uploaded light, not the previous frame.
+    #[test]
+    fn sky_uploads_retain_small_changes_until_visible() {
+        let mut buffers = Assets::<ShaderBuffer>::default();
+        let sky = SkyLight::new(&mut buffers);
+        let tolerance = 1. / 4096.;
+        let initial = SkyLight::contents(&Daylight::default(), None, 1.);
+        let [light, settings] = initial;
+        for (step, expected) in
+            [(0.5, light), (2., light - Vec4::X * 2. * tolerance)]
+        {
+            sky.write(
+                &mut buffers,
+                [light - Vec4::X * step * tolerance, settings],
+                tolerance,
+            );
+            assert_eq!(
+                buffers.get(&sky.0).unwrap().cast_slice::<Vec4>().unwrap(),
+                &[expected, settings]
+            );
+        }
     }
 
     /// Noon's sky light is the near-white daylight the scenery was tuned under.

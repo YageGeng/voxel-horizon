@@ -70,7 +70,8 @@ impl Plugin for ShaderPipelinePlugin {
             Material2dPlugin::<scale::UpscaleMaterial>::default(),
             ExtractComponentPlugin::<LightShafts>::default(),
             ExtractResourcePlugin::<crate::FogBuffer>::default(),
-            ExtractResourcePlugin::<crate::DayTime>::default(),
+            // Extract the same solar phase used for shadow projection.
+            ExtractResourcePlugin::<crate::SkyFrame>::default(),
         ))
         .add_systems(
             PostUpdate,

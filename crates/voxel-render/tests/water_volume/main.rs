@@ -60,6 +60,8 @@ const DIM: u16 = 13;
 const PLAIN: u16 = 14;
 /// Texture layer of white at alpha 96: neutral translucent water.
 const CLEAR: u16 = 15;
+/// Non-emissive 18% linear grey for measuring multiplicative lighting in LDR.
+const GREY: u16 = 16;
 /// Emission declared on [`GLOW`] and [`DIM`].
 const EMISSION: EmissionMeta = EmissionMeta {
     strength: 2.0,
@@ -395,6 +397,7 @@ impl Scene {
             ("dim", 51, 255, Some(&glowing)),
             ("plain", 255, 255, None),
             ("clear", 255, 96, None),
+            ("grey", 118, 255, None),
         ] {
             let fill = Image::new_fill(
                 cracks_size,

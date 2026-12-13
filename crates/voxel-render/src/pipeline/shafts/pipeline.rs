@@ -37,7 +37,7 @@ use typed_builder::TypedBuilder;
 
 use super::LightShafts;
 use crate::pipeline::{FullscreenPass, ShaderStage};
-use crate::{CameraEnvironment, DayTime, DayTimeVisuals, FogBuffer};
+use crate::{CameraEnvironment, DayTimeVisuals, FogBuffer, SkyFrame};
 
 /// The two passes' shaders and their own bind group layouts; group 0 is Bevy's mesh view
 /// layout for the view's key.
@@ -87,7 +87,7 @@ struct ShaftsUniform {
     steps: u32,
     /// World height of the surface of the water around an underwater eye.
     water_surface: f32,
-    /// Shaft strength for the sun's height, `DayTime::shaft_strength`.
+    /// Shaft strength for the sun's height, `SkyFrame::shaft_strength`.
     strength: f32,
 }
 
@@ -138,7 +138,8 @@ struct ShaftResources<'w> {
     textures: ResMut<'w, TextureCache>,
     keys: Res<'w, ViewKeyCache>,
     fog: Option<Res<'w, FogBuffer>>,
-    time: Option<Res<'w, DayTime>>,
+    // Render passes must follow the predicted sun even between server packets.
+    time: Option<Res<'w, SkyFrame>>,
     buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
 }
 

@@ -17,8 +17,8 @@ use bevy_hanabi::prelude::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BlockId, Face, Layer};
-use voxel_render::{BiomeMap, ShaderOptions};
-use voxel_state::{DayTime, GameState};
+use voxel_render::{BiomeMap, RenderSet, ShaderOptions, SkyFrame};
+use voxel_state::GameState;
 use voxel_world::StreamingSet;
 
 use self::burst::Burst;
@@ -90,10 +90,16 @@ impl Plugin for WorldParticlePlugin {
             .init_resource::<FragmentEffects>()
             .init_resource::<BurstPool>()
             .init_resource::<DebrisSurfaces>()
-            .init_resource::<FragmentSun>()
             .add_systems(
-                PreUpdate,
-                FragmentSun::sample.run_if(in_state(GameState::InGame)),
+                PostUpdate,
+                // Include newly spawned bursts and use this frame's projected sun.
+                Debris::light
+                    .after(RenderSet::Sky)
+                    .before(
+                        bevy_hanabi::EffectSystems::UpdatePropertiesFromAsset,
+                    )
+                    .run_if(in_state(GameState::InGame))
+                    .run_if(any_with_component::<Debris>),
             )
             .add_observer(FragmentEffects::queue)
             .add_systems(
@@ -105,9 +111,6 @@ impl Plugin for WorldParticlePlugin {
                         .run_if(resource_exists::<BlockTextures>)
                         .run_if(resource_exists::<BiomeMap>),
                     BurstPool::retire.before(FragmentEffects::emit),
-                    Debris::light
-                        .run_if(resource_changed::<FragmentSun>)
-                        .run_if(any_with_component::<Debris>),
                 )
                     .run_if(in_state(GameState::InGame)),
             )
@@ -121,48 +124,24 @@ impl Plugin for WorldParticlePlugin {
     }
 }
 
-/// Scene sunlight shared by all emitters, including clients with no atmosphere.
-#[derive(Resource)]
-struct FragmentSun {
-    clock: Option<DayTime>,
-    /// Whether shaders are off, which lights fragments the classic way.
-    classic: bool,
-    value: Vec4,
+/// Read the frame once per batch of active emitters, with neutral light in standalone scenes.
+#[derive(SystemParam)]
+struct FragmentSun<'w, 's> {
+    sky: Option<Res<'w, SkyFrame>>,
+    options: Option<Res<'w, ShaderOptions>>,
+    atmospheres: Query<'w, 's, (), With<Atmosphere>>,
 }
 
-impl Default for FragmentSun {
-    /// A camera without an atmosphere uses the neutral daylight material.
-    fn default() -> Self {
-        Self {
-            clock: None,
-            classic: false,
-            value: SurfaceModifier::sunlight(None),
-        }
-    }
-}
-
-impl FragmentSun {
-    /// Recomputes the sky only when its clock, the presence of an atmosphere or classic
-    /// rendering changes. Classic rendering follows the clock with or without an atmosphere.
-    fn sample(
-        day: Option<Res<'_, DayTime>>,
-        options: Option<Res<'_, ShaderOptions>>,
-        atmospheres: Query<'_, '_, (), With<Atmosphere>>,
-        mut sun: ResMut<'_, Self>,
-    ) {
-        let classic = options.is_some_and(|options| options.classic);
-        let clock = day
-            .as_deref()
-            .copied()
-            .filter(|_| classic || !atmospheres.is_empty());
-        if sun.clock != clock || sun.classic != classic {
-            sun.clock = clock;
-            sun.classic = classic;
-            sun.value = if classic {
-                SurfaceModifier::classic_sunlight(clock.as_ref())
-            } else {
-                SurfaceModifier::sunlight(clock.as_ref())
-            };
+impl FragmentSun<'_, '_> {
+    /// Classic rendering needs only the sky factor, even without an atmosphere.
+    fn value(&self) -> Vec4 {
+        let sky = self.sky.as_deref();
+        if self.options.as_ref().is_some_and(|options| options.classic) {
+            SurfaceModifier::classic_sunlight(sky)
+        } else {
+            SurfaceModifier::sunlight(
+                sky.filter(|_| !self.atmospheres.is_empty()),
+            )
         }
     }
 }
@@ -177,7 +156,6 @@ struct FragmentRenderer<'w, 's> {
     blocks: Res<'w, Blocks>,
     textures: Res<'w, BlockTextures>,
     biome: Res<'w, BiomeMap>,
-    sun: Res<'w, FragmentSun>,
     images: ResMut<'w, Assets<Image>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     effects: ResMut<'w, Assets<EffectAsset>>,
@@ -230,7 +208,7 @@ impl FragmentEffects {
             properties.set("extent", burst.extent.into());
             properties.set("terrain_origin", binding.origin().into());
             properties.set("terrain_page", binding.page().into());
-            properties.set("sunlight", renderer.sun.value.into());
+            // Debris::light sets sunlight after all emitters and the sky are ready.
             let [terrain, shapes] = binding.textures();
             let images = vec![
                 terrain,
@@ -287,10 +265,10 @@ impl FragmentEffects {
 impl Debris {
     /// Propagates sky changes, including abrupt time-of-day edits, to living bursts.
     fn light(
-        sun: Res<'_, FragmentSun>,
+        sun: FragmentSun<'_, '_>,
         mut emitters: Query<'_, '_, &mut EffectProperties, With<Self>>,
     ) {
-        let sunlight = sun.value.into();
+        let sunlight = sun.value().into();
         for properties in &mut emitters {
             EffectProperties::set_if_changed(properties, "sunlight", sunlight);
         }
@@ -301,6 +279,7 @@ impl Debris {
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use voxel_render::{DayTimeVisuals, ShaderProfile};
+    use voxel_state::DayTime;
 
     use super::*;
 
@@ -313,19 +292,20 @@ mod tests {
             ticks: 18_000,
             advance: false,
         };
-        world.insert_resource(night);
+        let sky = SkyFrame::from(night);
+        world.insert_resource(sky);
         world.insert_resource(ShaderOptions::classic());
-        world.init_resource::<FragmentSun>();
         world.spawn(Atmosphere::earth(Handle::default()));
         let sample = |world: &mut World| {
-            world.run_system_once(FragmentSun::sample).unwrap();
-            world.resource::<FragmentSun>().value
+            world
+                .run_system_once(|sun: FragmentSun<'_, '_>| sun.value())
+                .unwrap()
         };
         assert_eq!(
             sample(&mut world),
             Vec4::new(0., 0., 0., night.sky_factor())
         );
         world.insert_resource(ShaderProfile::Low.options());
-        assert_eq!(sample(&mut world), SurfaceModifier::sunlight(Some(&night)));
+        assert_eq!(sample(&mut world), SurfaceModifier::sunlight(Some(&sky)));
     }
 }

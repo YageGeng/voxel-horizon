@@ -758,9 +758,10 @@ fn underwater_caustics_only_below_the_surface() {
             .expect("fixture camera has an environment")
             .water_surface = 0.;
     }
-    // A wall six blocks ahead, from y = -6 to 4, crossing the surface at y = 0.
-    let wall =
-        scene.spawn_voxels(packed_rectangle(12., 10., face(DIM, false)), false);
+    // Caustics multiply the wall's light. Mid-grey avoids clipping white highlights
+    // or losing the modulation of dark texels in the readback six blocks away.
+    let wall = scene
+        .spawn_voxels(packed_rectangle(12., 10., face(GREY, false)), false);
     scene
         .app
         .world_mut()

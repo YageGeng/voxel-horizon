@@ -20,7 +20,7 @@ pub use biome_map::{BiomeMap, BiomeWindow};
 pub use classic::ClassicView;
 pub use environment::{
     BorderFog, CameraEnvironment, DayTimeVisuals, Daylight, EyeAdaptation,
-    FogBuffer, FogSettings, HeightLayer, SkyLight, TerrainFog,
+    FogBuffer, FogSettings, HeightLayer, SkyFrame, SkyLight, TerrainFog,
 };
 pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
@@ -53,6 +53,8 @@ pub use water::{
 pub enum RenderSet {
     /// Creates [`VoxelMaterials`] and the environment.
     Materials,
+    /// Publish the shared visual clock after gameplay and before lighting consumers.
+    Sky,
     /// Adapts world cameras' exposure to the light around their eye; systems that report
     /// that light run before it.
     Exposure,
@@ -93,6 +95,7 @@ impl Plugin for VoxelRenderPlugin {
             lighting::LightingPlugin,
         ))
         .init_resource::<DayTime>()
+        .init_resource::<SkyFrame>()
         .add_systems(
             OnEnter(GameState::InGame),
             (
@@ -104,16 +107,22 @@ impl Plugin for VoxelRenderPlugin {
         )
         .add_systems(
             PostUpdate,
+            // Network and local simulation both publish the authoritative time before this.
+            // Standalone renderers can also supply a fixed time without a game state.
+            SkyFrame::update.in_set(RenderSet::Sky),
+        )
+        .add_systems(
+            PostUpdate,
             // After the cameras move and before transforms propagate, so the sky keeps up.
             (
                 Daylight::light.run_if(
-                    resource_changed::<DayTime>
+                    resource_changed::<SkyFrame>
                         .or_eager(any_match_filter::<Added<DirectionalLight>>)
                         .or_eager(resource_exists_and_changed::<ShaderOptions>),
                 ),
                 SkyLight::follow.run_if(
                     resource_exists::<SkyLight>.and_then(
-                        resource_exists_and_changed::<DayTime>
+                        resource_changed::<SkyFrame>
                             .or_eager(
                                 resource_exists_and_changed::<ShaderOptions>,
                             )
@@ -126,6 +135,7 @@ impl Plugin for VoxelRenderPlugin {
                         any_with_component::<environment::VoidSkirt>,
                     )),
             )
+                .after(RenderSet::Sky)
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::InGame)),
         )
@@ -149,7 +159,7 @@ impl Plugin for VoxelRenderPlugin {
             (
                 CameraEnvironment::follow_cave
                     .run_if(resource_exists::<FogSettings>),
-                FogBuffer::follow.run_if(
+                FogBuffer::follow.after(RenderSet::Sky).run_if(
                     resource_exists::<FogBuffer>
                         .and_then(resource_exists::<FogSettings>),
                 ),
