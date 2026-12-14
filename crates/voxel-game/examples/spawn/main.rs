@@ -10,6 +10,7 @@
 //! the preset; run without an effect name to list them.
 //! Pass `shot <png path>` to save the window on the thirtieth sampled frame for visual comparisons.
 //! Pass `small` for a 960×540 logical window at the existing display scale.
+//! Pass `novsync` to present without waiting for the display refresh, exposing the uncapped frame time.
 //! Use `order` for identical direct draws in asset or distance order and `ranges` for the same indexed mesh with or without face culling.
 //! Use `native` for the unmodified Bevy backend. Run `faces-off` and `faces-on` in separate processes to compare steady spawn frame rates.
 //! Pass `faces` to exercise live mesh replacement and verify images, or `compare` for section culling.
@@ -167,9 +168,12 @@ fn main() -> AppExit {
             "fullscreen" => {
                 app.add_systems(Startup, SpawnFrames::fullscreen);
             },
+            "novsync" => {
+                app.add_systems(Startup, SpawnFrames::uncapped);
+            },
             _ => {
                 eprintln!(
-                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [without <effect>] [rear] [passes] [travel] [shot <png>]"
+                    "Usage: spawn [compare|order|native|ranges|faces|faces-off|faces-on] [low|medium|high|ultra] [small|fullscreen] [novsync] [without <effect>] [rear] [passes] [travel] [shot <png>]"
                 );
                 return AppExit::error();
             },
@@ -276,6 +280,11 @@ impl SpawnFrames {
         );
     }
 
+    /// Presents immediately so the sample measures the frame rather than the refresh interval.
+    fn uncapped(mut window: Single<'_, '_, &mut Window, With<PrimaryWindow>>) {
+        window.present_mode = bevy::window::PresentMode::AutoNoVsync;
+    }
+
     /// Face the wooded hillside at the shipped spawn instead of the adjacent dirt wall.
     fn face_canopy(mut players: Query<'_, '_, &mut Look, Added<Look>>) {
         for mut look in &mut players {
@@ -292,6 +301,7 @@ impl SpawnFrames {
         window: Single<'_, '_, &Window, With<PrimaryWindow>>,
         options: Res<'_, ShaderOptions>,
         diagnostics: Res<'_, DiagnosticsStore>,
+        meshes: Query<'_, '_, &ViewVisibility, With<Mesh3d>>,
         shot: Option<Res<'_, ShotPath>>,
         mut commands: Commands<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
@@ -336,6 +346,13 @@ impl SpawnFrames {
                 frames.len() as f64 / elapsed.as_secs_f64(),
                 ms(frames[89]),
                 ms(frames[170]),
+            );
+            // Draw submission cost scales with mesh entities, so report how many exist and are in view.
+            let visible = meshes.iter().filter(|v| v.get()).count();
+            println!(
+                "  mesh entities: {} total, {} visible to some view",
+                meshes.iter().len(),
+                visible
             );
             // Per-pass render timings exist only when `passes` added the render diagnostics.
             for d in diagnostics.iter() {

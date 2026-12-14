@@ -12,7 +12,7 @@ use voxel_chunk::ChunkPos;
 
 use crate::eye::RenderAnchor;
 use crate::mesh::{ChunkMeshes, MeshSeq, MeshTask};
-use voxel_world::{ChunkCoord, NeedsMesh, TaskOutcome};
+use voxel_world::{ChunkCoord, ChunkMap, NeedsMesh, TaskOutcome};
 
 /// A running back-to-front sort for mesh generation `seq`.
 #[derive(Component, Debug)]
@@ -89,6 +89,7 @@ impl SortTask {
     pub(crate) fn start(
         mut commands: Commands<'_, '_>,
         anchor: RenderAnchor<'_, '_>,
+        map: Res<'_, ChunkMap>,
         mut chunks: Query<'_, '_, SortCandidate<'_>, Without<MeshTask>>,
         installed: Query<'_, '_, Entity, With<CheckTranslucentOrder>>,
         mut last_cell: Local<'_, Option<IVec3>>,
@@ -99,8 +100,21 @@ impl SortTask {
         let cell = eye.floor().as_ivec3();
         let moved = last_cell.replace(cell) != Some(cell);
         if moved {
-            for chunk in &mut chunks {
-                Self::check(&mut commands, eye, chunk);
+            // Only the cube of chunks around the eye can be in range. Looking them up keeps a
+            // cell crossing independent of the tens of thousands of resident chunks.
+            let (center, _) = ChunkPos::from_world(cell);
+            let r = Self::RESORT_RADIUS;
+            for z in -r..=r {
+                for y in -r..=r {
+                    for x in -r..=r {
+                        let pos = ChunkPos(center.0 + IVec3::new(x, y, z));
+                        if let Some(&entity) = map.0.get(&pos)
+                            && let Ok(chunk) = chunks.get_mut(entity)
+                        {
+                            Self::check(&mut commands, eye, chunk);
+                        }
+                    }
+                }
             }
         }
         // A mesh worker can finish after the player stops. Consume each install exactly once.

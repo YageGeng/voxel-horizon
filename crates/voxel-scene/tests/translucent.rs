@@ -12,7 +12,9 @@ use std::future::pending;
 use voxel_chunk::ChunkPos;
 use voxel_mesh::MeshBuffers;
 use voxel_scene::{ChunkMeshes, MeshSeq, MeshTask, SortTask, TranslucentQuads};
-use voxel_world::{ChunkCoord, NeedsMesh, StreamingConfig, TaskOutcome};
+use voxel_world::{
+    ChunkCoord, ChunkMap, NeedsMesh, StreamingConfig, TaskOutcome,
+};
 
 /// Holds a real sort result until the test has moved the eye or edited the source quads.
 #[derive(Component, Default)]
@@ -83,6 +85,11 @@ fn crossing_cells_reuses_buffers_and_only_publishes_the_latest_order() {
                 TranslucentQuads(buffers),
             ))
             .id();
+        // The streamer registers every chunk; sorting finds its neighbors through the map.
+        world
+            .resource_mut::<ChunkMap>()
+            .0
+            .insert(ChunkPos::default(), chunk);
         let published = |w: &World| {
             let b = &w.get::<TranslucentQuads>(chunk).unwrap().0;
             (b.indices.as_ptr(), b.quad_centers.as_ptr())
@@ -208,6 +215,10 @@ fn movement_does_not_invalidate_a_pending_water_mesh() {
             ChunkMeshes::builder().translucent(Some(child)).build(),
         ))
         .id();
+    world
+        .resource_mut::<ChunkMap>()
+        .0
+        .insert(ChunkPos::default(), chunk);
     app.update();
     assert!(app.world().entity(chunk).contains::<NeedsMesh>());
 

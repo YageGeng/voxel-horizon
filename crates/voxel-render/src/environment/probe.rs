@@ -150,14 +150,16 @@ impl SkyProbeLuts {
 }
 
 /// How old a view's filtered sky probe is, in frames. Bevy filters a generated environment
-/// map every frame, which cost an integrated GPU almost a tenth of its frame, while the sky
-/// it holds changes over minutes; views refresh it every [`Self::INTERVAL`] frames instead.
+/// map every frame, which cost an integrated GPU almost a tenth of its frame and still costs
+/// a discrete one about 0.6 ms per refresh, while the sky it holds changes over minutes;
+/// views refresh it every [`Self::INTERVAL`] frames instead.
 #[derive(Component, Debug, Default)]
 pub(crate) struct SkyProbeAge(u32);
 
 impl SkyProbeAge {
-    /// Frames between refreshes of a view's filtered sky probe.
-    const INTERVAL: u32 = 8;
+    /// Frames between refreshes of a view's filtered sky probe: about half a second at
+    /// 60 FPS, still far quicker than the sky's colors move.
+    const INTERVAL: u32 = 32;
 
     /// Whether this frame refreshes the probe, starting with the first, and counts the frame.
     fn refreshes(&mut self) -> bool {
@@ -246,17 +248,18 @@ mod tests {
     use bevy::render::sync_world::MainEntity;
     use bevy::render::{Render, RenderSystems};
 
-    /// A view refreshes its sky probe on its first frame and every eighth after.
+    /// A view refreshes its sky probe on its first frame and every interval after.
     #[test]
-    fn sky_probes_refresh_every_eighth_frame() {
+    fn sky_probes_refresh_once_per_interval() {
         let mut age = SkyProbeAge::default();
+        let interval = SkyProbeAge::INTERVAL as usize;
         let refreshed: Vec<usize> =
-            (0..17).filter(|_| age.refreshes()).collect();
-        assert_eq!(refreshed, [0, 8, 16]);
+            (0..=2 * interval).filter(|_| age.refreshes()).collect();
+        assert_eq!(refreshed, [0, interval, 2 * interval]);
     }
 
     /// A view whose sky probe went away, as while shaders are off, forgets its age, so the
-    /// probe that comes back filters on its first frame instead of up to eight frames late.
+    /// probe that comes back filters on its first frame instead of up to an interval late.
     #[test]
     fn views_without_a_probe_forget_their_age() {
         use bevy::ecs::system::RunSystemOnce;

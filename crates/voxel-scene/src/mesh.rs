@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::lighting::ChunkIllumination;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
@@ -407,6 +408,16 @@ impl MeshAssets<'_, '_> {
             built.translucent.map(LayerMesh::Translucent),
             tracked,
         );
+        // New layer children start casting; far ones drop out of the sun's shadow maps.
+        let casts = ChunkMeshes::casts_shadow(self.anchor.chunk(), pos);
+        for child in [solid, cutout, plants, translucent].into_iter().flatten()
+        {
+            if casts {
+                self.commands.entity(child).remove::<NotShadowCaster>();
+            } else {
+                self.commands.entity(child).insert(NotShadowCaster);
+            }
+        }
         let mut chunk = self.commands.entity(entity);
         if let Some(cells) = built.lights {
             chunk.insert(ChunkIllumination(Some(cells)));
@@ -418,21 +429,25 @@ impl MeshAssets<'_, '_> {
         }
         // Sorts started before this mesh carry its predecessor's quads;
         // dropping them cancels the tasks so they cannot overwrite it.
-        chunk
-            .insert((
-                ChunkMeshes::builder()
-                    .solid(solid)
-                    .cutout(cutout)
-                    .plants(plants)
-                    .translucent(translucent)
-                    .build(),
-                ChunkMeshes::visibility(
-                    self.anchor.chunk(),
-                    pos,
-                    self.config.radius,
-                ),
-            ))
-            .remove::<SortTask>();
+        let meshes = ChunkMeshes::builder()
+            .solid(solid)
+            .cutout(cutout)
+            .plants(plants)
+            .translucent(translucent)
+            .build();
+        let drawn = meshes.layers().next().is_some();
+        chunk.insert(meshes).remove::<SortTask>();
+        // Most chunks are all air or all stone. Only chunks with layers carry visibility,
+        // so Bevy's per-frame visibility passes skip the tens of thousands of empty ones.
+        if drawn {
+            chunk.insert(ChunkMeshes::visibility(
+                self.anchor.chunk(),
+                pos,
+                self.config.radius,
+            ));
+        } else {
+            chunk.remove_with_requires::<Visibility>();
+        }
         if translucent.is_some() {
             // The range and eye captured by the mesh worker may already be stale.
             chunk.insert(CheckTranslucentOrder);
@@ -502,6 +517,30 @@ impl MeshAssets<'_, '_> {
 }
 
 impl ChunkMeshes {
+    /// Horizontal distance, in chunks from the eye's chunk, within which terrain casts into
+    /// the sun's shadow cascades. The cascades reach 160 blocks, and inside them the height
+    /// map shadow already marches toward the sun from 70 blocks on (`terrain_shadow.wesl`),
+    /// so no caster farther than 230 blocks from the eye can change a cascade texel. Chunks
+    /// past this radius are at least (9 - √2) × 32 ≈ 243 blocks from an eye in its chunk.
+    /// Without the cut Bevy stretches each cascade toward the sun and draws every loaded
+    /// chunk in that direction into the last one.
+    const SHADOW_CASTER_CHUNKS: f32 = 9.0;
+
+    /// Whether the chunk at `pos` is near enough to the eye's chunk `anchor` to cast sun
+    /// shadows. Without an eye every chunk casts.
+    fn casts_shadow(anchor: Option<ChunkPos>, pos: ChunkPos) -> bool {
+        anchor.is_none_or(|anchor| {
+            RenderAnchor::within(anchor, pos, Self::SHADOW_CASTER_CHUNKS)
+        })
+    }
+
+    /// The layer children this chunk draws.
+    fn layers(&self) -> impl Iterator<Item = Entity> {
+        [self.solid, self.cutout, self.plants, self.translucent]
+            .into_iter()
+            .flatten()
+    }
+
     /// Follows the local camera radius even while distant terrain remains loaded.
     fn visibility(
         anchor: Option<ChunkPos>,
@@ -517,24 +556,40 @@ impl ChunkMeshes {
         }
     }
 
-    /// Updates existing meshes when the view radius changes or the eye crosses a chunk boundary.
+    /// Updates existing meshes when the view radius changes or the eye crosses a chunk boundary:
+    /// their visibility and whether their layers cast sun shadows.
     pub(crate) fn update_visibility(
+        mut commands: Commands<'_, '_>,
         anchor: RenderAnchor<'_, '_>,
         config: Res<'_, StreamingConfig>,
         mut last: Local<'_, Option<ChunkPos>>,
-        mut chunks: Query<'_, '_, (&ChunkCoord, &mut Visibility), With<Self>>,
+        mut chunks: Query<'_, '_, (&ChunkCoord, &mut Visibility, &Self)>,
+        shadowless: Query<'_, '_, Has<NotShadowCaster>>,
     ) {
         let anchor = anchor.chunk();
         if anchor == *last && !config.is_changed() {
             return;
         }
         *last = anchor;
-        for (coord, mut visibility) in &mut chunks {
+        for (coord, mut visibility, meshes) in &mut chunks {
             visibility.set_if_neq(Self::visibility(
                 anchor,
                 coord.0,
                 config.radius,
             ));
+            let casts = Self::casts_shadow(anchor, coord.0);
+            // Only layers whose state flips are touched, so a crossing re-extracts a ring.
+            for child in meshes.layers() {
+                match shadowless.get(child) {
+                    Ok(true) if casts => {
+                        commands.entity(child).remove::<NotShadowCaster>();
+                    },
+                    Ok(false) if !casts => {
+                        commands.entity(child).insert(NotShadowCaster);
+                    },
+                    _ => {},
+                }
+            }
         }
     }
 }
@@ -630,6 +685,21 @@ mod tests {
     use std::time::{Duration, Instant};
     use voxel_world::StreamingAnchor;
 
+    /// Chunks cast sun shadows only within the caster radius around the eye's chunk, and
+    /// every chunk casts before an eye exists.
+    #[test]
+    fn only_chunks_near_the_eye_cast_shadows() {
+        let eye = Some(ChunkPos(IVec3::new(4, 2, -3)));
+        let at = |x, y, z| ChunkPos(IVec3::new(4 + x, 2 + y, -3 + z));
+        assert!(ChunkMeshes::casts_shadow(eye, at(0, 0, 0)));
+        assert!(ChunkMeshes::casts_shadow(eye, at(9, 0, 0)));
+        // Height does not matter: the sun reaches down onto columns.
+        assert!(ChunkMeshes::casts_shadow(eye, at(0, -5, -9)));
+        assert!(!ChunkMeshes::casts_shadow(eye, at(10, 0, 0)));
+        assert!(!ChunkMeshes::casts_shadow(eye, at(7, 0, 7)));
+        assert!(ChunkMeshes::casts_shadow(None, at(16, 0, 16)));
+    }
+
     /// A leaf-only chunk must retain the same directional ranges as opaque geometry.
     #[test]
     fn cutout_only_mesh_keeps_directional_ranges() {
@@ -714,10 +784,12 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<StreamingConfig>()
             .init_resource::<StreamingStats>()
+            .init_resource::<ChunkMap>()
             .insert_resource(VoxelMaterials::default());
         let world = app.world_mut();
         let pos = ChunkPos::default();
         let chunk = world.spawn((ChunkCoord(pos), MeshSeq(1))).id();
+        world.resource_mut::<ChunkMap>().0.insert(pos, chunk);
         let anchor = world
             .spawn((
                 StreamingAnchor,

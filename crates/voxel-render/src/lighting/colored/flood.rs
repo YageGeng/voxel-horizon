@@ -3,7 +3,7 @@
 //! all cameras, before any of them draws. Only chunks near a recent upload flood, until their
 //! light has settled; the rest of the volume keeps the light it has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::app::SubApp;
@@ -34,7 +34,9 @@ use bevy::render::{
 use typed_builder::TypedBuilder;
 use voxel_chunk::Chunk;
 
-use super::{ColoredLightImage, ColoredLightUploads, ColoredLightVolume};
+use super::{
+    ColoredLightImage, ColoredLightUploads, ColoredLightVolume, LightCodes,
+};
 
 /// Cells per workgroup edge of the flood.
 const WORKGROUP: u32 = 8;
@@ -103,6 +105,8 @@ pub(crate) struct ColoredLightGpu {
     /// The chunks that still flood.
     #[builder(default)]
     active: FloodingChunks,
+    /// Where light can be, so uploads far from every emitter skip the flood.
+    lit: LitSlots,
     /// How many chunks `chunks` lists this frame.
     #[builder(default)]
     dispatched: u32,
@@ -152,6 +156,89 @@ impl FloodingChunks {
             *frames -= 1;
             *frames > 0
         });
+    }
+}
+
+/// Which slots of the wrapping volume may hold light, and which hold an emitter.
+///
+/// Light reaches less than a chunk, so a chunk whose 3³ neighborhood has no emitter settles
+/// to darkness. Flooding it is wasted work unless its slot still holds light from an earlier
+/// occupant or from before the image was made; such a slot floods once and is clean after.
+#[derive(Debug)]
+pub(crate) struct LitSlots {
+    /// Chunks of the volume along world x, y and z.
+    slots: IVec3,
+    /// The chunk occupying each slot whose occupancy holds a light source, by slot.
+    sources: HashMap<IVec3, IVec3>,
+    /// Slots whose light may not be dark.
+    lit: HashSet<IVec3>,
+}
+
+impl LitSlots {
+    /// A volume of `extent` cells (texture axes) whose every slot may hold stale light.
+    fn new(extent: UVec3) -> Self {
+        let mut this = Self {
+            slots: (extent.xzy() / CHUNK).as_ivec3().max(IVec3::ONE),
+            sources: HashMap::new(),
+            lit: HashSet::new(),
+        };
+        this.reset();
+        this
+    }
+
+    /// Forgets every emitter and marks every slot as possibly lit, as after a jump.
+    fn reset(&mut self) {
+        self.sources.clear();
+        let s = self.slots;
+        self.lit = (0..s.y)
+            .flat_map(|y| {
+                (0..s.z).flat_map(move |z| {
+                    (0..s.x).map(move |x| IVec3::new(x, y, z))
+                })
+            })
+            .collect();
+    }
+
+    /// The volume slot world chunk `chunk` wraps to.
+    fn slot(&self, chunk: IVec3) -> IVec3 {
+        chunk.rem_euclid(self.slots)
+    }
+
+    /// Whether `chunk` is in the volume and its occupancy holds an emitter.
+    fn has_source(&self, chunk: IVec3) -> bool {
+        self.sources.get(&self.slot(chunk)) == Some(&chunk)
+    }
+
+    /// Records the upload of `chunk` with occupancy `cells` and returns whether its
+    /// neighborhood must flood: an emitter near it now or before, or stale light in its slot.
+    fn track(&mut self, chunk: IVec3, cells: &[u8]) -> bool {
+        let slot = self.slot(chunk);
+        let had = self.has_source(chunk);
+        if cells.iter().any(|&code| code >= LightCodes::FIRST_SOURCE) {
+            self.sources.insert(slot, chunk);
+        } else {
+            // An emitter of the slot's previous occupant left with it.
+            self.sources.remove(&slot);
+        }
+        let near = (-1..=1).any(|z| {
+            (-1..=1).any(|y| {
+                (-1..=1).any(|x| self.has_source(chunk + IVec3::new(x, y, z)))
+            })
+        });
+        // Flooding clears the slot's stale light, so it counts as clean afterwards.
+        let stale = self.lit.remove(&slot);
+        if near || had {
+            // Light, or its fading remains, may reach every neighbor.
+            for z in -1..=1 {
+                for y in -1..=1 {
+                    for x in -1..=1 {
+                        let neighbor = self.slot(chunk + IVec3::new(x, y, z));
+                        self.lit.insert(neighbor);
+                    }
+                }
+            }
+        }
+        near || had || stale
     }
 }
 
@@ -303,6 +390,7 @@ impl ColoredLightGpu {
             .palette(Self::palette_buffer(device, palette))
             .palette_source(Arc::clone(palette))
             .chunks(chunks)
+            .lit(LitSlots::new(extent))
             // Both light textures start zeroed, but the image may come from an earlier volume.
             .clear(true)
             .build()
@@ -364,9 +452,15 @@ impl ColoredLightGpu {
             gpu.wake_window(extracted.window);
         }
         gpu.clear |= uploads.reset;
+        if uploads.reset {
+            gpu.lit.reset();
+        }
         for (chunk, cells) in &uploads.chunks {
             gpu.upload(&queue, *chunk, cells);
-            gpu.active.wake(*chunk);
+            // Chunks far from every emitter stay dark; only nearby light needs a flood.
+            if gpu.lit.track(*chunk, cells) {
+                gpu.active.wake(*chunk);
+            }
         }
         let clear = gpu.clear;
         for (step, params) in gpu.params.iter_mut().enumerate() {
@@ -564,6 +658,32 @@ mod tests {
             chunks.tick();
         }
         assert!(chunks.within(WINDOW).is_empty());
+    }
+
+    /// A fresh volume floods each slot once to clear stale light, and afterwards only around
+    /// emitters, including the upload that removes one.
+    #[test]
+    fn only_uploads_near_light_flood() {
+        let dark = vec![0u8; (CHUNK * CHUNK * CHUNK) as usize];
+        let mut lamp = dark.clone();
+        lamp[0] = LightCodes::FIRST_SOURCE;
+        // 4 × 2 × 4 chunks along world x, y, z, in texture axes.
+        let mut slots = LitSlots::new(UVec3::new(128, 128, 64));
+        assert!(slots.track(IVec3::ZERO, &dark));
+        assert!(!slots.track(IVec3::ZERO, &dark));
+        // The same slot one lap away is clean too.
+        assert!(!slots.track(IVec3::new(4, 0, 0), &dark));
+        assert!(slots.track(IVec3::ZERO, &lamp));
+        // A neighbor of the emitter floods even when it has no light of its own.
+        assert!(slots.track(IVec3::new(1, 1, 1), &dark));
+        assert!(slots.track(IVec3::new(1, 1, 1), &dark));
+        // Removing the emitter floods to fade its light; its neighbor's slot stays marked.
+        assert!(slots.track(IVec3::ZERO, &dark));
+        assert!(slots.track(IVec3::new(1, 1, 1), &dark));
+        assert!(!slots.track(IVec3::new(1, 1, 1), &dark));
+        // A jump makes every slot stale again.
+        slots.reset();
+        assert!(slots.track(IVec3::new(2, 0, 2), &dark));
     }
 
     /// Waking a chunk again restarts its frames, and frames that did not flood do not count.

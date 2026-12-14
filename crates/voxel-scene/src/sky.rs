@@ -3,18 +3,16 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Weak},
-    time::{Duration, Instant},
 };
 
 use bevy::{
     ecs::{entity::EntityHashSet, system::SystemParam},
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use voxel_assets::Blocks;
-use voxel_block::BlockDef;
-use voxel_chunk::{
-    Chunk, ChunkPos, SkyBake, SkyHeights, SkyNeighborhood, SkyScan,
-};
+use voxel_block::{BlockDef, BlockRegistry};
+use voxel_chunk::{Chunk, ChunkPos, SkyHeights, SkyNeighborhood, SkyScan};
 
 use crate::eye::RenderAnchor;
 use voxel_world::{
@@ -24,7 +22,6 @@ use voxel_world::{
 /// Complete nearby columns first when many cached stacks arrive together.
 #[derive(Default)]
 struct PendingColumns {
-    active: Option<(IVec2, SkyBake)>,
     anchor: IVec2,
     keys: BTreeSet<(u64, i32, i32)>,
 }
@@ -54,6 +51,24 @@ pub(crate) struct SkyColumns {
     ready: HashMap<IVec2, Arc<SkyHeights>>,
     meshable: HashSet<IVec2>,
     pending: PendingColumns,
+    /// Stacks baking on workers, from the chunks they held when the bake started.
+    running: HashMap<IVec2, Task<SkyHeights>>,
+    /// Running bakes an edit or a new layer outdated; their results are baked again.
+    stale: HashSet<IVec2>,
+}
+
+/// Every layer of one column, owned so a worker can bake it.
+struct SkyStack([Arc<Chunk>; SkyScan::LAYERS]);
+
+impl SkyStack {
+    /// Bakes the column's full map with `registry`'s block optics.
+    fn bake(&self, registry: &BlockRegistry) -> SkyHeights {
+        let scan = SkyScan {
+            layers: self.0.each_ref().map(Arc::as_ref),
+            registry,
+        };
+        SkyHeights::from(&scan)
+    }
 }
 
 /// Borrow the nine stacks covering the rain volume once per mesh update.
@@ -107,6 +122,17 @@ pub(crate) struct SkyTerrain<'w, 's> {
 }
 
 impl SkyTerrain<'_, '_> {
+    /// Shares every layer of the column once all are loaded, bottom up, for a worker.
+    fn stack(&self, key: IVec2) -> Option<SkyStack> {
+        let mut layers = Vec::with_capacity(SkyScan::LAYERS);
+        for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
+            let pos = ChunkPos(IVec3::new(key.x, y, key.y));
+            let data = self.chunks.get(*self.map.0.get(&pos)?).ok()?;
+            layers.push(Arc::clone(&data.0));
+        }
+        layers.try_into().ok().map(SkyStack)
+    }
+
     /// Builds a scanner only after every vertical layer is loaded, in bottom-up order.
     fn scan(&self, key: IVec2) -> Option<SkyScan<'_>> {
         let layer_at = |y| {
@@ -155,51 +181,61 @@ impl SkyColumns {
     }
 
     /// Publishes a stack after generation or restoration, independent of layer arrival order.
+    /// Whole stacks bake on workers, nearest first, so the scans never hold up a frame.
     pub(crate) fn initialize(
         mut columns: ResMut<'_, Self>,
         added: Query<'_, '_, &ChunkCoord, Added<ChunkData>>,
         terrain: SkyTerrain<'_, '_>,
         anchor: RenderAnchor<'_, '_>,
     ) {
-        // A sparse glass stack and an open-air stack have very different costs.
-        // Check elapsed time between short scan slices so cheap columns can share a frame.
-        const TIME_SLICE: Duration = Duration::from_millis(2);
-        const CHECK_INTERVAL: usize = 16 * 1024;
-        let deadline = Instant::now() + TIME_SLICE;
+        // Enough bakes to keep up with fast flight without crowding out the mesh workers.
+        const IN_FLIGHT: usize = 8;
         // Scheduling a scan does not change any published roof. Only publishing
         // the result, an eviction or a world edit invalidates cached rain.
-        let pending = &mut columns.bypass_change_detection().pending;
-        pending.recenter(anchor.chunk().unwrap_or_default().0.xz());
+        let this = columns.bypass_change_detection();
+        this.pending
+            .recenter(anchor.chunk().unwrap_or_default().0.xz());
         for coord in &added {
-            pending.insert(coord.0.0.x, coord.0.0.z);
+            let key = coord.0.0.xz();
+            // A bake that started before this layer arrived must not publish.
+            if this.running.contains_key(&key) {
+                this.stale.insert(key);
+            }
+            this.pending.insert(key.x, key.y);
         }
-        while Instant::now() < deadline {
-            let pending = &mut columns.bypass_change_detection().pending;
-            let (key, mut bake) = if let Some(active) = pending.active.take() {
-                active
-            } else if let Some((_, x, z)) = pending.keys.pop_first() {
-                (IVec2::new(x, z), SkyBake::default())
+        let mut finished = Vec::new();
+        this.running.retain(|&key, task| match check_ready(task) {
+            Some(heights) => {
+                finished.push((key, heights));
+                false
+            },
+            None => true,
+        });
+        for (key, heights) in finished {
+            let this = columns.bypass_change_detection();
+            if this.stale.remove(&key) {
+                this.pending.insert(key.x, key.y);
             } else {
-                break;
-            };
-            if columns.ready.contains_key(&key) {
+                columns.publish(key, Arc::new(heights));
+            }
+        }
+        let this = columns.bypass_change_detection();
+        while this.running.len() < IN_FLIGHT
+            && let Some((_, x, z)) = this.pending.keys.pop_first()
+        {
+            let key = IVec2::new(x, z);
+            if this.ready.contains_key(&key) || this.running.contains_key(&key)
+            {
                 continue;
             }
-            let Some(scan) = terrain.scan(key) else {
+            // An incomplete stack is queued again when its missing layer arrives.
+            let Some(stack) = terrain.stack(key) else {
                 continue;
             };
-            loop {
-                let mut work = CHECK_INTERVAL;
-                if let Some(heights) = bake.advance(&scan, &mut work) {
-                    columns.publish(key, Arc::new(heights));
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    columns.bypass_change_detection().pending.active =
-                        Some((key, bake));
-                    return;
-                }
-            }
+            let registry = Arc::clone(&terrain.blocks.0);
+            let task = AsyncComputeTaskPool::get()
+                .spawn(async move { stack.bake(&registry) });
+            this.running.insert(key, task);
         }
     }
 
@@ -226,9 +262,9 @@ impl SkyColumns {
                 self.meshable.remove(&center);
             }
         }
-        if self.pending.active.as_ref().is_some_and(|(k, _)| *k == key) {
-            self.pending.active = None;
-        }
+        // Dropping the task cancels a bake nobody will read.
+        self.running.remove(&key);
+        self.stale.remove(&key);
     }
 
     /// Enumerates the in-world horizontal columns within a mesh's sky sampling range.
@@ -289,11 +325,9 @@ impl SkyColumns {
         let key = pos.0.xz();
         let xz = local.as_ivec3().xz();
         let Some(column) = self.ready.get_mut(&key) else {
-            if let Some((active, bake)) = &mut self.pending.active
-                && *active == key
-                && let Some(scan) = terrain.scan(key)
-            {
-                bake.refresh(local, &scan);
+            // A running bake read the chunks before this edit; bake the column again.
+            if self.running.contains_key(&key) {
+                self.stale.insert(key);
             }
             return;
         };
@@ -414,6 +448,7 @@ impl SkyChange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxel_chunk::SkyBake;
 
     /// A transparent roof stops precipitation but leaves direct light unchanged.
     /// A partial bake and a completed map must both reflect its removal immediately.
@@ -494,6 +529,79 @@ mod tests {
             layers: [&air; SkyScan::LAYERS],
             registry: &registry,
         }))
+    }
+
+    /// A bake that read the chunks before they changed must not publish: the column is baked
+    /// again from the current chunks, and eviction cancels a bake nobody will read.
+    #[test]
+    fn outdated_bakes_bake_again() {
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let stone = rules
+            .blocks
+            .0
+            .default_state(rules.blocks.0.block_by_name("stone").unwrap());
+        let mut world = World::new();
+        world.insert_resource(rules.blocks.clone());
+        world.init_resource::<SkyColumns>();
+        let mut map = ChunkMap::default();
+        let mut top = Entity::PLACEHOLDER;
+        for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
+            let pos = ChunkPos(IVec3::new(0, y, 0));
+            let air = Arc::new(Chunk::Uniform(voxel_block::BlockId::AIR));
+            top = world.spawn((ChunkCoord(pos), ChunkData(air))).id();
+            map.0.insert(pos, top);
+        }
+        world.insert_resource(map);
+        // One registered system, so layers count as added only on its first run.
+        let initialize = world.register_system(SkyColumns::initialize);
+        let bake = |world: &mut World| world.run_system(initialize).unwrap();
+        bake(&mut world);
+        assert!(
+            world
+                .resource::<SkyColumns>()
+                .running
+                .contains_key(&IVec2::ZERO)
+        );
+        // An edit replaces the top layer while the open-air bake runs.
+        world
+            .entity_mut(top)
+            .insert(ChunkData(Arc::new(Chunk::Uniform(stone))));
+        world.resource_mut::<SkyColumns>().stale.insert(IVec2::ZERO);
+        let site = voxel_chunk::LocalPos::from_index(0).unwrap();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !world
+            .resource::<SkyColumns>()
+            .ready
+            .contains_key(&IVec2::ZERO)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "bake never published"
+            );
+            bake(&mut world);
+        }
+        let roof =
+            world.resource::<SkyColumns>().ready[&IVec2::ZERO].height(site);
+        assert_eq!(
+            roof,
+            ChunkPos::MAX_Y * Chunk::SIZE,
+            "published the outdated bake"
+        );
+        // Eviction drops a queued or running bake.
+        let mut columns = world.resource_mut::<SkyColumns>();
+        columns.running.insert(
+            IVec2::ONE,
+            AsyncComputeTaskPool::get().spawn(std::future::pending()),
+        );
+        columns.stale.insert(IVec2::ONE);
+        columns.evict(IVec2::ONE);
+        assert!(columns.running.is_empty() && columns.stale.is_empty());
     }
 
     /// Rain crosses signed column seams. Long tails can also leave the
