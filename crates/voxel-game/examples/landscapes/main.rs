@@ -1,10 +1,10 @@
 //! Photograph the regional landscape without player edits or UI.
 //! Run with cargo run --release -p voxel-game --example landscapes -- <directory> [route.json].
-use bevy::{
-    prelude::*,
-    render::view::screenshot::{Screenshot, save_to_disk},
-    window::PrimaryWindow,
-};
+#[path = "../common/photo.rs"]
+mod photo;
+
+use bevy::prelude::*;
+use photo::Photographer;
 use std::{collections::VecDeque, path::PathBuf};
 use voxel_avatar::HidePlayerAvatar;
 use voxel_core::{DayTime, GameState, WorldSeed};
@@ -24,20 +24,13 @@ struct Shot {
     view: [[f32; 3]; 2],
 }
 
-/// Advance only after the current viewpoint has finished streaming and its exposure has settled.
+/// The shots still to take, in route order.
 #[derive(Resource)]
 struct Album {
-    output: PathBuf,
     shots: VecDeque<Shot>,
-    settled: u32,
 }
 
 impl Album {
-    /// Match all frames to a fixed resolution independent of monitor scaling.
-    fn setup(mut window: Single<'_, '_, &mut Window, With<PrimaryWindow>>) {
-        window.resolution.set_physical_resolution(1920, 1080);
-    }
-
     /// Switch once to the game's normal streaming spectator, then aim after controller input.
     fn aim(
         album: Res<'_, Self>,
@@ -57,11 +50,9 @@ impl Album {
         let Ok((mut transform, active)) = camera.single_mut() else {
             return;
         };
-        if !active {
-            keys.press(KeyCode::F4);
+        if !Photographer::spectate(&mut keys, active) {
             return;
         }
-        keys.release(KeyCode::F4);
         time.ticks = shot.ticks;
         weather.set_if_neq(WeatherPreset(shot.weather));
         let [eye, target] = shot.view.map(Vec3::from_array);
@@ -69,50 +60,31 @@ impl Album {
             Transform::from_translation(eye).looking_at(target, Vec3::Y);
     }
 
-    /// Allow propagation after moving before testing generation, mesh and readback completion.
+    /// Takes the next shot once its view has finished streaming and its exposure has settled.
     fn capture(
         mut album: ResMut<'_, Self>,
+        mut photographer: ResMut<'_, Photographer>,
         mut commands: Commands<'_, '_>,
         queues: StreamingQueues<'_, '_>,
         horizon: Res<'_, HorizonCoverage>,
         mut exit: MessageWriter<'_, AppExit>,
-        mut ui: Query<'_, '_, &mut Visibility, With<Node>>,
     ) {
-        for mut visibility in &mut ui {
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-        if album.shots.is_empty() {
-            album.settled += 1;
-            if album.settled == 20 {
-                exit.write(AppExit::Success);
-            }
+        let Some(shot) = album.shots.front() else {
+            photographer.finish(&mut exit);
+            return;
+        };
+        if !photographer.settled(&queues, &horizon) {
             return;
         }
-        if horizon.pending != 0
-            || queues.generation() != (0, 0)
-            || queues.mesh() != (0, 0)
-        {
-            album.settled = 0;
-            return;
-        }
-        album.settled += 1;
-        if album.settled < 32 {
-            return;
-        }
-        if let Some(shot) = album.shots.pop_front() {
-            let path = album.output.join(format!("{}.png", shot.name));
-            tracing::info!(
-                "capturing {} at {:?}, sun tick {}, {} chunks",
-                path.display(),
-                shot.view,
-                shot.ticks,
-                queues.loaded()
-            );
-            commands
-                .spawn(Screenshot::primary_window())
-                .observe(save_to_disk(path));
-            album.settled = 0;
-        }
+        tracing::info!(
+            "photographing {} at {:?}, sun tick {}, {} chunks",
+            shot.name,
+            shot.view,
+            shot.ticks,
+            queues.loaded()
+        );
+        photographer.shoot(&mut commands, &shot.name);
+        album.shots.pop_front();
     }
 }
 
@@ -155,12 +127,9 @@ fn main() -> AppExit {
             advance: false,
         })
         .insert_resource(HidePlayerAvatar)
-        .insert_resource(Album {
-            output,
-            shots,
-            settled: 0,
-        })
-        .add_systems(Startup, Album::setup)
+        .insert_resource(Album { shots })
+        .insert_resource(Photographer::new(output))
+        .add_systems(Startup, Photographer::setup)
         .add_systems(
             Update,
             Album::aim
@@ -169,7 +138,8 @@ fn main() -> AppExit {
         )
         .add_systems(
             PostUpdate,
-            Album::capture.run_if(in_state(GameState::InGame)),
+            (Photographer::hide_ui, Album::capture)
+                .run_if(in_state(GameState::InGame)),
         )
         .run()
 }
