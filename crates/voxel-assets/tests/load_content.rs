@@ -1323,6 +1323,35 @@ fn every_sprite_keeps_its_world_faces_and_placement() {
     }
 }
 
+/// Decor entries sharing a model share its icon; entries with different models never
+/// collide in the icon cache, even when their first material is the same.
+#[test]
+fn door_icons_follow_models() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let items = &world.resource::<Items>().0;
+    let icons = world.resource::<ItemIcons>();
+    let [haniwa, terracotta, door, bone] = [
+        "veloren_decor/haniwakeydoor",
+        "veloren_decor/terracottakeydoor",
+        "veloren_decor/door",
+        "veloren_decor/bonekeydoor",
+    ]
+    .map(|s| shipped(items, s));
+    assert_ne!(haniwa, terracotta);
+    assert!(std::sync::Arc::ptr_eq(
+        &items.get(haniwa).unwrap().model,
+        &items.get(terracotta).unwrap().model
+    ));
+    assert_eq!(icons.get(haniwa), icons.get(terracotta));
+    assert!(!std::sync::Arc::ptr_eq(
+        &items.get(door).unwrap().model,
+        &items.get(bone).unwrap().model
+    ));
+    assert_ne!(icons.get(door), icons.get(bone));
+}
+
 /// Inventory projections must retain the same botanical differences as the world models.
 #[test]
 fn plant_icons_separate_leaf_stem_and_petals() {
@@ -1339,15 +1368,6 @@ fn plant_icons_separate_leaf_stem_and_petals() {
         "veloren_flora/blueflower",
     ]
     .map(|name| shipped(items, name));
-    // These doors collided with other entries sharing only the first material.
-    let [a, b] = ["veloren_decor/bonekeydoor", "veloren_decor/door"]
-        .map(|s| shipped(items, s));
-    assert_ne!(a, b);
-    assert_eq!(icons.get(a), icons.get(b));
-    assert!(std::sync::Arc::ptr_eq(
-        &items.get(a).unwrap().model,
-        &items.get(b).unwrap().model
-    ));
     assert_ne!(grass, medium);
     assert_ne!(icons.get(grass), icons.get(medium));
     assert_ne!(icons.get(red), icons.get(blue));

@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 import flora
+import plant_atlas
 from canvas import Image, line
 
 # One species per block state preserves identity through streaming and save/load.
@@ -118,7 +119,7 @@ def write(assets):
     root = Path(assets) / "content"
     art = root / "assets/horizon"
     sprites, colors, variants = [], [], {}
-    atlas = flora.Atlas()
+    atlas = plant_atlas.Atlas()
     drawn = set()
     for habit, ramps in HABITS.items():
         for color, species in ramps.items():
@@ -136,8 +137,8 @@ def write(assets):
                     drawn.add(icon)
                 colors.append([255]*3 if volume else list(bytes.fromhex(color)))
                 variants["source_sprite=" + sprite] = {"model": f"horizon:block/{icon}"}
-    # Vines are drawn from the top edge. Other sprites stand on the floor.
-    hanging = [sprite for group in HABITS["vine"].values() for sprite in group.split()]
+    # Hanging species hang from the block above; flora flips their volumes the same way.
+    hanging = [sprite for sprite in sprites if sprite in flora.HANGING]
     block = {"hardness": 0, "solid": False, "render_layer": "cutout",
              "behaviors": {"needs_support": True, "ceiling_sprites": hanging},
              "properties": {"source_sprite": sprites}, "tints": colors}

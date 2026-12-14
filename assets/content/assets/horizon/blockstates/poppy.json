@@ -7,12 +7,12 @@
   "plants": {
     "": {
       "normal": {
-        "first": 203,
+        "first": 260,
         "count": 7,
         "wind": 1
       },
       "snow": {
-        "first": 210,
+        "first": 267,
         "count": 12,
         "wind": 1
       },

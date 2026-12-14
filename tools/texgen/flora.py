@@ -1,15 +1,11 @@
 """Original voxel plants. Build all rotations from one volume, never from crossed planes."""
 
-import json
 import math
 import random
-from collections import defaultdict
 from dataclasses import dataclass
 
-from canvas import CLEAR, Image, Ramp, hexc, mix, shade
-from plant_format import (
-    ALIGN, GRASS, HEIGHT, SCALE_ONE, SIDE, SIDES, UNITS, WIDTH, write_layout,
-)
+from canvas import Ramp, hexc, mix, shade
+from plant_format import HEIGHT, SIDE, UNITS
 
 
 @dataclass(frozen=True)
@@ -76,6 +72,72 @@ KINDS = {
     "BullKelp": Species(Variants(9, 5)),
     "SporeReed": Species(Variants(4, 0)),
     "CeilingLanternFlower": Species(Variants(3, 0)),
+    # Beach litter lies still on the sand.
+    "Coconut": Species(Variants(4, 0)),
+    "Seashells": Species(Variants(6, 0)),
+    "DeadPlant": Species(Variants(3, 3)),
+    # Garden crops and other leafy ground plants.
+    "Lettuce": Species(Variants(3, 1)),
+    "Carrot": Species(Variants(3, 2)),
+    "Radish": Species(Variants(3, 2)),
+    "Turnip": Species(Variants(3, 2)),
+    "Corn": Species(Variants(3, 4)),
+    "Tomato": Species(Variants(3, 1)),
+    "Welwitch": Species(Variants(2, 1)),
+    "DeadBush": Species(Variants(4, 1)),
+    "LanternPlant": Species(Variants(3, 1)),
+    "LillyPads": Species(Variants(3, 0)),
+    "CavernLillypadBlue": Species(Variants(3, 0)),
+    # Rigid succulents, fruit and fungi.
+    "ShortCactus": Species(Variants(3, 0)),
+    "TallCactus": Species(Variants(3, 0)),
+    "LargeCactus": Species(Variants(3, 0)),
+    "MedFlatCactus": Species(Variants(3, 0)),
+    "ShortFlatCactus": Species(Variants(3, 0)),
+    "BarrelCactus": Species(Variants(3, 0)),
+    "RoundCactus": Species(Variants(3, 0)),
+    "Apple": Species(Variants(3, 0)),
+    "Pumpkin": Species(Variants(3, 0)),
+    "Mushroom": Species(Variants(4, 0)),
+    "RockyMushroom": Species(Variants(3, 0)),
+    "CaveMushroom": Species(Variants(3, 0)),
+    "SewerMushroom": Species(Variants(3, 0)),
+    "LushMushroom": Species(Variants(3, 0)),
+    "GlowMushroom": Species(Variants(3, 0)),
+    "Beehive": Species(Variants(2, 0)),
+    # Hanging growth is anchored at the ceiling, so it never bends with the wind.
+    "Liana": Species(Variants(4, 0)),
+    "Root": Species(Variants(3, 0)),
+    "CeilingJungleLeafyPlant": Species(Variants(3, 0)),
+    "EnsnaringVines": Species(Variants(3, 0)),
+    "MycelBlue": Species(Variants(3, 0)),
+    "CeilingLanternPlant": Species(Variants(3, 0)),
+    "CeilingMushroom": Species(Variants(3, 0)),
+    "Mold": Species(Variants(3, 0)),
+    # Reef life.
+    "StonyCoral": Species(Variants(4, 0)),
+    "SoftCoral": Species(Variants(4, 0)),
+    "MermaidsFan": Species(Variants(3, 0)),
+    "SeaAnemone": Species(Variants(3, 0)),
+    "RedAlgae": Species(Variants(3, 5)),
+    # Crystal clusters and ore outcrops.
+    "Amethyst": Species(Variants(3, 0)),
+    "Ruby": Species(Variants(3, 0)),
+    "Bloodstone": Species(Variants(3, 0)),
+    "Sapphire": Species(Variants(3, 0)),
+    "Cobalt": Species(Variants(3, 0)),
+    "Emerald": Species(Variants(3, 0)),
+    "Topaz": Species(Variants(3, 0)),
+    "Diamond": Species(Variants(3, 0)),
+    "Velorite": Species(Variants(3, 0)),
+    "VeloriteFrag": Species(Variants(3, 0)),
+    "Gold": Species(Variants(3, 0)),
+    "Copper": Species(Variants(3, 0)),
+    "Tin": Species(Variants(3, 0)),
+    "Silver": Species(Variants(3, 0)),
+    "Lodestone": Species(Variants(3, 0)),
+    "Mud": Species(Variants(3, 0)),
+    "Grave": Species(Variants(2, 0)),
     # Native meadow species have standalone block IDs and inventory art.
     "MeadowClover": Species(Variants(4, 1)),
     "MeadowYarrow": Species(Variants(3, 1)),
@@ -100,6 +162,7 @@ PETALS = {
     "LushFlower": ("#69d3d2", "#eefccb"),
     "CeilingLanternFlower": ("#ff994c", "#fff39c"),
 }
+# Height, tip color and, where it is not a green, the root color of each grass.
 BLADES = {
     "ShortGrass": (4, "#86b94d"),
     "MediumGrass": (7, "#81b44c"),
@@ -121,6 +184,7 @@ BLADES = {
     "Reed": (13, "#a8ad51"),
     "SporeReed": (8, "#679ccb"),
     "MeadowTussock": (9, "#aca950"),
+    "DeadPlant": (6, "#b8996a", "#6e5536"),
 }
 # Height and tip color of underwater ribbons, from cool blue to warm amber.
 FRONDS = {
@@ -130,20 +194,97 @@ FRONDS = {
     "WavyAlgae": (8, "#46c0a2"),
     "GiantKelp": (14, "#b4bc65"),
     "BullKelp": (12, "#cd9e56"),
+    "RedAlgae": (8, "#d2484f"),
 }
 DIRECTIONS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+# The six face neighbors of a voxel.
+FACES = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
 BUSHES = {"Fern", "JungleFern", "LeafyPlant", "JungleLeafyPlant", "Blueberry", "LingonBerry", "SavannaBush"}
-# These species keep their marine, dry or cultivated pigments in every habitat.
-FIXED = FRONDS.keys() | {
+# Top color, bottom color and radius of each root crop's shoulder.
+ROOT_CROPS = {
+    "Carrot": ("#ef8a32", "#d06a1c", 1.1),
+    "Radish": ("#e0455f", "#f4e6e6", 1.4),
+    "Turnip": ("#9c4f9e", "#f1ead9", 1.8),
+}
+# Height, width and arm count of each column cactus, and whether odd variants grow taller
+# and grow one more arm.
+SAGUAROS = {
+    "ShortCactus": (6, 2, 1, True, False),
+    "TallCactus": (13, 2, 2, False, False),
+    "LargeCactus": (10, 3, 2, True, True),
+}
+# Cap, stalk, speckle color, stalk height range and rocky base of each mushroom.
+MUSHROOMS = {
+    "Mushroom": ("#c27240", "#efe4cf", None, (3, 5), False),
+    "RockyMushroom": ("#b38458", "#e1d5bf", None, (2, 3), True),
+    "CaveMushroom": ("#8462c4", "#d8cdea", None, (5, 8), False),
+    "SewerMushroom": ("#76658a", "#a9b394", "#a2c46d", (2, 4), False),
+    "LushMushroom": ("#36aca7", "#d6efe5", None, (3, 6), False),
+    "GlowMushroom": ("#6af0e2", "#e6fff9", "#ffffff", (3, 6), False),
+    "CeilingMushroom": ("#c98a52", "#eadfca", None, (2, 4), False),
+}
+# Body, tip and side-growth color of each hanging strand.
+STRANDS = {
+    "Liana": ("#3f7a31", "#7fb34a", "#5f9b3c"),
+    "Root": ("#6d4b2f", "#a3805a", None),
+    "EnsnaringVines": ("#2f5a33", "#4d7d3b", "#d9d2a8"),
+    "MycelBlue": ("#3f7fd6", "#c4ecff", "#7ec8ff"),
+}
+# Body colors of the reef species, one per variant.
+STONY_CORALS = ("#e58a68", "#d2647a", "#ad6ad0", "#eab45a")
+SOFT_CORALS = ("#ee8fb0", "#f4ab64", "#a48bee", "#86d0a5")
+SEA_FANS = ("#c4486d", "#8c5ad6", "#e27b3d")
+# Body and tentacle tip colors of sea anemones, one pair per variant.
+ANEMONES = (("#e8708f", "#ffd4e2"), ("#69b878", "#e3ffd9"), ("#ef9046", "#fff0c4"))
+# Dark, body and highlight of each crystal.
+GEMS = {
+    "Amethyst": ("#4b2878", "#9461d6", "#dcc2ff"),
+    "Ruby": ("#6e1022", "#cf2f48", "#ffa4ad"),
+    "Bloodstone": ("#14382a", "#2f6a4b", "#d1414a"),
+    "Sapphire": ("#182c74", "#3b68d6", "#b2ccff"),
+    "Cobalt": ("#12245e", "#2a4fb8", "#7d9cf2"),
+    "Emerald": ("#0d5431", "#2ca463", "#a4f2c4"),
+    "Topaz": ("#7c430f", "#df8b29", "#ffd894"),
+    "Diamond": ("#7d9fae", "#d2f0fb", "#ffffff"),
+    "Velorite": ("#0d6560", "#28d2bf", "#c2fff5"),
+    "VeloriteFrag": ("#0d6560", "#28d2bf", "#c2fff5"),
+}
+# Nugget color of each ore and its host rock.
+ORES = {
+    "Gold": ("#f0c03c", "#7f7a72"),
+    "Copper": ("#cc7238", "#7b746c"),
+    "Tin": ("#a7b6bd", "#76716b"),
+    "Silver": ("#f6f9fb", "#64625f"),
+    "Lodestone": ("#8590b4", "#57534f"),
+}
+# Hanging growth is drawn upright from its anchor, then flipped under the ceiling. wild.py
+# reads this set for the block's ceiling sprites, so placement and drawing always agree.
+HANGING = {
+    "CeilingLanternFlower", "Liana", "Root", "CeilingJungleLeafyPlant", "EnsnaringVines",
+    "MycelBlue", "CeilingLanternPlant", "CeilingMushroom", "Mold",
+}
+# These species keep their own pigments in every habitat; the rest take the biome's grass
+# tint on their green tissue. Crops, lianas and jungle leaves are tinted like the flowers.
+FIXED = FRONDS.keys() | GEMS.keys() | ORES.keys() | MUSHROOMS.keys() | SAGUAROS.keys() | {
     "GrassBlue", "GrassBlueShort", "GrassBlueMedium", "GrassBlueLong", "Seagrass",
     "SavannaGrass", "RedSavannaGrass", "TallSavannaGrass", "SavannaBush", "JungleRedGrass",
     "WheatGreen", "WheatYellow", "SporeReed", "Reed", "CeilingLanternFlower",
+    "Coconut", "Seashells", "DeadPlant", "Welwitch", "DeadBush", "LillyPads",
+    "CavernLillypadBlue", "MedFlatCactus", "ShortFlatCactus", "BarrelCactus", "RoundCactus",
+    "Apple", "Pumpkin", "Beehive", "Root", "EnsnaringVines", "MycelBlue",
+    "CeilingLanternPlant", "Mold", "StonyCoral", "SoftCoral", "MermaidsFan", "SeaAnemone",
+    "Mud", "Grave",
 }
-
-# Bake color conversion once per source channel, not per fragment and shadow view.
-LINEAR = tuple(
-    c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-    for c in (byte / 255 for byte in range(256))
+STONE = hexc("#86837e")
+# Husk, fiber and flesh of fallen coconuts.
+HUSK = Ramp("#4f2e18", "#7a4a26", "#a06a38", "#c08a4e")
+FLESH = hexc("#f6f1e4")
+# Shell pigments: a pale body and a warmer banding color for each kind of shell.
+SHELLS = (
+    ("#efc49b", "#cf6f47"),
+    ("#f2aeb2", "#cc5a66"),
+    ("#ecdcc0", "#a9774c"),
+    ("#ddb07a", "#8a5634"),
 )
 ROOT = hexc("#345931")
 TIP = hexc("#90bd4c")
@@ -156,31 +297,76 @@ class Plant:
         """Keep each variant independent of the ordering of the other plants."""
         self.rng = random.Random(f"Horizon {kind} {variant} {snow}")
         self.kind = kind
+        self.variant = variant
         self.cells = {}
         self.foliage = set()
         self.tint = kind not in FIXED and not snow
-        if kind in PETALS:
-            self.flower(variant)
-        elif kind in BLADES:
-            self.grass()
-        elif kind in FRONDS:
-            self.fronds()
-        elif kind == "Bamboo":
-            self.bamboo()
-        elif kind in ("MeadowClover", "MeadowYarrow"):
-            self.meadow()
-        elif kind in BUSHES:
-            self.bush()
-        else:
-            raise ValueError(f"missing growth habit for {kind}")
-        if kind == "CeilingLanternFlower":
+        HABITS[kind](self, variant)
+        self.connect()
+        if kind in HANGING:
             # A hanging stem starts at the underside of the supporting block.
             self.cells = {(x, UNITS - 1 - y, z): c for (x, y, z), c in self.cells.items()}
-            assert min(y for _, y, _ in self.cells) >= 0
+            assert min(y for _, y, _ in self.cells) >= 0, (kind, "taller than a block")
         if snow:
             self.frost()
         self.height = max(y for _, y, _ in self.cells) + 1
         assert 1 <= self.height <= HEIGHT, (kind, self.height)
+
+    def flood(self, reached, seeds):
+        """Add to `reached` every voxel face-connected to `seeds`."""
+        stack = list(seeds)
+        while stack:
+            c = stack.pop()
+            if c in reached or c not in self.cells:
+                continue
+            reached.add(c)
+            stack.extend((c[0] + f[0], c[1] + f[1], c[2] + f[2]) for f in FACES)
+
+    def connect(self):
+        """Join every voxel to the anchor plane through face neighbors, as the atlas requires.
+
+        Habits draw face-connected strokes, so this is a safety net: a voxel touching the
+        anchored part only at an edge or corner gets a bridge voxel of its own paint, and
+        pieces touching nothing are dropped. Both are reported so new gaps show up.
+        """
+        reached = set()
+        self.flood(reached, [c for c in self.cells if c[1] == 0])
+        bridges = 0
+        while loose := sorted(c for c in self.cells if c not in reached):
+            grew = False
+            for u in loose:
+                if u in reached:
+                    continue
+                touching = [
+                    (sum(a != b for a, b in zip(u, r)), r)
+                    for dy in (-1, 0, 1) for dx in (-1, 0, 1) for dz in (-1, 0, 1)
+                    if (r := (u[0] + dx, u[1] + dy, u[2] + dz)) in reached
+                ]
+                if not touching:
+                    continue
+                r = min(touching)[1]
+                # Step from the loose voxel toward its anchored neighbor, vertically first.
+                for axis in (1, 0, 2):
+                    bridge = tuple(r[i] if i == axis else u[i] for i in range(3))
+                    if r[axis] != u[axis] and bridge not in self.cells:
+                        self.cells[bridge] = self.cells[u]
+                        if u in self.foliage:
+                            self.foliage.add(bridge)
+                        bridges += 1
+                        grew = True
+                        # An edge contact is now anchored; a corner contact takes another pass.
+                        near = ((bridge[0] + f[0], bridge[1] + f[1], bridge[2] + f[2]) for f in FACES)
+                        if any(c in reached for c in near):
+                            self.flood(reached, [bridge])
+                        break
+            if not grew:
+                for c in loose:
+                    del self.cells[c]
+                    self.foliage.discard(c)
+                print(f"  {self.kind} {self.variant}: dropped {len(loose)} floating voxels")
+                break
+        if bridges:
+            print(f"  {self.kind} {self.variant}: bridged {bridges} voxels")
 
     def put(self, x, y, z, color, *, fixed=False):
         """Clip spreading leaves at the edge of the shared 12 by 12 footprint."""
@@ -192,6 +378,24 @@ class Plant:
                 self.foliage.add(point)
             else:
                 self.foliage.discard(point)
+
+    def trail(self, points, color, *, anchor=None, fixed=False):
+        """Draw `points` in order, stepping one axis at a time so the stroke stays face-joined.
+
+        `color(i)` paints point `i` and the cells leading to it; a plain color paints them all.
+        The stroke starts from `anchor`, an existing voxel it joins without repainting.
+        """
+        prev = anchor
+        for i, point in enumerate(points):
+            rgb = color(i) if callable(color) else color
+            if prev is not None:
+                cell = list(prev)
+                for axis in (1, 0, 2):
+                    while cell[axis] != point[axis]:
+                        cell[axis] += 1 if point[axis] > cell[axis] else -1
+                        self.put(*cell, rgb, fixed=fixed)
+            self.put(*point, rgb, fixed=fixed)
+            prev = point
 
     def leaf(self, x, y, z, direction, length, broad=False):
         """Draw a connected, arching blade with a dark edge and a tapered tip."""
@@ -306,12 +510,12 @@ class Plant:
         self.put(x, y, z, shade(heart, 0.87), fixed=True)
         self.put(x, y + 1, z, heart, fixed=True)
 
-    def grass(self):
+    def grass(self, variant):
         """Grow slender continuous blades, splaying outwards from tufted bases."""
-        height, hue = BLADES[self.kind]
+        height, hue, *root = BLADES[self.kind]
         height += self.rng.randint(-1, 1)
         tip = hexc(hue)
-        root = mix(ROOT, tip, 0.15)
+        root = hexc(root[0]) if root else mix(ROOT, tip, 0.15)
         for i in range(self.rng.randint(7, 11)):
             x, z = self.rng.randint(2, 9), self.rng.randint(2, 9)
             dx, dz = DIRECTIONS[self.rng.randrange(4) * 2]
@@ -339,7 +543,7 @@ class Plant:
                 elif self.kind.startswith("Wheat") and y >= h - 2:
                     self.put(x, y, z, shade(tip, 1.19))
 
-    def fronds(self):
+    def fronds(self, variant):
         """Grow strips with staggered bends, air bladders and grape-like side buds."""
         height, hue = FRONDS[self.kind]
         tip = hexc(hue)
@@ -366,7 +570,7 @@ class Plant:
                 elif self.kind != "WavyAlgae" and 1 < y < h - 1:
                     self.put(x + dz, y, z - dx, shade(color, 0.85))
 
-    def bamboo(self):
+    def bamboo(self, variant):
         """Stagger the nodes of three canes and fan out leaves below their tips."""
         for x, z, height in [(4, 6, 14), (7, 4, 10), (8, 8, 6)]:
             for y in range(height):
@@ -378,7 +582,7 @@ class Plant:
             self.leaf(x, height - 4, z, 4, 4)
             self.leaf(x, height - 4, z, 1, 4)
 
-    def meadow(self):
+    def meadow(self, variant):
         """Three low leaflets on clover, taller clustered white heads on yarrow."""
         clover = self.kind == "MeadowClover"
         for i in range(6 if clover else 4):
@@ -395,7 +599,7 @@ class Plant:
                 dx, dz = DIRECTIONS[((j + i) % 4) * 2]
                 self.put(x + dx, h, z + dz, shade(color, 0.84 + j * 0.06), fixed=bloom)
 
-    def bush(self):
+    def bush(self, variant):
         """Radial fronds and ripe berries share a low woody crown."""
         fruit = {"Blueberry": "#5964be", "LingonBerry": "#d94439"}.get(self.kind)
         for i, (dx, dz) in enumerate(DIRECTIONS):
@@ -411,6 +615,644 @@ class Plant:
             for point, rgb in self.cells.items():
                 self.cells[point] = mix(rgb, (205, 149, 54), 0.53)[:3]
 
+    # Beach litter.
+
+    def nut(self, cx, cz, axis, split=False):
+        """Lay a 5-voxel ovoid coconut husk along `axis`, cracked open when `split`."""
+        dx, dz = axis
+        for i in range(-2, 3):
+            # Each slice along the long axis is a disk, narrower toward both tips.
+            radius = 2.0 if abs(i) < 2 else 1.25
+            for j in range(-2, 3):
+                # A cracked nut keeps only its lower half, a cup holding a square of flesh.
+                for y in range(2 if split else 4):
+                    r = j * j + (y - 1.5) ** 2
+                    if r > radius * radius + 0.3:
+                        continue
+                    x, z = cx + i * dx + j * dz, cz + i * dz - j * dx
+                    # Upper-left light over the dome, with streaks along the fibers.
+                    t = 0.25 + 0.2 * y - 0.06 * (i + j) + 0.12 * ((i + 2 * j + y) % 3 == 0)
+                    color = HUSK.at(max(0.0, min(1.0, t)))
+                    if split and y == 1 and abs(i) < 2 and abs(j) < 2:
+                        color = shade(FLESH, 0.96 + 0.02 * j)
+                    self.put(x, y, z, color)
+        if not split:
+            # The germination pores sit in a triangle on the blunt end.
+            for j, y in ((-1, 2), (1, 2), (0, 1)):
+                self.put(cx + 2 * dx + j * dz, y, cz + 2 * dz - j * dx, hexc("#5a3720"))
+
+    def coconut(self, variant):
+        """One or two fallen coconuts, sometimes one cracked open."""
+        axis = DIRECTIONS[(variant * 3) % 4 * 2]
+        if variant % 2 == 0:
+            self.nut(5, 5, axis, split=variant == 2)
+        else:
+            self.nut(3, 4, axis)
+            other = DIRECTIONS[((variant * 3) % 4 * 2 + 2) % 8]
+            self.nut(8, 7, other, split=variant == 3)
+
+    def scallop(self, x, z, facing, body, band):
+        """A flat fan opening away from its hinge, striped by its ribs, with a low hump."""
+        dx, dz = DIRECTIONS[facing]
+        for row, half in enumerate((0, 1, 2, 2)):
+            for j in range(-half, half + 1):
+                u, v = x + row * dx + j * dz, z + row * dz - j * dx
+                rib = (j + half) % 2 == 0
+                self.put(u, 0, v, shade(mix(body, band, 0.1 + 0.55 * rib), 0.94 + 0.04 * row))
+        self.put(x + 2 * dx, 1, z + 2 * dz, shade(body, 1.06))
+        # The ears either side of the hinge.
+        self.put(x + dz, 0, z - dx, shade(body, 0.9))
+        self.put(x - dz, 0, z + dx, shade(body, 0.9))
+
+    def conch(self, x, z, facing, body, band):
+        """A spiral shell on its side, banded along its whorls and open at the wide end."""
+        dx, dz = DIRECTIONS[facing]
+        for i in range(5):
+            u, v = x + i * dx, z + i * dz
+            striped = mix(body, band, 0.7) if i % 2 else body
+            self.put(u, 0, v, shade(striped, 0.9))
+            if i < 4:
+                self.put(u, 1, v, shade(striped, 1.05))
+            if i < 2:
+                # The body whorl swells on both sides; its aperture shows the pink lip.
+                self.put(u + dz, 0, v - dx, shade(body, 0.97))
+                self.put(u - dz, 0, v + dx, hexc("#f3a6a0") if i == 0 else shade(body, 0.85))
+        self.put(x + 4 * dx, 1, z + 4 * dz, shade(band, 1.1))
+
+    def clam(self, x, z, facing, body, band):
+        """A low domed clam with growth rings."""
+        dx, dz = DIRECTIONS[facing]
+        for i in range(3):
+            for j in (-1, 0, 1):
+                u, v = x + i * dx + j * dz, z + i * dz - j * dx
+                ring = mix(body, band, 0.45 * (i == 2 or abs(j) == 1))
+                self.put(u, 0, v, shade(ring, 0.93))
+        self.put(x + dx, 1, z + dz, shade(body, 1.08))
+
+    def seashells(self, variant):
+        """Two to four small shells scattered over the sand, each its own kind and color."""
+        places = [(1, 1), (6, 2), (2, 7), (7, 7), (4, 4)]
+        self.rng.shuffle(places)
+        shapes = (self.scallop, self.conch, self.clam)
+        for i in range(2 + variant % 3):
+            x, z = places[i]
+            body, band = map(hexc, SHELLS[(variant + i) % len(SHELLS)])
+            facing = self.rng.randrange(4) * 2
+            shapes[(variant + i) % 3](x + 1, z + 1, facing, body, band)
+
+    # Shared primitives for the rigid and crop habits below.
+
+    def blob(self, center, radii, color, *, ribs=0, fixed=False):
+        """Fill an ellipsoid lit from the upper left, `ribs` darkening alternate segments.
+
+        `color` may be a function of the cell; `fixed` keeps the paint out of the biome tint.
+        """
+        cx, cy, cz = center
+        rx, ry, rz = radii
+        for x in range(math.floor(cx - rx), math.ceil(cx + rx) + 1):
+            for y in range(max(0, math.floor(cy - ry)), math.ceil(cy + ry) + 1):
+                for z in range(math.floor(cz - rz), math.ceil(cz + rz) + 1):
+                    u, v, w = (x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry, (z + 0.5 - cz) / rz
+                    if u * u + v * v + w * w > 1.0:
+                        continue
+                    rgb = color(x, y, z) if callable(color) else color
+                    k = 1 + 0.12 * v - 0.08 * u - 0.04 * w
+                    if ribs and int((math.atan2(w, u) / math.tau + 1) * ribs) % 2:
+                        k *= 0.86
+                    self.put(x, y, z, shade(rgb, k), fixed=fixed)
+
+    def scatter(self, count, low=2, high=SIDE - 4, gap=3):
+        """`count` cells of the footprint at least `gap` apart, in random order."""
+        picks = []
+        for _ in range(200):
+            p = (self.rng.randint(low, high), self.rng.randint(low, high))
+            if all(abs(p[0] - q[0]) + abs(p[1] - q[1]) >= gap for q in picks):
+                picks.append(p)
+                if len(picks) == count:
+                    return picks
+        raise AssertionError((self.kind, f"cannot place {count} cells {gap} apart"))
+
+    def column(self, x, z, low, high, color, width=1, *, ribs=False, fixed=False):
+        """A square shaft `width` cells wide from `low` up to `high`, lit on its left side.
+
+        `ribs` darkens alternate cells around the shaft, like the folds of a cactus.
+        """
+        for y in range(low, high):
+            for dx in range(width):
+                for dz in range(width):
+                    k = 1.06 - 0.1 * dx - 0.04 * dz
+                    if ribs and (dx + dz) % 2:
+                        k *= 0.9
+                    self.put(x + dx, y, z + dz, shade(color, k), fixed=fixed)
+
+    def rock(self, r, height, color=STONE):
+        """A low lump of host rock, mottled in a checker of tones, to set things into."""
+        def mottled(x, y, z):
+            """Alternate three tones of the rock along the ground."""
+            return shade(color, 0.92 + 0.04 * ((x + z) % 3))
+
+        self.blob((5.5, height / 2, 5.5), (r, height, r * 0.85), mottled)
+
+    # Crops and leafy ground plants.
+
+    def lettuce(self, variant):
+        """A crinkled head, pale at the heart, ringed by outer leaves lying on the ground."""
+        outer, inner = hexc("#5c9a38"), hexc("#d3eb9c")
+        cx = cz = 5.5 + (variant - 1) * 0.5
+
+        def heart(x, y, z):
+            """Leaves pale toward the top of the head."""
+            return mix(outer, inner, min(1, y / 3.2))
+
+        self.blob((cx, 1.6, cz), (2.6, 2.2, 2.6), heart)
+        for d, (dx, dz) in enumerate(DIRECTIONS):
+            # Each outer leaf grows from the side of the head down onto the ground.
+            rgb = shade(outer, 0.88 + 0.08 * (d % 2))
+            self.trail([(math.floor(cx + dx * i), y, math.floor(cz + dz * i)) for i, y in ((2, 1), (3, 1), (4, 0))], rgb)
+
+    def root_crop(self, variant):
+        """Leafy tops over the colored shoulders of carrots, radishes or turnips."""
+        kind = self.kind
+        top, bottom, size = ROOT_CROPS[kind]
+        top, bottom = hexc(top), hexc(bottom)
+
+        def shoulder(x, y, z):
+            """The root reddens toward the soil line."""
+            return mix(bottom, top, min(1, y / 1.6))
+
+        base = 1 + round(size)
+        for i, (x, z) in enumerate(self.scatter(2 + variant % 2, 3, SIDE - 4, 4)):
+            self.blob((x + 0.5, 0.6, z + 0.5), (size, size, size), shoulder, fixed=True)
+            for j in range(3 if kind == "Carrot" else 4):
+                direction = (j * 3 + i * 2 + variant) % 8
+                if kind == "Carrot":
+                    self.carrot_stalk(x, base, z, direction)
+                else:
+                    # A short crown stalk carries the leaves up from the root's shoulder.
+                    self.column(x, z, 1, base + 1, mix(ROOT, TIP, 0.3))
+                    self.leaf(x, base - 1, z, direction, self.rng.randint(3, 4), broad=True)
+
+    def carrot_stalk(self, x, base, z, direction):
+        """A feathery carrot stalk leaning along `direction`, with sprigs on alternate sides."""
+        dx, dz = DIRECTIONS[direction]
+        h = self.rng.randint(5, 8)
+        ys = range(base - 1, base + h)
+        points = [(x + round(dx * (y - base) / 4), y, z + round(dz * (y - base) / 4)) for y in ys]
+        self.trail(points, lambda i: mix(ROOT, TIP, i / h))
+        # Sprigs stick out across the stalk along one axis, so they share a face with it.
+        side_x, side_z = (dz, 0) if dz else (0, -dx)
+        for i, (u, y, w) in enumerate(points):
+            if y > base + 1 and (y - base) % 2 == 0:
+                sign = 1 if (y - base) % 4 else -1
+                self.put(u + side_x * sign, y, w + side_z * sign, shade(mix(ROOT, TIP, i / h), 1.08))
+
+    def corn(self, variant):
+        """A tall stalk with long arching leaves, a husked cob and a tassel."""
+        x, z = 5 + variant % 2, 5
+        h = 12 + variant % 2
+        stalk = hexc("#5d8f37")
+        for y in range(h):
+            self.put(x, y, z, mix(stalk, hexc("#9fbf55"), y / h))
+        for i, y in enumerate(range(1, h - 3, 2)):
+            self.leaf(x, y, z, (i * 3 + variant) % 8, 5 if y < 8 else 4)
+        # The cob leans from the stalk under a pale husk.
+        dx, dz = DIRECTIONS[(variant * 2 + 1) % 8]
+        for y in range(6, 9):
+            self.put(x + dx, y, z + dz, hexc("#f1c949") if y < 8 else hexc("#c9d38a"), fixed=True)
+            self.put(x + dx + dz, y, z + dz - dx, hexc("#a6c063"))
+        self.put(x + dx, 9, z + dz, hexc("#b9824a"), fixed=True)
+        for dx, dz in DIRECTIONS[::2]:
+            self.put(x + dx, h, z + dz, hexc("#d8c27c"), fixed=True)
+        self.put(x, h, z, hexc("#e7d595"), fixed=True)
+
+    def tomato(self, variant):
+        """A staked vine with leaf sprays and clusters of ripe and green fruit."""
+        x, z = 5, 5
+        self.column(x + 1, z + 1, 0, 10, hexc("#a88559"), fixed=True)
+        for i, y in enumerate(range(0, 8, 2)):
+            self.leaf(x, y, z, (i * 3 + variant) % 8, 4, broad=True)
+            self.put(x, y, z, mix(ROOT, TIP, 0.4))
+            self.put(x, y + 1, z, mix(ROOT, TIP, 0.45))
+        for j, (u, y, w) in enumerate(((3, 5, 4), (7, 3, 6), (4, 7, 7), (7, 7, 3))[: 2 + variant]):
+            ripe = hexc("#e2412f") if (j + variant) % 3 else hexc("#9cc649")
+            self.blob((u + 0.5, y + 0.5, w + 0.5), (1.0, 1.0, 1.0), ripe, fixed=True)
+
+    def welwitch(self, variant):
+        """Two broad strap leaves sprawling from a woody crown, splitting at their ends."""
+        olive, dry = hexc("#6e7f3b"), hexc("#9a7b48")
+        self.blob((5.5, 0.6, 5.5), (1.6, 1.2, 1.6), hexc("#6b4d32"))
+        for sign in (-1, 1):
+            for i in range(1, 7):
+                wave = round(math.sin(i * 0.9 + variant) * 0.8)
+                for j in (0, 1):
+                    x = 5 + sign * i + (sign < 0)
+                    z = 5 + wave + j + (i > 4) * sign * (j * 2 - 1)
+                    rgb = mix(olive, dry, max(0, (i - 3) / 3))
+                    self.put(x, 0 if i > 2 else 1, z, shade(rgb, 1.05 - 0.1 * j))
+
+    def dead_bush(self, variant):
+        """Bare forking twigs splaying from a woody base."""
+        bark, tip = hexc("#6f5136"), hexc("#b89a6a")
+        for i in range(5 + variant % 2):
+            dx, dz = DIRECTIONS[(i * 3 + variant) % 8]
+            length = self.rng.randint(5, 8)
+            # Every twig rises from the ground cell of the woody base, stepping out every other
+            # layer.
+            twig = [(5 + dx * ((y + 1) // 2), y, 5 + dz * ((y + 1) // 2)) for y in range(length)]
+            self.trail(twig, lambda k, length=length: mix(bark, tip, k / length))
+            # A side fork turns off the main twig halfway up.
+            fx, fz = DIRECTIONS[(i * 3 + variant + 2) % 8]
+            x, y, z = fork = twig[length // 2]
+            self.trail([(x + fx * k, y + k, z + fz * k) for k in (1, 2)], tip, anchor=fork)
+
+    def lantern_plant(self, variant):
+        """Curving stems ending in glowing paper lanterns, upright or hanging."""
+        hanging = self.kind in HANGING
+        glow, core = hexc("#ff9b3d"), hexc("#ffe28a")
+        for i, (x, z) in enumerate(self.scatter(2 + variant % 2, 3, SIDE - 4, 3)):
+            h = self.rng.randint(4, 6) if hanging else self.rng.randint(5, 8)
+            dx, dz = DIRECTIONS[(i * 2 + variant) % 8]
+            stem = [(x + dx * (y >= h // 2), y, z + dz * (y >= h // 2)) for y in range(h)]
+            self.trail(stem, lambda y, h=h: mix(ROOT, TIP, y / h))
+            x, z = x + dx, z + dz
+            if not hanging:
+                self.leaf(x - dx, 0, z - dz, i * 3 + variant, 3, broad=True)
+            # A pod of four lit lobes around a bright heart.
+            for u, w in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                for y in (h, h + 1):
+                    self.put(x + u, y, z + w, shade(glow, 0.9 + 0.1 * (y - h) - 0.05 * u), fixed=True)
+            self.put(x, h + 2, z, core, fixed=True)
+            self.put(x + 1, h + 2, z + 1, shade(glow, 1.1), fixed=True)
+
+    def lily_pads(self, variant):
+        """Floating round pads, each with a notch, and sometimes a closed bud."""
+        blue = self.kind == "CavernLillypadBlue"
+        pad = hexc("#2a8fb8" if blue else "#4c9a3a")
+        rim = hexc("#5fd0ec" if blue else "#86c45a")
+        for i, (x, z) in enumerate(self.scatter(1 + variant, 2, SIDE - 4, 5)):
+            r = 2.6 if i == 0 else 1.8
+            notch = self.rng.uniform(0, math.tau)
+            for u in range(-3, 4):
+                for w in range(-3, 4):
+                    d = math.hypot(u, w)
+                    if d > r:
+                        continue
+                    a = (math.atan2(w, u) - notch) % math.tau
+                    if a < 0.5 and d > 0.6:
+                        continue
+                    self.put(x + u, 0, z + w, rim if d > r - 1 else shade(pad, 1 - 0.04 * u))
+            if i == 0 and variant:
+                bud = hexc("#bff4ff" if blue else "#f6c9dc")
+                self.put(x, 1, z, bud)
+                self.put(x, 2, z, shade(bud, 1.1))
+
+    # Cacti.
+
+    def spines(self, x, z, low, high, width):
+        """Pale spine tufts on the faces of a shaft."""
+        for y in range(low + 2, high - 1, 4):
+            for u, w in ((-1, 0), (width, width - 1)):
+                self.put(x + u, y, z + w, hexc("#b9c98a"))
+
+    def saguaro(self, variant):
+        """A ribbed column with upturned arms."""
+        green = hexc("#4e8c3a")
+        h, width, arms, grows, branches = SAGUAROS[self.kind]
+        h += grows * (variant % 2)
+        arms += branches * (variant % 2)
+        x = z = SIDE // 2 - width // 2
+        self.column(x, z, 0, h, green, width, ribs=True)
+        self.put(x, h, z, hexc("#e9c45a") if variant == 1 else shade(green, 1.15))
+        self.spines(x, z, 0, h, width)
+        for a in range(arms):
+            # Arms grow sideways to the viewer of the variant, never straight at it.
+            dx, dz = DIRECTIONS[(a * 4 + variant * 4) % 8]
+            y = 3 + a * 2 + variant % 2
+            u, w = (x + (width if dx > 0 else -1)) if dx else x, (z + (width if dz > 0 else -1)) if dz else z
+            for k in range(2):
+                self.put(u + dx * k, y, w + dz * k, shade(green, 0.95))
+            # The upturned part starts at the elbow, level with the arm.
+            for k in range(min(5, h - y)):
+                self.put(u + dx * 2, y + k, w + dz * 2, shade(green, 1.02 + 0.02 * k))
+
+    def prickly_pear(self, variant):
+        """Oval flat pads stacked edge on edge, some tipped with fruit."""
+        green, fruit = hexc("#5f9b45"), hexc("#d64f7a")
+        tall = self.kind == "MedFlatCactus"
+        pads = [(5, 0, 5, variant % 2)]
+        if not tall:
+            # A second pad on the ground, turned across the first, widens the low clump.
+            pads.append((7, 0, 7, 1 - variant % 2))
+        for _ in range(4 if tall else 2):
+            x, y, z, axis = pads[self.rng.randrange(len(pads))]
+            if y > (6 if tall else 2):
+                continue
+            pads.append((x + self.rng.choice((-1, 1)), y + 4, z + self.rng.choice((-1, 0, 1)), 1 - axis))
+        for x, y, z, axis in pads:
+            for u in range(-2, 2):
+                for v in range(5):
+                    # The pad is an ellipse; its outer ring is darker than the face.
+                    e = (u + 0.5) ** 2 / 4 + (v - 2) ** 2 / 6.5
+                    if e > 1:
+                        continue
+                    px, pz = (x + u, z) if axis else (x, z + u)
+                    k = (1.05 + 0.03 * v - 0.05 * u) * (0.84 if e > 0.55 else 1)
+                    self.put(px, y + v, pz, shade(green, k))
+            if y > 0 and (x + z + variant) % 2 == 0:
+                self.put(x, y + 5, z, fruit)
+
+    def barrel_cactus(self, variant):
+        """A squat ribbed barrel crowned with a ring of flowers."""
+        green = hexc("#4d8a3c")
+        r = 2.6 + 0.3 * variant
+        self.blob((5.5, r - 0.2, 5.5), (r, r, r), green, ribs=6)
+        top = round(2 * r - 0.4)
+        bloom = hexc("#f0a43a" if variant % 2 else "#e85f8f")
+        for d in DIRECTIONS[::2]:
+            self.put(5 + d[0], top, 5 + d[1], bloom)
+        self.put(5, top, 5, hexc("#f7e07a"))
+
+    def round_cactus(self, variant):
+        """Small spiny balls clustered together, one in flower."""
+        green, spine = hexc("#5b9a46"), hexc("#e8e0bd")
+
+        def spiny(u, y, w):
+            """Spines dot the ball in a sparse diagonal lattice."""
+            return spine if (u + y + w) % 4 == 0 else green
+
+        for i, (x, z) in enumerate(self.scatter(1 + variant, 3, SIDE - 4, 4)):
+            r = 1.8 if i == 0 else 1.3
+            self.blob((x + 0.5, r, z + 0.5), (r, r, r), spiny)
+            if i == 0:
+                self.put(x, round(2 * r), z, hexc("#f06e9a"))
+
+    # Fruit, fungi and hives.
+
+    def apples(self, variant):
+        """Fallen apples with stems, one with a leaf."""
+        red, blush = hexc("#c9302c"), hexc("#e8b23e")
+        for i, (x, z) in enumerate(self.scatter(1 + variant, 3, SIDE - 4, 4)):
+            def skin(u, y, w, x=x):
+                """The sunlit right cheek blushes yellow."""
+                return mix(red, blush, 0.35) if u > x else red
+
+            self.blob((x + 0.5, 1.4, z + 0.5), (1.5, 1.4, 1.5), skin)
+            self.put(x, 3, z, hexc("#5a3a22"))
+            if i == 0:
+                self.put(x + 1, 3, z, hexc("#5b9a3a"))
+
+    def pumpkin(self, variant):
+        """A ribbed orange gourd with a curling stem and a vine leaf."""
+        r = 3.0 + 0.4 * variant
+        self.blob((5.5, 2.3, 5.5), (r, 2.4, r), hexc("#e2782a"), ribs=8)
+        self.put(5, 5, 5, hexc("#6f6a2f"))
+        self.put(5, 6, 5, hexc("#6f6a2f"))
+        self.put(6, 6, 5, hexc("#7f7a36"))
+        # The vine leaf grows from a stalk on the ground beside the gourd.
+        self.put(9, 0, 9, mix(ROOT, TIP, 0.3))
+        self.leaf(9, 0, 9, variant * 2, 3, broad=True)
+
+    def cap(self, x, z, h, r, top, stalk, speckle=None, base=0):
+        """A mushroom on `base` with a stalk `h` tall under a domed cap of radius `r`."""
+        wide = r >= 2.5
+        self.column(x, z, base, base + h, stalk, width=2 if wide else 1)
+        rim = base + h
+        cx, cz = x + (1 if wide else 0.5), z + (1 if wide else 0.5)
+        # The darker gill layer sits under a narrower, sunlit dome.
+        for y, radius in ((rim, r), (rim + 1, r - 1)):
+            for u in range(math.floor(cx - radius), math.ceil(cx + radius)):
+                for w in range(math.floor(cz - radius), math.ceil(cz + radius)):
+                    if math.hypot(u + 0.5 - cx, w + 0.5 - cz) > radius:
+                        continue
+                    rgb = shade(top, 0.78) if y == rim else shade(top, 1.08 - 0.05 * (u - cx))
+                    if speckle and y > rim and (u * 3 + w) % 5 == 0:
+                        rgb = speckle
+                    self.put(u, y, w, rgb)
+
+    def mushrooms(self, variant):
+        """A cluster of mushrooms in the species' colors, growing down for ceiling ones."""
+        kind = self.kind
+        top, stalk, speckle, tall, rocky = MUSHROOMS[kind]
+        top, stalk = hexc(top), hexc(stalk)
+        speckle = speckle and hexc(speckle)
+        base = 0
+        if rocky:
+            self.rock(3.4, 1.6)
+            base = 2
+        count = 2 + (variant + (kind == "SewerMushroom")) % 3
+        for i, (x, z) in enumerate(self.scatter(count, 2, SIDE - 4, 3)):
+            h = self.rng.randint(*tall) + (2 if i == 0 else 0) - (1 if rocky else 0)
+            r = (2.6 if i == 0 and kind != "CaveMushroom" else 1.6) + (0.4 if kind == "LushMushroom" else 0)
+            self.cap(x, z, h, r, top, stalk, speckle, base)
+
+    def beehive(self, variant):
+        """A banded papery nest with a dark entrance, standing on a short stub."""
+        paper, band = hexc("#d9a54f"), hexc("#a66f2e")
+        h = 3.2 + 0.4 * variant
+
+        def banded(x, y, z):
+            """Alternate layers of pale paper and darker bands."""
+            return band if y % 2 else paper
+
+        self.blob((5.5, h + 0.6, 5.5), (2.6, h, 2.6), banded)
+        for y in (2, 3):
+            self.put(5, y, 2, hexc("#3a2414"))
+        self.column(5, 5, 0, 1, hexc("#6b4d32"))
+
+    # Hanging growth, drawn upright from the ceiling anchor.
+
+    def strands(self, variant):
+        """Hanging vines, roots, thorny tangles or glowing threads."""
+        kind = self.kind
+        body, tip, extra = STRANDS[kind]
+        body, tip = hexc(body), hexc(tip)
+        extra = extra and hexc(extra)
+        for i, (x, z) in enumerate(self.scatter(3 + variant % 2, 2, SIDE - 3, 3)):
+            length = self.rng.randint(6, 10)
+            dx, dz = DIRECTIONS[(i * 3 + variant) % 8]
+            points = []
+            for y in range(length):
+                if kind in ("Root", "EnsnaringVines") and y % 3 == 2:
+                    x, z = x + dx, z + dz
+                elif kind == "MycelBlue" and y % 4 == 3:
+                    x, z = x - dx, z + dz
+                points.append((x, y, z))
+            self.trail(points, lambda y, length=length: mix(body, tip, y / length))
+            # Side growth sticks out across the strand along one axis, sharing a face with it.
+            side_x, side_z = (dz, 0) if dz else (0, -dx)
+            for x, y, z in points:
+                if kind == "Root" and y < 2:
+                    self.put(x + 1, y, z, shade(body, 0.9))
+                if extra and y % 2 == 1 and y < length - 1:
+                    # Leaf pairs on lianas, thorns on ensnaring vines, side threads on mycelium.
+                    self.put(x + side_x, y, z + side_z, extra)
+                    if kind == "Liana":
+                        self.put(x - side_x, y, z - side_z, shade(extra, 0.9))
+            if kind == "MycelBlue":
+                self.put(x, length, z, hexc("#e8fbff"))
+
+    def hanging_leaves(self, variant):
+        """Broad jungle leaves fanning from short stems under the ceiling."""
+        for i, (x, z) in enumerate(self.scatter(2 + variant % 2, 3, SIDE - 4, 3)):
+            self.column(x, z, 0, 2, hexc("#4b6f2e"))
+            for d in range(i % 2, 8, 2):
+                self.leaf(x, 1, z, d + variant, self.rng.randint(3, 5), broad=True)
+
+    def mold(self, variant):
+        """A thick patchy film whose fuzzy strands hang down far enough to read from the side."""
+        film, fuzz = hexc("#6f8a5a"), hexc("#c9d8b0")
+        for x in range(1, SIDE - 1):
+            for z in range(1, SIDE - 1):
+                d = math.hypot(x - 5.5, z - 5.5) + self.rng.uniform(-1.2, 1.2)
+                if d < 3.6 + variant * 0.5:
+                    self.put(x, 0, z, shade(film, self.rng.uniform(0.8, 1.05)))
+                    if d < 2.8 + variant * 0.5:
+                        self.put(x, 1, z, shade(film, self.rng.uniform(0.9, 1.15)))
+                    if self.rng.random() < 0.3:
+                        # Strands thin out toward their pale, beaded tips.
+                        length = self.rng.randint(2, 5)
+                        for y in range(1, length + 1):
+                            self.put(x, y, z, mix(film, fuzz, y / length))
+
+    # Reef life.
+
+    def stony_coral(self, variant):
+        """Antler-like branches forking upward from a crusted base."""
+        body = hexc(STONY_CORALS[variant % len(STONY_CORALS)])
+        self.blob((5.5, 0.5, 5.5), (2.4, 1.0, 2.4), shade(body, 0.75))
+        branches = [(5, 1, 5, d) for d in range(0, 8, 2)]
+        while branches:
+            x, y, z, d = branches.pop()
+            start = (x, y, z)
+            dx, dz = DIRECTIONS[(d + variant) % 8]
+            path = []
+            for step in range(self.rng.randint(2, 3)):
+                y += 1
+                if step % 2 == 0:
+                    x, z = x + dx, z + dz
+                if y >= UNITS:
+                    break
+                path.append((x, y, z))
+            self.trail(path, lambda i, path=path: shade(body, 0.8 + path[i][1] * 0.03), anchor=start)
+            x, y, z = path[-1] if path else start
+            if y < 8 and self.rng.random() < 0.8:
+                branches.append((x, y, z, d + 1))
+                branches.append((x, y, z, d - 1))
+            else:
+                self.put(x, y + 1, z, shade(body, 1.25))
+
+    def soft_coral(self, variant):
+        """Soft lobes stacked into a mound, dotted with polyps."""
+        body = hexc(SOFT_CORALS[variant % len(SOFT_CORALS)])
+
+        def polyps(u, y, w):
+            """Paler polyps dot the lobes."""
+            return shade(body, 1.2) if (u + y * 2 + w) % 5 == 0 else body
+
+        for i, (x, z) in enumerate(self.scatter(4, 2, SIDE - 4, 2)):
+            h = (3.2 if i == 0 else 2.2) + self.rng.uniform(0, 1)
+            self.blob((x + 0.5, h, z + 0.5), (1.6, h, 1.6), polyps)
+
+    def sea_fan(self, variant):
+        """A flat lattice fan spreading from a single stem."""
+        body = hexc(SEA_FANS[variant % len(SEA_FANS)])
+        for y in range(10):
+            half = min(5, y // 2 + 1)
+            # The upper fan bends one cell forward on odd variants.
+            z = 5 + (variant % 2 if y > 6 else 0)
+            for u in range(-half, half + 1):
+                # Ribs radiate from the stem and cross-links join every other row.
+                if u == 0 or (u * 2 + y) % 3 == 0 or (y % 3 == 0 and abs(u) < half) or abs(u) == half:
+                    self.put(5 + u, y, z, shade(body, 0.85 + 0.03 * y - 0.03 * u))
+            if z != 5:
+                # The stem steps forward with the bend, keeping a face under the bent rows.
+                self.put(5, y, 5, shade(body, 0.85 + 0.03 * y))
+
+    def anemone(self, variant):
+        """A squat column ringed by soft tentacles with pale tips."""
+        body, tips = map(hexc, ANEMONES[variant % len(ANEMONES)])
+        self.column(5, 5, 0, 3, shade(body, 0.85), width=2)
+        for dx, dz in DIRECTIONS:
+            # Each tentacle grows from the top rim of the column, curling outward.
+            rim = (5 + (dx > 0), 2, 5 + (dz > 0))
+            x, z = rim[0] + dx, rim[2] + dz
+            tentacle = [(x + dx * (k // 2), 3 + k, z + dz * (k // 2)) for k in range(3)]
+            self.trail(tentacle, lambda k: mix(body, tips, k / 2), anchor=rim)
+        self.put(5, 3, 5, shade(body, 0.6))
+
+    # Minerals.
+
+    def crystals(self, variant):
+        """Pointed prisms of the gem leaning out of a rock, darker at their roots."""
+        dark, body, light = map(hexc, GEMS[self.kind])
+        small = self.kind == "VeloriteFrag"
+        self.rock(2.6 if small else 3.2, 1.4)
+        for i, (x, z) in enumerate(self.scatter(3 + variant + small, 3, SIDE - 4, 2)):
+            h = self.rng.randint(2, 4) if small else (9 - i * 2 + self.rng.randint(0, 1))
+            dx, dz = (x > 5) - (x < 5), (z > 5) - (z < 5)
+            width = 2 if h > 5 else 1
+
+            def tone(y, u=0, v=0, h=h, i=i):
+                """Dark at the root, the gem's body above and a bright tip."""
+                t = y / h
+                rgb = mix(dark, body, min(1, t * 1.6)) if t < 0.9 else light
+                if self.kind == "Bloodstone" and (u + y + v * 2 + i) % 4 == 0:
+                    rgb = light
+                return shade(rgb, 1.08 - 0.1 * u)
+
+            # Prisms root in the ground under the rock and lean outward with height, at most one
+            # cell per layer so the tips stay smooth.
+            axis, lean = [], 0
+            for y in range(h + 1):
+                lean = min(lean + 1, round((y / h) ** 2 * 2))
+                axis.append((x + dx * lean, y, z + dz * lean))
+            self.trail(axis, tone)
+            for px, y, pz in axis:
+                if y / h < 0.7:
+                    for u, v in ((1, 0), (0, 1), (1, 1))[: 3 * (width - 1)]:
+                        self.put(px + u, y, pz + v, tone(y, u, v))
+
+    def ore(self, variant):
+        """A rock studded with bright nuggets of the metal."""
+        metal, host = map(hexc, ORES[self.kind])
+        self.rock(2.8 + 0.4 * variant, 2.4, host)
+        surface = [p for p in self.cells if (p[0], p[1] + 1, p[2]) not in self.cells or (p[0] - 1, p[1], p[2]) not in self.cells]
+        self.rng.shuffle(surface)
+        for x, y, z in surface[: 9 + 3 * variant]:
+            rgb = metal
+            if self.kind == "Copper" and (x + z) % 3 == 0:
+                rgb = hexc("#5fae8e")
+            self.put(x, y, z, shade(rgb, 1.08 if y > 1 else 0.92))
+
+    def mud(self, variant):
+        """A low wet mound with glossy puddles."""
+        earth, wet = hexc("#5e4330"), hexc("#7e6a5a")
+
+        def puddled(x, y, z):
+            """Wet patches on the top of the mound."""
+            return wet if y == 1 and (x * 2 + z) % 5 == 0 else earth
+
+        self.blob((5.5, 0.4, 5.5), (4.2 - 0.4 * variant, 1.6, 3.6), puddled)
+        for x, z in self.scatter(2, 3, SIDE - 4, 3):
+            self.put(x, 1, z, hexc("#8f8270"))
+
+    def grave(self, variant):
+        """An earth mound with a rounded headstone or a wooden cross."""
+        self.blob((5.5, 0.2, 6.5), (2.4, 1.6, 3.6), hexc("#6b4e35"))
+        if variant == 0:
+            for x in range(3, 9):
+                for y in range(7):
+                    if (y == 6 and x in (3, 4, 7, 8)) or (y == 5 and x in (3, 8)):
+                        continue
+                    self.put(x, y, 2, shade(STONE, 1.05 - 0.03 * (x - 3) + 0.02 * y))
+            for x, y in ((5, 2), (5, 3), (5, 4), (5, 5), (4, 4), (6, 4)):
+                self.put(x, y, 2, shade(STONE, 0.62))
+        else:
+            wood = hexc("#8a6a45")
+            self.column(5, 2, 0, 7, wood)
+            for x in (3, 4, 6, 7):
+                self.put(x, 5, 2, shade(wood, 1.05))
+
     def frost(self):
         """Cool exposed foliage and dust only some of the upper faces with snow."""
         for (x, y, z), rgb in list(self.cells.items()):
@@ -420,162 +1262,52 @@ class Plant:
                     color = (210, 233, 248)
                 self.put(x, y, z, color)
 
-    @staticmethod
-    def empty_boxes(row, start, side, height):
-        """Encode the empty box containing each transparent texel for fast ray traversal."""
-        plane = side * side
-        # Grow the free X run first, then extend across Z and Y. Allow overlaps
-        # with other boxes so a ray can cross many rows of air at once.
-        volume = row[start : start + plane * height]
-        lines = [
-            bytes(pixel[3] for pixel in volume[i : i + side]) for i in range(0, len(volume), side)
-        ]
-        layers = [lines[i : i + side] for i in range(0, len(lines), side)]
-        for i in range(len(volume)):
-            if row[start + i] != CLEAR:
-                continue
-            x, y, z = i % side, i // plane, i // side % side
-            layer = layers[y]
-            line = layer[z]
-            left, right = x, x + 1
-            while left and not line[left - 1]:
-                left -= 1
-            while right < side and not line[right]:
-                right += 1
-
-            width = slice(left, right)
-            front, back = z, z + 1
-            while front and not any(layer[front - 1][width]):
-                front -= 1
-            while back < side and not any(layer[back][width]):
-                back += 1
-
-            depth = slice(front, back)
-            bottom, top = y, y + 1
-            while bottom and not any(any(r[width]) for r in layers[bottom - 1][depth]):
-                bottom -= 1
-            while top < height and not any(any(r[width]) for r in layers[top][depth]):
-                top += 1
-
-            # The low/high nibbles give inclusive/exclusive voxel coordinates.
-            box = (left + 16 * right, bottom + 16 * top, front + 16 * back, 0)
-            for v in range(bottom, top):
-                for w in range(front, back):
-                    base = start + v * plane + w * side
-                    for j in range(base + left, base + right):
-                        if row[j] == CLEAR:
-                            row[j] = box
-
     def bounds(self):
         """Half-open XYZ extents shared with authoritative picking, independent of wind."""
         axes = tuple(zip(*self.cells))
         return [min(axis) for axis in axes] + [max(axis) + 1 for axis in axes]
 
-    def atlas_row(self):
-        """Pack five grids plus per-grid descriptors; downsample occupied cells only."""
-        row = [CLEAR] * WIDTH
-        start = ALIGN
-        reference = len({(x, z) for x, _, z in self.cells}) / SIDE**2
-        for lod, side in enumerate(SIDES):
-            height = max(1, round(self.height * side / SIDE))
-            row[lod] = (side, height, start // ALIGN, self.height)
-            cells = defaultdict(list)
-            for point, rgb in self.cells.items():
-                cell = tuple(
-                    int((i + 0.5) * n / d)
-                    for i, n, d in zip(point, (side, height, side), (SIDE, self.height, SIDE))
-                )
-                cells[cell].append((rgb, point in self.foliage))
-            # Preserve the projected canopy when resampling by scaling both
-            # horizontal axes. Keep full vertical extent and the original root.
-            projected = len({(u, w) for u, _, w in cells}) / side**2
-            scale = round(SCALE_ONE * math.sqrt(reference / projected))
-            assert 0 < scale <= 255, (self.kind, side, scale)
-            xs, ys, zs = zip(*cells)
-            row[lod + len(SIDES)] = (
-                min(xs) | min(zs) << 4,
-                (max(xs) + 1) | (max(zs) + 1) << 4,
-                scale,
-                min(ys),
-            )
-            for (u, v, w), samples in cells.items():
-                # A petal touching green tissue must retain its authored color.
-                fixed = [rgb for rgb, tint in samples if not tint]
-                colors = fixed or [rgb for rgb, _ in samples]
-                color = tuple(round(sum(c) / len(c)) for c in zip(*colors))
-                if lod >= 2 and self.kind in PETALS:
-                    color = max(colors, key=lambda c: max(c[0], c[2]))
-                occlusion = sum((u + dx, v + 1, w + dz) in cells for dx, dz in DIRECTIONS)
-                light = 255 - 10 * occlusion
-                linear = tuple(round(LINEAR[c] * light) for c in color)
-                # Alpha 0 is empty, 255 preserves paint. Intermediate levels
-                # carry a grey ramp for the biome, with the same occlusion.
-                mask = 255
-                if not fixed:
-                    grey = Ramp(color).grey_for(GRASS).at(0)[0]
-                    mask = max(1, min(254, round(LINEAR[grey] * light)))
-                row[start + u + side * (w + side * v)] = (*linear, mask)
-            self.empty_boxes(row, start, side, height)
-            start = (start + side * side * height + ALIGN - 1) // ALIGN * ALIGN
-        assert start <= len(row)
-        return row
 
-    def icon(self):
-        """Project the same colored cells obliquely into a 32-texel inventory sprite."""
-        img = Image()
-        for (x, y, z), color in sorted(
-            self.cells.items(), key=lambda item: item[0][2] + item[0][1] * 2
-        ):
-            u, v = (
-                round(15 + 1.8 * (x - 5.5) - 0.65 * (z - 5.5)),
-                27 - 2 * y + round((z - 5.5) * 0.6),
-            )
-            for j in range(3):
-                for i in range(3):
-                    img.put(u + i, v + j, shade(color, (1.10, 1.0, 0.81)[j] - 0.04 * i))
-        return img
-
-
-class Atlas:
-    """Keep species, frost ranges, and inventory projections in lockstep."""
-
-    def __init__(self):
-        """Model IDs correspond to atlas rows and never enter a saved chunk."""
-        self.rows = []
-        self.shapes = []
-        self.models = {}
-
-    def add(self, kind):
-        """Append all variant volumes for one plant and return its inventory icon."""
-        spec = self.models[kind] = {}
-        species = KINDS[kind]
-        for season, variants in (("normal", species.normal), ("snow", species.snow)):
-            if variants is None:
-                continue
-            spec[season] = {
-                "first": len(self.rows),
-                "count": variants.count,
-                "wind": variants.wind,
-            }
-            for variant in range(variants.count):
-                plant = Plant(kind, variant, snow=season == "snow")
-                if season == "normal" and variant == 0:
-                    icon = plant.icon()
-                self.shapes.append(plant.bounds())
-                self.rows.append(plant.atlas_row())
-        # Standalone blocks and the flora family share the same leaf pigment mask.
-        if kind not in FIXED:
-            spec["tint"] = "grass"
-        return icon
-
-    def write(self, assets):
-        """Each row begins with five grid descriptors and five matching footprints."""
-        assert self.models.keys() == KINDS.keys()
-        write_layout(assets)
-        pack = assets / "content"
-        # Servers consume only geometry. One line per atlas row keeps diffs local.
-        shapes = pack / "data/horizon/plant_shapes.json"
-        shapes.write_text("[\n" + ",\n".join("  " + json.dumps(box) for box in self.shapes) + "\n]\n")
-        image = Image(WIDTH, len(self.rows))
-        image.px = self.rows
-        image.write(pack / "assets/horizon/textures/plant_atlas.png")
+# The growth habit of every species, called with the plant and its variant.
+HABITS = {
+    **dict.fromkeys(PETALS, Plant.flower),
+    **dict.fromkeys(BLADES, Plant.grass),
+    **dict.fromkeys(FRONDS, Plant.fronds),
+    **dict.fromkeys(BUSHES, Plant.bush),
+    **dict.fromkeys(ROOT_CROPS, Plant.root_crop),
+    **dict.fromkeys(SAGUAROS, Plant.saguaro),
+    **dict.fromkeys(MUSHROOMS, Plant.mushrooms),
+    **dict.fromkeys(STRANDS, Plant.strands),
+    **dict.fromkeys(GEMS, Plant.crystals),
+    **dict.fromkeys(ORES, Plant.ore),
+    "Bamboo": Plant.bamboo,
+    "MeadowClover": Plant.meadow,
+    "MeadowYarrow": Plant.meadow,
+    "Coconut": Plant.coconut,
+    "Seashells": Plant.seashells,
+    "Lettuce": Plant.lettuce,
+    "Corn": Plant.corn,
+    "Tomato": Plant.tomato,
+    "Welwitch": Plant.welwitch,
+    "DeadBush": Plant.dead_bush,
+    "LanternPlant": Plant.lantern_plant,
+    "CeilingLanternPlant": Plant.lantern_plant,
+    "LillyPads": Plant.lily_pads,
+    "CavernLillypadBlue": Plant.lily_pads,
+    "MedFlatCactus": Plant.prickly_pear,
+    "ShortFlatCactus": Plant.prickly_pear,
+    "BarrelCactus": Plant.barrel_cactus,
+    "RoundCactus": Plant.round_cactus,
+    "Apple": Plant.apples,
+    "Pumpkin": Plant.pumpkin,
+    "Beehive": Plant.beehive,
+    "CeilingJungleLeafyPlant": Plant.hanging_leaves,
+    "Mold": Plant.mold,
+    "StonyCoral": Plant.stony_coral,
+    "SoftCoral": Plant.soft_coral,
+    "MermaidsFan": Plant.sea_fan,
+    "SeaAnemone": Plant.anemone,
+    "Mud": Plant.mud,
+    "Grave": Plant.grave,
+}
+assert HABITS.keys() == KINDS.keys(), KINDS.keys() ^ HABITS.keys()

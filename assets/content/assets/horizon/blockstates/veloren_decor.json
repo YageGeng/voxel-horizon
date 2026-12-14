@@ -1,92 +1,5 @@
 {
   "variants": {
-    "source_sprite=Barrel": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BarrelWoodCoal": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BarrelWoodWater": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BasketWovenL": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BasketWovenM": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BasketWovenS": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Bomb": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Bowl": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=BucketWoodM": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Cauldron": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=CookingPot": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=DecorSetArabic": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=FlowerpotWoodWoodlandS": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=GnarlingCarving": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=HangingBasket": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=HaniwaUrn": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=JugAndBowlArabic": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=JugAndCupsCoastal": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=JugArabic": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=JugClayM": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Melon": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Orb": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Planter": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=PotionMinor": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=Quench0": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=SackLeatherM": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=VialEmpty": {
-      "model": "horizon:block/prop_barrel"
-    },
-    "source_sprite=CarpenterCrateWoodL": {
-      "model": "horizon:block/chest"
-    },
-    "source_sprite=CarpenterCrateWoodS": {
-      "model": "horizon:block/chest"
-    },
     "source_sprite=Chest": {
       "model": "horizon:block/chest"
     },
@@ -100,12 +13,6 @@
       "model": "horizon:block/chest"
     },
     "source_sprite=CoralChest": {
-      "model": "horizon:block/chest"
-    },
-    "source_sprite=Crate": {
-      "model": "horizon:block/chest"
-    },
-    "source_sprite=CrateBlock": {
       "model": "horizon:block/chest"
     },
     "source_sprite=DungeonChest0": {
@@ -138,63 +45,6 @@
     "source_sprite=WitchChest": {
       "model": "horizon:block/chest"
     },
-    "source_sprite=BedCliffHead": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedCliffMiddle": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedCliffTail": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedCoastalHead": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedCoastalMiddle": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedCoastalTail": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedDesertHead": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedDesertMiddle": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedDesertTail": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedMesa": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedSavannahHead": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedSavannahMiddle": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedSavannahTail": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedWoodWoodlandHead": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedWoodWoodlandMiddle": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedWoodWoodlandTail": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=Bedroll": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedrollPirate": {
-      "model": "horizon:block/prop_cot"
-    },
-    "source_sprite=BedrollSnow": {
-      "model": "horizon:block/prop_cot"
-    },
     "source_sprite=CarpenterTable": {
       "model": "horizon:block/crafting_table"
     },
@@ -210,93 +60,6 @@
     "source_sprite=SmithingTable": {
       "model": "horizon:block/crafting_table"
     },
-    "source_sprite=Bones": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=ChristmasOrnament": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=ChristmasWreath": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=EnsnaringWeb": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=LegoomLeaf": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=MagicalSeal": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=SeaUrchin": {
-      "model": "horizon:block/prop_debris"
-    },
-    "source_sprite=BoneKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=Door": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DoorBars": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DoorDark": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DoorWide": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DoorWideAirship": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DropGate": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=DropGateBottom": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=FenceWoodGateWoodland": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=GlassBarrier": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=HaniwaKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=KeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=MagicalBarrier": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=MyrmidonKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=OneWayWall": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=SahaginKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=SepareArabic": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=Tent": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=TerracottaKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=VampireKeyDoor": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=WoodBarricades": {
-      "model": "horizon:block/prop_door"
-    },
-    "source_sprite=Anvil": {
-      "model": "horizon:block/prop_anvil"
-    },
     "source_sprite=Forge": {
       "model": "horizon:block/furnace"
     },
@@ -309,265 +72,448 @@
     "source_sprite=OvenArabic": {
       "model": "horizon:block/furnace"
     },
+    "source_sprite=Anvil": {
+      "model": "horizon:block/prop_anvil"
+    },
+    "source_sprite=Barrel": {
+      "model": "horizon:block/prop_barrel"
+    },
+    "source_sprite=BarrelWoodWater": {
+      "model": "horizon:block/prop_barrel_water"
+    },
+    "source_sprite=BarrelWoodCoal": {
+      "model": "horizon:block/prop_barrel_coal"
+    },
+    "source_sprite=BasketWovenL": {
+      "model": "horizon:block/prop_basket_l"
+    },
+    "source_sprite=BasketWovenM": {
+      "model": "horizon:block/prop_basket_m"
+    },
+    "source_sprite=BasketWovenS": {
+      "model": "horizon:block/prop_basket_s"
+    },
+    "source_sprite=HangingBasket": {
+      "model": "horizon:block/prop_hanging_basket"
+    },
+    "source_sprite=Bomb": {
+      "model": "horizon:block/prop_bomb"
+    },
+    "source_sprite=Bowl": {
+      "model": "horizon:block/prop_bowl"
+    },
+    "source_sprite=BucketWoodM": {
+      "model": "horizon:block/prop_bucket"
+    },
+    "source_sprite=Cauldron": {
+      "model": "horizon:block/prop_cauldron"
+    },
+    "source_sprite=CookingPot": {
+      "model": "horizon:block/prop_cooking_pot"
+    },
+    "source_sprite=JugArabic": {
+      "model": "horizon:block/prop_jug"
+    },
+    "source_sprite=JugClayM": {
+      "model": "horizon:block/prop_jug"
+    },
+    "source_sprite=JugAndBowlArabic": {
+      "model": "horizon:block/prop_jug_set"
+    },
+    "source_sprite=JugAndCupsCoastal": {
+      "model": "horizon:block/prop_jug_set"
+    },
+    "source_sprite=DecorSetArabic": {
+      "model": "horizon:block/prop_jug_set"
+    },
+    "source_sprite=HaniwaUrn": {
+      "model": "horizon:block/prop_urn"
+    },
+    "source_sprite=FlowerpotWoodWoodlandS": {
+      "model": "horizon:block/prop_flowerpot"
+    },
+    "source_sprite=Planter": {
+      "model": "horizon:block/prop_planter"
+    },
+    "source_sprite=GnarlingCarving": {
+      "model": "horizon:block/prop_totem"
+    },
+    "source_sprite=Melon": {
+      "model": "horizon:block/prop_melon"
+    },
+    "source_sprite=Orb": {
+      "model": "horizon:block/prop_orb"
+    },
+    "source_sprite=PotionMinor": {
+      "model": "horizon:block/prop_potion"
+    },
+    "source_sprite=VialEmpty": {
+      "model": "horizon:block/prop_vial"
+    },
+    "source_sprite=Quench0": {
+      "model": "horizon:block/prop_trough"
+    },
+    "source_sprite=SackLeatherM": {
+      "model": "horizon:block/prop_sack"
+    },
+    "source_sprite=Crate": {
+      "model": "horizon:block/prop_crate"
+    },
+    "source_sprite=CarpenterCrateWoodL": {
+      "model": "horizon:block/prop_crate"
+    },
+    "source_sprite=CrateBlock": {
+      "model": "horizon:block/prop_crate_block"
+    },
+    "source_sprite=CarpenterCrateWoodS": {
+      "model": "horizon:block/prop_crate_small"
+    },
+    "source_sprite=BedMesa": {
+      "model": "horizon:block/prop_bed_single"
+    },
+    "source_sprite=Bedroll": {
+      "model": "horizon:block/prop_bedroll"
+    },
+    "source_sprite=BedrollPirate": {
+      "model": "horizon:block/prop_bedroll_red"
+    },
+    "source_sprite=BedrollSnow": {
+      "model": "horizon:block/prop_bedroll_white"
+    },
+    "source_sprite=Bones": {
+      "model": "horizon:block/prop_bones"
+    },
+    "source_sprite=ChristmasOrnament": {
+      "model": "horizon:block/prop_ornament"
+    },
+    "source_sprite=ChristmasWreath": {
+      "model": "horizon:block/prop_wreath"
+    },
+    "source_sprite=EnsnaringWeb": {
+      "model": "horizon:block/prop_cobweb"
+    },
+    "source_sprite=LegoomLeaf": {
+      "model": "horizon:block/prop_big_leaf"
+    },
+    "source_sprite=MagicalSeal": {
+      "model": "horizon:block/prop_seal"
+    },
+    "source_sprite=SeaUrchin": {
+      "model": "horizon:block/prop_urchin"
+    },
+    "source_sprite=Door": {
+      "model": "horizon:block/prop_door"
+    },
+    "source_sprite=DoorDark": {
+      "model": "horizon:block/prop_door_dark"
+    },
+    "source_sprite=DoorBars": {
+      "model": "horizon:block/prop_door_bars"
+    },
+    "source_sprite=DropGate": {
+      "model": "horizon:block/prop_door_bars"
+    },
+    "source_sprite=DoorWide": {
+      "model": "horizon:block/prop_door_double"
+    },
+    "source_sprite=DoorWideAirship": {
+      "model": "horizon:block/prop_door_double"
+    },
+    "source_sprite=DropGateBottom": {
+      "model": "horizon:block/prop_drop_gate_bottom"
+    },
+    "source_sprite=FenceWoodGateWoodland": {
+      "model": "horizon:block/prop_fence_gate"
+    },
+    "source_sprite=GlassBarrier": {
+      "model": "horizon:block/prop_glass_pane"
+    },
+    "source_sprite=MagicalBarrier": {
+      "model": "horizon:block/prop_magic_barrier"
+    },
+    "source_sprite=OneWayWall": {
+      "model": "horizon:block/prop_wall"
+    },
+    "source_sprite=SepareArabic": {
+      "model": "horizon:block/prop_folding_screen"
+    },
+    "source_sprite=Tent": {
+      "model": "horizon:block/prop_tent"
+    },
+    "source_sprite=WoodBarricades": {
+      "model": "horizon:block/prop_barricade"
+    },
+    "source_sprite=KeyDoor": {
+      "model": "horizon:block/prop_door_key"
+    },
+    "source_sprite=BoneKeyDoor": {
+      "model": "horizon:block/prop_door_key_bone"
+    },
+    "source_sprite=HaniwaKeyDoor": {
+      "model": "horizon:block/prop_door_key_clay"
+    },
+    "source_sprite=TerracottaKeyDoor": {
+      "model": "horizon:block/prop_door_key_clay"
+    },
+    "source_sprite=VampireKeyDoor": {
+      "model": "horizon:block/prop_door_key_dark"
+    },
+    "source_sprite=SahaginKeyDoor": {
+      "model": "horizon:block/prop_door_key_coral"
+    },
+    "source_sprite=MyrmidonKeyDoor": {
+      "model": "horizon:block/prop_door_key_brass"
+    },
     "source_sprite=BonfireMLit": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_bonfire_lit"
     },
     "source_sprite=BonfireMUnlit": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_bonfire_unlit"
     },
     "source_sprite=Candle": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_candle"
     },
     "source_sprite=DiamondLight": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_gem_light"
     },
     "source_sprite=Ember": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_ember_pile"
     },
     "source_sprite=FireBlock": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_fire"
     },
     "source_sprite=FireBowlGround": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_fire_bowl"
     },
     "source_sprite=HotSurface": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_hot_plate"
     },
     "source_sprite=LampMetalBase": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lamp_post"
     },
     "source_sprite=LampMetalShinglesCyan": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lamp_roof_cyan"
     },
     "source_sprite=LampMetalShinglesRed": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lamp_roof_red"
     },
     "source_sprite=LampTerracotta": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lamp_clay"
     },
     "source_sprite=Lantern": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_iron"
     },
     "source_sprite=LanternAirshipGroundBlackS": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_iron"
     },
     "source_sprite=LanternAirshipGroundBrownS": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_wood"
     },
     "source_sprite=LanternAirshipGroundChestnutS": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_bark"
     },
     "source_sprite=LanternAirshipGroundRedS": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternAirshipWallBlackS": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternAirshipWallBrownS": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternAirshipWallChestnutS": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternAirshipWallRedS": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternpostWoodBase": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternpostWoodLantern": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=LanternpostWoodUpper": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_red"
     },
     "source_sprite=MesaLantern": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_lantern_clay"
     },
-    "source_sprite=SeashellLantern": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=StreetLamp": {
-      "model": "horizon:block/prop_lamp"
-    },
-    "source_sprite=StreetLampTall": {
-      "model": "horizon:block/prop_lamp"
+    "source_sprite=LanternAirshipWallBlackS": {
+      "model": "horizon:block/prop_wall_lantern_iron"
     },
     "source_sprite=WallLamp": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_wall_lantern_iron"
+    },
+    "source_sprite=LanternAirshipWallBrownS": {
+      "model": "horizon:block/prop_wall_lantern_wood"
+    },
+    "source_sprite=LanternAirshipWallChestnutS": {
+      "model": "horizon:block/prop_wall_lantern_bark"
+    },
+    "source_sprite=LanternAirshipWallRedS": {
+      "model": "horizon:block/prop_wall_lantern_red"
     },
     "source_sprite=WallLampMesa": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_wall_lantern_clay"
     },
     "source_sprite=WallLampSmall": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_wall_lamp_small"
     },
     "source_sprite=WallLampWizard": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_wall_wizard"
     },
     "source_sprite=WallSconce": {
-      "model": "horizon:block/prop_lamp"
+      "model": "horizon:block/prop_sconce"
+    },
+    "source_sprite=LanternpostWoodBase": {
+      "model": "horizon:block/prop_post_base"
+    },
+    "source_sprite=LanternpostWoodUpper": {
+      "model": "horizon:block/prop_post_upper"
+    },
+    "source_sprite=LanternpostWoodLantern": {
+      "model": "horizon:block/prop_post_lantern"
+    },
+    "source_sprite=SeashellLantern": {
+      "model": "horizon:block/prop_shell_lamp"
+    },
+    "source_sprite=StreetLamp": {
+      "model": "horizon:block/prop_street_lamp"
+    },
+    "source_sprite=StreetLampTall": {
+      "model": "horizon:block/prop_street_lamp_tall"
     },
     "source_sprite=CliffDecorBlock": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=CrystalBall": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=CrystalHigh": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=CrystalLow": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=FountainArabic": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=GlowIceCrystal": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=Gravestone": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=HaniwaTrap": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=HaniwaTrapTriggered": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=IceCrystal": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=IceSpike": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=IronSpike": {
-      "model": "horizon:block/prop_outcrop"
+      "model": "horizon:block/prop_cliff_block"
     },
     "source_sprite=SeaDecorBlock": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=SeaDecorEmblem": {
-      "model": "horizon:block/prop_outcrop"
-    },
-    "source_sprite=SeaDecorPillar": {
-      "model": "horizon:block/prop_outcrop"
+      "model": "horizon:block/prop_sea_block"
     },
     "source_sprite=TerracottaBlock": {
-      "model": "horizon:block/prop_outcrop"
+      "model": "horizon:block/prop_clay_block"
+    },
+    "source_sprite=CrystalBall": {
+      "model": "horizon:block/prop_crystal_ball"
+    },
+    "source_sprite=CrystalHigh": {
+      "model": "horizon:block/prop_crystals_high"
+    },
+    "source_sprite=CrystalLow": {
+      "model": "horizon:block/prop_crystals_low"
+    },
+    "source_sprite=GlowIceCrystal": {
+      "model": "horizon:block/prop_crystals_low"
+    },
+    "source_sprite=IceCrystal": {
+      "model": "horizon:block/prop_ice_crystals"
+    },
+    "source_sprite=IceSpike": {
+      "model": "horizon:block/prop_ice_spike"
+    },
+    "source_sprite=IronSpike": {
+      "model": "horizon:block/prop_iron_spike"
+    },
+    "source_sprite=FountainArabic": {
+      "model": "horizon:block/prop_fountain"
+    },
+    "source_sprite=Gravestone": {
+      "model": "horizon:block/prop_gravestone"
+    },
+    "source_sprite=HaniwaTrap": {
+      "model": "horizon:block/prop_trap"
+    },
+    "source_sprite=HaniwaTrapTriggered": {
+      "model": "horizon:block/prop_trap_sprung"
+    },
+    "source_sprite=SeaDecorEmblem": {
+      "model": "horizon:block/prop_emblem"
+    },
+    "source_sprite=SeaDecorPillar": {
+      "model": "horizon:block/prop_pillar"
     },
     "source_sprite=TerracottaStatue": {
-      "model": "horizon:block/prop_outcrop"
+      "model": "horizon:block/prop_statue"
     },
     "source_sprite=UnderwaterVent": {
-      "model": "horizon:block/prop_outcrop"
+      "model": "horizon:block/prop_vent"
     },
     "source_sprite=Bell": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=BoneKeyhole": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=BroomWoodWoodlandBlue": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=CarpenterToolsWall": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=CoatrackMetalWoodland": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=CoatrackWoodWoodland": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=DungeonWallDecor": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=ForgeTools": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=GearWheel0": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=GlassKeyhole": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=HangingSign": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=HaniwaKeyhole": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=Helm": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_bell"
     },
     "source_sprite=Keyhole": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_keyhole_stone"
     },
     "source_sprite=KeyholeBars": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=MetalChain": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_keyhole_stone"
     },
     "source_sprite=MinotaurKeyhole": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_keyhole_stone"
     },
-    "source_sprite=MyrmidonKeyhole": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=PitchforkWoodWoodlandGreen": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=RakeWoodWoodland": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=Rope": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=RopeCoilM": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=SahaginKeyhole": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=Scarecrow": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=SeaDecorChain": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=ShovelWoodWoodlandGreen": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=Sign": {
-      "model": "horizon:block/prop_post"
+    "source_sprite=HaniwaKeyhole": {
+      "model": "horizon:block/prop_keyhole_clay"
     },
     "source_sprite=TerracottaKeyhole": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_keyhole_clay"
     },
-    "source_sprite=TrophyframeWoodBear": {
-      "model": "horizon:block/prop_post"
-    },
-    "source_sprite=TrophyframeWoodDeer": {
-      "model": "horizon:block/prop_post"
+    "source_sprite=BoneKeyhole": {
+      "model": "horizon:block/prop_keyhole_bone"
     },
     "source_sprite=VampireKeyhole": {
-      "model": "horizon:block/prop_post"
+      "model": "horizon:block/prop_keyhole_bone"
+    },
+    "source_sprite=GlassKeyhole": {
+      "model": "horizon:block/prop_keyhole_glass"
+    },
+    "source_sprite=MyrmidonKeyhole": {
+      "model": "horizon:block/prop_keyhole_brass"
+    },
+    "source_sprite=SahaginKeyhole": {
+      "model": "horizon:block/prop_keyhole_coral"
+    },
+    "source_sprite=BroomWoodWoodlandBlue": {
+      "model": "horizon:block/prop_broom"
+    },
+    "source_sprite=PitchforkWoodWoodlandGreen": {
+      "model": "horizon:block/prop_pitchfork"
+    },
+    "source_sprite=RakeWoodWoodland": {
+      "model": "horizon:block/prop_rake"
+    },
+    "source_sprite=ShovelWoodWoodlandGreen": {
+      "model": "horizon:block/prop_shovel"
+    },
+    "source_sprite=CarpenterToolsWall": {
+      "model": "horizon:block/prop_carpenter_tools"
+    },
+    "source_sprite=ForgeTools": {
+      "model": "horizon:block/prop_forge_tools"
+    },
+    "source_sprite=CoatrackMetalWoodland": {
+      "model": "horizon:block/prop_coat_rack_iron"
+    },
+    "source_sprite=CoatrackWoodWoodland": {
+      "model": "horizon:block/prop_coat_rack_wood"
+    },
+    "source_sprite=DungeonWallDecor": {
+      "model": "horizon:block/prop_shield"
+    },
+    "source_sprite=GearWheel0": {
+      "model": "horizon:block/prop_gear"
+    },
+    "source_sprite=HangingSign": {
+      "model": "horizon:block/prop_hanging_sign"
+    },
+    "source_sprite=Helm": {
+      "model": "horizon:block/prop_helm"
+    },
+    "source_sprite=MetalChain": {
+      "model": "horizon:block/prop_chain"
+    },
+    "source_sprite=SeaDecorChain": {
+      "model": "horizon:block/prop_chain_coral"
+    },
+    "source_sprite=Rope": {
+      "model": "horizon:block/prop_rope"
+    },
+    "source_sprite=RopeCoilM": {
+      "model": "horizon:block/prop_rope_coil"
+    },
+    "source_sprite=Scarecrow": {
+      "model": "horizon:block/prop_scarecrow"
+    },
+    "source_sprite=Sign": {
+      "model": "horizon:block/prop_signpost"
+    },
+    "source_sprite=TrophyframeWoodBear": {
+      "model": "horizon:block/prop_trophy_bear"
+    },
+    "source_sprite=TrophyframeWoodDeer": {
+      "model": "horizon:block/prop_trophy_deer"
     },
     "source_sprite=FencePost": {
-      "model": "horizon:block/prop_railing"
+      "model": "horizon:block/prop_fence_post"
     },
     "source_sprite=FenceWoodWoodland": {
-      "model": "horizon:block/prop_railing"
-    },
-    "source_sprite=HandCartWoodHead": {
-      "model": "horizon:block/prop_railing"
-    },
-    "source_sprite=HandCartWoodMiddle": {
-      "model": "horizon:block/prop_railing"
-    },
-    "source_sprite=HandCartWoodTail": {
       "model": "horizon:block/prop_railing"
     },
     "source_sprite=HandrailWoodWoodlandBase": {
@@ -579,119 +525,128 @@
     "source_sprite=HandrailWoodWoodlandTop": {
       "model": "horizon:block/prop_railing"
     },
+    "source_sprite=HandCartWoodHead": {
+      "model": "horizon:block/prop_cart_head"
+    },
+    "source_sprite=HandCartWoodMiddle": {
+      "model": "horizon:block/prop_cart_middle"
+    },
+    "source_sprite=HandCartWoodTail": {
+      "model": "horizon:block/prop_cart_tail"
+    },
     "source_sprite=Ladder": {
-      "model": "horizon:block/prop_railing"
+      "model": "horizon:block/prop_ladder"
     },
     "source_sprite=BenchCoastal": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWood2Middle": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWood2Middle2": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWood2Side": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodEnd": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodMiddle": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodWoodland": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodWoodlandGreen1": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodWoodlandGreen2": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=BenchWoodWoodlandGreen3": {
-      "model": "horizon:block/prop_seat"
-    },
-    "source_sprite=CanapeArabic": {
-      "model": "horizon:block/prop_seat"
-    },
-    "source_sprite=ChairWoodWoodland": {
-      "model": "horizon:block/prop_seat"
-    },
-    "source_sprite=ChairWoodWoodland2": {
-      "model": "horizon:block/prop_seat"
-    },
-    "source_sprite=CushionArabic": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=SeatWoodBlueMiddle": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
     },
     "source_sprite=SeatWoodBlueSide": {
-      "model": "horizon:block/prop_seat"
+      "model": "horizon:block/prop_bench"
+    },
+    "source_sprite=ChairWoodWoodland": {
+      "model": "horizon:block/prop_chair"
+    },
+    "source_sprite=ChairWoodWoodland2": {
+      "model": "horizon:block/prop_chair"
+    },
+    "source_sprite=CanapeArabic": {
+      "model": "horizon:block/prop_sofa"
+    },
+    "source_sprite=CushionArabic": {
+      "model": "horizon:block/prop_cushion"
     },
     "source_sprite=BookshelfArabic": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_bookshelf"
     },
     "source_sprite=BookshelfEnd": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_bookshelf"
     },
     "source_sprite=BookshelfMiddle": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_bookshelf"
     },
     "source_sprite=CupboardArabic": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_cupboard"
     },
     "source_sprite=CupboardMesa": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_cupboard_clay"
     },
     "source_sprite=DrawerWoodWoodlandL1": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_drawers"
     },
     "source_sprite=DrawerWoodWoodlandL2": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_drawers"
     },
     "source_sprite=DrawerWoodWoodlandM1": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_drawers"
     },
     "source_sprite=DrawerWoodWoodlandM2": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_drawers"
     },
     "source_sprite=DrawerWoodWoodlandS": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_drawers"
     },
     "source_sprite=Shelf": {
-      "model": "horizon:block/prop_shelves"
-    },
-    "source_sprite=WardrobeDoubleMesa": {
-      "model": "horizon:block/prop_shelves"
-    },
-    "source_sprite=WardrobeSingleMesa": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_wall_shelf"
     },
     "source_sprite=WardrobedoubleWoodWoodland": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_wardrobe"
     },
     "source_sprite=WardrobedoubleWoodWoodland2": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_wardrobe"
     },
     "source_sprite=WardrobesingleWoodWoodland": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_wardrobe"
     },
     "source_sprite=WardrobesingleWoodWoodland2": {
-      "model": "horizon:block/prop_shelves"
+      "model": "horizon:block/prop_wardrobe"
+    },
+    "source_sprite=WardrobeDoubleMesa": {
+      "model": "horizon:block/prop_wardrobe_clay"
+    },
+    "source_sprite=WardrobeSingleMesa": {
+      "model": "horizon:block/prop_wardrobe_clay"
     },
     "source_sprite=BlacksmithBellows": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_bellows"
     },
     "source_sprite=CarpenterLogCutter": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_log_cutter"
     },
     "source_sprite=CounterWoodEnd": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_counter"
     },
     "source_sprite=CounterWoodMiddle": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_counter"
     },
     "source_sprite=DiningtableWoodBody": {
       "model": "horizon:block/prop_table"
@@ -703,12 +658,6 @@
       "model": "horizon:block/prop_table"
     },
     "source_sprite=DiningtableWoodWoodlandSquare": {
-      "model": "horizon:block/prop_table"
-    },
-    "source_sprite=Loom": {
-      "model": "horizon:block/prop_table"
-    },
-    "source_sprite=SpinningWheel": {
       "model": "horizon:block/prop_table"
     },
     "source_sprite=TableArabicLarge": {
@@ -726,50 +675,50 @@
     "source_sprite=TableWoodFancyWoodlandCorner": {
       "model": "horizon:block/prop_table"
     },
+    "source_sprite=Loom": {
+      "model": "horizon:block/prop_loom"
+    },
+    "source_sprite=SpinningWheel": {
+      "model": "horizon:block/prop_spinning_wheel"
+    },
     "source_sprite=TanningRack": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_tanning_rack"
     },
     "source_sprite=WallTableArabic": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_wall_table"
     },
     "source_sprite=WallTableMesa": {
-      "model": "horizon:block/prop_table"
+      "model": "horizon:block/prop_wall_table_clay"
     },
     "source_sprite=Hay": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_hay"
     },
     "source_sprite=LogsWoodBarkEnd": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs"
     },
     "source_sprite=LogsWoodBarkMiddle": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs"
     },
     "source_sprite=LogsWoodBranchEnd": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs_branch"
     },
     "source_sprite=LogsWoodBranchMiddle": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs_branch"
     },
     "source_sprite=LogsWoodBranchS": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs_branch"
     },
     "source_sprite=LogsWoodCoreEnd": {
-      "model": "horizon:block/prop_timber"
+      "model": "horizon:block/prop_logs_core"
     },
     "source_sprite=LogsWoodCoreMiddle": {
-      "model": "horizon:block/prop_timber"
-    },
-    "source_sprite=MirrorMesa": {
-      "model": "horizon:block/prop_window"
+      "model": "horizon:block/prop_logs_core"
     },
     "source_sprite=MirrorWoodM": {
-      "model": "horizon:block/prop_window"
+      "model": "horizon:block/prop_mirror"
     },
-    "source_sprite=SeaDecorWindowHor": {
-      "model": "horizon:block/prop_window"
-    },
-    "source_sprite=SeaDecorWindowVer": {
-      "model": "horizon:block/prop_window"
+    "source_sprite=MirrorMesa": {
+      "model": "horizon:block/prop_mirror_clay"
     },
     "source_sprite=Window1": {
       "model": "horizon:block/prop_window"
@@ -783,11 +732,62 @@
     "source_sprite=Window4": {
       "model": "horizon:block/prop_window"
     },
+    "source_sprite=SeaDecorWindowHor": {
+      "model": "horizon:block/prop_window_sea"
+    },
+    "source_sprite=SeaDecorWindowVer": {
+      "model": "horizon:block/prop_window_sea"
+    },
     "source_sprite=WindowArabic": {
-      "model": "horizon:block/prop_window"
+      "model": "horizon:block/prop_window_arabic"
     },
     "source_sprite=WitchWindow": {
-      "model": "horizon:block/prop_window"
+      "model": "horizon:block/prop_window_witch"
+    },
+    "source_sprite=BedCliffHead": {
+      "model": "horizon:block/prop_bed_head_blue"
+    },
+    "source_sprite=BedCliffMiddle": {
+      "model": "horizon:block/prop_bed_middle_blue"
+    },
+    "source_sprite=BedCliffTail": {
+      "model": "horizon:block/prop_bed_tail_blue"
+    },
+    "source_sprite=BedCoastalHead": {
+      "model": "horizon:block/prop_bed_head_white"
+    },
+    "source_sprite=BedCoastalMiddle": {
+      "model": "horizon:block/prop_bed_middle_white"
+    },
+    "source_sprite=BedCoastalTail": {
+      "model": "horizon:block/prop_bed_tail_white"
+    },
+    "source_sprite=BedDesertHead": {
+      "model": "horizon:block/prop_bed_head_yellow"
+    },
+    "source_sprite=BedDesertMiddle": {
+      "model": "horizon:block/prop_bed_middle_yellow"
+    },
+    "source_sprite=BedDesertTail": {
+      "model": "horizon:block/prop_bed_tail_yellow"
+    },
+    "source_sprite=BedSavannahHead": {
+      "model": "horizon:block/prop_bed_head_red"
+    },
+    "source_sprite=BedSavannahMiddle": {
+      "model": "horizon:block/prop_bed_middle_red"
+    },
+    "source_sprite=BedSavannahTail": {
+      "model": "horizon:block/prop_bed_tail_red"
+    },
+    "source_sprite=BedWoodWoodlandHead": {
+      "model": "horizon:block/prop_bed_head_green"
+    },
+    "source_sprite=BedWoodWoodlandMiddle": {
+      "model": "horizon:block/prop_bed_middle_green"
+    },
+    "source_sprite=BedWoodWoodlandTail": {
+      "model": "horizon:block/prop_bed_tail_green"
     }
   }
 }

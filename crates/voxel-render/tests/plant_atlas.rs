@@ -5,7 +5,7 @@ use bevy::{
 };
 use std::{collections::BTreeSet, path::Path};
 use voxel_assets::{BlockTextures, ContentRules};
-use voxel_block::{BlockId, plant::layout};
+use voxel_block::{BlockId, Face, plant::layout};
 
 /// A diagonal contact disappears at some viewing angles. Follow shared faces
 /// upwards from every rooted stem so floating petals fail before GPU upload.
@@ -156,6 +156,7 @@ fn check_model(
     pixels: &[[u8; 4]],
     shape: [u8; 6],
     snowy: bool,
+    hanging: bool,
 ) -> usize {
     let mut end = 2 * layout::SIDES.len();
     let mut near = 0.;
@@ -179,10 +180,7 @@ fn check_model(
         let cells = pixels.get(start..end).expect("grid fits a row");
         let grid = Grid { cells, side };
         assert!(cells.iter().any(|p| p[3] > 0));
-        assert!(
-            rooted(cells, side, name == "CeilingLanternFlower"),
-            "{name} row {row} LOD {lod}"
-        );
+        assert!(rooted(cells, side, hanging), "{name} row {row} LOD {lod}");
         let [low, high, scale, base] =
             *pixels.get(lod + layout::SIDES.len()).expect("bounds");
         let bounds = grid.bounds();
@@ -271,13 +269,15 @@ fn every_plant_has_a_bounded_colored_volume_at_every_distance() {
             assert!(state.plant.is_some(), "{name}");
         }
         let Some(plant) = state.plant else { continue };
+        // Ceiling species hang from the underside of their holder and root at the top.
+        let hanging = matches!(reg.support(id), Some((Face::Up, _)));
         for (snowy, set) in [(false, Some(plant.normal)), (true, plant.snow)] {
             let Some(set) = set else { continue };
             for row in set.rows() {
                 assert!(rows.insert(row), "{name} reused atlas row {row}");
                 let pixels = &data[row * width..(row + 1) * width];
                 let original =
-                    check_model(name, row, pixels, shapes[row], snowy);
+                    check_model(name, row, pixels, shapes[row], snowy, hanging);
                 if !snowy
                     && let Some(j) = ["ShortGrass", "MediumGrass", "LongGrass"]
                         .iter()
