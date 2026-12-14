@@ -9,7 +9,7 @@ mod sky;
 
 pub use biome::{Biome, BiomeChanges, BiomeTile};
 // Mesh, save and network paths preserve the same optional appearance.
-pub use chunk::{CellEdit, CellVisual, Chunk, VisualStorage};
+pub use chunk::{CellEdit, Chunk, PaletteSnapshot, VisualStorage};
 pub use coords::{ChunkPos, LocalPos};
 pub use light::LightSources;
 pub use neighborhood::{ChunkNeighborhood, PaddedBlocks};

@@ -1,7 +1,7 @@
 //! Cut stone, dark wood and warm metal framing for menus and inventory.
 
 use bevy::prelude::*;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use crate::settings::LocalizedText;
 

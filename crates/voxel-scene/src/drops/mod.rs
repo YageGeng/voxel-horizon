@@ -5,8 +5,8 @@ mod playback;
 mod render;
 
 use bevy::prelude::*;
+use voxel_core::GameState;
 use voxel_render::VoxelMaterials;
-use voxel_state::GameState;
 use voxel_world::{DropSimPlugin, DropSync, StreamingSet};
 
 use crate::lighting::ChunkLightingPlugin;

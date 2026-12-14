@@ -11,9 +11,9 @@ workspace = true
 voxel-assets = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
+voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
 voxel-physics = { workspace = true }
-voxel-state = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 # Engine

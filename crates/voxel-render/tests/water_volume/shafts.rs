@@ -1,7 +1,7 @@
 //! Light shafts: sunlight through a gap lights the fog in its beam and nowhere else.
 
+use voxel_core::DayTime;
 use voxel_render::{HeightLayer, LightShafts};
-use voxel_state::DayTime;
 
 use super::*;
 
@@ -23,7 +23,7 @@ fn beam_scene() -> Scene {
     let world = scene.app.world_mut();
     // The shafts' strength follows the sun's height in the sky.
     world.insert_resource(DayTime {
-        ticks: 0,
+        ticks: DayTime::DAY / 4,
         advance: false,
     });
     let black = world.resource_mut::<Assets<StandardMaterial>>().add(

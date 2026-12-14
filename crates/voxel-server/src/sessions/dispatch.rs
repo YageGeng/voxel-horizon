@@ -20,7 +20,7 @@ impl SessionContext<'_, '_> {
     }
 
     /// Dispatches ordered events while a newly spawned anchor awaits command application.
-    fn dispatch(&mut self, events: Vec<ServerEvent>) {
+    pub(super) fn dispatch(&mut self, events: Vec<ServerEvent>) {
         for event in events {
             let conn = match &event {
                 ServerEvent::Connected(conn)
@@ -40,58 +40,10 @@ impl SessionContext<'_, '_> {
                 ServerEvent::Connected(id) => {
                     self.sessions.peers.entry(id).or_default();
                 },
-                ServerEvent::Control {
-                    conn,
-                    message:
-                        ControlC2S::Hello {
-                            content_digest,
-                            player_id,
-                            display_name,
-                            view_radius,
-                        },
-                } => {
-                    self.hello(
-                        conn,
-                        content_digest,
-                        player_id,
-                        display_name,
-                        view_radius,
-                    );
+                ServerEvent::Control { conn, message } => {
+                    self.control(conn, message)
                 },
-                // The client's ordered list is a hint. Only the authoritative player
-                // position and the negotiated view radius grant terrain interest.
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::RequestColumns { epoch, keys },
-                } => {
-                    if let Some(session) = self
-                        .sessions
-                        .peers
-                        .get_mut(&conn)
-                        .and_then(|peer| peer.session.as_mut())
-                        && let Ok((player, _)) =
-                            self.players.get(session.anchor)
-                    {
-                        let center = ChunkPos::from_world(
-                            player.motion.position.floor().as_ivec3(),
-                        )
-                        .0;
-                        session.chunks.request_columns(epoch, center, &keys);
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::RequestChunkResync { epoch, pos },
-                } => {
-                    if let Some(session) = self
-                        .sessions
-                        .peers
-                        .get_mut(&conn)
-                        .and_then(|p| p.session.as_mut())
-                    {
-                        session.chunks.request(epoch, ChunkPos(pos.into()));
-                    }
-                },
+                ServerEvent::Disconnected { conn, .. } => self.leave(conn),
                 ServerEvent::Datagram {
                     conn,
                     message: DatagramC2S::InputBatch { frames },
@@ -103,165 +55,159 @@ impl SessionContext<'_, '_> {
                         player.enqueue(frames);
                     }
                 },
-                ServerEvent::Control {
-                    conn,
-                    message:
-                        message @ (ControlC2S::StartMining { .. }
-                        | ControlC2S::CancelMining
-                        | ControlC2S::FinishMining { .. }
-                        | ControlC2S::PlaceBlock { .. }),
-                } => {
-                    self.interact(conn, message);
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::SelectHotbar { slot },
-                } => {
-                    if slot < 9
-                        && let Some(anchor) = self.anchor(conn)
-                        && let Ok((mut p, _)) = self.players.get_mut(anchor)
-                        && p.knapping.is_none()
-                        && p.hotbar != slot
-                    {
-                        p.hotbar = slot;
-                        p.mining = None;
-                        if let Some(peer) = self.sessions.peers.get_mut(&conn) {
-                            peer.controls.push_back(p.inventory_sync());
-                        }
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::DropHeld { all },
-                } => {
-                    if let Some(anchor) = self.anchor(conn)
-                        && let Ok((mut p, _)) = self.players.get_mut(anchor)
-                        && p.knapping.is_none()
-                        && self.actions.throw(&mut p, all)
-                        && let Some(peer) = self.sessions.peers.get_mut(&conn)
-                    {
-                        peer.controls.push_back(p.inventory_sync());
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message:
-                        message @ (ControlC2S::OpenContainer { .. }
-                        | ControlC2S::OpenInventory
-                        | ControlC2S::CloseContainer
-                        | ControlC2S::ContainerAction { .. }),
-                } => self.container(conn, message),
-                ServerEvent::Control {
-                    conn,
-                    message:
-                        message @ (ControlC2S::StartKnapping
-                        | ControlC2S::ChooseKnappingRecipe { .. }
-                        | ControlC2S::KnapStrike { .. }
-                        | ControlC2S::CancelKnapping),
-                } => {
-                    if let Some(anchor) = self.anchor(conn)
-                        && let Ok((mut player, _)) =
-                            self.players.get_mut(anchor)
-                        && let Some(peer) = self.sessions.peers.get_mut(&conn)
-                    {
-                        player.knap(
-                            message,
-                            &self.knapping,
-                            &mut self.commands,
-                            &mut peer.controls,
-                        );
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::SetAppearance(appearance),
-                } => {
-                    if self.catalog.allows(&appearance)
-                        && let Some(session) = self
-                            .sessions
-                            .peers
-                            .get_mut(&conn)
-                            .and_then(|p| p.session.as_mut())
-                        && let Ok((mut player, _)) =
-                            self.players.get_mut(session.anchor)
-                        && player.appearance != appearance
-                    {
-                        // Model-specific clips cannot survive a model swap.
-                        if appearance.model != player.appearance.model {
-                            player.extra_anim = None;
-                        }
-                        player.appearance.clone_from(&appearance);
-                        session.appearance.clone_from(&appearance);
-                        let update = ControlS2C::PlayerAppearanceUpdated {
-                            player_id: session.id.clone(),
-                            appearance,
-                        };
-                        for peer in self
-                            .sessions
-                            .peers
-                            .values_mut()
-                            .filter(|p| p.session.is_some())
-                        {
-                            peer.controls.push_back(update.clone());
-                        }
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::RequestYsmPack { pack_hash },
-                } => {
-                    if let Some(session) = self
-                        .sessions
-                        .peers
-                        .get_mut(&conn)
-                        .and_then(|p| p.session.as_mut())
-                    {
-                        self.catalog.request(&mut session.transfers, pack_hash);
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::TriggerSwing,
-                } => {
-                    if let Some(entity) = self.anchor(conn)
-                        && let Ok((mut player, _)) =
-                            self.players.get_mut(entity)
-                    {
-                        player.swing_tick = Some(Tick(self.sessions.tick));
-                    }
-                },
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::TriggerExtraAnim { name, locked },
-                } => {
-                    if name.as_ref().is_none_or(|s| s.len() <= 128)
-                        && let Some(entity) = self.anchor(conn)
-                        && let Ok((mut player, _)) =
-                            self.players.get_mut(entity)
-                    {
-                        let tick = Tick(self.sessions.tick);
-                        player.extra_anim = name.map(|name| {
-                            // Changing the lock alone preserves playback phase.
-                            let start = player
-                                .extra_anim
-                                .as_ref()
-                                .filter(|(old, _, lock)| {
-                                    old == &name && *lock != locked
-                                })
-                                .map_or(tick, |(_, start, _)| *start);
-                            (name, start, locked)
-                        });
-                    }
-                },
-                ServerEvent::Disconnected { conn, .. } => self.leave(conn),
-                ServerEvent::Control {
-                    conn,
-                    message: ControlC2S::Disconnect { reason },
-                } => {
-                    self.transport.host().disconnect(conn, reason);
-                    self.leave(conn);
-                },
             }
+        }
+    }
+
+    /// Route reliable intents in order. Handshake and disconnect are also
+    /// valid before the connection owns a player.
+    fn control(&mut self, conn: ConnectionId, message: ControlC2S) {
+        match message {
+            ControlC2S::Hello {
+                content_digest,
+                player_id,
+                display_name,
+                view_radius,
+            } => {
+                self.hello(
+                    conn,
+                    content_digest,
+                    player_id,
+                    display_name,
+                    view_radius,
+                );
+            },
+            ControlC2S::Disconnect { reason } => {
+                self.transport.host().disconnect(conn, reason);
+                self.leave(conn);
+            },
+            ControlC2S::StartMining { .. }
+            | ControlC2S::CancelMining
+            | ControlC2S::FinishMining { .. }
+            | ControlC2S::PlaceBlock { .. } => {
+                self.interact(conn, message);
+            },
+            ControlC2S::OpenContainer { .. }
+            | ControlC2S::OpenInventory
+            | ControlC2S::CloseContainer
+            | ControlC2S::ContainerAction { .. } => {
+                self.container(conn, message);
+            },
+            ControlC2S::SetAppearance(_)
+            | ControlC2S::RequestYsmPack { .. }
+            | ControlC2S::TriggerSwing
+            | ControlC2S::TriggerExtraAnim { .. } => {
+                self.avatar(conn, message);
+            },
+            ControlC2S::RequestColumns { epoch, keys } => {
+                // Client ordering is only a hint. Authoritative position
+                // and the negotiated radius determine terrain interest.
+                if let Some(session) = self
+                    .sessions
+                    .peers
+                    .get_mut(&conn)
+                    .and_then(|peer| peer.session.as_mut())
+                    && let Ok((player, _)) = self.players.get(session.anchor)
+                {
+                    let center = ChunkPos::from_world(
+                        player.motion.position.floor().as_ivec3(),
+                    )
+                    .0;
+                    session.chunks.request_columns(epoch, center, &keys);
+                }
+            },
+            ControlC2S::RequestChunkResync { epoch, pos } => {
+                if let Some(session) = self
+                    .sessions
+                    .peers
+                    .get_mut(&conn)
+                    .and_then(|peer| peer.session.as_mut())
+                {
+                    session.chunks.request(epoch, ChunkPos(pos.into()));
+                }
+            },
+            ControlC2S::SelectHotbar { slot } => {
+                if slot < 9
+                    && let Some(anchor) = self.anchor(conn)
+                    && let Ok((mut player, _)) = self.players.get_mut(anchor)
+                    && player.hotbar != slot
+                    && let Some(peer) = self.sessions.peers.get_mut(&conn)
+                {
+                    player.hotbar = slot;
+                    player.mining = None;
+                    peer.controls.push_back(player.inventory_sync());
+                }
+            },
+            ControlC2S::DropHeld { all } => {
+                if let Some(anchor) = self.anchor(conn)
+                    && let Ok((mut player, _)) = self.players.get_mut(anchor)
+                    && self.actions.throw(&mut player, all)
+                    && let Some(peer) = self.sessions.peers.get_mut(&conn)
+                {
+                    peer.controls.push_back(player.inventory_sync());
+                }
+            },
+        }
+    }
+
+    /// Only the authenticated wearer can select a model or start a clip.
+    fn avatar(&mut self, conn: ConnectionId, message: ControlC2S) {
+        let tick = Tick(self.sessions.tick);
+        let Some(session) = self
+            .sessions
+            .peers
+            .get_mut(&conn)
+            .and_then(|peer| peer.session.as_mut())
+        else {
+            return;
+        };
+        let Ok((mut player, _)) = self.players.get_mut(session.anchor) else {
+            return;
+        };
+        match message {
+            ControlC2S::RequestYsmPack { pack_hash } => {
+                self.catalog.request(&mut session.transfers, pack_hash);
+            },
+            ControlC2S::SetAppearance(appearance)
+                if player.appearance != appearance
+                    && self.catalog.allows(&appearance) =>
+            {
+                // Model-specific clips cannot survive a model swap.
+                if appearance.model != player.appearance.model {
+                    player.extra_anim = None;
+                }
+                player.appearance.clone_from(&appearance);
+                session.appearance.clone_from(&appearance);
+                let update = ControlS2C::PlayerAppearanceUpdated {
+                    player_id: session.id.clone(),
+                    appearance,
+                };
+                for peer in self
+                    .sessions
+                    .peers
+                    .values_mut()
+                    .filter(|p| p.session.is_some())
+                {
+                    peer.controls.push_back(update.clone());
+                }
+            },
+            ControlC2S::TriggerSwing => player.swing_tick = Some(tick),
+            ControlC2S::TriggerExtraAnim { name, locked }
+                if name.as_ref().is_none_or(|s| s.len() <= 128) =>
+            {
+                player.extra_anim = name.map(|name| {
+                    // Changing the lock alone preserves playback phase.
+                    let start = player
+                        .extra_anim
+                        .as_ref()
+                        .filter(|(old, _, lock)| {
+                            old == &name && *lock != locked
+                        })
+                        .map_or(tick, |(_, start, _)| *start);
+                    (name, start, locked)
+                });
+            },
+            _ => {},
         }
     }
 
@@ -282,10 +228,6 @@ impl SessionContext<'_, '_> {
         let Some(peer) = self.sessions.peers.get_mut(&conn) else {
             return;
         };
-        // The flake owns both hands until cancellation or completion.
-        if player.knapping.is_some() {
-            return;
-        }
         let mut world = self.actions.world();
         if let ControlC2S::ContainerAction { op } = message
             && let Some(menu) = player.menu
@@ -394,9 +336,6 @@ impl SessionContext<'_, '_> {
         if let Ok((mut player, _)) = self.players.get_mut(entity)
             && let Some(peer) = self.sessions.peers.get_mut(&conn)
         {
-            if player.knapping.is_some() {
-                return;
-            }
             let edits_terrain = matches!(
                 message,
                 ControlC2S::FinishMining { .. } | ControlC2S::PlaceBlock { .. }
@@ -427,68 +366,5 @@ impl SessionContext<'_, '_> {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::ecs::system::RunSystemOnce;
-    use voxel_assets::ContentRules;
-    use voxel_net::{ServerMux, local_pair};
-
-    /// A joining peer retains its suffix while another online peer can leave in the same poll.
-    #[test]
-    fn deferred_anchor_only_blocks_its_own_events() {
-        let mut rules = ContentRules::load_dir(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../assets/content"),
-        )
-        .expect("pack");
-        // Handshake ordering does not depend on generating a whole continent.
-        rules.worldgen.0 =
-            include_str!("../../../voxel-worldgen/tests/fixtures/flat.json")
-                .into();
-        let (server, _client) = local_pair(8);
-        let mut app = ServerConfig::builder()
-            .world_name("test".into())
-            .seed(1)
-            .view_radius(1)
-            .build()
-            .into_app(
-                rules,
-                ServerTransport::Integrated(ServerMux::new(server)),
-            )
-            .expect("app");
-        app.update();
-        let online = ConnectionId(0);
-        let joining = ConnectionId(1);
-        let hello = |id, name: &str, digest| ServerEvent::Control {
-            conn: id,
-            message: ControlC2S::Hello {
-                content_digest: digest,
-                player_id: PlayerId::new(name).expect("id"),
-                display_name: name.into(),
-                view_radius: 1,
-            },
-        };
-        let digest = app.world().resource::<WorldIdentity>().digest;
-
-        app.world_mut()
-            .run_system_once(move |mut ctx: SessionContext<'_, '_>| {
-                ctx.dispatch(vec![
-                    ServerEvent::Connected(online),
-                    hello(online, "online", digest),
-                ]);
-            })
-            .expect("install online anchor");
-
-        app.world_mut().run_system_once(move |mut ctx: SessionContext<'_, '_>| {
-            ctx.dispatch(vec![ServerEvent::Connected(joining), hello(joining, "joining", digest),
-                ServerEvent::Disconnected { conn: joining, reason: String::new() },
-                ServerEvent::Disconnected { conn: online, reason: String::new() }]);
-            assert!(!ctx.sessions.peers.contains_key(&online));
-            assert!(matches!(ctx.pending.as_slice(), [ServerEvent::Disconnected { conn, .. }] if *conn == joining));
-        }).expect("dispatch interleaved events");
     }
 }

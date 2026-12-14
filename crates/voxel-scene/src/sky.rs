@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -56,6 +56,48 @@ pub(crate) struct SkyColumns {
     pending: PendingColumns,
 }
 
+/// Borrow the nine stacks covering the rain volume once per mesh update.
+pub(crate) struct RainWindow<'a> {
+    center: IVec2,
+    maps: [Option<&'a Arc<SkyHeights>>; 9],
+    source: &'a SkyColumns,
+}
+
+/// Weak references keep allocation identities unique without retaining
+/// unloaded roofs. SkyHeights::rescan uses Arc::make_mut, which detaches
+/// even a sole owner's weak references when an edit changes the map.
+#[derive(Default)]
+pub(crate) struct RainRoofs([Option<Weak<SkyHeights>>; 9]);
+
+impl RainRoofs {
+    /// Track only the nine published maps used by this camera. Reuse the
+    /// existing weak handles while a moving storm samples the same roofs.
+    pub(crate) fn refresh(&mut self, window: &RainWindow<'_>) -> bool {
+        let mut changed = false;
+        for (old, current) in self.0.iter_mut().zip(window.maps) {
+            if old.as_ref().map(Weak::as_ptr) != current.map(Arc::as_ptr) {
+                *old = current.map(Arc::downgrade);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+impl RainWindow<'_> {
+    /// Extreme slanted tails can leave the local window.
+    pub(crate) fn rain_height(&self, point: IVec2) -> Option<i32> {
+        let (pos, local) =
+            ChunkPos::from_world(IVec3::new(point.x, 0, point.y));
+        let offset = pos.0.xz() - self.center;
+        if offset.abs().max_element() > 1 {
+            return self.source.rain_height(point);
+        }
+        let index = (offset.y * 3 + offset.x + 4).cast_unsigned() as usize;
+        self.maps.get(index)?.map(|map| map.rain_height(local))
+    }
+}
+
 /// Loaded terrain shared by sky scans and edit invalidation.
 #[derive(SystemParam)]
 pub(crate) struct SkyTerrain<'w, 's> {
@@ -87,6 +129,31 @@ impl SkyTerrain<'_, '_> {
 }
 
 impl SkyColumns {
+    /// Resolve hash keys outside the per-particle inner loop.
+    pub(crate) fn rain_window(&self, eye: Vec3) -> RainWindow<'_> {
+        let center = ChunkPos::from_world(eye.floor().as_ivec3()).0.0.xz();
+        let maps = std::array::from_fn(|i| {
+            let key =
+                center + IVec2::new((i % 3) as i32 - 1, (i / 3) as i32 - 1);
+            self.ready.get(&key)
+        });
+        RainWindow {
+            center,
+            maps,
+            source: self,
+        }
+    }
+
+    /// Unknown columns are not open sky. This keeps rain out of unloading
+    /// buildings and hidden until the authoritative column has been scanned.
+    pub(crate) fn rain_height(&self, point: IVec2) -> Option<i32> {
+        let (pos, local) =
+            ChunkPos::from_world(IVec3::new(point.x, 0, point.y));
+        self.ready
+            .get(&pos.0.xz())
+            .map(|map| map.rain_height(local))
+    }
+
     /// Publishes a stack after generation or restoration, independent of layer arrival order.
     pub(crate) fn initialize(
         mut columns: ResMut<'_, Self>,
@@ -99,18 +166,18 @@ impl SkyColumns {
         const TIME_SLICE: Duration = Duration::from_millis(2);
         const CHECK_INTERVAL: usize = 16 * 1024;
         let deadline = Instant::now() + TIME_SLICE;
-        columns
-            .pending
-            .recenter(anchor.chunk().unwrap_or_default().0.xz());
+        // Scheduling a scan does not change any published roof. Only publishing
+        // the result, an eviction or a world edit invalidates cached rain.
+        let pending = &mut columns.bypass_change_detection().pending;
+        pending.recenter(anchor.chunk().unwrap_or_default().0.xz());
         for coord in &added {
-            columns.pending.insert(coord.0.0.x, coord.0.0.z);
+            pending.insert(coord.0.0.x, coord.0.0.z);
         }
         while Instant::now() < deadline {
-            let (key, mut bake) = if let Some(active) =
-                columns.pending.active.take()
-            {
+            let pending = &mut columns.bypass_change_detection().pending;
+            let (key, mut bake) = if let Some(active) = pending.active.take() {
                 active
-            } else if let Some((_, x, z)) = columns.pending.keys.pop_first() {
+            } else if let Some((_, x, z)) = pending.keys.pop_first() {
                 (IVec2::new(x, z), SkyBake::default())
             } else {
                 break;
@@ -128,7 +195,8 @@ impl SkyColumns {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    columns.pending.active = Some((key, bake));
+                    columns.bypass_change_detection().pending.active =
+                        Some((key, bake));
                     return;
                 }
             }
@@ -347,10 +415,71 @@ impl SkyChange {
 mod tests {
     use super::*;
 
-    /// A shared horizontal readiness decision follows publication, eviction and world edges.
+    /// A transparent roof stops precipitation but leaves direct light unchanged.
+    /// A partial bake and a completed map must both reflect its removal immediately.
     #[test]
-    fn mesh_columns_unlock_only_with_all_in_world_neighbors() {
-        let mut columns = SkyColumns::default();
+    fn rain_hits_glass_water_and_canopies_instead_of_the_floor() {
+        use voxel_chunk::LocalPos;
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let registry = rules.blocks.0.as_ref();
+        let air = Chunk::Uniform(voxel_block::BlockId::AIR);
+        let mut layers = [&air; SkyScan::LAYERS];
+        let ground = Chunk::Uniform(
+            registry.default_state(registry.block_by_name("stone").unwrap()),
+        );
+        let base = (-ChunkPos::MIN_Y) as usize;
+        layers[base] = &ground;
+        let dry = SkyScan { layers, registry };
+        let site = LocalPos::from_index(0).unwrap();
+        for kind in ["glass", "water", "birch_leaves"] {
+            let roof = Chunk::Uniform(
+                registry.default_state(registry.block_by_name(kind).unwrap()),
+            );
+            let mut layers = dry.layers;
+            layers[base + 2] = &roof;
+            let wet = SkyScan { layers, registry };
+            let mut map = Arc::new(SkyHeights::from(&wet));
+            assert_eq!(map.rain_height(site), 3 * Chunk::SIZE, "{kind}");
+            if kind == "glass" {
+                assert_eq!(map.height(site), Chunk::SIZE);
+            }
+            let before = Arc::clone(&map);
+            map.rescan(site, &dry);
+            assert_eq!(map.rain_height(site), Chunk::SIZE);
+            assert_eq!(before.rain_height(site), 3 * Chunk::SIZE);
+            // A paused view may be the only observer of a published map.
+            // A no-op rescan must keep that stamp, even with a glass roof
+            // whose removal changes rain height but not direct light.
+            let mut columns = SkyColumns::default();
+            columns.publish(IVec2::ZERO, before);
+            let mut roofs = RainRoofs::default();
+            assert!(roofs.refresh(&columns.rain_window(Vec3::ZERO)));
+            for (scan, changed) in [(&wet, false), (&dry, true)] {
+                let column = columns.ready.get_mut(&IVec2::ZERO).unwrap();
+                assert_eq!(Arc::strong_count(column), 1);
+                column.rescan(site, scan);
+                assert_eq!(
+                    roofs.refresh(&columns.rain_window(Vec3::ZERO)),
+                    changed,
+                    "{kind}"
+                );
+            }
+            let mut bake = SkyBake::default();
+            let mut budget = 1;
+            assert!(bake.advance(&wet, &mut budget).is_none());
+            bake.refresh(site, &dry);
+            let mut budget = usize::MAX;
+            let mapped = bake.advance(&dry, &mut budget).unwrap();
+            assert_eq!(mapped.rain_height(site), Chunk::SIZE);
+        }
+    }
+
+    /// A stack of air should let all rain and skylight pass.
+    fn open_sky() -> Arc<SkyHeights> {
         let air = Chunk::Uniform(voxel_block::BlockId::AIR);
         let registry = voxel_block::RegistryBuilder::builder()
             .states(&Default::default())
@@ -361,10 +490,222 @@ mod tests {
             .build()
             .build()
             .unwrap();
-        let heights = Arc::new(SkyHeights::from(&SkyScan {
+        Arc::new(SkyHeights::from(&SkyScan {
             layers: [&air; SkyScan::LAYERS],
             registry: &registry,
-        }));
+        }))
+    }
+
+    /// Rain crosses signed column seams. Long tails can also leave the
+    /// nine cached stacks, where they must use the full sky lookup.
+    #[test]
+    fn rain_window_matches_sparse_roofs_across_signed_seams() {
+        let mut columns = SkyColumns::default();
+        let heights = open_sky();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                if (x + z * 2) % 3 != 0 {
+                    columns.publish(IVec2::new(x, z), Arc::clone(&heights));
+                }
+            }
+        }
+        for center in [-32.1, -0.1, 0., 31.9] {
+            let window = columns.rain_window(Vec3::new(center, 3., -center));
+            for x in [-65, -33, -32, -1, 0, 31, 32, 63, 64] {
+                for z in [-65, -33, -32, -1, 0, 31, 32, 63, 64] {
+                    let p = IVec2::new(x, z);
+                    assert_eq!(window.rain_height(p), columns.rain_height(p));
+                }
+            }
+        }
+    }
+
+    /// Create a fixed wet view without starting the renderer or a window.
+    fn rain_scene() -> (App, Entity) {
+        use voxel_core::{DayTime, GameState, WeatherKind};
+        use voxel_render::{
+            CameraEnvironment, CloudQuality, ShaderOptions, SkyFrame,
+            WeatherFrame,
+        };
+        let mut app = App::new();
+        // Mirror the visibility requirement normally installed by Bevy.
+        app.register_required_components::<Mesh3d, Visibility>();
+        let mut columns = SkyColumns::default();
+        let heights = open_sky();
+        for key in SkyColumns::neighbors(IVec2::ZERO) {
+            columns.publish(key, Arc::clone(&heights));
+        }
+        let frame = WeatherFrame::builder()
+            .air(WeatherKind::Rain.into())
+            .drift(Vec2::ZERO)
+            .snowy(false)
+            .exposed(true)
+            .flash(0.)
+            .build();
+        let mut options = ShaderOptions::default();
+        options.atmosphere.clouds = CloudQuality::Ultra;
+        let day = DayTime {
+            ticks: DayTime::START,
+            advance: false,
+        };
+        app.insert_resource(State::new(GameState::InGame))
+            .insert_resource(day)
+            .insert_resource(SkyFrame::from(day))
+            .insert_resource(columns)
+            .insert_resource(frame)
+            .insert_resource(options)
+            .init_resource::<Time<Virtual>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_plugins(crate::weather::WeatherPlugin);
+        let camera = app
+            .world_mut()
+            .spawn((Camera::default(), CameraEnvironment::default()))
+            .id();
+        (app, camera)
+    }
+
+    /// Empty batches and unrelated columns must not wake the mesh extractor.
+    #[test]
+    fn rain_only_publishes_nonempty_local_changes() {
+        use voxel_core::DayTime;
+        let (mut app, _) = rain_scene();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>();
+        app.update();
+        app.update();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AssetEvent<Mesh>>>()
+            .get_cursor_current();
+        let mut changes = |app: &mut App| {
+            app.update();
+            cursor
+                .read(app.world().resource::<Messages<AssetEvent<Mesh>>>())
+                .filter(|event| matches!(event, AssetEvent::Modified { .. }))
+                .count()
+        };
+        app.world_mut().resource_mut::<DayTime>().advance = true;
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .advance_by(DayTime::TICK);
+        assert_eq!(changes(&mut app), 1, "moving rain in this frame");
+        let roofs = app.world_mut().remove_resource::<SkyColumns>().unwrap();
+        app.init_resource::<SkyColumns>();
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time<Virtual>>()
+                .advance_by(DayTime::TICK);
+            assert_eq!(changes(&mut app), 0, "hidden mesh");
+        }
+        app.world_mut().resource_mut::<DayTime>().advance = false;
+        app.insert_resource(roofs);
+        assert_eq!(changes(&mut app), 1, "visible again");
+        assert_eq!(changes(&mut app), 0, "paused");
+    }
+
+    /// Paused rain still follows lightning outside the local roof window.
+    #[test]
+    fn distant_roofs_only_affect_rain_at_the_active_bolt() {
+        use voxel_render::WeatherFrame;
+        let (mut app, _) = rain_scene();
+        app.update();
+        let count = |app: &App| {
+            let assets = app.world().resource_ref::<Assets<Mesh>>();
+            (
+                assets.last_changed(),
+                assets.iter().next().unwrap().1.count_vertices(),
+            )
+        };
+        let before = count(&app);
+        let remote = IVec2::new(10, 1);
+        app.world_mut()
+            .resource_mut::<SkyColumns>()
+            .publish(remote, open_sky());
+        app.update();
+        assert_eq!(count(&app), before);
+        app.world_mut().resource_mut::<WeatherFrame>().drift += Vec2::X;
+        app.update();
+        assert_eq!(count(&app), before);
+        let mut weather = app.world_mut().resource_mut::<WeatherFrame>();
+        weather.flash = 0.8;
+        weather.bolt = Some(voxel_core::Lightning {
+            tick: 21,
+            point: (remote * Chunk::SIZE).to_array(),
+        });
+        app.update();
+        assert!(count(&app).1 > before.1);
+        app.world_mut().resource_mut::<SkyColumns>().evict(remote);
+        app.update();
+        assert_eq!(count(&app).1, before.1);
+    }
+
+    /// Paused rain keeps its mesh until the view, settings or roofs change.
+    #[test]
+    fn paused_rain_reuses_geometry_and_tracks_shelter() {
+        use voxel_render::{CameraEnvironment, CloudQuality, ShaderOptions};
+        let (mut app, camera) = rain_scene();
+        app.update();
+        let geometry = |app: &App| {
+            let assets = app.world().resource_ref::<Assets<Mesh>>();
+            let (id, mesh) = assets.iter().next().unwrap();
+            let positions = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            assert_eq!(mesh.indices().unwrap().len(), positions.len() / 4 * 6);
+            (
+                assets.last_changed(),
+                id,
+                positions.len(),
+                positions.as_ptr(),
+            )
+        };
+        let first = geometry(&app);
+        assert!(first.2 > 0);
+        app.update();
+        assert_eq!(geometry(&app), first);
+        app.world_mut()
+            .resource_mut::<ShaderOptions>()
+            .atmosphere
+            .clouds = CloudQuality::Flat;
+        app.update();
+        let smaller = geometry(&app);
+        assert!(smaller.2 < first.2);
+        assert_eq!((smaller.1, smaller.3), (first.1, first.3));
+        let visibility = |app: &mut App| {
+            let world = app.world_mut();
+            *world
+                .query_filtered::<&Visibility, With<Mesh3d>>()
+                .single(world)
+                .unwrap()
+        };
+        app.world_mut()
+            .get_mut::<CameraEnvironment>(camera)
+            .unwrap()
+            .underwater = true;
+        app.update();
+        assert_eq!(visibility(&mut app), Visibility::Hidden);
+        app.world_mut()
+            .get_mut::<CameraEnvironment>(camera)
+            .unwrap()
+            .underwater = false;
+        app.update();
+        assert_eq!(visibility(&mut app), Visibility::Inherited);
+        app.world_mut().insert_resource(SkyColumns::default());
+        app.update();
+        assert_eq!(visibility(&mut app), Visibility::Hidden);
+    }
+
+    /// A shared horizontal readiness decision follows publication, eviction and world edges.
+    #[test]
+    fn mesh_columns_unlock_only_with_all_in_world_neighbors() {
+        let mut columns = SkyColumns::default();
+        let heights = open_sky();
         let edge = i32::MAX.div_euclid(Chunk::SIZE);
         for center in [IVec2::ZERO, IVec2::splat(edge)] {
             let mut neighbors =

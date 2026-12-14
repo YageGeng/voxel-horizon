@@ -208,7 +208,7 @@ impl DropReplication<'_, '_> {
     pub(crate) fn broadcast(
         mut ctx: DropReplication<'_, '_>,
         mut last_rest: Local<'_, HashSet<NetEntityId>>,
-        mut cadence: Local<'_, u8>,
+        mut cadence: Local<'_, u32>,
         mut resting: Local<'_, HashSet<NetEntityId>>,
         mut ready: Local<'_, Vec<ConnectionId>>,
         mut poses: Local<'_, Vec<(u64, DropPose)>>,
@@ -217,7 +217,7 @@ impl DropReplication<'_, '_> {
             last_rest.clear();
             return;
         }
-        *cadence = (*cadence + 1) % 20;
+        *cadence = (*cadence + 1) % voxel_core::DayTime::TPS;
         resting.clear();
         ready.clear();
         ready.extend(ctx.sessions.peers.iter().filter_map(|(&conn, peer)| {

@@ -14,7 +14,7 @@ use super::assets::SkinnedModel;
 use super::context::{AvatarContext, AvatarHands, HandParts};
 use super::rig::{AvatarRoot, Bone, LOCATOR_ITEM, SkeletonExt};
 use super::{AvatarOwner, FirstPersonGrip, HandGrip, LocalAvatar};
-use voxel_player::{Hand, KnapArms, KnapCore, LocalPlayer};
+use voxel_player::{Hand, LocalPlayer};
 
 /// Seconds a newly held item takes to rise into view.
 const EQUIP: f32 = 0.15;
@@ -27,20 +27,6 @@ const ARM_LIFT: f32 = 0.12;
 /// nearer arm from Minecraft's, but the nearer one stays inside the player's collision
 /// radius instead of sinking into the wall being mined.
 pub(super) const FIRST_PERSON_SCALE: f32 = 0.2;
-
-/// Where the left hand holds the flake, from its centre in camera space (metres): below the
-/// lower-left edge and behind the face, so the fist props the flake up without covering a
-/// cell.
-const KNAP_HOLD: Vec3 = Vec3::new(-0.04, -0.085, -0.03);
-
-/// Where the hammer hand waits, up and to the right of the flake's centre.
-const KNAP_RAISED: Vec3 = Vec3::new(0.11, 0.06, 0.03);
-
-/// How much higher the hammer hand draws back before a blow.
-const KNAP_DRAW: f32 = 0.05;
-
-/// Where the hammer hand lands, just in front of the flake's face.
-const KNAP_LANDED: Vec3 = Vec3::new(0.04, 0.01, 0.03);
 
 /// The pack's first-person arms under the player camera.
 #[derive(Component)]
@@ -58,14 +44,14 @@ pub(super) struct FirstPersonArms {
 pub(super) struct Limb {
     /// The arm's root bone.
     pub root: Option<u16>,
-    /// The joint and joint-local point shared by held items and knapping.
+    /// The joint and joint-local point used to place held items.
     pub grip: Option<(u16, Vec3)>,
     /// The hand's equip motion.
     pub equip: Equip,
 }
 
 impl Limb {
-    /// Resolves the shoulder and the point on its subtree shared by items and knapping.
+    /// Resolves the shoulder and the point on its subtree used by held items.
     pub(super) fn new(arm: &Skeleton, body: &Skeleton, hand: Hand) -> Self {
         let shoulder = match hand {
             Hand::Main => "RightArm",
@@ -174,58 +160,6 @@ impl HandPose for Hand {
             Mat4::from_translation(offset) * self.arm_in_view(swing, equip),
         )
         .mul_transform(model)
-    }
-}
-
-/// First-person arm placement during a knapping action.
-trait KnappingPose {
-    /// Finds a hand's target in camera space.
-    fn hand_target(self, hand: Hand) -> Vec3;
-
-    /// Rotates and translates the arm to put its grip at the target.
-    fn place(self, hand: Hand, arm: Transform, reach: Vec3) -> Transform;
-}
-
-impl KnappingPose for KnapArms {
-    /// Where `hand` belongs in camera space while knapping: the left hand under the flake,
-    /// the hammer hand waiting up and to its right. Through a blow the hammer hand draws
-    /// back, comes down onto the flake at 70% and returns.
-    fn hand_target(self, hand: Hand) -> Vec3 {
-        let flake = KnapCore::VIEW.translation;
-        if hand == Hand::Off {
-            return flake + KNAP_HOLD;
-        }
-        let raised = flake + KNAP_RAISED;
-        let Self::Blow { phase } = self else {
-            return raised;
-        };
-        let drawn = raised + Vec3::Y * KNAP_DRAW;
-        let landed = flake + KNAP_LANDED;
-        if phase < 0.4 {
-            raised.lerp(drawn, phase / 0.4)
-        } else if phase < 0.7 {
-            drawn.lerp(landed, (phase - 0.4) / 0.3)
-        } else {
-            landed.lerp(raised, (phase - 0.7) / 0.3)
-        }
-    }
-
-    /// `arm` (an arm root under the first-person holder) turned about its shoulder until
-    /// the grip `reach` from it points at `hand`'s target, then shifted the rest of the way,
-    /// so the arm still comes in from the edge of the view.
-    fn place(self, hand: Hand, mut arm: Transform, reach: Vec3) -> Transform {
-        // The holder sits at the eye, only scaled, so camera space divides into it.
-        let target = self.hand_target(hand) / FIRST_PERSON_SCALE;
-        let shoulder = arm.translation;
-        let grip = arm.transform_point(reach) - shoulder;
-        if let (Some(from), Some(to)) =
-            (grip.try_normalize(), (target - shoulder).try_normalize())
-        {
-            // The shoulder is the arm's origin, so turning about it turns in place.
-            arm.rotate(Quat::from_rotation_arc(from, to));
-        }
-        arm.translation += target - arm.transform_point(reach);
-        arm
     }
 }
 
@@ -368,7 +302,7 @@ impl FirstPersonArms {
 
     /// Poses the arm bones: the pack's first-person animation on every bone, and
     /// Minecraft's placement, swing and equip on the two arm roots. The left arm shows only
-    /// while the off hand holds something or knapping takes it.
+    /// while the off hand holds something.
     fn pose(
         &mut self,
         hands: &AvatarHands<'_>,
@@ -381,13 +315,12 @@ impl FirstPersonArms {
         else {
             return;
         };
-        let knap = hands.knap();
         let items = hands.items();
         for (limb, item) in self.limbs.iter_mut().zip(items) {
             limb.equip.update(item, dt);
         }
         let [_, off_item] = items;
-        let left_shown = off_item.is_some() || knap.is_some();
+        let left_shown = off_item.is_some();
         for &(index, entity) in &self.limb_bones {
             if let Ok(mut transform) = bones.get_mut(entity) {
                 transform.set_if_neq(arm.skeleton.bone_transform(pose, index));
@@ -411,25 +344,12 @@ impl FirstPersonArms {
             let lowered = limb.equip.lowered;
             // Detached shoulders still inherit animation from their original parents.
             let model = arm.skeleton.relative_pose(pose, index, None);
-            let placed = match knap {
-                // Knapping moves the arm so its hand lands on its place by the flake.
-                Some(knap) => knap.place(
-                    hand,
-                    hand.arm_transform(None, lowered, Vec3::ZERO, model),
-                    // Follow forearm and locator animation while reaching for the flake.
-                    limb.grip.map_or(Vec3::ZERO, |(grip, offset)| {
-                        arm.skeleton
-                            .relative_pose(pose, grip, limb.root)
-                            .transform_point(offset)
-                    }),
-                ),
-                None => hand.arm_transform(
-                    hands.stroke(hand),
-                    lowered,
-                    Vec3::Y * ARM_LIFT,
-                    model,
-                ),
-            };
+            let placed = hand.arm_transform(
+                hands.stroke(hand),
+                lowered,
+                Vec3::Y * ARM_LIFT,
+                model,
+            );
             transform.set_if_neq(placed);
         }
     }
@@ -439,9 +359,7 @@ impl FirstPersonArms {
 mod tests {
     use super::*;
     use crate::tests::{rig_app, spawn_player};
-    use voxel_player::{
-        ArmsOverride, CameraMode, Look, PlayerCamera, PlayerView,
-    };
+    use voxel_player::{CameraMode, Look, PlayerCamera, PlayerView};
 
     /// The end of a swing puts the arm back where it rests.
     #[test]
@@ -599,44 +517,6 @@ mod tests {
         }
     }
 
-    /// While knapping each hand reaches its place by the flake, and the hammer hand rises
-    /// and falls with a blow.
-    #[test]
-    fn knapping_hands_meet_the_flake() {
-        let mut app = rig_app();
-        app.insert_resource(PlayerView::First);
-        let player = spawn_player(&mut app, Look::default());
-        app.world_mut()
-            .entity_mut(player)
-            .insert(ArmsOverride(Some(KnapArms::Ready)));
-        for _ in 0..3 {
-            app.update();
-        }
-        for (name, hand) in [
-            ("LeftHandLocator", Hand::Off),
-            ("RightHandLocator", Hand::Main),
-        ] {
-            let at = arm_bone_in_view(&mut app, name);
-            let target = KnapArms::Ready.hand_target(hand);
-            assert!(
-                at.abs_diff_eq(target, 2e-3),
-                "{name} at {at}, wants {target}"
-            );
-        }
-        // The holding fist sits behind the flake's face, where the flake hides it.
-        let behind = KnapCore::VIEW
-            .compute_affine()
-            .inverse()
-            .transform_point3(KnapArms::Ready.hand_target(Hand::Off));
-        assert!(behind.z < -0.02, "the fist is behind the flake: {behind}");
-        let raised = KnapArms::Blow { phase: 0.4 }.hand_target(Hand::Main);
-        let landed = KnapArms::Blow { phase: 0.7 }.hand_target(Hand::Main);
-        assert!(
-            raised.y > landed.y + 0.03,
-            "the blow comes down: {raised} → {landed}"
-        );
-    }
-
     /// The left arm is the right arm mirrored across the view's middle.
     #[test]
     fn off_hand_mirrors_the_main_hand() {
@@ -707,7 +587,7 @@ mod tests {
         assert!(root.animator.pose().bone(head).rotation.x > 0.4);
     }
 
-    /// The left arm shows only while the off hand holds something or knapping takes it.
+    /// The left arm shows only while the off hand holds something.
     #[test]
     fn left_arm_shows_only_with_an_off_hand_item() {
         let mut app = rig_app();
@@ -729,9 +609,13 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(left_scale(&mut app), Vec3::ZERO);
-        app.world_mut()
-            .entity_mut(player)
-            .insert(ArmsOverride(Some(KnapArms::Ready)));
+        let mut bag = app
+            .world_mut()
+            .get_mut::<voxel_player::Inventory>(player)
+            .unwrap();
+        let slot = voxel_player::Inventory::OFFHAND;
+        let stack = voxel_inventory::ItemStack::new(Item::new(1, 64), 1);
+        assert_eq!(bag.slots.insert_within(slot..slot + 1, stack), 0);
         app.update();
         assert!(left_scale(&mut app).length() > 0.5);
     }

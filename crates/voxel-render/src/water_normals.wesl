@@ -53,7 +53,11 @@ fn water_ripples(
     normal: vec3<f32>,
     footprint: f32,
     time: f32,
+    air: vec4<f32>,
 ) -> vec3<f32> {
+    let breeze = air.xy / (length(air.xy) + 3.0);
+    // Orient choppy waves along the wind without multiplying a changing speed
+    // by absolute time, which would make ripples jump between forecasts.
     let p = position.xz * RIPPLE_SCALE;
     let drift = wind(time);
     // Blocks per texel at the middle scale.
@@ -66,7 +70,14 @@ fn water_ripples(
         let sample = textureSampleLevel(normals, normals_sampler, p * scale.x + drift * scale.y, 0.0);
         tilt += (sample.rg * 2.0 - 1.0) * (scale.z * fade);
     }
-    tilt *= RIPPLE_STRENGTH;
+    let chop = length(breeze);
+    let secondary = textureSampleLevel(normals, normals_sampler, p * 0.82 - drift.yx * 1.3, 0.0).rg * 2.0 - 1.0;
+    tilt += breeze * dot(breeze, secondary) * 0.62;
+    if air.w > 0.0 {
+        let splashes = textureSampleLevel(normals, normals_sampler, p * 3.2 + vec2(1.0, -1.0) * drift * 3.4, 0.0);
+        tilt += (splashes.rg * 2.0 - 1.0) * air.w * 1.3 * saturate(1.0 - footprint * 4.0);
+    }
+    tilt *= RIPPLE_STRENGTH * (1.0 + 0.48 * chop);
     return normalize(normal + vec3(tilt.x, 0.0, tilt.y));
 }
 

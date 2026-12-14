@@ -26,6 +26,11 @@ pub(super) struct Geology {
     pub conductance: f32,
 }
 
+/// Take the high 24 bits as an exactly representable value in [0, 1).
+pub(super) fn unit(bits: u64) -> f32 {
+    (bits >> 40) as f32 / 16_777_216.
+}
+
 /// Mix both full signed lattice coordinates. The sample halo may extend beyond i32.
 pub(super) fn hash(seed: i32, p: I64Vec2, channel: u64) -> u64 {
     let mut bits = (p.x.cast_unsigned().wrapping_mul(0x9e3779b185ebca87)
@@ -97,8 +102,7 @@ impl Geology {
         let altitude = config.spline_height(continent) + rise;
         // Sub-grid rock fractures break equal grades on broad hillsides. The
         // multiplier is positive, so a channel still follows a descending spill.
-        let fracture =
-            (hash(seed, world.as_i64vec2(), 22) >> 40) as f32 / 16_777_216.;
+        let fracture = unit(hash(seed, world.as_i64vec2(), 22));
         Self::builder()
             .conductance(0.62 + 0.76 * fracture)
             .altitude(altitude)

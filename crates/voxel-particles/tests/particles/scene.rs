@@ -24,10 +24,10 @@ use bevy_hanabi::ParticleEffect;
 use voxel_assets::{Blocks, ContentFailure, VoxelAssetsPlugin};
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+use voxel_core::{AfterLoading, GameState};
 use voxel_particles::{Debris, MiningDebris, WorldParticlePlugin};
 use voxel_render::VoxelRenderPlugin;
 use voxel_scene::VoxelScenePlugin;
-use voxel_state::{AfterLoading, GameState};
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, StreamingAnchor,
     StreamingConfig, VoxelWorld,
@@ -148,7 +148,7 @@ impl Scene {
     /// Seeds nine complete columns so the production mesher can publish the center's light field.
     pub(super) fn enter(&mut self) {
         let stone = self.state("stone");
-        let fence = self.state("fence");
+        let fence = self.state("oak_fence");
         let slab = self.state("stone_slab");
         let air = Arc::new(Chunk::Uniform(BlockId::AIR));
         let mut center = Chunk::Uniform(BlockId::AIR);

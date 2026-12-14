@@ -75,15 +75,6 @@ impl Inventory {
         )
     }
 
-    /// Whether one `item` fits in the hotbar and main storage.
-    #[must_use]
-    pub fn room_for(&self, item: Item) -> bool {
-        self.slots
-            .clone()
-            .insert_within(Self::STORAGE, ItemStack::new(item, 1))
-            == 0
-    }
-
     /// Fills existing stacks first, preferring hotbar cells within each pickup pass; the off
     /// hand is never filled.
     pub fn collect_one(&mut self, item: Item) -> bool {

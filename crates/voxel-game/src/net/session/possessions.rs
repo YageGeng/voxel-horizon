@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use voxel_assets::Items;
 use voxel_inventory::{Container, ItemStack, PLAYER_INVENTORY_SLOTS};
 use voxel_player::{HotbarSelection, Inventory, LocalPlayer};
-use voxel_protocol::{DropPose, NetEntityId, Tick, WireItemStack};
+use voxel_protocol::{ControlS2C, DropPose, NetEntityId, Tick, WireItemStack};
 use voxel_scene::DropPlayback;
 use voxel_world::DroppedItem;
 
@@ -21,6 +21,43 @@ pub(super) struct Possessions {
 }
 
 impl Possessions {
+    /// Apply reliable stack and drop ownership changes after admission.
+    pub(super) fn control(
+        &mut self,
+        world: &mut World,
+        control: ControlS2C,
+    ) -> Result<(), String> {
+        match control {
+            ControlS2C::InventorySync {
+                hotbar,
+                slots,
+                carried,
+            } => self.inventory(world, hotbar, slots, carried)?,
+            ControlS2C::DropSpawned {
+                server_tick,
+                id,
+                stack,
+                position,
+                velocity,
+            } => self.spawn(
+                world,
+                server_tick,
+                stack,
+                DropPose::builder()
+                    .id(id)
+                    .position(position)
+                    .velocity(velocity)
+                    .build(),
+            )?,
+            ControlS2C::DropUpdated { id, stack } => {
+                self.update(world, id, stack)?
+            },
+            ControlS2C::DropDespawned { id } => self.remove(world, id),
+            _ => {},
+        }
+        Ok(())
+    }
+
     /// Checks stack components against the same negotiated registry used by the server.
     pub(super) fn resolve(
         world: &World,
@@ -37,7 +74,7 @@ impl Possessions {
     }
 
     /// Retains a complete baseline until the local player exists after world entry.
-    pub(super) fn inventory(
+    fn inventory(
         &mut self,
         world: &World,
         hotbar: u8,
@@ -75,7 +112,7 @@ impl Possessions {
     }
 
     /// Installs the ground entity at its authoritative center for the normal scene renderer.
-    pub(super) fn spawn(
+    fn spawn(
         &mut self,
         world: &mut World,
         tick: Tick,
@@ -105,7 +142,7 @@ impl Possessions {
     }
 
     /// Replaces a merged or partially collected stack while preserving its latest pose.
-    pub(super) fn update(
+    fn update(
         &mut self,
         world: &mut World,
         id: NetEntityId,
@@ -163,7 +200,7 @@ impl Possessions {
     }
 
     /// Retires the visual when its reliable lifetime or subscription ends.
-    pub(super) fn remove(&mut self, world: &mut World, id: NetEntityId) {
+    fn remove(&mut self, world: &mut World, id: NetEntityId) {
         if let Some((entity, _)) = self.drops.remove(&id) {
             world.despawn(entity);
         }

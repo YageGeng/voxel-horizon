@@ -36,9 +36,6 @@ fn shipped_default_loads_cleanly() {
         "swim_stand",
         "swing_hand",
         "hold_mainhand:pickaxe",
-        "swing:knap",
-        "hold_mainhand:knap",
-        "hold_offhand:knap",
     ] {
         assert!(pack.animations.contains(name), "missing {name}");
     }

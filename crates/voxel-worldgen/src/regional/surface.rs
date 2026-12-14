@@ -1,15 +1,51 @@
 //! Downscale the erosion lattice into continuous slopes, rivers, climate and soil.
 use super::{
+    SITE_SPACING,
     climate::Climate,
-    erosion::{Node, Region, STEP},
-    field::noise,
-    landform,
+    erosion::{BASIN_SIDE, BASIN_STEP, Grid, Node, Region, STEP},
+    field::{Band, Geology, noise},
+    landform::Hillside,
     profile::{BiomeProfile, Cover, Ground},
 };
 use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
 use glam::{I64Vec2, Vec2};
 use typed_builder::TypedBuilder;
 use voxel_chunk::{Chunk, ChunkPos};
+
+/// One aligned lattice of land classifications per worker. Water and
+/// shorelines are still resolved at each point, including the shared edge.
+pub(super) struct LandSites<const SIDE: usize> {
+    origin: I64Vec2,
+    cells: [[Option<Biome>; SIDE]; SIDE],
+}
+
+impl<const SIDE: usize> LandSites<SIDE> {
+    /// The origin must be a lattice point even for tiles west or north of zero.
+    pub(super) fn new(origin: I64Vec2) -> Self {
+        debug_assert_eq!(
+            origin.rem_euclid(I64Vec2::splat(SITE_SPACING)),
+            I64Vec2::ZERO
+        );
+        Self {
+            origin,
+            cells: [[None; SIDE]; SIDE],
+        }
+    }
+
+    /// Index by the unjittered anchor, never the coordinates of the probe.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Aligned tiles include every candidate anchor."
+    )]
+    pub(super) fn slot(&mut self, anchor: I64Vec2) -> &mut Option<Biome> {
+        let local = (anchor - self.origin) / SITE_SPACING;
+        debug_assert!(
+            local.min_element() >= 0 && local.max_element() < SIDE as i64
+        );
+        &mut self.cells[local.y.cast_unsigned() as usize]
+            [local.x.cast_unsigned() as usize]
+    }
+}
 
 /// A block column keeps only data needed by material and ecology passes.
 #[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
@@ -19,6 +55,7 @@ pub(crate) struct Surface {
     pub(super) cover: Cover,
     pub(super) profile: &'static BiomeProfile,
     pub(super) moisture: f32,
+    pub(super) temperature: f32,
 }
 
 struct Channel {
@@ -31,18 +68,24 @@ impl Channel {
     // Even the wettest straight chain of lattice nodes should remain ordinary
     // hillside runoff. A visible stream needs inflow from multiple branches.
     const HEADWATER: f32 = 54.;
+    const TRUNK: f32 = 22.;
     const BANK: f32 = 6.;
     const MAX_RADIUS: f32 = 5.;
     // A fourth-order stencil only sees segments within one lattice interval.
     const WARP: f32 = STEP as f32 - Self::MAX_RADIUS - Self::BANK;
 
     /// Project onto downhill segments so the same channel enters both sides of a region edge.
-    fn nearest(nodes: &[[Node; 4]; 4], p: Vec2) -> Option<Self> {
+    fn nearest<const SPACING: i32>(
+        nodes: &[[Node; 4]; 4],
+        p: Vec2,
+    ) -> Option<Self> {
+        let trunk = SPACING == BASIN_STEP;
+        let threshold = if trunk { Self::TRUNK } else { Self::HEADWATER };
         let mut best = None;
-        let mut distance = STEP as f32;
+        let mut distance = SPACING as f32;
         for (z, row) in nodes.iter().enumerate() {
             for (x, node) in row.iter().enumerate() {
-                if node.flux < Self::HEADWATER
+                if node.flux < threshold
                     || node.direction == Vec2::ZERO
                     || node.altitude < 0.
                 {
@@ -53,10 +96,18 @@ impl Channel {
                     / node.direction.length_squared())
                 .clamp(0., 1.);
                 let lateral =
-                    (delta - node.direction * along).length() * STEP as f32;
-                let width = (node.flux.sqrt() * 0.31).min(Self::MAX_RADIUS);
+                    (delta - node.direction * along).length() * SPACING as f32;
+                // Scale width by the square root of drainage area. Keep the
+                // widest channel, flood plain and warp inside the stencil.
+                let width = if trunk {
+                    (5. + node.flux.sqrt() * 0.95).min(24.)
+                } else {
+                    (node.flux.sqrt() * 0.31).min(Self::MAX_RADIUS)
+                };
                 let bank = lateral - width;
-                if bank < distance && bank < Self::BANK {
+                if bank < distance
+                    && bank < (if trunk { 64. } else { Self::BANK })
+                {
                     distance = bank;
                     best = Some(Self {
                         bank,
@@ -71,7 +122,7 @@ impl Channel {
 
     /// Fade excavation into the surrounding valley without letting fine noise dam the river.
     fn carve(&self, altitude: f32) -> f32 {
-        let t = (self.bank / Self::BANK).clamp(0., 1.);
+        let t = (self.bank / self.width.max(Self::BANK)).clamp(0., 1.);
         let bed = self.level
             - (1. + 0.42 * self.width)
                 * (-self.bank / self.width).clamp(0., 1.);
@@ -93,6 +144,96 @@ fn interpolate([a, b, c, d]: [f32; 4], t: f32) -> f32 {
     b + t * (m + t * (3. * (c - b) - 2. * m - n + t * (m + n - 2. * (c - b))))
 }
 
+impl Grid<BASIN_SIDE, BASIN_STEP> {
+    /// Warp the whole catchment in world space, including confluences and lake shores.
+    /// A pond carries a spill altitude and a blending weight for its surrounding slopes.
+    fn drainage(
+        config: &WorldgenConfig,
+        point: I64Vec2,
+        nodes: &[[Node; 4]; 4],
+        p: Vec2,
+    ) -> (Option<Channel>, Option<(f32, f32)>) {
+        let filled = |n: &Node| n.altitude > 0. && n.water - n.altitude > 0.8;
+        if !nodes
+            .iter()
+            .flatten()
+            .any(|n| n.flux >= Channel::TRUNK || filled(n))
+        {
+            return (None, None);
+        }
+        let world = point.as_dvec2();
+        let warp = Vec2::new(
+            noise(config.seed, world / 194., 46),
+            noise(config.seed, world / 167., 47),
+        )
+        .clamp(Vec2::NEG_ONE, Vec2::ONE);
+        let p = p + warp * (21. / BASIN_STEP as f32);
+        let reach = Channel::nearest::<BASIN_STEP>(nodes, p);
+        // Interpolating all water heights would mix dry mountain peaks into the
+        // lake. Use only submerged sites, with compact support inside the stencil.
+        let mut support = 0.;
+        let mut spill = 0.;
+        for (z, row) in nodes.iter().enumerate() {
+            for (x, n) in row.iter().enumerate() {
+                if filled(n) {
+                    let d = p - Vec2::new(x as f32 - 1., z as f32 - 1.);
+                    let w = (1. - d.length_squared()).max(0.).powi(2);
+                    spill += w * n.water;
+                    support += w;
+                }
+            }
+        }
+        let lake = (support > 0.).then(|| (spill / support, support));
+        (reach, lake)
+    }
+
+    /// Add the coarse displacement to the full resolution relief, preserving local
+    /// peaks. Only the valley floor is constrained to meet the main river's spill level.
+    pub(super) fn shape_bedrock(
+        &self,
+        config: &WorldgenConfig,
+        point: I64Vec2,
+        rock: &mut Geology,
+    ) {
+        let (nodes, p) = self.stencil(point);
+        rock.altitude += interpolate(
+            nodes.map(|row| interpolate(row.map(|n| n.displacement), p.x)),
+            p.y,
+        );
+        let (reach, lake) = Self::drainage(config, point, &nodes, p);
+        if let Some((_, support)) = lake {
+            // Retain the coarse depression through the local solve. Varying
+            // residual detail leaves islands and coves above a flat spill plane.
+            let bed = interpolate(
+                nodes.map(|row| interpolate(row.map(|n| n.altitude), p.x)),
+                p.y,
+            );
+            let factor = 0.86 * Band(0., 0.42).weight(support);
+            rock.altitude += (bed - rock.altitude) * factor;
+            rock.uplift *= 1. - factor;
+        }
+        if let Some(trunk) = reach {
+            let valley = 1. - Band(0., 64.).weight(trunk.bank);
+            let floor = trunk.level + trunk.bank.max(0.) * 0.16;
+            rock.altitude += (floor - rock.altitude) * valley;
+            rock.uplift *= 1. - valley;
+        }
+    }
+
+    /// Keep main channels open and filled depressions level after the fine solve.
+    fn surface_water(
+        &self,
+        config: &WorldgenConfig,
+        point: I64Vec2,
+    ) -> (Option<Channel>, Option<f32>) {
+        let (nodes, p) = self.stencil(point);
+        let (reach, pond) = Self::drainage(config, point, &nodes, p);
+        let lake =
+            pond.and_then(|(spill, support)| (support > 0.08).then_some(spill));
+        (reach.filter(|r| r.bank < r.width), lake)
+    }
+}
+
 impl TerrainSurface {
     /// Resolve the highest water surface and clamp only at the engine's vertical limits.
     fn resolve(
@@ -109,7 +250,7 @@ impl TerrainSurface {
             if terrain < 0. {
                 water = Some((WaterBody::Ocean, 0));
             }
-            if lake > 0. && lake - height > 0.6 && terrain < lake.floor() {
+            if lake >= 1. && lake - height > 0.6 && terrain < lake.floor() {
                 water = Some((WaterBody::Lake, lake.floor() as i32));
             }
             if let Some(river) = channel
@@ -125,7 +266,7 @@ impl TerrainSurface {
         }
         let bottom = ChunkPos::MIN_Y * Chunk::SIZE;
         // Reserve room for crowns on land. Water itself can reach the last layer.
-        let top = ChunkPos::MAX_Y * Chunk::SIZE - 32;
+        let top = ChunkPos::MAX_Y * Chunk::SIZE - super::TREE_HEADROOM;
         let ground = sea.saturating_add(ground).clamp(bottom, top);
         let water = water
             .map(|(kind, y)| {
@@ -177,12 +318,12 @@ impl Region {
     }
 
     /// Preserve physical shoreline, channel and height detail at block resolution.
-    fn sample(
+    pub(super) fn sample(
         &self,
         config: &WorldgenConfig,
         world: I64Vec2,
     ) -> (TerrainSurface, Climate) {
-        let (nodes, p) = self.stencil(world);
+        let (nodes, p) = self.local.stencil(world);
         let sample = |field: fn(Node) -> f32| {
             interpolate(nodes.map(|row| interpolate(row.map(field), p.x)), p.y)
         };
@@ -198,16 +339,32 @@ impl Region {
         )
         .clamp(Vec2::NEG_ONE, Vec2::ONE)
             * (Channel::WARP / STEP as f32);
-        let channel = Channel::nearest(&nodes, p + bend);
-        let detail = coord * f64::from(config.detail_frequency);
-        let variation = noise(config.seed, detail, 35);
-        let ripple = noise(config.seed, detail * 3.4, 36);
-        // Apply the post-erosion amplitudes before the river cuts its channel.
-        let terrain = height
-            + (variation + 0.28 * ripple) * landform::detail_scale(height);
+        let stream = Channel::nearest::<STEP>(&nodes, p + bend);
+        let (trunk, spill) = self.basin.surface_water(config, world);
+        let lake = spill.map_or(lake, |level| level.max(lake));
+        // Preserve the trunk at junctions. An incoming stream meets its bank
+        // without replacing the wide bed with the tributary's narrower one.
+        let channel = match (trunk, stream) {
+            (Some(main), Some(side))
+                if main.bank > 0. && side.bank < main.bank =>
+            {
+                Some(side)
+            },
+            (Some(main), _) => Some(main),
+            (None, side) => side,
+        };
+        // Resolve post-erosion ledges before cutting the river. The water
+        // plane and every submerged point remain governed by the drainage grid.
+        let slope = Self::grade(&nodes, p);
+        let mut hillside = Hillside {
+            height,
+            slope,
+            hardness: hard,
+        };
+        hillside.weather(config, coord, lake);
         let terrain = channel
             .as_ref()
-            .map_or(terrain, |river| river.carve(terrain));
+            .map_or(hillside.height, |river| river.carve(hillside.height));
         let surface = TerrainSurface::resolve(
             config.sea_level,
             terrain,
@@ -215,16 +372,14 @@ impl Region {
             lake,
             channel.as_ref(),
         );
-        let climate = coord * f64::from(config.biome_frequency);
+        let climate_coord = coord * f64::from(config.biome_frequency);
         let warmth =
-            noise(config.seed, climate + glam::DVec2::new(2.7, 8.2), 40);
+            noise(config.seed, climate_coord + glam::DVec2::new(2.7, 8.2), 40);
         let temperature = warmth * 1.12 + 0.15 - (terrain.max(0.) * 0.0016);
-        let moisture = (0.44
-            + noise(config.seed, climate * 1.43, 41) * 0.61
+        let moisture = (config.humidity(coord)
             + sample(|n| n.flux).min(14.) * 0.016
             - (temperature - 0.43).max(0.) * 0.62)
             .clamp(0., 1.);
-        let slope = Self::grade(&nodes, p);
         let bank = if config.sea_level.is_some() {
             channel.as_ref().map_or(0., |r| {
                 (1. - r.bank.max(0.) / Channel::BANK).clamp(0., 1.)
@@ -238,6 +393,7 @@ impl Region {
             .altitude(terrain)
             .hardness(hard)
             .slope(slope)
+            .face_slope(hillside.slope)
             .bank(bank)
             .build();
         (surface, climate)
@@ -268,7 +424,7 @@ impl Region {
         let profile = BiomeProfile::get(biome);
         // Height noise and hardness choose geometry and materials only. The renderer
         // owns the biome palette and each block's fixed material color.
-        let cliff = climate.slope > 0.88 + climate.hardness * 0.55;
+        let cliff = climate.face_slope > 0.88 + climate.hardness * 0.55;
         let cover = match profile.ground {
             Ground::RedRock => Cover::RedRock,
             Ground::Ice => Cover::Ice,
@@ -286,6 +442,7 @@ impl Region {
             .biome(biome)
             .profile(profile)
             .moisture(climate.moisture)
+            .temperature(climate.temperature)
             .build()
     }
 }

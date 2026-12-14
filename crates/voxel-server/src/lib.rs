@@ -2,9 +2,9 @@
 
 mod actions;
 mod chunks;
+mod clock;
 mod containers;
 mod drops;
-mod knapping;
 pub use drops::ReplicatedDrop;
 mod player;
 mod runtime;
@@ -12,19 +12,36 @@ mod save;
 mod sessions;
 mod ysm;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, state::app::StatesPlugin};
 use typed_builder::TypedBuilder;
-use voxel_assets::ContentRules;
+use voxel_assets::{
+    Blocks, ContentRules, GameplayHash, Items, WorldgenSettings,
+};
+use voxel_core::{DayTime, GameState, WorldSeed};
 use voxel_net::{NetServer, QuicServer, ServerMux};
-use voxel_state::{DayTime, GameState, WorldSeed};
 use voxel_world::{
     Generator, StreamingConfig, StreamingSet, VoxelWorldPlugin, WorldSave,
 };
 
 pub use player::ServerPlayer;
 pub use runtime::ServerHandle;
+
+/// Build the exact greeting fingerprint in one place for both endpoints.
+/// Use the live settings since a world can override the pack after loading.
+pub fn session_digest(
+    blocks: &Blocks,
+    items: &Items,
+    gameplay: GameplayHash,
+    settings: &WorldgenSettings,
+) -> voxel_protocol::ContentDigest {
+    voxel_protocol::ContentDigest::from_registry(
+        &blocks.0,
+        items.0.iter().map(|item| item.name.to_string()),
+    )
+    .with_rules(gameplay.for_world(settings))
+}
 
 /// Owns either a standalone listener or an integrated endpoint with optional LAN access.
 #[derive(Resource)]
@@ -94,16 +111,13 @@ impl ServerConfig {
         }
         let mut app = App::new();
         // Both launch paths share this runner and the exact same fixed simulation step.
-        let fixed =
-            Time::<Fixed>::from_hz(f64::from(voxel_physics::PLAYER_FIXED_HZ));
-        let interval = fixed.timestep();
         app.add_plugins((
-            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(interval)),
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(DayTime::TICK)),
             StatesPlugin,
             VoxelWorldPlugin,
             VoxelServerPlugin,
-        ))
-        .insert_resource(fixed);
+            clock::ServerClock::install,
+        ));
         if let Some(mut save) = self.save.take() {
             // Isolate background chunk writes before the first simulation tick.
             save.enable_checkpoints()?;
@@ -209,9 +223,6 @@ impl Plugin for VoxelServerPlugin {
                 sessions::ServerSessions::broadcast,
                 drops::DropReplication::broadcast,
             )
-                .run_if(bevy::time::common_conditions::on_timer(
-                    Duration::from_millis(50),
-                ))
                 .run_if(resource_exists::<sessions::WorldIdentity>),
         );
     }

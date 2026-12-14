@@ -276,6 +276,10 @@ fn first_person_and_roulette_are_local_to_the_player() {
             .play_extra("extra1")
     );
     place_player(&mut app, Vec3::new(0.5, 4., 0.5));
+    // Observe the airborne animation after a complete movement step.
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        voxel_core::DayTime::TICK,
+    ));
     app.update();
     let world = app.world();
     assert!(!world.get::<OnGround>(remote).unwrap().0);

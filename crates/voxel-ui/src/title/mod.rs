@@ -13,7 +13,7 @@ use bevy::text::{EditableText, TextCursorStyle};
 use bevy::ui_widgets::{Activate, Button as PressButton, TextInput};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::{Blocks, Translations};
-use voxel_state::{GameState, WorldSeed};
+use voxel_core::{GameState, WorldSeed};
 use voxel_world::{Generator, Level, SaveError, SaveRoot, WorldSave};
 
 use crate::settings::{GameSettings, LocalizedText, Skin};
@@ -520,7 +520,7 @@ impl TitleMenu<'_, '_> {
 #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
 pub struct TitleContent;
 
-/// The title screen, shown once content has loaded when [`voxel_state::AfterLoading`]
+/// The title screen, shown once content has loaded when [`voxel_core::AfterLoading`]
 /// names it; the game inserts [`SaveRoot`] with it.
 pub struct TitlePlugin;
 

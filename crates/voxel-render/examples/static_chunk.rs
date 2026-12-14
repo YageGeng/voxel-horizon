@@ -12,12 +12,12 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use voxel_assets::{Blocks, VoxelAssetsPlugin};
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Chunk, ChunkNeighborhood, LocalPos};
+use voxel_core::GameState;
 use voxel_mesh::{ChunkMesher, MeshScratch};
 use voxel_render::{
     CameraEnvironment, MeshBuffersExt, RenderSet, VoxelMaterials,
     VoxelRenderPlugin,
 };
-use voxel_state::GameState;
 
 /// Workspace asset folder, resolved at compile time.
 const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
@@ -78,13 +78,13 @@ fn spawn_scene(
         }
     }
     put(3, 2, 3, state(r, "stone", &[]));
-    put(7, 1, 3, state(r, "log", &[("axis", "x")]));
-    put(8, 1, 3, state(r, "log", &[("axis", "x")]));
+    put(7, 1, 3, state(r, "oak_log", &[("axis", "x")]));
+    put(8, 1, 3, state(r, "oak_log", &[("axis", "x")]));
     put(10, 1, 3, state(r, "carved_log", &[("facing", "south")]));
     put(12, 1, 3, state(r, "stone_slab", &[]));
     put(13, 1, 3, state(r, "stone_slab", &[("half", "top")]));
     for (x, y, z) in [(3, 2, 8), (4, 2, 8), (3, 3, 8), (3, 2, 9)] {
-        put(x, y, z, state(r, "leaves", &[]));
+        put(x, y, z, state(r, "oak_leaves", &[]));
     }
     put(7, 1, 8, state(r, "glass", &[]));
     put(7, 2, 8, state(r, "glass", &[]));
@@ -95,9 +95,14 @@ fn spawn_scene(
 
     // The front row shows the same fence line with a closed and an open gate.
     for (start, open) in [(2, "false"), (9, "true")] {
-        put(start, 1, 12, state(r, "fence", &[("east", "true")]));
-        put(start + 1, 1, 12, state(r, "fence_gate", &[("open", open)]));
-        put(start + 2, 1, 12, state(r, "fence", &[("west", "true")]));
+        put(start, 1, 12, state(r, "oak_fence", &[("east", "true")]));
+        put(
+            start + 1,
+            1,
+            12,
+            state(r, "oak_fence_gate", &[("open", open)]),
+        );
+        put(start + 2, 1, 12, state(r, "oak_fence", &[("west", "true")]));
     }
 
     let hood = ChunkNeighborhood::new(Arc::new(chunk));

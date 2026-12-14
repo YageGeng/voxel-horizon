@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use bevy::time::TimeUpdateStrategy;
+use voxel_core::DayTime;
 use voxel_render::{HeightLayer, WaterCaustics, WaterReflections};
-use voxel_state::DayTime;
 
 use super::fog::solid_environment;
 use super::*;
@@ -664,7 +664,7 @@ fn caustics_ripple_shallow_beds_in_sunlight() {
     // Sunlight from the side, so its mirror image stays out of view, at midday.
     scene.aim_sun(Vec3::new(1., -2., 0.), Vec3::Z);
     scene.app.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     scene.spawn_voxels(square(-2., DIM, false, ABOVE), false);
@@ -744,7 +744,7 @@ fn underwater_caustics_only_below_the_surface() {
     let world = scene.app.world_mut();
     world.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
     world.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     world.entity_mut(other).remove::<WaterRegion>();
@@ -801,7 +801,7 @@ fn underwater_caustics_only_below_the_surface() {
     }
 
     scene.app.insert_resource(DayTime {
-        ticks: 18000,
+        ticks: 0,
         advance: false,
     });
     let night = scene.frames("underwater caustics at night");

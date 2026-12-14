@@ -2,10 +2,13 @@
 
 mod modal;
 mod settings;
+mod text;
 pub mod theme;
 mod title;
 
 use bevy::prelude::*;
+use bevy::render::{ExtractSchedule, RenderApp};
+use bevy::ui_render::RenderUiSystems;
 
 pub use modal::{CloseScreen, OpenAvatarScreen, SettingsPage};
 pub use settings::{
@@ -19,9 +22,16 @@ pub use title::{TitleContent, TitlePlugin};
 pub struct VoxelUiPlugin;
 
 impl Plugin for VoxelUiPlugin {
-    /// Initializes settings and translations before installing the title screen.
+    /// Installs the shared UI and aligns text when the app has a renderer.
     fn build(&self, app: &mut App) {
         app.add_plugins((SettingsUi, TitlePlugin));
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(
+                ExtractSchedule,
+                Self::align_glyphs.after(RenderUiSystems::ExtractText),
+            );
+            tracing::debug!("enabled pixel alignment for UI text and shadows");
+        }
     }
 }
 

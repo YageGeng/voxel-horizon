@@ -16,8 +16,8 @@ use bevy::render::{
 use region::LightRegion;
 use typed_builder::TypedBuilder;
 use voxel_block::{Aabb, BlockId, BlockRegistry};
+use voxel_core::GameState;
 use voxel_scene::LightDemand;
-use voxel_state::GameState;
 
 pub(super) use motion::TerrainMotion;
 use page::{PageSource, TerrainPage, TerrainUploads};

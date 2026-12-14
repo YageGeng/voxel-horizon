@@ -41,7 +41,7 @@ pub struct PlayerAppearanceWire {
 }
 
 impl Default for PlayerAppearanceWire {
-    /// Restores the built-in appearance for new players and older checkpoints.
+    /// Selects the built-in appearance for new players.
     fn default() -> Self {
         Self::builder()
             .model("default".into())
@@ -60,6 +60,4 @@ pub struct RemoteActionState {
     pub swing_tick: Option<Tick>,
     #[builder(default)]
     pub extra_anim: Option<(String, Tick, bool)>,
-    #[builder(default)]
-    pub knapping: bool,
 }

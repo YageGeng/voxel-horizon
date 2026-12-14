@@ -12,6 +12,8 @@ import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
 @if(ENVIRONMENT_MAP && !MULTIPLE_LIGHT_PROBES_IN_ARRAY)
 import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 import bevy_render::maths::quat_rotate;
+import voxel_render::weather_sky::rain_light;
+import voxel_render::water_optics::sky_light;
 import voxel_render::fog_layers::{TerrainFog, border_fade, height_optical_depth};
 @if(VOXEL_CAVE_FOG)
 import voxel_render::cell_light::LAMP_COLOR;
@@ -83,7 +85,7 @@ fn sun_glow(dir: vec3<f32>) -> vec3<f32> {
 fn apply_fog(
     color: vec4<f32>,
     position: vec3<f32>,
-    sky_light: f32,
+    sky_level: f32,
     block_light: f32,
     exposure_scale: f32,
 ) -> vec4<f32> {
@@ -115,14 +117,22 @@ fn apply_fog(
             depth += height_optical_depth(fog.mist, view.world_position, ray);
         }
     }
-    var scattered = air.rgb;
+    // High ridges rise above the low valley mist. A thinner atmospheric
+    // layer still separates them by distance when the horizon opens up.
+    let distant = smoothstep(460.0, 760.0, fog.border_end);
+    depth += 0.00036 * horizontal * distant * (fog.haze.density / 0.0012);
+    // Rain reduces visibility even after the thin morning mist has dispersed.
+    let wet = sky_light.air.w;
+    depth += horizontal * wet * (0.011 + 0.006 * sky_light.drift.w);
+    let storm = mix(air.rgb, rain_light() * exposure_scale, min(0.98, 0.88 * wet + 0.14 * sky_light.air.z));
+    var scattered = storm;
     @if(VOXEL_SUN_GLOW) {
         scattered += sun_glow(ray);
     }
     // Haze in caves and under canopies scatters little skylight, like the surface itself.
-    rgb = mix(rgb, scattered * sky_light * sky_light, 1.0 - exp(-depth));
+    rgb = mix(rgb, scattered * sky_level * sky_level, 1.0 - exp(-depth));
     // The border fades into the same air: the sky above the horizon, and under it the void
     // skirt beyond the terrain, which this fade covers entirely.
-    rgb = mix(rgb, air.rgb, border_fade(fog, horizontal));
+    rgb = mix(rgb, storm, border_fade(fog, horizontal));
     return vec4(rgb, color.a);
 }

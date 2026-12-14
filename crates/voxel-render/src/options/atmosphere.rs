@@ -1,4 +1,4 @@
-//! Atmosphere options: the fog layers, light shafts and fog density.
+//! Cloud integration, precipitation density, light shafts and fog layers.
 
 use std::ops::RangeInclusive;
 
@@ -7,6 +7,86 @@ use typed_builder::TypedBuilder;
 
 use super::Choices;
 use crate::LightShafts;
+
+/// Radius of the natural skyline, independent of the simulation and network radii.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect)]
+#[reflect(Default)]
+pub enum HorizonDistance {
+    Off,
+    #[default]
+    Short,
+    Medium,
+    Long,
+    VeryLong,
+}
+
+impl Choices for HorizonDistance {
+    const ALL: &'static [Self] = &[
+        Self::Off,
+        Self::Short,
+        Self::Medium,
+        Self::Long,
+        Self::VeryLong,
+    ];
+}
+
+impl HorizonDistance {
+    /// The furthest visible surface in block units; terrain streams an apron beyond this.
+    #[must_use]
+    pub const fn blocks(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Short => 768,
+            Self::Medium => 1024,
+            Self::Long => 1536,
+            Self::VeryLong => 2048,
+        }
+    }
+}
+
+/// Scale cloud sampling and visible particles independently of simulated weather.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect)]
+#[reflect(Default)]
+pub enum CloudQuality {
+    /// A single projected sheet, useful on integrated GPUs.
+    #[default]
+    Flat,
+    /// Coarse volume without the finest noise octave.
+    Low,
+    /// Layered cloud banks with wind-sheared edges.
+    High,
+    /// Fine integration at low sun angles and inside the cloud layer.
+    Ultra,
+}
+
+impl Choices for CloudQuality {
+    const ALL: &'static [Self] =
+        &[Self::Flat, Self::Low, Self::High, Self::Ultra];
+}
+
+impl CloudQuality {
+    /// The sky pass integrates these many samples along each view ray.
+    #[must_use]
+    pub const fn steps(self) -> u32 {
+        match self {
+            Self::Flat => 1,
+            Self::Low => 4,
+            Self::High => 12,
+            Self::Ultra => 20,
+        }
+    }
+
+    /// A deterministic prefix of the shared particle field keeps drops in place on quality changes.
+    #[must_use]
+    pub const fn particles(self) -> usize {
+        match self {
+            Self::Flat => 1350,
+            Self::Low => 2200,
+            Self::High => 3700,
+            Self::Ultra => 5400,
+        }
+    }
+}
 
 /// How many steps light shafts march through the sun's shadow per half-resolution pixel.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Reflect)]
@@ -51,6 +131,12 @@ pub struct AtmosphereOptions {
     pub morning_mist: bool,
     /// Fog brightens toward the sun; light shafts replace it when they are on.
     pub sun_glow: bool,
+    /// Sampling cost of sky clouds and local precipitation.
+    #[builder(default)]
+    pub clouds: CloudQuality,
+    /// Render simplified mountains and forests outside the editable voxel radius.
+    #[builder(default)]
+    pub horizon: HorizonDistance,
     /// Sunlight beams through gaps in leaves and terrain.
     pub light_shafts: ShaftQuality,
     /// Multiplier on the density of haze and mist.

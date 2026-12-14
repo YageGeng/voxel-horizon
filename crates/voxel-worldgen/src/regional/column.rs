@@ -1,7 +1,12 @@
 //! Cached horizontal columns and direct materialization of requested 32³ slices.
 use super::{
-    climate::Climate, ecology::Cave, erosion::Region, palette::Palette,
-    profile::Cover, surface::Surface, trees::Tree,
+    SITE_SPACING,
+    ecology::Cave,
+    erosion::Region,
+    palette::Palette,
+    profile::Cover,
+    surface::{LandSites, Surface},
+    trees::Tree,
 };
 use crate::WorldgenConfig;
 use glam::I64Vec2;
@@ -12,11 +17,12 @@ use voxel_chunk::{Biome, BiomeTile};
 use voxel_chunk::{Chunk, ChunkPos, LocalPos, SkyScan};
 
 const _: () = assert!(SkyScan::LAYERS <= u128::BITS as usize);
+const _: () = assert!(Chunk::SIZE as i64 % SITE_SPACING == 0);
 
-struct Column {
-    surface: Surface,
+pub(super) struct Column {
+    pub(super) surface: Surface,
     feature: BlockId,
-    cave: Option<Cave>,
+    caves: [Option<Cave>; 3],
 }
 
 /// Store surface samples once rather than allocating all 116 vertical layers up front.
@@ -51,25 +57,19 @@ impl Tile {
         };
         // Each 32x32 tile touches only a 5x5 lattice of land sites. Cache the
         // classifications on the stack; no neighbor loads or global locks are needed.
-        const SIDE: usize =
-            Chunk::SIZE as usize / Climate::SITE_SPACING as usize + 1;
-        let mut sites = [None; SIDE * SIDE];
+        const SIDE: usize = Chunk::SIZE as usize / SITE_SPACING as usize + 1;
+        let mut sites = LandSites::<SIDE>::new(origin);
         let columns = (0..BiomeTile::CELLS)
             .map(|index| {
                 let side = Chunk::SIZE as usize;
                 let x = index % side;
                 let z = index / side;
                 let p = origin + I64Vec2::new(x as i64, z as i64);
-                let surface = region.surface_with(config, p, |anchor| {
-                    let local = (anchor - origin) / Climate::SITE_SPACING;
-                    let i = local.y.cast_unsigned() as usize * SIDE
-                        + local.x.cast_unsigned() as usize;
-                    // Let the sampler reuse this column's climate on anchor misses.
-                    &mut sites[i]
-                });
+                let surface =
+                    region.surface_with(config, p, |anchor| sites.slot(anchor));
                 biomes.cells[index] = surface.biome;
                 let feature = surface.scatter(config.seed, p, ids);
-                let cave = surface.cave(config, p, ids);
+                let caves = surface.caves(config, p, ids);
                 let ground = surface.terrain.ground;
                 let water = surface.terrain.water.map_or(ground, |(_, y)| y);
                 top = top.max(water.max(ground + 1));
@@ -79,7 +79,7 @@ impl Tile {
                     _ => (config.dirt_depth + surface.profile.soil).max(0),
                 };
                 bottom = bottom.min(ground.saturating_sub(depth));
-                if let Some(c) = &cave {
+                for c in caves.iter().flatten() {
                     // A vertical stack may contain hundreds of solid blocks between a
                     // high mountain and its tunnels. Mark only slices that intersect a cave.
                     for layer in (c.floor + 1).div_euclid(Chunk::SIZE)
@@ -91,7 +91,7 @@ impl Tile {
                 Column {
                     surface,
                     feature,
-                    cave,
+                    caves,
                 }
             })
             .collect();
@@ -144,6 +144,20 @@ impl Tile {
                     index + BiomeTile::CELLS * (h - y).cast_unsigned() as usize;
                 cells[i] = column.at(h, ids, depth);
             }
+            // Clip the merged tunnels to this vertical slice. Only an actual
+            // passage floor may hold a feature, even if the roof crosses a chunk.
+            for cave in column.caves.iter().flatten() {
+                for h in (cave.floor + 1).max(y)..cave.roof.min(y + Chunk::SIZE)
+                {
+                    let i = index
+                        + BiomeTile::CELLS * (h - y).cast_unsigned() as usize;
+                    cells[i] = if h == cave.floor + 1 {
+                        cave.feature
+                    } else {
+                        BlockId::AIR
+                    };
+                }
+            }
             // There is at most one submerged decoration in this horizontal column.
             let base = terrain.ground + 1 - y;
             if terrain.water.is_some()
@@ -159,7 +173,7 @@ impl Tile {
             }
         }
         for tree in &self.trees {
-            tree.draw(y, ids, &mut *cells);
+            tree.draw(y, ids, &self.columns, &mut *cells);
         }
         Chunk::from(cells).with_overlays(overlays.into_iter().collect())
     }
@@ -177,16 +191,20 @@ impl Column {
                 self.feature
             };
         }
-        if let Some(cave) = &self.cave
-            && y > cave.floor
-            && y < cave.roof
-        {
-            return if y == cave.floor + 1 {
-                cave.feature
-            } else {
-                BlockId::AIR
-            };
-        }
+        s.substrate(y, ids, depth)
+    }
+}
+
+impl Surface {
+    /// Use the same top block and stratum selection for near and distant terrain.
+    pub(super) fn substrate(
+        self,
+        y: i32,
+        ids: &Palette,
+        depth: i32,
+    ) -> BlockId {
+        let s = self;
+        let ground = self.terrain.ground;
         // Height selects an actual block ID. Anchor layers to world Y so adjacent
         // slopes and independent vertical chunks agree at every shared elevation.
         if s.cover == Cover::RedRock && ground - y < ids.strata.len() as i32 {

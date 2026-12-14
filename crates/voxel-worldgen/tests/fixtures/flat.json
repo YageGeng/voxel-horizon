@@ -44,8 +44,6 @@
     "stone": "horizon:stone",
     "sand": "horizon:sand",
     "snow": "horizon:snow",
-    "log": "horizon:log",
-    "leaves": "horizon:leaves",
     "water": "horizon:water"
   }
 }

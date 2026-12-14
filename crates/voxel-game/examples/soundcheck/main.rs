@@ -17,7 +17,7 @@ use voxel_audio::{
     VoxelAudioPlugin,
 };
 use voxel_block::ResourceLocation;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 /// Loads the real content pack without a GPU, window or saved settings.
 fn main() -> AppExit {

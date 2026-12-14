@@ -9,8 +9,8 @@ use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     Blocks, ContentFailure, VoxelAssetsPlugin, WorldgenSettings,
 };
+use voxel_core::{AfterLoading, GameState, WorldSeed};
 use voxel_scene::VoxelScenePlugin;
-use voxel_state::{AfterLoading, GameState, WorldSeed};
 use voxel_world::{ChunkEntity, Generator, VoxelWorldPlugin, WorldgenConfig};
 
 const PACK_SETTINGS: &str =
@@ -143,21 +143,10 @@ fn regional_generation_reproduces_the_reference_chunks() {
             key
         })
         .collect();
-    let ground_cover = registry
-        .tag(&"horizon:ground_cover".parse().unwrap())
-        .unwrap();
     // Hash semantic keys so adding a block to the registry cannot change the fingerprints by itself.
-    let digest = |chunk: &Chunk, include_plants: bool| {
+    let digest = |chunk: &Chunk| {
         (0..Chunk::VOLUME).fold(0xcbf2_9ce4_8422_2325u64, |hash, i| {
             let id = chunk.get(LocalPos::from_index(i).unwrap());
-            // Loose stones and branches decorate the surface like plants.
-            let decoration =
-                registry.has_tag(id, ground_cover) || registry.is_loose(id);
-            let id = if !include_plants && decoration {
-                BlockId::AIR
-            } else {
-                id
-            };
             keys[usize::from(id.0)].bytes().fold(hash, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
             })
@@ -171,15 +160,15 @@ fn regional_generation_reproduces_the_reference_chunks() {
         ))
     });
     let chunks = positions.map(|pos| serial.generate(pos));
-    let fingerprints = chunks.each_ref().map(|chunk| digest(chunk, true));
-    // Pin revision-five habitats by semantic ID, independent of registry numbering.
+    let fingerprints = chunks.each_ref().map(digest);
+    // Pin the generated habitats by semantic ID, independent of registry numbering.
     assert_eq!(
         fingerprints,
         [
-            10564783624514426903,
-            9674143084247931595,
-            1244002885672446542,
-            18049883295038129278
+            8300526421559782172,
+            3070358488646601243,
+            17060825030277892513,
+            2607716413163613635
         ]
     );
     let parallel =
@@ -191,7 +180,7 @@ fn regional_generation_reproduces_the_reference_chunks() {
             .map(|&pos| scope.spawn(move || parallel.generate(pos)))
             .collect();
         for (job, expected) in jobs.into_iter().zip(fingerprints.iter().rev()) {
-            assert_eq!(digest(&job.join().unwrap(), true), *expected);
+            assert_eq!(digest(&job.join().unwrap()), *expected);
         }
     });
 }

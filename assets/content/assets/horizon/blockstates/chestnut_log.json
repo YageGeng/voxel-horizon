@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "axis=y": {
+      "model": "horizon:block/cut_log"
+    },
+    "axis=x": {
+      "model": "horizon:block/cut_log",
+      "x": 90,
+      "y": 90
+    },
+    "axis=z": {
+      "model": "horizon:block/cut_log",
+      "x": 90
+    },
+    "axis=natural": {
+      "model": "horizon:block/bark"
+    }
+  }
+}

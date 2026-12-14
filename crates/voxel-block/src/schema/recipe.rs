@@ -1,5 +1,5 @@
 //! `data/<ns>/recipe/*.json`: vanilla crafting and smelting recipes, with this engine's
-//! `horizon:` types; `data/<ns>/knapping/*.json`, stone knapped by hand; and
+//! `horizon:` types and
 //! `data/<ns>/data_maps/item/furnace_fuels.json`, the fuels that burn in a furnace.
 
 use std::collections::BTreeMap;
@@ -14,24 +14,21 @@ use crate::ResourceLocation;
 #[serde(tag = "type")]
 pub enum RecipeFile {
     /// Vanilla `crafting_shaped`: rows of key symbols, a space for an empty cell.
-    #[serde(rename = "horizon:crafting_shaped", alias = "crafting_shaped")]
+    #[serde(rename = "horizon:crafting_shaped")]
     Shaped {
         pattern: Vec<String>,
         key: BTreeMap<String, IngredientFile>,
         result: RecipeResultFile,
     },
     /// Vanilla `crafting_shapeless`: ingredients that may lie anywhere in the grid.
-    #[serde(
-        rename = "horizon:crafting_shapeless",
-        alias = "crafting_shapeless"
-    )]
+    #[serde(rename = "horizon:crafting_shapeless")]
     Shapeless {
         ingredients: Vec<IngredientFile>,
         result: RecipeResultFile,
     },
     /// Vanilla `smelting`: a furnace cooks one ingredient into one item in `cookingtime`
     /// game ticks. Vanilla `experience` is ignored; this engine has none.
-    #[serde(rename = "horizon:smelting", alias = "smelting")]
+    #[serde(rename = "horizon:smelting")]
     Smelting {
         ingredient: IngredientFile,
         result: SmeltingResultFile,
@@ -66,15 +63,6 @@ pub struct FuelFile {
     pub burn_time: u32,
 }
 
-/// `data/<ns>/knapping/*.json`: a 10×10 flake knapped down to `pattern`, `#` kept and `_`
-/// knocked off, from a stone `ingredient` held in both hands.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct KnappingFile {
-    pub ingredient: IngredientFile,
-    pub pattern: Vec<String>,
-    pub result: RecipeResultFile,
-}
-
 /// One recipe ingredient as written; the content loader resolves the ids.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -105,6 +93,15 @@ mod tests {
     use super::*;
     use crate::FromJson;
 
+    /// Only pack-qualified recipe types select a crafting implementation.
+    #[test]
+    fn recipe_types_require_the_namespace() {
+        RecipeFile::from_json(
+            r#"{"type":"smelting","ingredient":"log","result":{"id":"coal"}}"#,
+        )
+        .expect_err("unqualified recipe type");
+    }
+
     /// Every recipe type parses with the vanilla fields, ignores display-only ones, and defaults
     /// the result count to one and the cooking time to 200 ticks; fuel maps parse like
     /// NeoForge's.
@@ -129,7 +126,7 @@ mod tests {
         assert_eq!(result.count, 4);
 
         let shapeless = RecipeFile::from_json(
-            r#"{"type":"crafting_shapeless","ingredients":[["log","birch_log"]],
+            r#"{"type":"horizon:crafting_shapeless","ingredients":[["log","birch_log"]],
                 "result":{"id":"planks"}}"#,
         )
         .unwrap();
@@ -139,7 +136,7 @@ mod tests {
                 if ingredients.len() == 1 && result.count == 1
         ));
         let smelting = RecipeFile::from_json(
-            r##"{"type":"smelting","ingredient":"#horizon:logs",
+            r##"{"type":"horizon:smelting","ingredient":"#horizon:logs",
                 "result":{"id":"charcoal"},"experience":0.15}"##,
         )
         .unwrap();

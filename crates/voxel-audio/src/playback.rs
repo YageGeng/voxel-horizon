@@ -41,14 +41,20 @@ impl Default for SoundMix {
 
 impl SoundMix {
     /// Resolves the live gain; invalid fader values mute their channel.
-    fn volume(&self, voice: &Voice) -> Volume {
+    fn volume(&self, voice: &Voice, level: VoiceVolume) -> Volume {
+        let amplitude = voice.gain * level.0;
+        let gain = if amplitude.is_finite() {
+            amplitude.max(0.)
+        } else {
+            0.
+        };
         let level = match voice.bus {
             SoundBus::Effects => self.effects,
             SoundBus::Ambient => self.ambient,
             SoundBus::Music => self.music,
         };
         let fader = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
-        Volume::Linear(fader(self.master) * fader(level) * voice.gain)
+        Volume::Linear(fader(self.master) * fader(level) * gain)
     }
 }
 
@@ -78,6 +84,9 @@ pub enum SoundPosition {
     #[default]
     Listener,
     World(Vec3),
+    /// A far-field source has a bearing but negligible parallax. The caller
+    /// supplies attenuation, while turning the listener still steers the HRTF.
+    Direction(Vec3),
     Attached(Entity),
 }
 
@@ -97,6 +106,11 @@ pub struct SoundRequest {
     #[builder(default = 1.)]
     pub pitch: f32,
 }
+
+/// Per-instance linear level. Animating it preserves the source event's gain
+/// and the player's master and bus faders without restarting a looping clip.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct VoiceVolume(pub f32);
 
 /// A voice returned by the mixer. It can be stopped after its clip or owner has disappeared.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,13 +158,9 @@ impl AudioPlayback<'_, '_> {
                     tracing::warn!("unknown sound event {id}");
                     PlaybackError::UnknownEvent(id.clone())
                 })?;
-                (
-                    &variant.clip,
-                    variant.volume * request.volume,
-                    variant.pitch * request.pitch,
-                )
+                (&variant.clip, variant.volume, variant.pitch * request.pitch)
             },
-            SoundSource::Clip(clip) => (clip, request.volume, request.pitch),
+            SoundSource::Clip(clip) => (clip, 1., request.pitch),
         };
         let Some(source) = self.sources.get(clip.handle()) else {
             tracing::warn!(
@@ -159,11 +169,13 @@ impl AudioPlayback<'_, '_> {
             );
             return Err(PlaybackError::MissingClip);
         };
-        if !gain.is_finite()
+        if !(gain * request.volume).is_finite()
+            || request.volume < 0.
             || gain < 0.
             || !speed.is_finite()
             || speed <= 0.
             || matches!(request.position, SoundPosition::World(p) if !p.is_finite())
+            || matches!(request.position, SoundPosition::Direction(v) if v.try_normalize().is_none())
         {
             tracing::warn!(
                 "invalid playback parameters for clip {:?}",
@@ -185,9 +197,10 @@ impl AudioPlayback<'_, '_> {
             SoundPosition::World(p) => Transform::from_translation(p),
             _ => Transform::IDENTITY,
         };
-        let volume = self.mix.volume(&voice);
+        let level = VoiceVolume(request.volume);
+        let volume = self.mix.volume(&voice, level);
         let dry = DrySound::new(clip, source, request.looping);
-        let mut entity = self.commands.spawn((voice, transform));
+        let mut entity = self.commands.spawn((voice, level, transform));
         if matches!(request.position, SoundPosition::Listener) {
             // Create the asset with the voice's deferred command so sound producers can run concurrently.
             entity.queue(move |mut entity: EntityWorldMut<'_>| {
@@ -205,7 +218,17 @@ impl AudioPlayback<'_, '_> {
         } else {
             // The HRTF source emits stereo and loops the dry clip before convolution.
             entity.insert((
-                SpatialEmitter { dry, pitch: speed },
+                SpatialEmitter {
+                    dry,
+                    pitch: speed,
+                    direction: if let SoundPosition::Direction(v) =
+                        request.position
+                    {
+                        v.try_normalize()
+                    } else {
+                        None
+                    },
+                },
                 PlaybackSettings::DESPAWN.with_volume(volume),
             ));
         }
@@ -287,12 +310,22 @@ impl Voice {
         mut voices: Query<
             '_,
             '_,
-            (&Self, &mut PlaybackSettings, Option<&mut AudioSink>),
+            (
+                &Self,
+                Ref<'_, VoiceVolume>,
+                &mut PlaybackSettings,
+                Option<&mut AudioSink>,
+            ),
         >,
     ) {
+        let all =
+            mix.is_changed() || global.as_ref().is_some_and(|v| v.is_changed());
         let global = global.as_deref().copied().unwrap_or_default().volume;
-        for (voice, mut settings, sink) in &mut voices {
-            settings.volume = mix.volume(voice);
+        for (voice, level, mut settings, sink) in &mut voices {
+            if !all && !level.is_changed() {
+                continue;
+            }
+            settings.volume = mix.volume(voice, *level);
             if let Some(mut sink) = sink {
                 sink.set_volume(settings.volume * global);
             }

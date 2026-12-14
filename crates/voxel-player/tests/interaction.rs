@@ -313,7 +313,7 @@ fn placement_replaces_only_tagged_blocks() {
 /// A direct hit replaces each selectable ground cover in place using the clicked face.
 #[test]
 fn placement_replaces_the_targeted_plant() {
-    let mut app = common::shipped::player_app(voxel_state::WorldSeed(65));
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
     common::load_floor(&mut app);
     let cell = IVec3::new(3, 1, 0);
     let behind = cell - IVec3::X;
@@ -339,7 +339,7 @@ fn placement_replaces_the_targeted_plant() {
             })
             .unwrap()
             .unwrap();
-        equip(&mut app, "log");
+        equip(&mut app, "oak_log");
         if plant == "meadow_clover" {
             // The level ray passes above the real half-height model and reaches the backstop.
             look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
@@ -359,7 +359,7 @@ fn placement_replaces_the_targeted_plant() {
         click(&mut app, MouseButton::Right);
         let placed = block(&mut app, cell).unwrap();
         let registry = &app.world().resource::<voxel_assets::Blocks>().0;
-        assert_eq!(registry.block_of(placed).name.path(), "log", "{plant}");
+        assert_eq!(registry.block_of(placed).name.path(), "oak_log", "{plant}");
         assert_eq!(registry.property(placed, "axis"), Some("x"));
         assert_eq!(block(&mut app, cell + IVec3::X), Some(BlockId::AIR));
         assert!(common::inventory(&app).stack(0).is_none());
@@ -690,208 +690,13 @@ fn distant_and_spectator_drops_wait_for_the_player() {
     assert!(common::inventory(&app).stack(0).is_none());
     app.world_mut()
         .insert_resource(voxel_player::CameraMode::Player);
+    // Pickup is simulated at the next fixed tick, independently of frame rate.
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        voxel_core::DayTime::TICK,
+    ));
     app.update();
     assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
     assert_eq!(common::inventory(&app).stack(0).unwrap().count, 3);
-}
-
-/// Pitch from the eyes at (4.5, 0, 0.5) down onto the stone lying at (2, 0, 0).
-const AT_THE_STONE: f32 = -0.656;
-/// Pitch from the same eyes down onto the top of the floor cell (2, -1, 0).
-const AT_THE_FLOOR: f32 = -0.68;
-
-/// A player at (4.5, 0, 0.5) facing west, holding `stacks` (slot and stack), with a `stone`
-/// lying on the floor at (2, 0, 0) if given, looking `pitch` down.
-fn stone_scene(
-    stacks: &[(usize, &str, u8)],
-    stone: Option<&str>,
-    pitch: f32,
-) -> App {
-    let mut app = common::player_app(true);
-    let stacks: Vec<_> = stacks
-        .iter()
-        .map(|&(slot, name, count)| {
-            (slot, ItemStack::new(common::item(&app, name), count))
-        })
-        .collect();
-    common::inventory_mut(&mut app).slots = stacks.into_iter().collect();
-    if let Some(stone) = stone {
-        let stone = common::id(&app, stone);
-        app.world_mut()
-            .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-                w.set_block(IVec3::new(2, 0, 0), stone)
-            })
-            .expect("system runs")
-            .expect("the floor holds the stone");
-    }
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
-    look(&mut app, std::f32::consts::FRAC_PI_2, pitch);
-    app.update();
-    app
-}
-
-/// Holds Shift down, as a player does to set a stone on the ground.
-fn hold_shift(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::ShiftLeft);
-}
-
-/// How many of `name` the bag holds.
-fn count(app: &App, name: &str) -> u32 {
-    let item = common::item(app, name);
-    let bag = common::inventory(app);
-    (0..Inventory::SLOTS)
-        .filter_map(|slot| bag.stack(slot))
-        .filter(|stack| stack.item == item)
-        .map(|stack| u32::from(stack.count))
-        .sum()
-}
-
-/// Right-clicking a stone on the ground puts it straight into the bag.
-#[test]
-fn right_click_picks_up_a_stone() {
-    let mut app = stone_scene(&[], Some("rock"), AT_THE_STONE);
-    click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(BlockId::AIR));
-    assert_eq!(count(&app, "rock"), 1);
-    assert_eq!(gesture(&app), Some((Gesture::Interact, Hand::Main)));
-}
-
-/// Picking up comes before either hand places anything.
-#[test]
-fn pickup_beats_placing() {
-    let mut app = stone_scene(
-        &[(0, "stone_pickaxe", 1), (Inventory::OFFHAND, "torch", 2)],
-        Some("rock"),
-        AT_THE_STONE,
-    );
-    click(&mut app, MouseButton::Right);
-    assert_eq!(count(&app, "rock"), 1);
-    assert_eq!(count(&app, "torch"), 2);
-}
-
-/// With no room in the bag the stone stays, and the click places nothing either.
-#[test]
-fn full_bag_pickup_does_nothing() {
-    let mut app = stone_scene(&[], Some("rock"), AT_THE_STONE);
-    let log = common::item(&app, "log");
-    common::inventory_mut(&mut app).slots = (0..Inventory::OFFHAND)
-        .map(|slot| (slot, ItemStack::new(log, 64)))
-        .collect();
-    let before = common::inventory(&app).clone();
-    click(&mut app, MouseButton::Right);
-    let rock = common::id(&app, "rock");
-    assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(rock));
-    assert_eq!(*common::inventory(&app), before);
-    for cell in [IVec3::new(3, 0, 0), IVec3::new(2, 1, 0)] {
-        assert_eq!(block(&mut app, cell), Some(BlockId::AIR), "{cell}");
-    }
-}
-
-/// Shift held over a stone still picks it up rather than setting another down.
-#[test]
-fn shift_click_on_a_stone_picks_it_up() {
-    let mut app = stone_scene(&[(0, "flint", 3)], Some("rock"), AT_THE_STONE);
-    hold_shift(&mut app);
-    click(&mut app, MouseButton::Right);
-    assert_eq!(count(&app, "rock"), 1);
-    assert_eq!(count(&app, "flint"), 3);
-}
-
-/// Shift and a right click set a stone on the top of the floor.
-#[test]
-fn shift_right_click_places_a_stone_on_top() {
-    let mut app = stone_scene(&[(0, "rock", 2)], None, AT_THE_FLOOR);
-    hold_shift(&mut app);
-    click(&mut app, MouseButton::Right);
-    let rock = common::id(&app, "rock");
-    assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(rock));
-    assert_eq!(count(&app, "rock"), 1);
-}
-
-/// Without Shift a held stone stays in the hand.
-#[test]
-fn plain_right_click_does_not_place_stones() {
-    let mut app = stone_scene(&[(0, "rock", 2)], None, AT_THE_FLOOR);
-    click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(BlockId::AIR));
-    assert_eq!(count(&app, "rock"), 2);
-}
-
-/// A stone goes only on the top of a block: against the side of a block, even with solid
-/// ground under the cell beside it, it stays in the hand.
-#[test]
-fn stones_only_go_on_top_faces() {
-    let mut app =
-        stone_scene(&[(0, "rock", 2)], Some("dirt"), AT_THE_STONE + 0.03);
-    hold_shift(&mut app);
-    click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(3, 0, 0)), Some(BlockId::AIR));
-    assert_eq!(block(&mut app, IVec3::new(2, 1, 0)), Some(BlockId::AIR));
-    assert_eq!(count(&app, "rock"), 2);
-}
-
-/// Shift-clicking a flower cannot spend the main-hand stone; a placeable off hand still acts.
-#[test]
-fn a_replaceable_plant_is_not_a_stone_support() {
-    for offhand in [false, true] {
-        let mut stacks = vec![(0, "rock", 2)];
-        if offhand {
-            stacks.push((Inventory::OFFHAND, "log", 1));
-        }
-        let cell = IVec3::new(2, 0, 0);
-        let mut app = stone_scene(&stacks, Some("poppy"), AT_THE_STONE + 0.03);
-        let hit = app.world().resource::<voxel_player::Target>().0.unwrap();
-        assert_eq!((hit.cell, hit.face), (cell, voxel_block::Face::East));
-        hold_shift(&mut app);
-        click(&mut app, MouseButton::Right);
-        assert_eq!(count(&app, "rock"), 2);
-        let placed = block(&mut app, cell).unwrap();
-        let blocks = &app.world().resource::<voxel_assets::Blocks>().0;
-        assert_eq!(
-            blocks.block_of(placed).name.path(),
-            if offhand { "log" } else { "poppy" }
-        );
-    }
-}
-
-/// A left click knocks a stone loose into a drop, which the player then picks up.
-#[test]
-fn left_click_knocks_a_stone_loose() {
-    let mut app = stone_scene(&[], Some("rock"), AT_THE_STONE);
-    click(&mut app, MouseButton::Left);
-    assert_eq!(block(&mut app, IVec3::new(2, 0, 0)), Some(BlockId::AIR));
-    standing(&mut app, Vec3::new(2.5, 0.0, 1.5));
-    for _ in 0..80 {
-        app.update();
-    }
-    assert_eq!(count(&app, "rock"), 1);
-}
-
-/// A stone whose ground is dug away falls as a drop instead of hanging in the air.
-#[test]
-fn stones_fall_with_their_ground() {
-    let mut app = stone_scene(&[], Some("dirt"), AT_THE_STONE);
-    let rock = common::id(&app, "rock");
-    app.world_mut()
-        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), rock)?;
-            w.set_block(IVec3::new(2, 0, 0), BlockId::AIR)
-        })
-        .expect("system runs")
-        .expect("edits apply");
-    app.update();
-    assert_eq!(block(&mut app, IVec3::new(2, 1, 0)), Some(BlockId::AIR));
-    let item = common::item(&app, "rock");
-    let world = app.world_mut();
-    assert!(
-        world
-            .query::<&voxel_world::DroppedItem>()
-            .iter(world)
-            .any(|drop| drop.stack().item == item),
-        "the stone dropped"
-    );
 }
 
 /// Real mouse input emits remote intents while preserving both chunk and inventory state.

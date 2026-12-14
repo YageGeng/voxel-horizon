@@ -15,13 +15,13 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use voxel_assets::Items;
+use voxel_core::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{
     HandSwing, Inventory, LocalPlayer, Look, OnGround, PhysicsPos, Player,
     PlayerCamera, PlayerSet, PlayerView, Target, Velocity,
 };
 use voxel_render::CameraEnvironment;
-use voxel_state::WorldSeed;
 use voxel_world::{ReadVoxels, StreamingConfig, StreamingStats, VoxelWorld};
 
 /// Runs normal gameplay with fixed frame deltas so environmental load cannot change the poses.
@@ -52,7 +52,7 @@ fn main() -> AppExit {
             Update,
             (
                 Scene::prepare
-                    .run_if(in_state(voxel_state::GameState::InGame))
+                    .run_if(in_state(voxel_core::GameState::InGame))
                     .run_if(not(resource_exists::<Frame>)),
                 (Frame::advance, Frame::aim)
                     .chain()
@@ -123,7 +123,7 @@ impl Scene<'_, '_> {
 
     /// Holds the stone pickaxe in the selected first slot, with blocks in the next three.
     fn stock_hotbar(&mut self) -> Result<(), String> {
-        for name in ["horizon:stone_pickaxe", "stone", "planks", "glass"] {
+        for name in ["horizon:stone_pickaxe", "stone", "oak_planks", "glass"] {
             let item = name
                 .parse()
                 .ok()
@@ -146,7 +146,7 @@ impl Scene<'_, '_> {
                 .map(|b| registry.default_state(b))
                 .ok_or_else(|| format!("missing showcase block {name}"))
         };
-        let floor = material("planks")?;
+        let floor = material("oak_planks")?;
         let wall = material("stone")?;
         let (mut pos, mut look) =
             self.players.single_mut().map_err(|err| err.to_string())?;

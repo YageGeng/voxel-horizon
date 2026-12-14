@@ -6,9 +6,7 @@ use voxel_inventory::Item;
 use voxel_scene::{ItemPose, ItemRenderer, LightFrom};
 
 use super::{AvatarOwner, FirstPersonGrip, HandGrip};
-use voxel_player::{
-    Hand, HotbarSelection, Inventory, LocalPlayer, OffHandTaken, Player,
-};
+use voxel_player::{Hand, HotbarSelection, Inventory, LocalPlayer, Player};
 
 /// The model of an item held under a [`HandGrip`].
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,24 +32,16 @@ impl HeldModel {
         grips: Query<'_, '_, Grip<'_>>,
         held: Query<'_, '_, &Self>,
         local: Query<'_, '_, Entity, With<LocalPlayer>>,
-        players: Query<
-            '_,
-            '_,
-            (&Inventory, &HotbarSelection, &OffHandTaken),
-            With<Player>,
-        >,
+        players: Query<'_, '_, (&Inventory, &HotbarSelection), With<Player>>,
     ) {
         let local = local.single().ok();
         for (grip, &HandGrip(hand), first_person, children, owner) in &grips {
             // Explicit rig grips belong to their wearer. Standalone grips use the local player.
             let player = owner.map(|owner| owner.0).or(local);
-            let wanted = player
-                .and_then(|player| players.get(player).ok())
-                .and_then(|(inventory, selection, taken)| {
-                    inventory
-                        .held(hand, selection)
-                        .filter(|_| !(hand == Hand::Off && taken.0))
-                });
+            let wanted =
+                player.and_then(|player| players.get(player).ok()).and_then(
+                    |(inventory, selection)| inventory.held(hand, selection),
+                );
             let current = children.into_iter().flatten().find_map(|&child| {
                 held.get(child).ok().map(|model| (child, model.0))
             });

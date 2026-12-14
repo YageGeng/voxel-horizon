@@ -1,7 +1,7 @@
 //! Water scatters the sky's light of the time of day, so it darkens at night with the ground
 //! around it instead of glowing as at midday.
 
-use voxel_state::DayTime;
+use voxel_core::DayTime;
 
 use super::*;
 
@@ -40,7 +40,7 @@ fn night_sky_light_dims_water_scatter() {
     assert!(midday.z > 0.05, "water scatters no light: {midday}");
 
     let midnight_time = DayTime {
-        ticks: 18_000,
+        ticks: 0,
         advance: false,
     };
     let daylight = Daylight::default();

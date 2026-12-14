@@ -104,8 +104,7 @@
         "main": "animations/main.animation.json",
         "arm": "animations/arm.animation.json",
         "extra": "animations/extra.animation.json",
-        "fp_arm": "animations/fp.arm.animation.json",
-        "horizon": "animations/horizon.animation.json"
+        "fp_arm": "animations/fp.arm.animation.json"
       },
       "animation_controllers": [],
       "texture": [

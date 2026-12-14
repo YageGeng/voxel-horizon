@@ -14,11 +14,9 @@ impl SaveRoot {
     /// Shared content cache inside this save root.
     pub const YSM_CACHE: &str = "ysm_cache";
 
-    /// Identifies the cache while preserving older worlds that already used the directory name.
+    /// Reserve the shared model cache regardless of the files inside it.
     fn is_model_cache(&self, dir: &Path) -> bool {
         dir == self.0.join(Self::YSM_CACHE)
-            && !dir.join(Level::FILE).exists()
-            && !dir.join("checkpoint.json").exists()
     }
 
     /// Characters the vanilla game's world folders replace, unsafe on some file system.
@@ -207,6 +205,12 @@ mod tests {
             root.new_folder(SaveRoot::YSM_CACHE),
             root.0.join("ysm_cache (2)")
         );
+        // Cache contents must never turn the directory into a deletable world.
+        std::fs::write(
+            root.0.join(SaveRoot::YSM_CACHE).join(Level::FILE),
+            "{}",
+        )
+        .unwrap();
         root.delete(&root.0.join(SaveRoot::YSM_CACHE))
             .expect_err("cache is not a world");
         let old = write("Home", 10);

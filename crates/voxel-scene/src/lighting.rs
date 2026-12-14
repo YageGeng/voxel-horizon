@@ -6,8 +6,8 @@ use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use voxel_chunk::ChunkPos;
+use voxel_core::GameState;
 use voxel_mesh::{CellLights, LightLevels};
-use voxel_state::GameState;
 
 use voxel_world::{ChunkMap, NeedsMesh};
 

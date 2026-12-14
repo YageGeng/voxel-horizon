@@ -17,8 +17,8 @@ use bevy::time::TimeUpdateStrategy;
 use voxel_assets::Blocks;
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::ChunkPos;
+use voxel_core::{DayTime, GameState};
 use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
-use voxel_state::{DayTime, GameState};
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
     Furnaces, Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader,
@@ -71,8 +71,7 @@ fn rejects_other_world_formats() {
     drop(folder.app());
     let path = folder.0.join("level.json");
     let mut level = Level::read(&folder.0).expect("current world format");
-    // Refuse the old finite map before opening its working directory.
-    for version in [1, 2, Level::VERSION + 1] {
+    for version in [Level::VERSION - 1, Level::VERSION + 1] {
         level.version = version;
         std::fs::write(&path, serde_json::to_vec(&level).expect("level JSON"))
             .expect("write version fixture");
@@ -81,6 +80,26 @@ fn rejects_other_world_formats() {
             Err(voxel_world::SaveError::Corrupt(_))
         ));
     }
+}
+
+/// Check every entity collection before entering the world, including on the first save.
+#[test]
+fn incomplete_entities_prevent_opening_the_world() {
+    let folder = Folder::new("incomplete-entities");
+    drop(folder.app());
+    let path = folder.0.join("entities.json");
+    let registry = Arc::new(common::registry());
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(matches!(
+        WorldSave::open(folder.0.clone(), Arc::clone(&registry)),
+        Err(voxel_world::SaveError::Json(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    std::fs::remove_file(path).unwrap();
+    assert!(matches!(
+        WorldSave::open(folder.0.clone(), registry),
+        Err(voxel_world::SaveError::Io(_))
+    ));
 }
 
 /// Entity of the loaded chunk at `pos`.
@@ -357,7 +376,7 @@ fn the_time_of_day_runs_and_comes_back() {
             Duration::from_millis(250),
         ));
         app.update();
-        assert_eq!(app.world().resource::<DayTime>().ticks, 0);
+        assert_eq!(app.world().resource::<DayTime>().ticks, DayTime::START);
         app.insert_resource(DayTime {
             ticks: 30_000,
             advance: true,
@@ -367,7 +386,7 @@ fn the_time_of_day_runs_and_comes_back() {
         }
         // Two seconds, give or take the fixed steps the frames split them into.
         let ticks = app.world().resource::<DayTime>().ticks;
-        assert!((30_036..=30_044).contains(&ticks), "{ticks}");
+        assert_eq!(ticks, 30_000 + 2 * u64::from(DayTime::TPS));
         app.world_mut().resource_mut::<DayTime>().advance = false;
         for _ in 0..8 {
             app.update();

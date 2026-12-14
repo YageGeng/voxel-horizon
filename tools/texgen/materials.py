@@ -10,7 +10,6 @@ SHALE = Ramp("#364055", "#45536d", "#5a6e96", "#7689a2", "#91a6b9")
 CEDAR = Ramp("#392723", "#553526", "#754630", "#9a6341", "#c08a53", "#e3ae6a")
 BRONZE = Ramp("#603925", "#945727", "#c58136", "#edb860", "#ffe3a1")
 STEEL = Ramp("#273447", "#435568", "#678493", "#99b3ba", "#cbdfde", "#f0faef")
-FLINT = Ramp("#24283a", "#364456", "#425b6c", "#577689", "#6b91a1", "#9dbdc6")
 EMBER = Ramp("#401823", "#932d1b", "#d55216", "#ff942b", "#ffd25c", "#fff5c5")
 ASH = Ramp("#181828", "#282837", "#353541", "#474953", "#605754")
 DARK = (*hexc("#201c29"), 255)
@@ -25,23 +24,24 @@ def grain(seed, ramp, cells=(8, 8), strength=.75):
 
 
 def natural():
-    """Neutral grain preserves each material or biome swatch. Canopy holes pass light."""
-    chalk = Ramp("#bababa", "#d5d5d5", "#eaeaea", "#fafafa", "#ffffff")
-    out = {"veloren": grain(130, chalk, (16, 16), .48),
-           "strata": grain(131, chalk, (5, 15), .76),
-           "turf": grain(132, chalk, (14, 12), .65),
-           "bark": grain(133, chalk, (16, 4), .94),
-           "canopy": grain(134, chalk, (10, 10), 1.2)}
-    rng = random.Random(135)
-    for _ in range(49):
-        x, y = rng.randrange(N), rng.randrange(N)
-        for j in range(rng.randrange(1, 4)):
-            for i in range(rng.randrange(2, 5)):
-                out["canopy"].set(x + i, y + j, chalk.at(.93 if j == 0 else .34))
-    for _ in range(21):
-        x, y = rng.randrange(N), rng.randrange(N)
-        for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
-            out["canopy"].set(x + dx, y + dy, (0, 0, 0, 0))
+    """Use sparse neutral marks inside the larger world-space patches of pigment."""
+    chalk = Ramp("#c4c4c4", "#d7d7d7", "#e9e9e9", "#f7f7f7", "#ffffff")
+    out = {}
+    # A few contiguous pixels describe one stone chip, bark ridge or cluster of needles.
+    # Dense alpha pinholes alias at the silhouette and break shadows over the forest floor.
+    for seed, (name, marks, width, height) in enumerate((
+            ("veloren", 8, 4, 3), ("strata", 11, 7, 2), ("turf", 9, 4, 2),
+            ("bark", 13, 2, 9), ("canopy", 15, 5, 4)), 130):
+        rng = random.Random(seed)
+        image = Image.from_fn(lambda x, y: chalk.at(.58))
+        for _ in range(marks):
+            x, y = rng.randrange(N), rng.randrange(N)
+            shade = rng.choice((.34, .47, .75, .81))
+            w = rng.randint(2, width)
+            for dy in range(rng.randint(1, height)):
+                for dx in range(w - (dy % 2)):
+                    image.set((x + dx) % N, (y + dy) % N, chalk.at(shade))
+        out[name] = image
     return out
 
 
@@ -166,7 +166,7 @@ def blocks():
     birch, birch_cut = timber(144, True)
     out = {**natural(), **fittings(), **forge(), "trunk_side": trunk, "trunk_top": cut,
            "birch_log": birch, "birch_log_top": birch_cut, "cobblestone": masonry(207),
-           "stone": grain(230, SHALE, (7, 10)), "rock": grain(231, SHALE), "flint": grain(232, FLINT)}
+           "stone": grain(230, SHALE, (7, 10))}
     for name, ramp in (("stone_coal", ASH), ("stone_iron", BRONZE)):
         img = out["stone"].copy()
         for x, y in ((5, 5), (13, 11), (24, 4), (7, 23), (25, 21), (16, 27)):

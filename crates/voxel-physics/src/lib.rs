@@ -406,7 +406,10 @@ mod tests {
         );
         assert!(!motion.on_ground);
         assert!(
-            (motion.velocity.y - (PlayerMotion::JUMP_SPEED)).abs()
+            (motion.velocity.y
+                - (PlayerMotion::JUMP_SPEED
+                    - PlayerMotion::GRAVITY * PLAYER_FIXED_DT))
+                .abs()
                 < f32::EPSILON
         );
     }

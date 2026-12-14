@@ -25,8 +25,6 @@ pub(crate) enum ContentKind {
     ItemTag,
     /// `data/<ns>/recipe/<recipe>.json`.
     Recipe,
-    /// `data/<ns>/knapping/<recipe>.json`.
-    Knapping,
     /// `data/<ns>/data_maps/item/furnace_fuels.json`, NeoForge's fuel data map.
     Fuels,
     /// `data/<ns>/worldgen/settings.json`.
@@ -171,7 +169,6 @@ impl ContentKind {
             ("tags/block/", ContentKind::Tag),
             ("tags/item/", ContentKind::ItemTag),
             ("recipe/", ContentKind::Recipe),
-            ("knapping/", ContentKind::Knapping),
         ]
         .into_iter()
         .find_map(|(prefix, kind)| Some((kind, rest.strip_prefix(prefix)?)))?;

@@ -219,6 +219,23 @@ impl OpenMenu {
 }
 
 impl ServerPlayer {
+    /// Place returned stacks in storage without replacing the equipped offhand.
+    pub(crate) fn give(
+        &mut self,
+        stack: ItemStack,
+        commands: &mut Commands<'_, '_>,
+    ) {
+        let rest = self
+            .inventory
+            .insert_within(0..voxel_inventory::OFFHAND, stack);
+        if let Some(drop) = stack
+            .with_count(rest)
+            .and_then(|s| DroppedItem::new(s, self.motion.position, Vec3::ZERO))
+        {
+            drop.spawn(commands);
+        }
+    }
+
     /// Returns cursor and private grid items once, spawning overflow at the owner's feet.
     pub(crate) fn close_menu(
         &mut self,
@@ -232,7 +249,7 @@ impl ServerPlayer {
             .into_iter()
             .chain(grid.as_ref().iter().flatten().copied())
         {
-            // Container and flake settlement share the same storage and overflow rules.
+            // Return items to storage and drop any overflow at the player.
             self.give(stack, commands);
         }
         Some(ControlS2C::ContainerClosed {

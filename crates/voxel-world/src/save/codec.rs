@@ -2,13 +2,12 @@
 //! cell, zlib-compressed like the chunks of the vanilla region files.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 
-use flate2::Compression;
-use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 use voxel_block::{BlockId, BlockRegistry};
-use voxel_chunk::{CellVisual, Chunk, LocalPos, VisualStorage};
+use voxel_chunk::{Chunk, PaletteSnapshot, VisualStorage};
 
 use super::{ReadLe, SaveError};
 
@@ -18,39 +17,42 @@ pub(crate) struct ChunkCodec<'a> {
 }
 
 impl ChunkCodec<'_> {
-    /// Most palette entries whose indices fit one byte per cell.
-    const NARROW: usize = 256;
+    // Unlike the wire format, both palettes contain variable-length state names.
+    // Budget 256 bytes per cell in aggregate, leaving space for dense decorations.
+    const RAW_LIMIT: usize = 256 * Chunk::VOLUME;
+    // Even incompressible input needs a small allowance for zlib blocks and framing.
+    pub(super) const BLOB_LIMIT: usize = Self::RAW_LIMIT + Self::RAW_LIMIT / 16;
 
-    /// The palette, then each cell's index in storage order, one byte each while the
-    /// palette fits [`Self::NARROW`] and two otherwise; a uniform chunk is its palette alone.
-    pub(crate) fn encode(&self, chunk: &Chunk) -> Result<Vec<u8>, SaveError> {
-        let mut palette = Vec::new();
-        let mut cells = Vec::new();
-        if let Some(id) = chunk.uniform() {
-            palette.push(id);
-        } else {
-            let mut slots = HashMap::new();
-            // Terrain runs along rows, so most cells repeat the previous state.
-            let mut last: Option<(BlockId, u16)> = None;
-            cells.reserve(Chunk::VOLUME);
-            for pos in (0..Chunk::VOLUME).filter_map(LocalPos::from_index) {
-                let id = chunk.get(pos);
-                let slot = match last {
-                    Some((previous, slot)) if previous == id => slot,
-                    _ => *slots.entry(id).or_insert_with(|| {
-                        palette.push(id);
-                        // A chunk holds at most VOLUME states, which fit u16.
-                        u16::try_from(palette.len() - 1).unwrap_or(u16::MAX)
-                    }),
-                };
-                last = Some((id, slot));
-                cells.push(slot);
-            }
-        }
-        let mut raw = Vec::with_capacity(Chunk::VOLUME + 64);
-        let count = u16::try_from(palette.len()).map_err(|_e| {
-            SaveError::Corrupt(format!("{} states in one chunk", palette.len()))
+    /// Check each name before growing the encoder's scratch allocation.
+    fn write_state(
+        &self,
+        raw: &mut Vec<u8>,
+        id: BlockId,
+    ) -> Result<(), SaveError> {
+        let name = self.registry.state_name(id);
+        let len = u16::try_from(name.len()).map_err(|error| {
+            SaveError::Corrupt(format!(
+                "state {} has an oversized name ({} bytes): {error}",
+                id.0,
+                name.len()
+            ))
         })?;
+        if raw.len() + 2 + name.len() > Self::RAW_LIMIT {
+            return Err(SaveError::Corrupt(
+                "saved palette exceeds byte limit".into(),
+            ));
+        }
+        raw.extend_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(name.as_bytes());
+        Ok(())
+    }
+
+    /// Save canonical state names with the same cell indices used by replication.
+    pub(crate) fn encode(&self, chunk: &Chunk) -> Result<Vec<u8>, SaveError> {
+        let snapshot = PaletteSnapshot::from(chunk);
+        let palette = snapshot.states();
+        let overlays = chunk.visuals().map_or(0, |v| 4 + 4 * v.entries().len());
+        let mut raw = Vec::with_capacity(snapshot.cell_bytes() + overlays + 64);
         // Store overlay state names alongside the numeric plane so registry
         // reordering cannot silently change the species after a restart.
         if let Some(visuals) = chunk.visuals() {
@@ -60,167 +62,152 @@ impl ChunkCodec<'_> {
                 visuals.entries().map(|(_, id)| id.0).collect();
             raw.extend_from_slice(&(species.len() as u16).to_le_bytes());
             for id in species {
-                let name = self.registry.state_name(BlockId(id));
-                let len = u16::try_from(name.len()).map_err(|_err| {
-                    SaveError::Corrupt("overlay name is too long".into())
-                })?;
                 raw.extend_from_slice(&id.to_le_bytes());
-                raw.extend_from_slice(&len.to_le_bytes());
-                raw.extend_from_slice(name.as_bytes());
+                self.write_state(&mut raw, BlockId(id))?;
             }
             visuals.encode(&mut raw);
         }
-        raw.extend_from_slice(&count.to_le_bytes());
-        for id in &palette {
-            let name = self.registry.state_name(*id);
-            let len = u16::try_from(name.len()).map_err(|_e| {
-                SaveError::Corrupt(format!("state name {name} is too long"))
-            })?;
-            raw.extend_from_slice(&len.to_le_bytes());
-            raw.extend_from_slice(name.as_bytes());
+        // Every palette entry belongs to at least one of the 32³ cells.
+        raw.extend_from_slice(&(palette.len() as u16).to_le_bytes());
+        for id in palette {
+            self.write_state(&mut raw, *id)?;
         }
-        // A uniform water layer may still carry different submerged plants.
-        if palette.len() == 1 {
-            cells.clear();
+        if raw.len() + snapshot.cell_bytes() > Self::RAW_LIMIT {
+            return Err(SaveError::Corrupt(
+                "saved chunk exceeds byte limit".into(),
+            ));
         }
-        if palette.len() <= Self::NARROW {
-            // Slots below NARROW fit a byte.
-            raw.extend(cells.iter().map(|&slot| slot as u8));
-        } else {
-            raw.extend(cells.iter().flat_map(|slot| slot.to_le_bytes()));
-        }
+        snapshot.write_cells(&mut raw);
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(&raw)?;
         Ok(encoder.finish()?)
     }
 
-    /// Reads [`Self::encode`]'s bytes. Unknown blocks become air and unknown properties keep
-    /// their default, each with a warning, so a changed content pack still opens the world.
-    pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Chunk, SaveError> {
+    /// Require a complete member, including its checksum, with no trailing bytes.
+    /// A fixed scratch window bounds output before untrusted counts are examined.
+    fn inflate(bytes: &[u8]) -> Result<Vec<u8>, SaveError> {
+        if bytes.len() > Self::BLOB_LIMIT {
+            return Err(SaveError::Corrupt(
+                "compressed chunk exceeds byte limit".into(),
+            ));
+        }
+        let mut inflater = Decompress::new(true);
         let mut raw = Vec::new();
-        ZlibDecoder::new(bytes).read_to_end(&mut raw)?;
-        let mut reader = raw.as_slice();
-        // Ordinary chunks still start directly with a nonempty block palette.
-        let mut count = usize::from(reader.u16_le()?);
-        let mut visuals = None;
-        if count == 0 || count == usize::from(u16::MAX) {
-            let sparse = count != 0;
-            let mut species = HashMap::new();
-            for _ in 0..reader.u16_le()? {
-                let id = reader.u16_le()?;
-                let mut name = vec![0; usize::from(reader.u16_le()?)];
-                reader.read_exact(&mut name)?;
-                let name = std::str::from_utf8(&name).map_err(|_err| {
-                    SaveError::Corrupt("invalid overlay name".into())
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            let start = inflater.total_in() as usize;
+            let status = inflater
+                .decompress(
+                    bytes.split_at(start).1,
+                    &mut buffer,
+                    FlushDecompress::None,
+                )
+                .map_err(|e| {
+                    SaveError::Corrupt(format!("invalid compressed chunk: {e}"))
                 })?;
-                species.insert(id, self.resolve(name));
+            let end = inflater.total_out() as usize;
+            if end > Self::RAW_LIMIT {
+                return Err(SaveError::Corrupt(
+                    "inflated chunk exceeds byte limit".into(),
+                ));
             }
-            visuals = Some(if sparse {
-                VisualStorage::decode(&mut reader, |id| {
-                    species.get(&id).copied()
-                })
-                .map_err(|msg| SaveError::Corrupt(msg.into()))?
-            } else {
-                // Old checkpoints stored a tagged word for every voxel. Stream it once,
-                // ignoring retired RGB entries and retaining only named plants.
-                let mut plants = Vec::new();
-                for index in 0..Chunk::VOLUME {
-                    let mut bytes = [0; 4];
-                    reader.read_exact(&mut bytes)?;
-                    if bytes[3] == 1 {
-                        continue;
-                    }
-                    if let CellVisual::Submerged(original) =
-                        CellVisual::try_from(u32::from_le_bytes(bytes))
-                            .map_err(|msg| SaveError::Corrupt(msg.into()))?
-                    {
-                        let id = species.get(&original.0).ok_or_else(|| {
-                            SaveError::Corrupt("missing overlay state".into())
-                        })?;
-                        if *id != BlockId::AIR {
-                            plants.push((
-                                LocalPos::from_index(index)
-                                    .expect("bounded cell"),
-                                *id,
-                            ));
-                        }
-                    }
+            let used = end - raw.len();
+            raw.extend_from_slice(buffer.split_at(used).0);
+            let consumed = inflater.total_in() as usize;
+            if status == Status::StreamEnd {
+                if consumed != bytes.len() {
+                    return Err(SaveError::Corrupt(
+                        "trailing compressed chunk data".into(),
+                    ));
                 }
-                plants.into_iter().collect()
-            });
-            count = usize::from(reader.u16_le()?);
+                return Ok(raw);
+            }
+            if used == 0 && consumed == start {
+                return Err(SaveError::Corrupt(
+                    "truncated compressed chunk".into(),
+                ));
+            }
         }
-        let mut palette = Vec::with_capacity(count);
-        for _ in 0..count {
-            let mut name = vec![0; usize::from(reader.u16_le()?)];
-            reader.read_exact(&mut name)?;
-            let name = String::from_utf8(name).map_err(|_e| {
-                SaveError::Corrupt("state name is not UTF-8".to_owned())
-            })?;
-            palette.push(self.resolve(&name));
-        }
-        let cells: Vec<u16> = if count > Self::NARROW {
-            let (pairs, _) = reader.as_chunks::<2>();
-            pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect()
+    }
+
+    /// Decode only the current palette and optional sparse aquatic attachments.
+    pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Chunk, SaveError> {
+        let raw = Self::inflate(bytes)?;
+        let mut reader = raw.as_slice();
+        let mut count = reader.u16_le()?;
+        let overlays = if count == u16::MAX {
+            let size = usize::from(reader.u16_le()?);
+            if !(1..=Chunk::VOLUME).contains(&size) || reader.len() < size * 4 {
+                return Err(SaveError::Corrupt(format!(
+                    "invalid saved species count {size}"
+                )));
+            }
+            let mut species = HashMap::with_capacity(size);
+            for _ in 0..size {
+                let id = reader.u16_le()?;
+                let state = self.read_state(&mut reader)?;
+                if species.insert(id, state).is_some() {
+                    return Err(SaveError::Corrupt(
+                        "duplicate overlay state".into(),
+                    ));
+                }
+            }
+            let values = VisualStorage::decode(&mut reader, |id| {
+                species.get(&id).copied()
+            })
+            .map_err(|msg| SaveError::Corrupt(msg.into()))?;
+            count = reader.u16_le()?;
+            Some(values)
         } else {
-            reader.iter().map(|&slot| u16::from(slot)).collect()
+            None
         };
-        let chunk = match palette.as_slice() {
-            [] => Err(SaveError::Corrupt("empty chunk palette".to_owned())),
-            [id] if cells.is_empty() => Ok(Chunk::Uniform(*id)),
-            _ if cells.len() != Chunk::VOLUME
-                || cells.iter().any(|&slot| usize::from(slot) >= count) =>
-            {
-                Err(SaveError::Corrupt(format!(
-                    "{} cells for a palette of {}",
-                    cells.len(),
-                    count
-                )))
-            },
-            _ => Ok(Chunk::from_fn(|pos| {
-                cells
-                    .get(pos.index())
-                    .and_then(|&slot| palette.get(usize::from(slot)))
-                    .copied()
-                    .unwrap_or(BlockId::AIR)
-            })),
-        }?;
-        Ok(match visuals {
+        if !(1..=Chunk::VOLUME).contains(&usize::from(count)) {
+            return Err(SaveError::Corrupt(format!(
+                "invalid palette count {count}"
+            )));
+        }
+        let mut palette = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            palette.push(self.read_state(&mut reader)?);
+        }
+        let chunk = Chunk::decode_palette(&palette, reader)
+            .map_err(|msg| SaveError::Corrupt(msg.into()))?;
+        Ok(match overlays {
             Some(values) => chunk.with_overlays(values),
             None => chunk,
         })
     }
 
-    /// The current pack's state for a saved name.
-    fn resolve(&self, name: &str) -> BlockId {
-        let Some(id) = self.registry.state_by_name(name) else {
-            tracing::warn!(
-                "saved chunk names unknown block state {}, reading it as air",
-                name
-            );
-            return BlockId::AIR;
-        };
-        let current = self.registry.state_name(id);
-        if current != name {
-            tracing::warn!(
-                "saved block state {} reads as {} in this content pack",
-                name,
-                current
-            );
-        }
-        id
+    /// Read one length-prefixed name. Saves must spell out every property exactly.
+    fn read_state(&self, reader: &mut &[u8]) -> Result<BlockId, SaveError> {
+        let len = usize::from(reader.u16_le()?);
+        let (bytes, rest) = reader.split_at_checked(len).ok_or_else(|| {
+            SaveError::Corrupt("truncated block state".into())
+        })?;
+        *reader = rest;
+        let name = std::str::from_utf8(bytes).map_err(|error| {
+            SaveError::Corrupt(format!("invalid block state name: {error}"))
+        })?;
+        self.registry
+            .state_by_name(name)
+            .filter(|&id| self.registry.state_name(id) == name)
+            .ok_or_else(|| {
+                SaveError::Corrupt(format!("unknown block state {name}"))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use flate2::read::ZlibDecoder;
+    use std::{collections::BTreeMap, io::Read};
 
     use serde_json::json;
     use voxel_block::{
         BlockDataFile, BlockStateFile, FromJson, RegistryBuilder,
         ResourceLocation,
     };
+    use voxel_chunk::LocalPos;
 
     use super::*;
 
@@ -294,9 +281,10 @@ mod tests {
         let full = registry(true);
         let reduced = registry(false);
         let stone = full.default_state(full.block_by_name("stone").unwrap());
-        let mut plane = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-        plane[1] = CellVisual::Submerged(stone);
-        let chunk = Chunk::Uniform(stone).with_visuals(plane);
+        let plants = [(LocalPos::from_index(1).unwrap(), stone)]
+            .into_iter()
+            .collect();
+        let chunk = Chunk::Uniform(stone).with_overlays(plants);
         let encoded = ChunkCodec { registry: &full }
             .encode(&chunk)
             .expect("encode");
@@ -312,9 +300,9 @@ mod tests {
         );
     }
 
-    /// Old color bytes may be discarded without damaging the gameplay block or re-saving RGB.
+    /// A retired dense color plane is not a valid palette.
     #[test]
-    fn obsolete_rgb_is_discarded_before_installation() {
+    fn dense_rgb_chunks_are_rejected() {
         let registry = registry(false);
         let codec = ChunkCodec {
             registry: &registry,
@@ -331,15 +319,15 @@ mod tests {
             .unwrap();
         let mut legacy = ZlibEncoder::new(Vec::new(), Compression::fast());
         legacy.write_all(&raw).unwrap();
-        let loaded = codec.decode(&legacy.finish().unwrap()).unwrap();
-        assert_eq!(loaded, original);
-        assert!(loaded.visuals().is_none());
-        assert_eq!(codec.encode(&loaded).unwrap(), encoded);
+        assert!(matches!(
+            codec.decode(&legacy.finish().unwrap()),
+            Err(SaveError::Corrupt(_))
+        ));
     }
 
-    /// A block missing from the current pack reads as air; truncated data is an error.
+    /// Missing block states and truncated data must not materialize a different chunk.
     #[test]
-    fn unknown_blocks_read_as_air() {
+    fn unknown_and_truncated_states_are_rejected() {
         let full = registry(true);
         let dial =
             full.default_state(full.block_by_name("dial").expect("dial"));
@@ -350,11 +338,42 @@ mod tests {
             .expect("encode");
         let plain = registry(false);
         let codec = ChunkCodec { registry: &plain };
-        assert_eq!(
-            codec.decode(&bytes).expect("decode"),
-            Chunk::Uniform(BlockId::AIR)
-        );
+        assert!(matches!(codec.decode(&bytes), Err(SaveError::Corrupt(_))));
         let half = bytes.get(..bytes.len() / 2).expect("half");
-        assert!(matches!(codec.decode(half), Err(SaveError::Io(_))));
+        codec.decode(half).expect_err("truncated chunk");
+    }
+
+    /// One slot holds exactly one complete zlib stream, including its checksum.
+    #[test]
+    fn a_saved_chunk_rejects_data_after_or_missing_from_the_zlib_stream() {
+        let registry = registry(false);
+        let codec = ChunkCodec {
+            registry: &registry,
+        };
+        let bytes = codec.encode(&Chunk::Uniform(BlockId::AIR)).unwrap();
+        let mut extra = bytes.clone();
+        extra.extend_from_slice(&bytes);
+        codec.decode(&extra).expect_err("trailing stream");
+        codec
+            .decode(&bytes[..bytes.len() - 1])
+            .expect_err("truncated checksum");
+    }
+
+    /// A corrupt payload should exhaust the byte budget before the palette parser.
+    #[test]
+    fn compressed_padding_cannot_escape_the_save_limit() {
+        let registry = registry(false);
+        let codec = ChunkCodec {
+            registry: &registry,
+        };
+        let mut stream = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..512 {
+            stream.write_all(&[0; Chunk::VOLUME]).unwrap();
+        }
+        let bytes = stream.finish().unwrap();
+        let error = codec.decode(&bytes).expect_err("oversized chunk");
+        assert!(
+            matches!(error, SaveError::Corrupt(reason) if reason.contains("limit"))
+        );
     }
 }

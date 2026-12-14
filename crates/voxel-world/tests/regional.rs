@@ -3,7 +3,7 @@ use bevy::math::IVec3;
 use std::{path::Path, sync::Barrier};
 use voxel_assets::ContentRules;
 use voxel_chunk::ChunkPos;
-use voxel_state::WorldSeed;
+use voxel_core::WorldSeed;
 use voxel_world::Generator;
 use voxel_worldgen::GeneratorVersion;
 

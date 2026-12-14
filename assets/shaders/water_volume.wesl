@@ -1,6 +1,6 @@
 // Composite submerged opaque geometry and sky before Bevy draws transparent surfaces.
 import bevy_render::view::View;
-import super::water_sharing::smooth_overlay;
+import voxel_render::water_sharing::smooth_overlay;
 import voxel_render::water_optics::{ray_origin, surface_position};
 import voxel_render::water_surface::{exposed, sky_distance, surface_overlay, water_overlay};
 

@@ -3,10 +3,7 @@
 use bevy::prelude::*;
 use voxel_core::PlayerId;
 
-use crate::{
-    ArmsOverride, HandGesture, HandSwing, HotbarSelection, Inventory, Knapping,
-    Mining, OffHandTaken,
-};
+use crate::{HandGesture, HandSwing, HotbarSelection, Inventory, Mining};
 
 /// The player body; its transform is at the feet.
 #[derive(Clone, Copy, Component, Debug, Default)]
@@ -22,10 +19,7 @@ use crate::{
     HotbarSelection,
     HandSwing,
     HandGesture,
-    ArmsOverride,
-    OffHandTaken,
-    Mining,
-    Knapping
+    Mining
 )]
 pub struct Player;
 

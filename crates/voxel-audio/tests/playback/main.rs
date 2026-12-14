@@ -8,10 +8,10 @@ use bevy::state::app::StatesPlugin;
 use voxel_assets::SoundClip;
 use voxel_audio::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,
-    SoundRequest, VoiceId, VoxelAudioPlugin,
+    SoundRequest, VoiceId, VoiceVolume, VoxelAudioPlugin,
 };
+use voxel_core::GameState;
 use voxel_core::ResourceLocation;
-use voxel_state::GameState;
 
 const CHIME: &[u8] = include_bytes!(
     "../../../../assets/content/assets/horizon/sounds/ui/chime.ogg"
@@ -146,6 +146,32 @@ fn spatial_gain_and_emitter_lifetime() {
         app.world().get::<Transform>(fixed).unwrap().translation,
         point
     );
+}
+
+/// Environmental changes only update the existing voice, never its underlying bus gain.
+#[test]
+fn ambient_volume_combines_with_mix_and_mutes_invalid_input() {
+    let (mut app, clip) = setup();
+    let looped = SoundRequest::builder()
+        .source(clip)
+        .bus(SoundBus::Ambient)
+        .volume(0.2)
+        .looping(true)
+        .build();
+    let id = play(&mut app, looped).unwrap().entity();
+    app.insert_resource(SoundMix::builder().ambient(0.4).master(0.5).build());
+    // Keep the silent backend's cleanup from consuming the voice between checks.
+    for (level, expected) in [(0.75, 0.15), (0.2, 0.04), (f32::NAN, 0.)] {
+        app.world_mut().entity_mut(id).insert(VoiceVolume(level));
+        app.world_mut().run_schedule(PostUpdate);
+        let gain = app
+            .world()
+            .get::<PlaybackSettings>(id)
+            .unwrap()
+            .volume
+            .to_linear();
+        assert!((gain - expected).abs() < 1e-6);
+    }
 }
 
 /// Unavailable devices release looping voices and stale clip handles fail before spawning.

@@ -15,14 +15,14 @@ use bevy::{
 pub use session::NetSession;
 use std::{net::SocketAddr, sync::Arc};
 use voxel_assets::{
-    Blocks, ContentRules, Hotbar, Items, KnappingRecipes, Recipes,
+    Blocks, ContentRules, GameplayHash, Hotbar, Items, Recipes,
     WorldgenSettings,
 };
+use voxel_core::GameState;
 use voxel_net::{QuicClient, ServerMux, local_pair};
 use voxel_player::{LocalIdentity, LocalPlayer, PlayerSet, RemoteBlockAction};
-use voxel_protocol::{ContentDigest, ControlC2S};
+use voxel_protocol::ControlC2S;
 use voxel_server::{ServerConfig, ServerHandle, ServerTransport};
-use voxel_state::GameState;
 use voxel_ui::{
     CancelConnection, ConnectionStatus, HostRequest, JoinRequest,
     LanHostStatus, MultiplayerMenu, OpenToLanRequest,
@@ -56,7 +56,6 @@ impl Plugin for ClientNetPlugin {
         app.register_required_components::<LocalPlayer, PredictionBuffer>()
             .add_message::<RemoteBlockAction>()
             .add_message::<voxel_player::RemoteContainerAction>()
-            .add_message::<voxel_player::RemoteKnappingAction>()
             .init_resource::<voxel_player::InventoryMenu>()
             .add_observer(voxel_player::RemoteMenuScreen::apply)
             .init_resource::<MultiplayerMenu>()
@@ -90,7 +89,7 @@ impl Plugin for ClientNetPlugin {
                     .run_if(resource_exists::<NetSession>),
             )
             .add_systems(
-                Update,
+                FixedPostUpdate,
                 NetSession::publish
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<NetSession>),
@@ -217,13 +216,13 @@ impl ClientNetPlugin {
                 .save(Some(save))
                 .build();
             let rules = ContentRules::builder()
+                .gameplay(*world.resource::<GameplayHash>())
                 .blocks(Blocks(Arc::clone(&world.resource::<Blocks>().0)))
                 .items(Items(Arc::clone(&world.resource::<Items>().0)))
                 .worldgen(WorldgenSettings(Arc::clone(
                     &world.resource::<WorldgenSettings>().0,
                 )))
                 .recipes(world.resource::<Recipes>().clone())
-                .knapping(world.resource::<KnappingRecipes>().clone())
                 .hotbar(world.resource::<Hotbar>().clone())
                 .build();
             IoTaskPool::get().spawn(async move {
@@ -264,13 +263,11 @@ impl ClientNetPlugin {
             let id = world
                 .get_resource::<LocalIdentity>()
                 .ok_or("missing local identity")?;
-            let digest = ContentDigest::from_registry(
-                &world.resource::<Blocks>().0,
-                world
-                    .resource::<Items>()
-                    .0
-                    .iter()
-                    .map(|item| item.name.to_string()),
+            let digest = voxel_server::session_digest(
+                world.resource::<Blocks>(),
+                world.resource::<Items>(),
+                *world.resource::<GameplayHash>(),
+                world.resource::<WorldgenSettings>(),
             );
             session
                 .client

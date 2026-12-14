@@ -4,8 +4,8 @@
 use super::*;
 use bevy::time::TimeUpdateStrategy;
 use voxel_block::{BlockId, Face};
+use voxel_core::DayTime;
 use voxel_physics::{PLAYER_FIXED_DT, PlayerMotion};
-use voxel_state::DayTime;
 use voxel_world::DroppedItem;
 
 struct Simulation {
@@ -60,9 +60,7 @@ impl Simulation {
         let mut app = settings
             .into_app(rules, ServerTransport::Integrated(mux))
             .expect("server");
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(
-            Duration::from_secs_f32(PLAYER_FIXED_DT),
-        ));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(DayTime::TICK));
         let mut host = Client::hello(client, "actor", fingerprint);
         let mut guest = Client::hello(
             QuicClient::connect(address).expect("guest"),
@@ -174,7 +172,7 @@ impl Simulation {
         self.guest.take(|| self.app.update(), matches);
     }
 
-    /// Advances exactly the given number of 64 Hz simulation steps.
+    /// Advances exactly the given number of 30 Hz simulation steps.
     fn advance(&mut self, ticks: usize) {
         for _ in 0..ticks {
             self.app.update();
@@ -219,7 +217,7 @@ fn redundant_input_and_snapshot_cadences() {
     sim.host.io.poll_events(&mut sim.host.inbox);
     sim.host.inbox.clear();
     let day = sim.app.world().resource::<DayTime>().ticks;
-    sim.advance(64);
+    sim.advance(DayTime::TPS as usize);
     sim.host.io.poll_events(&mut sim.host.inbox);
     let poses: Vec<_> = sim
         .host
@@ -239,8 +237,11 @@ fn redundant_input_and_snapshot_cadences() {
             ))
         })
         .collect();
-    assert_eq!(poses.len(), 20);
-    assert_eq!(sim.app.world().resource::<DayTime>().ticks - day, 20);
+    assert_eq!(poses.len(), DayTime::TPS as usize);
+    assert_eq!(
+        sim.app.world().resource::<DayTime>().ticks - day,
+        u64::from(DayTime::TPS)
+    );
     let (first_tick, first) = poses[0];
     for &(tick, pose) in &poses {
         assert_eq!(
@@ -253,7 +254,7 @@ fn redundant_input_and_snapshot_cadences() {
             assert!(pose.position[0] > 3.5 && pose.velocity[0] > 0.);
         }
     }
-    assert!(poses.windows(2).all(|p| matches!(p[1].0 - p[0].0, 3 | 4)));
+    assert!(poses.windows(2).all(|p| p[1].0 - p[0].0 == 1));
     let (_, last) = poses.last().expect("last snapshot");
     assert_eq!(last.last_acked_seq, InputSeq(16));
     assert_eq!(last.velocity, [0.; 3]);
@@ -349,7 +350,7 @@ fn timed_mining_and_occupied_placement() {
     assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 0);
 }
 
-/// Water waits sixteen fixed steps, day sync uses simulated time and resync targets one peer.
+/// Water waits eight fixed steps, day sync uses simulated time and resync targets one peer.
 #[test]
 fn fluid_daytime_and_chunk_resync() {
     use voxel_world::{ReadVoxels, VoxelReader};
@@ -361,7 +362,7 @@ fn fluid_daytime_and_chunk_resync() {
     let read = move |terrain: VoxelReader<'_, '_>| {
         terrain.block(below).expect("loaded")
     };
-    sim.advance(15);
+    sim.advance(7);
     assert_eq!(
         sim.app.world_mut().run_system_once(read).expect("read"),
         BlockId::AIR
@@ -667,7 +668,7 @@ fn live_furnace_and_personal_crafting() {
     let w = sim.app.world_mut();
     let items = &w.resource::<voxel_assets::Items>().0;
     let [sand, coal, glass, log, planks] =
-        ["sand", "coal", "glass", "log", "planks"].map(|name| {
+        ["sand", "coal", "glass", "oak_log", "oak_planks"].map(|name| {
             items
                 .by_name(&format!("horizon:{name}").parse().expect("name"))
                 .expect("item")
@@ -789,197 +790,6 @@ fn disconnect_spills_private_grid_and_cursor_overflow() {
         .map(|s| u32::from(s.count))
         .sum();
     assert_eq!(spilled, 4);
-}
-
-impl Simulation {
-    /// Submits an intent and consumes its ordered baseline, including rejected intents.
-    fn flake(&mut self, action: ControlC2S) -> ControlS2C {
-        self.host.io.send_control(action).expect("flake action");
-        let ClientEvent::Control(frame) = self.host.take(
-            || self.app.update(),
-            |e| {
-                matches!(
-                    e,
-                    ClientEvent::Control(ControlS2C::KnappingSync { .. })
-                )
-            },
-        ) else {
-            unreachable!()
-        };
-        frame
-    }
-}
-
-/// Rejected intents conserve the flake, and a real reconnect restores only untouched cores.
-#[test]
-fn knapping_rejections_and_disconnect_settlement() {
-    use voxel_inventory::{ItemStack, OFFHAND};
-    for chipped in [false, true] {
-        let mut sim = Simulation::new();
-        let w = sim.app.world_mut();
-        let flint = w
-            .resource::<voxel_assets::Items>()
-            .0
-            .by_name(&"horizon:flint".parse().expect("name"))
-            .expect("flint");
-        let (index, recipe) = w
-            .resource::<voxel_assets::KnappingRecipes>()
-            .for_hands(flint, flint)
-            .next()
-            .expect("recipe");
-        let pattern = recipe.pattern;
-        let index = u16::try_from(index).expect("index");
-        let stack = ItemStack::new(flint, 1);
-        let actor = w
-            .query::<(Entity, &voxel_server::ServerPlayer)>()
-            .iter(w)
-            .find(|(_, p)| p.id.as_str() == "actor")
-            .expect("actor")
-            .0;
-        w.get_mut::<voxel_server::ServerPlayer>(actor)
-            .expect("actor")
-            .inventory = [(0, stack)].into_iter().collect();
-        let idle = sim.flake(ControlC2S::StartKnapping);
-        assert!(matches!(
-            idle,
-            ControlS2C::KnappingSync { active: false, .. }
-        ));
-        assert_eq!(sim.flake(ControlC2S::KnapStrike { cell: [1, 1] }), idle);
-        sim.app
-            .world_mut()
-            .get_mut::<voxel_server::ServerPlayer>(actor)
-            .expect("actor")
-            .inventory = [(0, stack), (OFFHAND, stack)].into_iter().collect();
-        let choosing = sim.flake(ControlC2S::StartKnapping);
-        assert!(matches!(
-            choosing,
-            ControlS2C::KnappingSync {
-                active: true,
-                recipe: None,
-                ..
-            }
-        ));
-        assert_eq!(
-            sim.flake(ControlC2S::ChooseKnappingRecipe { recipe: u16::MAX }),
-            choosing
-        );
-        let intact =
-            sim.flake(ControlC2S::ChooseKnappingRecipe { recipe: index });
-        let kept = (0..100).find(|&cell| pattern.keeps(cell)).expect("kept");
-        assert_eq!(
-            sim.flake(ControlC2S::KnapStrike {
-                cell: [(kept % 10) as u8, (kept / 10) as u8]
-            }),
-            intact
-        );
-        assert_eq!(sim.flake(ControlC2S::KnapStrike { cell: [10, 0] }), intact);
-        if chipped {
-            let waste = pattern.waste().trailing_zeros() as u8;
-            let action = ControlC2S::KnapStrike {
-                cell: [waste % 10, waste / 10],
-            };
-            let worked = sim.flake(action.clone());
-            assert!(
-                matches!(worked,ControlS2C::KnappingSync {cells,..} if cells == 1 << waste)
-            );
-            assert_eq!(sim.flake(action), worked);
-        }
-        sim.host.io.disconnect("lost link".into());
-        sim.guest.take(||sim.app.update(), |e|matches!(e, ClientEvent::Control(ControlS2C::PlayerLeft{player_id}) if player_id.as_str()=="actor"));
-        let ServerTransport::Integrated(mux) =
-            sim.app.world().resource::<ServerTransport>()
-        else {
-            unreachable!()
-        };
-        let mut resumed = Client::hello(
-            QuicClient::connect(mux.local_addr().expect("listener"))
-                .expect("reconnect"),
-            "actor",
-            digest(&fixture_rules()),
-        );
-        let baseline = resumed.take(
-            || sim.app.update(),
-            |e| {
-                matches!(
-                    e,
-                    ClientEvent::Control(ControlS2C::InventorySync { .. })
-                )
-            },
-        );
-        let ClientEvent::Control(ControlS2C::InventorySync { slots, .. }) =
-            baseline
-        else {
-            unreachable!()
-        };
-        let mut expected = vec![(0, stack.into())];
-        if !chipped {
-            expected.push((OFFHAND as u8, stack.into()));
-        }
-        assert_eq!(slots, expected);
-    }
-}
-
-/// A completed outline drops exactly one output when the owner's storage is full.
-#[test]
-fn knapping_spills_completed_output_once() {
-    use voxel_inventory::{ItemStack, OFFHAND};
-    let mut sim = Simulation::new();
-    let world = sim.app.world_mut();
-    let flint = world
-        .resource::<voxel_assets::Items>()
-        .0
-        .by_name(&"horizon:flint".parse().expect("name"))
-        .expect("flint");
-    let (index, recipe) = world
-        .resource::<voxel_assets::KnappingRecipes>()
-        .for_hands(flint, flint)
-        .next()
-        .expect("recipe");
-    let output = recipe.result;
-    let pattern = recipe.pattern;
-    let stone = ItemStack::new(flint, flint.max_stack_size());
-    world
-        .query::<&mut voxel_server::ServerPlayer>()
-        .iter_mut(world)
-        .find(|p| p.id.as_str() == "actor")
-        .expect("actor")
-        .inventory = (0..=OFFHAND).map(|i| (i, stone)).collect();
-    sim.flake(ControlC2S::StartKnapping);
-    sim.flake(ControlC2S::ChooseKnappingRecipe {
-        recipe: u16::try_from(index).expect("index"),
-    });
-    for cell in 0..100u8 {
-        if !pattern.keeps(usize::from(cell)) {
-            let frame = sim.flake(ControlC2S::KnapStrike {
-                cell: [cell % 10, cell / 10],
-            });
-            if matches!(frame, ControlS2C::KnappingSync { active: false, .. }) {
-                break;
-            }
-        }
-    }
-    assert!(matches!(
-        sim.flake(ControlC2S::KnapStrike { cell: [0, 0] }),
-        ControlS2C::KnappingSync { active: false, .. }
-    ));
-    let w = sim.app.world_mut();
-    let drops: Vec<_> = w
-        .query::<&DroppedItem>()
-        .iter(w)
-        .map(DroppedItem::stack)
-        .collect();
-    assert_eq!(drops, [output]);
-    let bag = &w
-        .query::<&voxel_server::ServerPlayer>()
-        .iter(w)
-        .find(|p| p.id.as_str() == "actor")
-        .expect("actor")
-        .inventory;
-    assert_eq!(
-        bag.stack(OFFHAND).expect("unreserved stones").count,
-        stone.count - 1
-    );
-    assert!(bag.as_ref().iter().flatten().all(|s| s.item == flint));
 }
 
 /// A saved world that is reopened by a completely new app and transport.
@@ -1259,9 +1069,9 @@ fn disconnect_checkpoint_survives_restart() {
     RecoveryFolder::exercise(RecoveryBoundary::Disconnect);
 }
 
-/// A checkpoint preserves both live interactions and recovers their private items exactly once.
+/// A checkpoint preserves a tool in each hand and recovers private crafting items exactly once.
 #[test]
-fn live_crafting_and_knapping_survive_checkpoint() {
+fn live_crafting_and_equipped_tools_survive_checkpoint() {
     use voxel_inventory::{ItemStack, OFFHAND};
     let folder = RecoveryFolder(
         std::env::temp_dir()
@@ -1270,19 +1080,20 @@ fn live_crafting_and_knapping_survive_checkpoint() {
     let mut sim = Simulation::with_save(Some(&folder.0));
     let world = sim.app.world_mut();
     let items = &world.resource::<voxel_assets::Items>().0;
-    let [flint, coal, stone] = ["flint", "coal", "stone"].map(|name| {
-        items
-            .by_name(&format!("horizon:{name}").parse().expect("name"))
-            .expect("item")
-    });
-    let core = ItemStack::new(flint, 1);
+    let [pickaxe, coal, stone] =
+        ["stone_pickaxe", "coal", "stone"].map(|name| {
+            items
+                .by_name(&format!("horizon:{name}").parse().expect("name"))
+                .expect("item")
+        });
+    let tool = ItemStack::new(pickaxe, 1);
     for mut player in world
         .query::<&mut voxel_server::ServerPlayer>()
         .iter_mut(world)
     {
         if player.id.as_str() == "actor" {
             player.inventory =
-                [(0, core), (OFFHAND, core)].into_iter().collect();
+                [(0, tool), (OFFHAND, tool)].into_iter().collect();
         } else {
             player.inventory = (0..OFFHAND)
                 .map(|slot| {
@@ -1298,11 +1109,6 @@ fn live_crafting_and_knapping_survive_checkpoint() {
                 .collect();
         }
     }
-    let choosing = sim.flake(ControlC2S::StartKnapping);
-    assert!(matches!(
-        choosing,
-        ControlS2C::KnappingSync { active: true, .. }
-    ));
     sim.guest
         .io
         .send_control(ControlC2S::OpenInventory)
@@ -1338,11 +1144,6 @@ fn live_crafting_and_knapping_survive_checkpoint() {
         .collect();
     world.trigger(voxel_world::SaveWorld { wait: true });
     world.flush();
-    // A rejected strike reports the live flake without changing the saved stone.
-    assert_eq!(
-        sim.flake(ControlC2S::KnapStrike { cell: [10, 10] }),
-        choosing
-    );
     drop(sim);
     let mut restarted = Simulation::with_save(Some(&folder.0));
     let world = restarted.app.world_mut();
@@ -1357,8 +1158,8 @@ fn live_crafting_and_knapping_survive_checkpoint() {
                 .flatten()
                 .copied()
                 .collect();
-            assert_eq!(occupied, [core, core]);
-            assert_eq!(player.inventory.stack(OFFHAND), Some(core));
+            assert_eq!(occupied, [tool, tool]);
+            assert_eq!(player.inventory.stack(OFFHAND), Some(tool));
         } else {
             assert_eq!(
                 player.inventory.stack(0),
@@ -1650,6 +1451,405 @@ fn snow_survives_repeated_bare_handed_harvests() {
             sim.advance(48);
             sim.locate("actor", [3.5, 240., 4.5]);
             sim.place(placed, true);
+        }
+    }
+}
+
+/// A nearby local and QUIC peer see the same storm. Moving only one peer across
+/// the negative cell boundary changes its interest, even with solar time paused.
+#[test]
+fn forecasts_are_authoritative_shared_and_follow_the_player() {
+    use voxel_core::{WeatherGrid, WeatherKey};
+    let mut sim = Simulation::new();
+    let start = 123_450;
+    sim.app.insert_resource(DayTime {
+        ticks: start,
+        advance: false,
+    });
+    let take = |event| match event {
+        ClientEvent::Control(ControlS2C::WeatherSync { grid, .. }) => grid,
+        _ => unreachable!("filtered forecast"),
+    };
+    let initial = |e: &ClientEvent| {
+        matches!(e, ClientEvent::Control(
+        ControlS2C::WeatherSync {grid, ..}
+    ) if grid.key.start == start && grid.key.center == [0, 0])
+    };
+    let host = take(sim.host.take(|| sim.app.update(), initial));
+    let guest = take(sim.guest.take(|| sim.app.update(), initial));
+    assert_eq!(host, guest);
+    let generator = sim.app.world().resource::<voxel_world::Generator>();
+    assert_eq!(
+        *host,
+        WeatherGrid::gather(host.key, |cell| generator
+            .config()
+            .forecast(cell, start))
+    );
+    sim.locate("actor", [-1.5, 240., 4.5]);
+    let shifted = take(sim.host.take(|| sim.app.update(), |e| {
+        matches!(e, ClientEvent::Control(ControlS2C::WeatherSync { grid, .. })
+            if grid.key.start == start && grid.key.center == [-1, 0])
+    }));
+    let boundary = bevy::math::DVec2::new(-0.01, 4.5);
+    assert_eq!(
+        host.sample(boundary, start as f64),
+        shifted.sample(boundary, start as f64)
+    );
+    sim.app.world_mut().resource_mut::<DayTime>().ticks += WeatherKey::INTERVAL;
+    let next = take(sim.guest.take(|| sim.app.update(), |e| {
+        matches!(e, ClientEvent::Control(ControlS2C::WeatherSync {grid, ..}) if grid.key.start == start + WeatherKey::INTERVAL)
+    }));
+    assert_eq!(next.key.center, [0, 0]);
+    let time = next.key.start as f64;
+    assert_eq!(host.sample(boundary, time), next.sample(boundary, time));
+    assert!(
+        !sim.guest.inbox.iter().any(initial),
+        "paused sky repeatedly sent the same interval"
+    );
+}
+
+/// Stationary local and QUIC clients receive a mid-interval change once, even on a
+/// paused server. The grid eases into the previous zone and then into natural weather.
+#[test]
+fn temporary_weather_zones_refresh_stationary_clients_and_expire() {
+    use bevy::math::DVec2;
+    use voxel_core::{Weather, WeatherKey, WeatherKind};
+    use voxel_world::{WeatherSimulation, WeatherZone};
+    let mut sim = Simulation::new();
+    let start = 123_450;
+    let step = WeatherKey::INTERVAL;
+    let day = DayTime {
+        ticks: start + 15,
+        advance: false,
+    };
+    sim.app.insert_resource(day);
+    let read = |e| match e {
+        ClientEvent::Control(ControlS2C::WeatherSync { grid, .. }) => grid,
+        _ => unreachable!("filtered forecast"),
+    };
+    let at = |tick| {
+        move |e: &ClientEvent| {
+            matches!(
+                e, ClientEvent::Control(ControlS2C::WeatherSync {grid, ..})
+                    if grid.key.start == tick && grid.key.center == [0, 0]
+            )
+        }
+    };
+    let base = read(sim.host.take(|| sim.app.update(), at(start)));
+    let guest = read(sim.guest.take(|| sim.app.update(), at(start)));
+    assert_eq!(base, guest);
+    let center = DVec2::splat(256.);
+    let adjacent = center + DVec2::new(-512., 0.);
+    let outside = center + DVec2::splat(-512.);
+    let override_zone =
+        |app: &mut App, kind: WeatherKind, radius_cells, ticks| {
+            app.world_mut()
+                .resource_mut::<WeatherSimulation>()
+                .add_zone(
+                    &day,
+                    ticks,
+                    WeatherZone {
+                        center: IVec2::new(4, 4),
+                        radius_cells,
+                        conditions: Weather::from(kind),
+                    },
+                )
+        };
+    assert!(override_zone(&mut sim.app, WeatherKind::Storm, 1, 3 * step));
+    let storm = read(sim.host.take(|| sim.app.update(), at(start)));
+    assert_eq!(storm, read(sim.guest.take(|| sim.app.update(), at(start))));
+    let t = day.ticks as f64;
+    assert_eq!(storm.sample(center, t).kind(), WeatherKind::Storm);
+    assert_eq!(storm.sample(adjacent, t), storm.sample(center, t));
+    assert_eq!(storm.sample(outside, t), base.sample(outside, t));
+    assert!(override_zone(&mut sim.app, WeatherKind::Clear, 0, step));
+    let clear = read(sim.host.take(|| sim.app.update(), at(start)));
+    assert_eq!(clear, read(sim.guest.take(|| sim.app.update(), at(start))));
+    assert_eq!(clear.sample(center, t).kind(), WeatherKind::Clear);
+    assert_eq!(clear.sample(adjacent, t), storm.sample(adjacent, t));
+    sim.advance(5);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    assert!(!sim.host.inbox.iter().any(at(start)));
+
+    let mut previous = clear;
+    for index in 1..=4 {
+        let now = start + step * index;
+        sim.app.world_mut().resource_mut::<DayTime>().ticks = now;
+        let next = read(sim.host.take(|| sim.app.update(), at(now)));
+        assert_eq!(next, read(sim.guest.take(|| sim.app.update(), at(now))));
+        assert_eq!(
+            previous.sample(center, now as f64),
+            next.sample(center, now as f64)
+        );
+        if index == 2 {
+            assert_eq!(
+                next.sample(center, now as f64).kind(),
+                WeatherKind::Storm
+            );
+        }
+        previous = next;
+    }
+    let generator = sim.app.world().resource::<voxel_world::Generator>();
+    let natural = voxel_core::WeatherGrid::gather(previous.key, |cell| {
+        generator.config().forecast(cell, previous.key.start)
+    });
+    assert_eq!(*previous, natural);
+}
+
+/// Preserve all five timber products through real crafting messages, the
+/// checkpoint codec and fresh local and QUIC sessions with empty client caches.
+#[test]
+fn distinct_timber_survives_quic_crafting_and_a_server_restart() {
+    use voxel_inventory::ItemStack;
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("voxel-timber-{}", std::process::id())),
+    );
+    let mut sim = Simulation::with_save(Some(&folder.0));
+    let world = sim.app.world_mut();
+    let items = &world.resource::<voxel_assets::Items>().0;
+    let blocks = &world.resource::<voxel_assets::Blocks>().0;
+    let timber = blocks
+        .tag(&"horizon:logs".parse().unwrap())
+        .expect("log tag");
+    let mut logs = Vec::new();
+    let mut leaves = Vec::new();
+    let mut boards = Vec::new();
+    let mut fences = Vec::new();
+    let mut gates = Vec::new();
+    // Decorative sprites may have similar names. Only harvestable timber
+    // belongs to the pack's log tag.
+    for entry in items.iter().filter(|entry| {
+        entry.block.is_some_and(|block| {
+            blocks.has_tag(blocks.default_state(block.kind), timber)
+        })
+    }) {
+        let species = entry
+            .name
+            .path()
+            .strip_suffix("_log")
+            .expect("named timber");
+        let [leaf, plank, fence, gate] =
+            ["leaves", "planks", "fence", "fence_gate"].map(|product| {
+                let key = format!("horizon:{species}_{product}")
+                    .parse()
+                    .expect("name");
+                items
+                    .by_name(&key)
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            });
+        logs.push(ItemStack::new(entry.item, 1));
+        leaves.push(ItemStack::new(leaf, 1));
+        boards.push(ItemStack::new(plank, 4));
+        fences.push(ItemStack::new(fence, 3));
+        let gate = items.get(gate).unwrap().block.unwrap().placement_state(
+            blocks,
+            Face::Up,
+            Vec3::X,
+        );
+        let open = if gates.len() % 2 == 0 {
+            "true"
+        } else {
+            "false"
+        };
+        gates.push(blocks.with_property(gate, "open", open).expect("toggle"));
+    }
+    assert_eq!(logs.len(), 17);
+    // Each bag holds two different products. The last product lives in
+    // authoritative terrain, with an orientation and alternating open state.
+    let mut guest_stock = logs.clone();
+    guest_stock.extend(leaves.iter().copied());
+    let mut host_stock = logs;
+    host_stock.extend(fences);
+    for mut player in world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+    {
+        let stock = if player.id.as_str() == "observer" {
+            &guest_stock
+        } else {
+            &host_stock
+        };
+        player.inventory = stock.iter().copied().enumerate().collect();
+    }
+    let gate_cell =
+        |index: usize| IVec3::new(3 + i32::try_from(index).unwrap(), 240, 12);
+    for (index, &state) in gates.iter().enumerate() {
+        let cell = gate_cell(index);
+        sim.app
+            .world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, state).expect("install gate");
+            })
+            .unwrap();
+        sim.delta(cell, state);
+    }
+    sim.guest
+        .io
+        .send_control(ControlC2S::OpenInventory)
+        .expect("open");
+    for (slot, plank) in boards.iter().copied().enumerate() {
+        let slot = u8::try_from(slot).expect("player slot");
+        for op in [
+            ContainerOp::Click(ContainerSlot::Player(slot)),
+            ContainerOp::Click(ContainerSlot::CraftingGrid(0)),
+            ContainerOp::Craft { all: false },
+            ContainerOp::Click(ContainerSlot::Player(slot)),
+        ] {
+            sim.guest
+                .io
+                .send_control(ControlC2S::ContainerAction { op })
+                .expect("craft");
+        }
+        sim.guest.take(
+            || sim.app.update(),
+            |event| {
+                matches!(event, ClientEvent::Control(ControlS2C::InventorySync {
+                slots, carried: None, ..
+            }) if slots.contains(&(slot, plank.into())))
+            },
+        );
+    }
+    sim.app
+        .world_mut()
+        .trigger(voxel_world::SaveWorld { wait: true });
+    sim.app.world_mut().flush();
+    drop(sim);
+
+    let mut restarted = Simulation::with_save(Some(&folder.0));
+    let inventory = |event: &ClientEvent| {
+        matches!(
+            event,
+            ClientEvent::Control(ControlS2C::InventorySync { .. })
+        )
+    };
+    let local = restarted.host.take(|| restarted.app.update(), inventory);
+    let remote = restarted.guest.take(|| restarted.app.update(), inventory);
+    restarted
+        .app
+        .world_mut()
+        .run_system_once(move |world: VoxelWorld<'_, '_>| {
+            use voxel_world::ReadVoxels;
+            for (index, &state) in gates.iter().enumerate() {
+                assert_eq!(world.view().block(gate_cell(index)), Some(state));
+            }
+        })
+        .expect("read restored gates");
+    boards.extend(leaves);
+    for (event, expected) in [(local, host_stock), (remote, boards)] {
+        let ClientEvent::Control(ControlS2C::InventorySync {
+            slots,
+            carried,
+            ..
+        }) = event
+        else {
+            panic!("missing inventory baseline")
+        };
+        assert!(carried.is_none());
+        assert_eq!(slots.len(), expected.len());
+        for (index, stack) in expected.into_iter().enumerate() {
+            assert!(
+                slots.contains(&(u8::try_from(index).unwrap(), stack.into())),
+                "lost or merged timber in slot {index}"
+            );
+        }
+    }
+}
+
+/// Actual wire negotiation must reject either a recipe yield change or a
+/// different far-field forest, and still accept presentation-only changes.
+#[test]
+fn timber_handshake_covers_recipes_and_terrain_but_not_presentation() {
+    use std::fs;
+    let original = ContentRules::load_dir(&content()).expect("shipping rules");
+    let expected = digest(&original);
+    let (local, _host) = local_pair(32);
+    let server = QuicServer::bind(loopback()).expect("bind");
+    let address = server.local_addr();
+    let mut mux = ServerMux::new(local);
+    mux.attach_quic(server).expect("QUIC");
+    let mut app = config()
+        .into_app(original, ServerTransport::Integrated(mux))
+        .expect("server");
+
+    // Copy regular files only. A failed assertion must not affect the installed pack.
+    let copy = std::env::temp_dir()
+        .join(format!("voxel-timber-pack-{}", std::process::id()));
+    fs::create_dir(&copy).expect("private pack");
+    let folder = RecoveryFolder(copy);
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(relative) = dirs.pop() {
+        for file in fs::read_dir(content().join(&relative)).expect("directory")
+        {
+            let file = file.expect("entry");
+            let dest = relative.join(file.file_name());
+            let kind = file.file_type().expect("file type");
+            if kind.is_dir() {
+                fs::create_dir(folder.0.join(&dest)).expect("subdirectory");
+                dirs.push(dest);
+            } else if kind.is_file() {
+                fs::copy(file.path(), folder.0.join(dest)).expect("pack file");
+            }
+        }
+    }
+    let recipe = folder.0.join("data/horizon/recipe/cherry_planks.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&recipe).unwrap()).unwrap();
+    value["result"]["count"] = serde_json::json!(3);
+    fs::write(&recipe, value.to_string()).unwrap();
+    let changed =
+        digest(&ContentRules::load_dir(&folder.0).expect("alternative yield"));
+    value["result"]["count"] = serde_json::json!(4);
+    fs::write(&recipe, value.to_string()).unwrap();
+    fs::write(folder.0.join("assets/horizon/lang/en_us.json"), "{}").unwrap();
+    let mut pack = ContentRules::load_dir(&folder.0).expect("cosmetic pack");
+    let mut settings: serde_json::Value =
+        serde_json::from_str(&pack.worldgen.0).unwrap();
+    settings["seed"] = serde_json::json!(7);
+    settings["biome_colors"]["plains"]["grass"] =
+        serde_json::json!([20, 30, 40]);
+    pack.worldgen.0 = settings.to_string().into();
+    let cosmetic = digest(&pack);
+    // Both registries still have exactly the same block and item names.
+    let families = settings["blocks"]["woodland"].as_object_mut().unwrap();
+    let oak = families.remove("oak").unwrap();
+    let cherry = families.insert("cherry".into(), oak).unwrap();
+    families.insert("oak".into(), cherry);
+    pack.worldgen.0 = settings.to_string().into();
+    let remapped = digest(&pack);
+    assert_ne!(changed, expected);
+    assert_ne!(remapped, expected);
+    assert_eq!(cosmetic, expected);
+
+    for (id, hash) in [
+        ("yield", changed),
+        ("forest", remapped),
+        ("visual", cosmetic),
+    ] {
+        let mut peer = Client::hello(
+            QuicClient::connect(address).expect("connect"),
+            id,
+            hash,
+        );
+        let answer = peer.take(
+            || app.update(),
+            |event| {
+                matches!(
+                    event,
+                    ClientEvent::Control(
+                        ControlS2C::Welcome { .. } | ControlS2C::Reject { .. }
+                    )
+                )
+            },
+        );
+        match answer {
+            ClientEvent::Control(ControlS2C::Welcome { .. }) => {
+                assert_eq!(id, "visual")
+            },
+            ClientEvent::Control(ControlS2C::Reject {
+                reason: RejectReason::ContentMismatch,
+            }) => assert_ne!(id, "visual"),
+            _ => panic!("unexpected handshake result for {id}"),
         }
     }
 }

@@ -12,7 +12,7 @@ use bevy::render::render_resource::{AsBindGroup, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{Material2d, MeshMaterial2d};
 use bevy::window::{PrimaryWindow, WindowRef};
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use crate::{CameraEnvironment, ShaderOptions};
 

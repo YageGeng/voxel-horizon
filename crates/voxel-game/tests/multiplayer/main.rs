@@ -17,6 +17,7 @@ use std::{
 };
 use voxel_assets::{ContentRules, Translations};
 
+use voxel_core::GameState;
 use voxel_game::{ClientNetPlugin, net::NetSession};
 use voxel_net::QuicServer;
 use voxel_player::{
@@ -24,7 +25,6 @@ use voxel_player::{
     PlayerIdentity,
 };
 use voxel_server::{ServerConfig, ServerHandle, ServerTransport};
-use voxel_state::GameState;
 use voxel_ui::{
     GameSettings, JoinRequest, LanHostStatus, LocalizedText, SettingsPanel,
     TitlePlugin,
@@ -456,7 +456,7 @@ fn integrated_and_quic_clients_request_distant_columns() {
             )
             .into(),
         ));
-        client.app.insert_resource(voxel_state::WorldSeed(20261128));
+        client.app.insert_resource(voxel_core::WorldSeed(20261128));
         client
             .app
             .world_mut()

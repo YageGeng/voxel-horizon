@@ -3,10 +3,21 @@ name = "voxel-core"
 edition.workspace = true
 version.workspace = true
 
+[features]
+# Networking and pack tooling can use the shared data without the game engine.
+runtime = ["dep:bevy"]
+client = ["runtime", "bevy/bevy_render"]
+
 [lints]
 workspace = true
 
 [dependencies]
+# Engine
+bevy = { workspace = true, optional = true }
+
+# Math
+glam = { workspace = true }
+
 # Serialization
 serde = { workspace = true }
 

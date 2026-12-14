@@ -2,9 +2,9 @@
 use super::{HOLD, Scene};
 use bevy::light::Atmosphere;
 use bevy::{camera::Exposure, prelude::*};
+use voxel_core::DayTime;
 use voxel_particles::MiningDebris;
 use voxel_render::DayTimeVisuals;
-use voxel_state::DayTime;
 
 /// A neutral stone texel takes warm low-angle sunlight and blue ambient light after sunset.
 #[test]
@@ -25,7 +25,7 @@ fn open_sky_fragments_follow_the_solar_spectrum() {
         ev100: voxel_render::EyeAdaptation::BASE_EV,
     });
     world.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     scene.emit(MiningDebris::Break {
@@ -35,7 +35,8 @@ fn open_sky_fragments_follow_the_solar_spectrum() {
     scene.wait_image("daylit stone", |image| {
         !image.pixels.is_empty() && image.mean_light() > 0.12
     });
-    let colors = [6000, 11_400, 18_000].map(|ticks| {
+    // Hold identical particles at noon, 17:24 low-angle sunlight and midnight.
+    let colors = [DayTime::DAY / 2, 87 * DayTime::HOUR / 5, 0].map(|ticks| {
         scene.app.world_mut().resource_mut::<DayTime>().ticks = ticks;
         scene.frames(6, HOLD);
         let sample = scene.capture();
@@ -104,7 +105,7 @@ fn classic_fragments_take_the_lightmap() {
         .insert(bevy::core_pipeline::tonemapping::Tonemapping::None);
     world.insert_resource(voxel_render::ShaderOptions::classic());
     world.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     scene.emit(MiningDebris::Break {
@@ -114,7 +115,7 @@ fn classic_fragments_take_the_lightmap() {
     scene.wait_image("classic stone", |image| {
         !image.pixels.is_empty() && image.mean_light() > 0.12
     });
-    let [noon, midnight] = [6000, 18_000].map(|ticks| {
+    let [noon, midnight] = [DayTime::DAY / 2, 0].map(|ticks| {
         scene.app.world_mut().resource_mut::<DayTime>().ticks = ticks;
         scene.frames(6, HOLD);
         let sample = scene.capture();
@@ -129,7 +130,7 @@ fn classic_fragments_take_the_lightmap() {
     // midnight is noon times the light at the night sky factor over the light at noon.
     let linear = |c: Vec3| Color::srgb(c.x, c.y, c.z).to_linear().to_vec3();
     let factor = DayTime {
-        ticks: 18_000,
+        ticks: 0,
         advance: false,
     }
     .sky_factor();
@@ -170,7 +171,7 @@ fn classic_sky_keeps_fragments_in_front() {
     ));
     world.insert_resource(voxel_render::ShaderOptions::classic());
     world.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     scene.emit(MiningDebris::Break {

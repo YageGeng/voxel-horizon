@@ -45,24 +45,37 @@ def normals():
 
 
 def lights():
-    """Draw a faceted eight-phase moon strip and a stepped solar corona."""
+    """Paint eight phases of a pixelated lunar sphere with shared highland craters."""
     moon = Image(256, 128)
-    stone = Ramp("#526288", "#899dbe", "#a8bbc9", "#c9d6dc", "#e9eff2", "#fff7e0")
+    stone = Ramp("#324977", "#76819b", "#9daec4", "#c0d0d6", "#e5eadd", "#fff2c9")
     noise = Field(random.Random(601), [(6, 5, .72), (14, 13, .28)], 64, 64)
+    craters = [(-8, -9, 7), (6, -2, 5), (-7, 10, 4), (11, 11, 3), (4, -15, 3)]
     for phase in range(8):
+        angle = phase * math.pi / 4
         for y in range(-24, 24):
             for x in range(-24, 24):
-                if abs(x) + abs(y) > 33 or max(abs(x), abs(y)) > 22:
+                u, v = x + .5, y + .5
+                r2 = u*u + v*v
+                if r2 > 23*23:
                     continue
-                width = min(22, 33 - abs(y))
-                lit = math.cos(phase * math.pi / 4) * width
-                if (x if phase <= 4 else -x) > -lit and phase != 4:
-                    value = .48 + .66 * noise.at(x+24, y+24) - .005*(x+y)
+                z = math.sqrt(23*23 - r2)
+                diffuse = (u * math.sin(angle) + z * math.cos(angle)) / 23
+                # Keep the same crater pattern stationary as the terminator sweeps across it.
+                albedo = .64 + .41 * noise.at(x+24, y+24)
+                for cx, cy, radius in craters:
+                    d = math.hypot(u-cx, v-cy) / radius
+                    if d < 1.:
+                        albedo -= .24 if d < .80 else .08
+                    elif d < 1.12 and v > cy:
+                        albedo += .075
+                if diffuse > 0.:
+                    value = albedo * (.59 + .48 * math.sqrt(diffuse))
+                    color = stone.at(round(value * 8) / 8)
                 else:
-                    value = .03
-                moon.put(32 + 64*(phase % 4) + x, 32 + 64*(phase // 4) + y, stone.at(value))
+                    color = (18, 28, 52, 148)
+                moon.put(32 + 64*(phase % 4) + x, 32 + 64*(phase // 4) + y, color)
     gold = Ramp("#000000", "#5b2610", "#d0752b", "#fdb648", "#ffdb87", "#fff7d6")
-    sun = Image.from_fn(lambda x, y: gold.at((16 - math.hypot(x-15.5, y-15.5)) / 6))
+    sun = Image.from_fn(lambda x, y: gold.at((16 - math.hypot(x-15.5, y-15.5)) / 4))
     return {"moon_phases": moon, "sun": sun, "water_normal": normals()}
 
 

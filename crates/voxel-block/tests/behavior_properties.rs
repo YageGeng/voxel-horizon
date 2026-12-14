@@ -83,8 +83,7 @@ fn independent_toggle_properties_remain_usable() {
     assert_eq!(registry.property(toggled, "north"), Some("true"));
 }
 
-/// Every state's saved name reads back as the same state; unknown properties and values
-/// keep defaults, and unknown blocks or unclosed brackets are rejected.
+/// Every canonical state round-trips. Invalid assignments must not select another state.
 #[test]
 fn state_names_round_trip() {
     let registry = register_panel("open", false).expect("panel registry");
@@ -100,11 +99,16 @@ fn state_names_round_trip() {
         registry.state_name(panel),
         "horizon:panel[east=false,north=false,open=false,south=false,west=false]"
     );
-    let open = registry
-        .state_by_name("horizon:panel[open=true,color=red,north=maybe]")
-        .expect("known block");
+    let open = registry.state_by_name("horizon:panel[open=true]").unwrap();
     assert_eq!(registry.property(open, "open"), Some("true"));
-    assert_eq!(registry.property(open, "north"), Some("false"));
+    for name in [
+        "horizon:panel[color=red]",
+        "horizon:panel[north=maybe]",
+        "horizon:panel[open]",
+        "horizon:panel[]",
+    ] {
+        assert_eq!(registry.state_by_name(name), None, "{name}");
+    }
     assert_eq!(registry.state_by_name("horizon:missing"), None);
     assert_eq!(registry.state_by_name("horizon:panel[open=true"), None);
 }

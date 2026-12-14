@@ -849,10 +849,10 @@ fn placed_water_spreads_on_its_fluid_tick() {
     }
     let source = IVec3::new(8, 20, 8);
     set(&mut app, source, water).unwrap();
-    // Each update now spans exactly one fluid delay of fixed steps, the last of which
-    // runs the ticks scheduled one delay before it.
+    // A quarter second becomes due on the eighth 30 Hz step. Advance
+    // one tick at a time so Bevy never clamps an entire wave to 250 ms.
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_millis(250),
+        voxel_core::DayTime::TICK,
     ));
     let level = |n: u8| {
         registry
@@ -860,13 +860,17 @@ fn placed_water_spreads_on_its_fluid_tick() {
             .unwrap()
     };
     let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
-    app.update();
+    for _ in 0..8 {
+        app.update();
+    }
     for side in sides {
         assert_eq!(get(&mut app, source + side), Some(level(1)), "{side}");
         assert_eq!(get(&mut app, source + side * 2), Some(BlockId::AIR));
     }
     // The cells written by that tick were scheduled for the next delay.
-    app.update();
+    for _ in 0..8 {
+        app.update();
+    }
     for side in sides {
         assert_eq!(get(&mut app, source + side * 2), Some(level(2)), "{side}");
     }

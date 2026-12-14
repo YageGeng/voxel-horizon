@@ -20,12 +20,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_state::{DayTime, GameState, PlayerId};
+use voxel_core::{DayTime, GameState, PlayerId};
 
 use crate::task::TaskOutcome;
 use crate::{ChunkCoord, ChunkData, EditedChunks, GenTask, Generator};
 use checkpoint::Checkpoint;
 use codec::ChunkCodec;
+use entities::EntitiesFile;
 pub use entities::WorldEntities;
 
 /// Capture players and world entities at the same simulation boundary as the chunk snapshot.
@@ -77,10 +78,18 @@ impl<R: Read + ?Sized> ReadLe for R {}
 /// Writes `bytes` to a temporary file beside `path`, flushes it to disk and renames it over
 /// `path`, so that a crash leaves either the old file or the new one.
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    replace_with(path, |file| Ok(file.write_all(bytes)?))
+}
+
+/// Publish a streamed file only after the entire replacement is durable.
+fn replace_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), SaveError>,
+) -> Result<(), SaveError> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(bytes)?;
+    write(&mut file)?;
     file.sync_all()?;
     std::fs::rename(&temporary, path)?;
     Ok(())
@@ -120,7 +129,7 @@ pub struct WorldSave {
     #[builder(default)]
     checkpoint: Option<Checkpoint>,
     #[builder(default)]
-    restored_entities: Option<entities::EntitiesFile>,
+    restored_entities: Option<EntitiesFile>,
     level: Level,
     regions: Arc<RegionStore>,
     registry: Arc<BlockRegistry>,
@@ -159,6 +168,7 @@ impl WorldSave {
     ) -> Result<Self, SaveError> {
         // A missing listing mirror must never allow replacing a committed world.
         if dir.join(Level::FILE).try_exists()?
+            || dir.join(EntitiesFile::FILE).try_exists()?
             || dir.join("checkpoint.json").try_exists()?
         {
             return Err(SaveError::Corrupt(format!(
@@ -167,6 +177,11 @@ impl WorldSave {
             )));
         }
         std::fs::create_dir_all(&dir)?;
+        // Publish the listing only after the initial world snapshot is complete.
+        replace_file(
+            &dir.join(EntitiesFile::FILE),
+            &serde_json::to_vec(&EntitiesFile::default())?,
+        )?;
         replace_file(
             &dir.join(Level::FILE),
             &serde_json::to_vec_pretty(level)?,
@@ -184,7 +199,7 @@ impl WorldSave {
     /// region files hold. Chunks are named against `registry`.
     ///
     /// # Errors
-    /// [`SaveError`] when `level.json` or a region file cannot be read, or the save format
+    /// [`SaveError`] when metadata, entities or a region cannot be read, or the save format
     /// differs from [`Level::VERSION`].
     pub fn open(
         dir: PathBuf,
@@ -196,18 +211,24 @@ impl WorldSave {
             .as_ref()
             .map_or_else(|| dir.clone(), |c| c.directory(&dir));
         let level = Level::read(&base)?;
-        let restored_entities = if let Some(c) = &checkpoint {
-            if !base.join("regions").is_dir() {
-                return Err(SaveError::Corrupt(
-                    "missing checkpoint regions".into(),
-                ));
-            }
-            Some(serde_json::from_slice(&std::fs::read(
-                dir.join(&c.entities),
-            )?)?)
-        } else {
-            None
-        };
+        if checkpoint.is_some() && !base.join("regions").is_dir() {
+            return Err(SaveError::Corrupt(
+                "missing checkpoint regions".into(),
+            ));
+        }
+        let path = base.join(EntitiesFile::FILE);
+        let restored_entities = std::fs::read(&path)
+            .map_err(SaveError::Io)
+            .and_then(|bytes| {
+                serde_json::from_slice(&bytes).map_err(SaveError::Json)
+            })
+            .inspect_err(|error| {
+                tracing::error!(
+                    "cannot open world entities at {}: {}",
+                    path.display(),
+                    error
+                );
+            })?;
         let regions = RegionStore::new(base.join("regions"));
         let saved = regions.scan()?;
         tracing::info!(
@@ -218,7 +239,7 @@ impl WorldSave {
         );
         let mut save = Self::builder()
             .checkpoint(checkpoint)
-            .restored_entities(restored_entities)
+            .restored_entities(Some(restored_entities))
             .dir(dir)
             .level(level)
             .regions(Arc::new(regions))

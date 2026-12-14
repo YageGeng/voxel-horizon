@@ -5,8 +5,8 @@ use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, SliderValue, ValueChange};
 use voxel_assets::Translations;
+use voxel_core::GameState;
 use voxel_render::{AutoProfile, ShaderProfile};
-use voxel_state::GameState;
 use voxel_world::SaveWorld;
 
 use super::controls::{CycleClick, SettingControl, ValueLabel};

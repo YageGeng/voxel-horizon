@@ -18,7 +18,6 @@ members = [
     "crates/voxel-render",
     "crates/voxel-scene",
     "crates/voxel-server",
-    "crates/voxel-state",
     "crates/voxel-ui",
     "crates/voxel-world",
     "crates/voxel-worldgen",
@@ -86,7 +85,6 @@ voxel-protocol = { path = "crates/voxel-protocol" }
 voxel-render = { path = "crates/voxel-render" }
 voxel-scene = { path = "crates/voxel-scene" }
 voxel-server = { path = "crates/voxel-server" }
-voxel-state = { path = "crates/voxel-state" }
 voxel-ui = { path = "crates/voxel-ui" }
 voxel-world = { path = "crates/voxel-world" }
 voxel-worldgen = { path = "crates/voxel-worldgen" }
@@ -102,6 +100,8 @@ opus-pure = "0.2.6"
 rodio = { version = "=0.22", default-features = false }
 sofar = { version = "0.4", default-features = false, features = ["dsp"] }
 wgpu-types = "=30"
+# The same syntax tree used by Bevy's WESL loader, for shader contract tests.
+wgsl-parse = { version = "0.6.0", features = ["wesl"] }
 
 # Math
 # Seeds the night sky's star layout; already in Bevy's dependency tree.

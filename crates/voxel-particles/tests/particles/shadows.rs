@@ -2,9 +2,9 @@
 use bevy::{
     camera::visibility::RenderLayers, light::NotShadowCaster, prelude::*,
 };
+use voxel_core::DayTime;
 use voxel_particles::MiningDebris;
 use voxel_render::DayTimeVisuals;
-use voxel_state::DayTime;
 use voxel_world::StreamingConfig;
 
 use super::{HOLD, Scene};
@@ -20,7 +20,8 @@ fn stone_fragments_receive_the_scene_sun_shadow() {
         .resource_mut::<StreamingConfig>()
         .max_in_flight = 4;
     let day = DayTime {
-        ticks: 8500,
+        // Keep the caster off screen in the 14:30 sun.
+        ticks: 29 * DayTime::HOUR / 2,
         advance: false,
     };
     let sun = day.sky_rotation() * Vec3::Y;

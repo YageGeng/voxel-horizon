@@ -6,9 +6,10 @@ use bevy::prelude::*;
 use wgpu_types::DeviceType;
 
 use super::{
-    AntiAliasing, AtmosphereOptions, ColoredLight, LightingOptions, Occlusion,
-    PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize, ShadowOptions,
-    ShaftQuality, SoftShadows, ToneMapper, WaterOptions, WaterReflections,
+    AntiAliasing, AtmosphereOptions, CloudQuality, ColoredLight,
+    HorizonDistance, LightingOptions, Occlusion, PostOptions, ShaderOptions,
+    ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality, SoftShadows,
+    ToneMapper, WaterOptions, WaterReflections,
 };
 
 /// A complete set of shader options, from integrated GPUs to the most capable cards.
@@ -69,6 +70,12 @@ impl ShaderProfile {
             ),
         };
         let rich = self != Self::Low;
+        let (clouds, horizon) = match self {
+            Self::Low => (CloudQuality::Flat, HorizonDistance::Short),
+            Self::Medium => (CloudQuality::Low, HorizonDistance::Medium),
+            Self::High => (CloudQuality::High, HorizonDistance::Long),
+            Self::Ultra => (CloudQuality::Ultra, HorizonDistance::VeryLong),
+        };
         let light_shafts = match self {
             Self::Low | Self::Medium => ShaftQuality::Off,
             Self::High => ShaftQuality::Low,
@@ -102,11 +109,17 @@ impl ShaderProfile {
             })
             .lighting(
                 LightingOptions::builder()
+                    .terrain(if rich {
+                        super::TerrainLighting::BlinnPhong
+                    } else {
+                        super::TerrainLighting::Lambertian
+                    })
                     .emission(rich)
                     .ambient(rich)
                     .occlusion(occlusion)
                     .colored_light(colored_light)
                     .held_light(rich)
+                    .local_shadows(matches!(self, Self::High | Self::Ultra))
                     .cave_brightness(1.0)
                     .build(),
             )
@@ -115,6 +128,8 @@ impl ShaderProfile {
                     .cave_fog(rich)
                     .morning_mist(rich)
                     .sun_glow(rich)
+                    .clouds(clouds)
+                    .horizon(horizon)
                     .light_shafts(light_shafts)
                     .fog_density(1.0)
                     .build(),
@@ -320,6 +335,12 @@ mod tests {
             assert_eq!(lighting.colored_light, colored, "{profile:?}");
             // Integrated GPUs keep the cheaper old cell light and no held light.
             let rich = profile != ShaderProfile::Low;
+            let material = if rich {
+                crate::TerrainLighting::BlinnPhong
+            } else {
+                crate::TerrainLighting::Lambertian
+            };
+            assert_eq!(lighting.terrain, material, "{profile:?}");
             assert_eq!(lighting.ambient, rich, "{profile:?}");
             assert_eq!(lighting.held_light, rich, "{profile:?}");
             assert!(

@@ -2,6 +2,7 @@
 use glam::IVec3;
 use std::path::Path;
 use voxel_assets::ContentRules;
+use voxel_block::BlockId;
 use voxel_chunk::{Biome, ChunkPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
@@ -16,38 +17,39 @@ fn pack() -> (ContentRules, WorldgenConfig) {
     (rules, config)
 }
 
-/// Revision-five sites cover all habitats on the shipping seed, including narrow reefs and ice caps.
+/// These sites cover all habitats on the shipping seed, including narrow reefs and ice caps.
 #[test]
 fn all_classes_are_reachable_in_one_world() {
     let (rules, config) = pack();
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
     let sites = [
-        (-5104, -5120),
-        (-3376, -5120),
-        (-3920, -5120),
-        (2896, -5120),
-        (4608, -5120),
-        (-5088, -5120),
-        (4496, -5120),
-        (-3600, -5120),
-        (-3712, -5120),
-        (-2240, -5008),
-        (-4096, -5120),
-        (-2480, -4640),
-        (-2096, -4784),
-        (3824, -5120),
-        (-5056, -5120),
-        (-2608, -5120),
-        (2544, -5120),
-        (-4864, -5120),
-        (-1392, -5120),
-        (1232, -5104),
-        (-4912, -5120),
-        (1712, -5120),
-        (2000, -5120),
-        (4720, -5120),
+        (-5120, -5120), // Plains
+        (-4912, -5120), // Forest
+        (-4032, -5120), // Desert
+        (-5104, -4752), // Snowy
+        (4704, -5120),  // IceCap
+        (-5088, -5104), // Taiga
+        (-5088, -4768), // Tundra
+        (-4176, -4640), // MixedForest
+        (-4208, -4640), // Meadow
+        (-2416, -5120), // Rainforest
+        (-4112, -5120), // Savanna
+        (-2512, -4688), // Badlands
+        (-2096, -4672), // RedCanyon
+        (240, -5104),   // Swamp
+        (-4944, -5120), // Wetland
+        (-5088, -5120), // RiverValley
+        (2400, -5088),  // Lake
+        (-4864, -5120), // ShallowOcean
+        (-1552, -4656), // DeepOcean
+        (-80, -5088),   // CoralReef
+        (-4720, -5104), // Beach
+        (-1952, -4976), // AlpineMeadow
+        (-224, -4656),  // RockyMountain
+        (-4384, 256),   // Glacier
     ];
     let mut water = std::collections::BTreeSet::new();
+    assert_eq!(sites.len(), Biome::ALL.len());
     for (biome, (x, z)) in Biome::ALL.into_iter().zip(sites) {
         assert_eq!(g.biome(x, z), biome, "at {x},{z}");
         water.insert(g.config().biome_colors.as_ref().unwrap()[biome].water);
@@ -119,13 +121,14 @@ fn invalid_chunk_coordinates_cannot_alias_a_real_biome_tile() {
     }
 }
 
-/// Check actual generated states in the arid patch that used to suppress every dead bush.
+/// Removing loose rock from the arid surface must leave the native dead bushes intact.
 #[test]
-fn badlands_contain_both_litter_and_dead_bushes() {
+fn badlands_keep_dead_bushes_without_loose_rock() {
     let (rules, config) = pack();
     let registry = &rules.blocks.0;
     let g = TerrainGenerator::new(config, registry).unwrap();
-    let (mut bushes, mut rocks) = (0, 0);
+    let mut bushes = 0;
+    let mut chunks = std::collections::HashMap::new();
     for z in -896..-832 {
         for x in 2880..2944 {
             if g.biome(x, z) != Biome::Badlands {
@@ -136,17 +139,22 @@ fn badlands_contain_both_litter_and_dead_bushes() {
                 g.surface_height(x, z) + 1,
                 z,
             ));
-            let id = g.generate(pos).get(local);
-            bushes += usize::from(
-                registry.property(id, "source_sprite") == Some("DeadBush"),
-            );
-            rocks += usize::from(registry.is_loose(id));
+            let id = chunks
+                .entry(pos)
+                .or_insert_with(|| g.generate(pos))
+                .get(local);
+            if id != BlockId::AIR {
+                assert_eq!(
+                    registry.property(id, "source_sprite"),
+                    Some("DeadBush"),
+                    "unexpected surface feature {} at ({x}, {z})",
+                    registry.state_name(id)
+                );
+                bushes += 1;
+            }
         }
     }
-    assert!(
-        bushes > 0 && rocks > bushes,
-        "bushes={bushes}, rocks={rocks}"
-    );
+    assert!(bushes > 0, "expected native dead bushes");
 }
 
 /// A red cliff is a stack of registered materials at absolute heights, including across
@@ -178,8 +186,8 @@ fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
     );
     let g = TerrainGenerator::new(config, registry).unwrap();
     for (x, z, biome) in [
-        (-2480, -4640, Biome::Badlands),
-        (-2096, -4784, Biome::RedCanyon),
+        (-2512, -4688, Biome::Badlands),
+        (-2096, -4672, Biome::RedCanyon),
     ] {
         assert_eq!(g.biome(x, z), biome);
         let top = g.surface_height(x, z);
@@ -246,5 +254,122 @@ fn dry_habitats_have_no_isolated_columns() {
                 }
             }
         }
+    }
+}
+
+/// Tiles share the exact height, water and material with their neighbors and the near field.
+/// Sampling the far skyline must not create a stack of authoritative chunks.
+#[test]
+fn horizon_matches_near_terrain_on_both_sides_of_a_negative_seam() {
+    use glam::IVec2;
+    use voxel_worldgen::DistantTile;
+    let (rules, config) = pack();
+    let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
+    let key = IVec2::new(-5, 2);
+    let left = g.distant_tile(key).unwrap();
+    let right = g.distant_tile(key + IVec2::X).unwrap();
+    let below = g.distant_tile(key + IVec2::Y).unwrap();
+    let side = DistantTile::SIDE;
+    for (l, r) in left
+        .points
+        .chunks_exact(side)
+        .zip(right.points.chunks_exact(side))
+    {
+        assert_eq!(l.last(), r.first());
+    }
+    assert_eq!(
+        left.points.chunks_exact(side).last(),
+        below.points.chunks_exact(side).next()
+    );
+    let origin = key * DistantTile::SIZE;
+    for (i, point) in left.points.iter().enumerate() {
+        let p = origin
+            + IVec2::new((i % side) as i32, (i / side) as i32)
+                * DistantTile::STEP;
+        let (surface, biome) = g.habitat_at(p.x, p.y);
+        assert_eq!(point.biome, biome);
+        assert_eq!(
+            point.height,
+            surface
+                .water
+                .map_or(surface.ground, |(_, h)| h.max(surface.ground))
+        );
+    }
+    assert!(g.resident_tile((origin.x / 32, origin.y / 32)).is_none());
+    assert!(g.distant_tile(IVec2::splat(i32::MAX)).is_none());
+    assert!(
+        g.distant_tile(IVec2::splat(i32::MIN / DistantTile::SIZE))
+            .is_some()
+    );
+    assert!(
+        g.distant_tile(IVec2::splat(i32::MAX / DistantTile::SIZE))
+            .is_some()
+    );
+}
+
+/// All shipped species must appear in the landscape. Follow one tree per
+/// species across the LOD boundary and compare registry identities, not colours.
+#[test]
+fn horizon_uses_the_same_root_species_as_voxel_woodland() {
+    use glam::IVec2;
+    use voxel_worldgen::DistantTile;
+    let (rules, config) = pack();
+    let blocks = &rules.blocks.0;
+    let g = TerrainGenerator::new(config, blocks).unwrap();
+    let families = &g.config().blocks.woodland;
+    let mut visited = std::collections::BTreeSet::new();
+    // A coast, a boreal grove, wetlands and mixed woodland on the shipped seed.
+    for (x, z) in [(-10, -7), (-15, -10), (8, -5), (-1, -18)] {
+        let key = IVec2::new(x, z);
+        let origin = key * DistantTile::SIZE;
+        let tile = g.distant_tile(key).unwrap();
+        for tree in tile.trees {
+            assert!((0..DistantTile::SIZE).contains(&tree.base.x));
+            assert!((0..DistantTile::SIZE).contains(&tree.base.z));
+            let log = &blocks.block_of(tree.bark).name;
+            let name = log.path().strip_suffix("_log").expect("species log");
+            let pair = &families[name];
+            assert_eq!(*log, pair.log);
+            assert_eq!(blocks.block_of(tree.leaves).name, pair.leaves);
+            assert_eq!(blocks.block_of(tree.cap).name, pair.leaves);
+            if visited.insert(name) {
+                let p = tree.base + IVec3::new(origin.x, 0, origin.y);
+                let (chunk, local) = ChunkPos::from_world(p);
+                assert_eq!(
+                    g.generate(chunk).get(local),
+                    tree.bark,
+                    "{name} at {p}"
+                );
+            }
+        }
+    }
+    assert_eq!(visited, families.keys().map(String::as_str).collect());
+}
+
+/// Fail an invalid pack before any background worker could generate wrong drops.
+#[test]
+fn incomplete_or_aliased_species_cannot_fall_back_to_oak() {
+    let (rules, config) = pack();
+    let mut missing = config.clone();
+    missing.blocks.woodland.remove("larch");
+    let mut shared_log = config.clone();
+    shared_log.blocks.woodland.get_mut("pine").unwrap().log =
+        config.blocks.woodland["oak"].log.clone();
+    let mut shared_foliage = config.clone();
+    shared_foliage
+        .blocks
+        .woodland
+        .get_mut("cherry")
+        .unwrap()
+        .leaves = config.blocks.woodland["oak"].leaves.clone();
+    for (bad, reason) in [
+        (missing, "woodland.larch"),
+        (shared_log, "oak_log"),
+        (shared_foliage, "oak_leaves"),
+    ] {
+        let err = TerrainGenerator::new(bad, &rules.blocks.0)
+            .err()
+            .expect("reject ambiguous tree material");
+        assert!(err.to_string().contains(reason), "{err}");
     }
 }

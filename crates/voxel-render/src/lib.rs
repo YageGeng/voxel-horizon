@@ -1,7 +1,6 @@
 //! Voxel rendering: block and item materials, mesh conversion, the sky, shader options with
 //! post-processing and eye adaptation.
 
-mod biome_map;
 mod classic;
 mod environment;
 mod lighting;
@@ -10,17 +9,18 @@ mod mesh;
 mod mining;
 mod options;
 mod pipeline;
+mod terrain_map;
 mod water;
 
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
-use voxel_state::{DayTime, GameState};
+use voxel_core::{DayTime, GameState};
 
-pub use biome_map::{BiomeMap, BiomeWindow};
 pub use classic::ClassicView;
 pub use environment::{
-    BorderFog, CameraEnvironment, DayTimeVisuals, Daylight, EyeAdaptation,
-    FogBuffer, FogSettings, HeightLayer, SkyFrame, SkyLight, TerrainFog,
+    BorderFog, CameraEnvironment, CameraPose, DayTimeVisuals, Daylight,
+    EyeAdaptation, FogBuffer, FogSettings, HeightLayer, SkyFrame, SkyLight,
+    TerrainFog, WeatherFrame,
 };
 pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
@@ -36,13 +36,15 @@ pub use mesh::{
 };
 pub use mining::{CrackTarget, MiningCracks};
 pub use options::{
-    AntiAliasing, AtmosphereOptions, AutoProfile, Choices, ColoredLight,
-    LightingOptions, Occlusion, OptionDomain, OptionValue, PostOptions,
-    ShaderOption, ShaderOptions, ShaderProfile, ShadowCascades, ShadowMapSize,
-    ShadowOptions, ShaftQuality, SoftShadows, ToneMapper, UnknownProfile,
-    WaterOptions, WaterReflections,
+    AntiAliasing, AtmosphereOptions, AutoProfile, Choices, CloudQuality,
+    ColoredLight, HorizonDistance, LightingOptions, Occlusion, OptionDomain,
+    OptionValue, PostOptions, ShaderOption, ShaderOptions, ShaderProfile,
+    ShadowCascades, ShadowMapSize, ShadowOptions, ShaftQuality, SoftShadows,
+    TerrainLighting, ToneMapper, UnknownProfile, WaterOptions,
+    WaterReflections,
 };
 pub use pipeline::{LightShafts, ScaledFrame};
+pub use terrain_map::{BiomeMap, BiomeWindow, HeightMap, HeightPatch};
 pub use water::{
     WaterCaustics, WaterGpu, WaterPixelEstimates, WaterRegion,
     WaterSceneBindings,
@@ -55,6 +57,10 @@ pub enum RenderSet {
     Materials,
     /// Publish the shared visual clock after gameplay and before lighting consumers.
     Sky,
+    /// Sample local weather after the solar clock and before any lighting passes.
+    Weather,
+    /// Resolve hand sources before local shadow views and transforms are updated.
+    Hands,
     /// Adapts world cameras' exposure to the light around their eye; systems that report
     /// that light run before it.
     Exposure,
@@ -73,7 +79,7 @@ impl Plugin for VoxelRenderPlugin {
     fn build(&self, app: &mut App) {
         // Terrain colors use subresource writes after the initial texture allocation.
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            biome_map::upload::register(render);
+            terrain_map::upload::register(render);
         }
         bevy::shader::load_shader_library!(app, "biome_grid.wesl");
         bevy::shader::load_shader_library!(app, "cell_light.wesl");
@@ -83,9 +89,12 @@ impl Plugin for VoxelRenderPlugin {
         bevy::shader::load_shader_library!(app, "voxel_biome.wesl");
         bevy::shader::load_shader_library!(app, "water_normals.wesl");
         bevy::shader::load_shader_library!(app, "water_optics.wesl");
+        bevy::shader::load_shader_library!(app, "water_sharing.wesl");
         bevy::shader::load_shader_library!(app, "water_surface.wesl");
+        bevy::shader::load_shader_library!(app, "weather_sky.wesl");
         app.add_plugins((
             MaterialPlugin::<VoxelMaterial>::default(),
+            MaterialPlugin::<environment::CloudLayer>::default(),
             classic::ClassicPlugin,
             mining::MiningOverlayPlugin,
             water::WaterPlugin,
@@ -94,8 +103,14 @@ impl Plugin for VoxelRenderPlugin {
             options::ShaderOptionsPlugin,
             lighting::LightingPlugin,
         ))
+        .add_systems(
+            OnEnter(GameState::InGame),
+            environment::CloudLayer::spawn.after(RenderSet::Materials),
+        )
         .init_resource::<DayTime>()
         .init_resource::<SkyFrame>()
+        .init_resource::<WeatherFrame>()
+        .configure_sets(PostUpdate, RenderSet::Weather.after(RenderSet::Sky))
         .add_systems(
             OnEnter(GameState::InGame),
             (
@@ -109,7 +124,7 @@ impl Plugin for VoxelRenderPlugin {
             PostUpdate,
             // Network and local simulation both publish the authoritative time before this.
             // Standalone renderers can also supply a fixed time without a game state.
-            SkyFrame::update.in_set(RenderSet::Sky),
+            (SkyFrame::update, CameraPose::update).in_set(RenderSet::Sky),
         )
         .add_systems(
             PostUpdate,
@@ -117,12 +132,14 @@ impl Plugin for VoxelRenderPlugin {
             (
                 Daylight::light.run_if(
                     resource_changed::<SkyFrame>
+                        .or_eager(resource_changed::<WeatherFrame>)
                         .or_eager(any_match_filter::<Added<DirectionalLight>>)
                         .or_eager(resource_exists_and_changed::<ShaderOptions>),
                 ),
                 SkyLight::follow.run_if(
                     resource_exists::<SkyLight>.and_then(
                         resource_changed::<SkyFrame>
+                            .or_eager(resource_changed::<WeatherFrame>)
                             .or_eager(
                                 resource_exists_and_changed::<ShaderOptions>,
                             )
@@ -130,12 +147,13 @@ impl Plugin for VoxelRenderPlugin {
                     ),
                 ),
                 environment::SkyDome::follow,
+                environment::CloudLayer::follow,
                 environment::VoidSkirt::follow
                     .run_if(resource_exists::<FogSettings>.and_then(
                         any_with_component::<environment::VoidSkirt>,
                     )),
             )
-                .after(RenderSet::Sky)
+                .after(RenderSet::Weather)
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::InGame)),
         )

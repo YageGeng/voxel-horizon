@@ -4,7 +4,7 @@ use super::*;
 use std::sync::{Arc, OnceLock};
 // Capacity-aware queues keep terrain bursts from starving control traffic.
 use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
-use voxel_protocol::{decode_frame, encode_frame};
+use voxel_protocol::{WireMessage, decode_frame, encode_frame};
 
 enum Frame {
     // Local terrain shares immutable chunks. All other messages retain their wire semantics.
@@ -23,6 +23,20 @@ struct End {
 impl End {
     /// Limits work per poll even if producers refill the queue.
     const POLL_BUDGET: usize = 256;
+
+    /// Both directions reserve space before encoding. A failed encoder
+    /// drops its permit and leaves the channel available for the next frame.
+    fn control(&self, message: &impl WireMessage) -> Result<(), NetError> {
+        if self.close.get().is_some() {
+            return Err(NetError::Disconnected);
+        }
+        let permit = self.tx.try_reserve().map_err(|error| match error {
+            TrySendError::Full(_) => NetError::Full,
+            TrySendError::Closed(_) => NetError::Disconnected,
+        })?;
+        permit.send(Frame::Control(encode_frame(message)?));
+        Ok(())
+    }
 
     /// Enqueues an encoded frame without stalling either simulation.
     fn send(&self, frame: Frame) -> Result<(), NetError> {
@@ -170,8 +184,15 @@ impl NetServer for LocalServer {
         conn: ConnectionId,
         message: ControlS2C,
     ) -> Result<(), NetError> {
-        self.peer(conn)?
-            .send(Frame::Control(encode_frame(&message)?))
+        self.send_control_ref(conn, &message)
+    }
+    /// Reserve the bounded channel before encoding a grid or large inventory.
+    fn send_control_ref(
+        &mut self,
+        conn: ConnectionId,
+        message: &ControlS2C,
+    ) -> Result<(), NetError> {
+        self.peer(conn)?.control(message)
     }
     /// Queues an independently framed bulk transfer.
     fn send_stream_ref(
@@ -238,10 +259,17 @@ impl NetClient for LocalClient {
     }
     /// Queues a client control frame.
     fn send_control(&mut self, message: ControlC2S) -> Result<(), NetError> {
+        self.send_control_ref(&message)
+    }
+    /// Do not clone pending model settings while the receiver is busy.
+    fn send_control_ref(
+        &mut self,
+        message: &ControlC2S,
+    ) -> Result<(), NetError> {
         self.0
             .as_ref()
             .ok_or(NetError::Disconnected)?
-            .send(Frame::Control(encode_frame(&message)?))
+            .control(message)
     }
     /// Queues a bounded pose update.
     fn send_datagram(&mut self, message: DatagramC2S) -> Result<(), NetError> {

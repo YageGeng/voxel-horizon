@@ -41,13 +41,13 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::{BlockTextures, TextureArrayBuilder};
 use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
+use voxel_core::GameState;
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
 use voxel_render::{
     CameraEnvironment, Daylight, FogBuffer, MeshBuffersExt, SkyLight,
     TerrainFog, VoxelFeatures, VoxelMaterial, VoxelMaterials,
     VoxelRenderPlugin, WaterFeatures, WaterOptions, WaterRegion,
 };
-use voxel_state::GameState;
 
 /// Palette index of the fixture's unshaded white paint; index zero is shaded white.
 const UNSHADED: u16 = 1;

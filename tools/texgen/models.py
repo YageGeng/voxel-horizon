@@ -1,5 +1,4 @@
-"""Element models of the tool templates (smooth curves from any-angle segments and cord lashing)
-and of hafted flint tools, loose stones and fallen branches.
+"""Element models for tool templates with segmented curves and cord lashing.
 
 Tools lie in the XY plane centred on z = 8 with the haft along 45 degrees, so the inherited
 `item/handheld` poses still fit. Units are 1/16 block. Blockbench can open the output but
@@ -11,7 +10,6 @@ import json
 import math
 import os
 
-import knapping
 from canvas import EDGE
 
 # Texels per model unit; a UV unit is EDGE / 16 texels, and UVs beyond 16 tile.
@@ -197,19 +195,6 @@ class Template:
         for o in wraps:
             self.part(at(j, HAFT, o), HAFT, .45, wrap_size, wrap_size, "binding")
 
-    def flake(self, part, joint, socket, scale, turn):
-        """Fits the original knapped surface at its socket and rotates the whole flake about the joint."""
-        x, y = at(joint, HAFT, GRIP_SHIFT)
-        for strip in knapping.flake_elements(part, "#head"):
-            # The socket is measured on the original ten-cell grid, from its lower left.
-            for bound in ("from", "to"):
-                u, v, z = strip[bound]
-                strip[bound] = [r(x + (u - socket[0] * knapping.CELL) * scale),
-                                r(y + (v - socket[1] * knapping.CELL) * scale), r(8 + (z - 8) * scale)]
-            if turn:
-                strip["rotation"] = {"origin": [r(x), r(y), 8], "axis": "z", "angle": turn}
-            self.elements.append(strip)
-
     def to_json(self, head=None, display=DISPLAY):
         """The model file, one element per block of lines and one face per line."""
         c = functools.partial(json.dumps, separators=(", ", ": "))
@@ -275,95 +260,6 @@ def shovel():
     return t
 
 
-# Each socket sits on a retained cell of its knapping pattern. Length is the
-# haft up to the socket; turn orients the cutting edge relative to the grip.
-FLINT_MOUNTS = {
-    # part             length, socket X/Y, flake scale, turn about the socket
-    "axe_head":        (18.0, (3.5, 5.0), .69, ACROSS),
-    "pickaxe_head":    (19.5, (5.0, 7.5), .90, HAFT - 90),
-    "shovel_head":     (16.0, (5.0, 2.0), .76, HAFT - 90),
-    "knife_blade":     (8.2, (2.3, 2.2), .67, 0),
-    "hoe_head":        (17.5, (7.4, 3.6), .76, HAFT - 90),
-}
-
-# Knives have a shorter butt; hoes use a slightly smaller scale so their broad head fits comfortably.
-FLINT_DISPLAYS = {
-    "knife_blade": hand_display(.55, .62, tp_grip=4.5, fp_grip=2.0),
-    "hoe_head": hand_display(.42, .48),
-}
-
-
-def hafted(part):
-    """Joins a knapped part and a wooden haft, keeping every tool's butt in the same grip."""
-    length, socket, scale, turn = FLINT_MOUNTS[part]
-    butt = (-1.0, -1.0)
-    joint = at(butt, HAFT, length)
-    t = Template()
-    t.haft(length, at(butt, HAFT, length / 2))
-    t.flake(part, joint, socket, scale, turn)
-    t.lashing(joint, 3.2, 1.9, (-1.6, -2.3), 1.85)
-    return t
-
-
-# Loose stones, in model units, with a turn about Y in Minecraft's block angles.
-LOOSE = {
-    # Three rounded pebbles of different sizes, big enough to spot in grass.
-    "rock": [([3, 0, 4], [9, 2.5, 9], 22.5), ([9, 0, 7.5], [13, 2, 11.5], 0.0),
-             ([5, 0, 10], [8.5, 1.6, 13], -22.5)],
-    # Two thin angular flakes.
-    "flint": [([3.5, 0, 5], [10, 1.2, 9], 22.5), ([8, 0, 8.5], [12.5, 1, 12.5], -22.5)],
-}
-
-# A broken, tapering branch. The three segments meet at the fork near (8.5, 0, 8.5).
-BRANCH = [([6.25, 0, 1.9], [8.65, 1.9, 9.95], 22.5),
-          ([9.55, 0.15, 8.25], [11.2, 1.6, 13.65], 45.0),
-          ([6.8, 0.35, 7.05], [8.05, 1.55, 13.05], -22.5)]
-
-
-def loose_element(lo, hi, angle, surface):
-    """One box lying on the ground with `surface` mapped straight onto every side."""
-    (x0, y0, z0), (x1, y1, z1) = lo, hi
-    uv = {"up": [x0, z0, x1, z1], "down": [x0, z0, x1, z1],
-          "north": [x0, 16 - y1, x1, 16 - y0], "south": [x0, 16 - y1, x1, 16 - y0],
-          "east": [z0, 16 - y1, z1, 16 - y0], "west": [z0, 16 - y1, z1, 16 - y0]}
-    faces = {side: {"uv": [r(v) for v in uv[side]], "texture": surface} for side in SIDES}
-    if y0 == 0:
-        faces["down"]["cullface"] = "down"
-    el = {"from": [r(v) for v in lo], "to": [r(v) for v in hi], "faces": faces}
-    if angle:
-        centre = [r((x0 + x1) / 2), r(y0), r((z0 + z1) / 2)]
-        el["rotation"] = {"origin": centre, "axis": "y", "angle": angle}
-    return el
-
-
-def loose(name):
-    """Bakes a loose stone's pebbles or flakes in its own texture."""
-    return {"ambientocclusion": False,
-            "textures": {"particle": "#stone", "stone": f"horizon:block/{name}"},
-            "elements": [loose_element(lo, hi, angle, "#stone") for lo, hi, angle in LOOSE[name]]}
-
-
-def fallen_branch():
-    """Bakes the fallen branch with its bark aligned to each segment."""
-    elements = []
-    for lo, hi, angle in BRANCH:
-        el = loose_element(lo, hi, angle, "#bark")
-        faces = el["faces"]
-        (x0, y0, z0), (x1, y1, z1) = lo, hi
-        # Wrap the bark around the top edges, keeping its vertical grain along local Z.
-        height = y1 - y0
-        for side, u, turn in (("east", x1, 90), ("west", x0 - height, 270)):
-            faces[side].update(uv=[r(u), r(z0), r(u + height), r(z1)], rotation=turn)
-        # Snapped ends expose the pale heartwood.
-        for end in ("north", "south"):
-            faces[end] = {"uv": [7, 7, r(7 + x1 - x0), r(7 + y1 - y0)], "texture": "#end"}
-        elements.append(el)
-    return {"ambientocclusion": False,
-            "textures": {"particle": "#bark", "bark": "horizon:block/trunk_side",
-                         "end": "horizon:block/trunk_top"},
-            "elements": elements}
-
-
 # Flat sprites held like tools (a stick): vanilla-sized grip, shifted for a sprite's shorter butt.
 SPRITE_DISPLAY = hand_display(.62, .68, tp_grip=5.0, fp_grip=2.5)
 
@@ -399,9 +295,8 @@ def torch():
         "  }", "}"]) + "\n"
 
 
-def write(items, blocks):
-    """Writes the held-sprite parent, torch display, tool templates, hafted tools, loose stones
-    and fallen branches."""
+def write(items):
+    """Write the held-sprite parent, torch display and tool templates."""
     with open(os.path.join(items, "handheld.json"), "w") as out:
         out.write(handheld())
     with open(os.path.join(items, "torch.json"), "w") as out:
@@ -409,14 +304,3 @@ def write(items, blocks):
     for name, build in (("pickaxe", pickaxe), ("axe", axe), ("shovel", shovel)):
         with open(os.path.join(items, f"template_{name}.json"), "w") as out:
             out.write(build().to_json())
-    for part in FLINT_MOUNTS:
-        tool = part.partition("_")[0]
-        display = {**DISPLAY, **FLINT_DISPLAYS.get(part, {})}
-        with open(os.path.join(items, f"flint_{tool}.json"), "w") as out:
-            out.write(hafted(part).to_json("horizon:block/flint", display))
-    models = {name: loose(name) for name in LOOSE}
-    models["fallen_branch"] = fallen_branch()
-    for name, model in models.items():
-        with open(os.path.join(blocks, f"{name}.json"), "w") as out:
-            json.dump(model, out, indent=2)
-            out.write("\n")

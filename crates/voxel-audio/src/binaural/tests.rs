@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::state::app::StatesPlugin;
 use voxel_assets::SoundClip;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use super::*;
 use crate::{
@@ -142,6 +142,37 @@ fn measured_filters_encode_elevation_and_front_back() {
     assert!((distant / front - 1. / 16.).abs() < 1e-4);
 }
 
+/// A distant thunder front keeps its gain when the camera moves far from the origin.
+#[test]
+fn distant_bearing_follows_rotation_without_distance_attenuation() {
+    let mut scene = Scene::new(WIND);
+    let sample = |scene: &mut Scene| {
+        let stereo: Vec<_> = scene
+            .play(SoundPosition::Direction(Vec3::X * 328.), 1., false)
+            .take(3072)
+            .collect();
+        (ear_response(&stereo, 0).0, ear_response(&stereo, 1).0)
+    };
+    let base = sample(&mut scene);
+    let listener = scene.listener;
+    scene
+        .app
+        .world_mut()
+        .entity_mut(listener)
+        .insert(Transform::from_xyz(-5833., 18., 2849.));
+    let moved = sample(&mut scene);
+    assert!(base.0 > 0. && base.1 > base.0);
+    assert!((moved.1 / base.1 - 1.).abs() < 1e-4);
+    scene
+        .app
+        .world_mut()
+        .get_mut::<Transform>(listener)
+        .unwrap()
+        .rotate_y(std::f32::consts::PI);
+    let turned = sample(&mut scene);
+    assert!(turned.0 > turned.1);
+}
+
 /// The same live stream swaps ears when the listener turns and when its owner moves, across dry loops.
 #[test]
 fn moving_emitter_and_turning_listener_steer_the_existing_loop() {
@@ -243,6 +274,7 @@ fn radial_motion_updates_only_the_distance_fader() {
         .unwrap();
     let emitter = SpatialEmitter {
         dry: DrySound::new(&scene.clip, clip, true),
+        direction: None,
         pitch: 1.,
     };
     let profile = world.resource::<HrtfProfile>();

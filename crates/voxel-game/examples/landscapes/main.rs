@@ -7,16 +7,18 @@ use bevy::{
 };
 use std::{collections::VecDeque, path::PathBuf};
 use voxel_avatar::HidePlayerAvatar;
+use voxel_core::{DayTime, GameState, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::{PlayerSet, SpectatorCamera};
 use voxel_render::ShaderProfile;
-use voxel_scene::StreamingQueues;
-use voxel_state::{DayTime, GameState, WorldSeed};
+use voxel_scene::{HorizonCoverage, StreamingQueues, WeatherPreset};
 use voxel_world::{StreamingAnchor, StreamingConfig};
 
 /// Each entry describes a fixed camera position, target, and sun time for the reference seed.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, typed_builder::TypedBuilder)]
 struct Shot {
+    #[builder(default)]
+    weather: Option<voxel_core::WeatherKind>,
     name: String,
     ticks: u64,
     view: [[f32; 3]; 2],
@@ -41,6 +43,7 @@ impl Album {
         album: Res<'_, Self>,
         mut keys: ResMut<'_, ButtonInput<KeyCode>>,
         mut time: ResMut<'_, DayTime>,
+        mut weather: ResMut<'_, WeatherPreset>,
         mut camera: Query<
             '_,
             '_,
@@ -60,6 +63,7 @@ impl Album {
         }
         keys.release(KeyCode::F4);
         time.ticks = shot.ticks;
+        weather.set_if_neq(WeatherPreset(shot.weather));
         let [eye, target] = shot.view.map(Vec3::from_array);
         *transform =
             Transform::from_translation(eye).looking_at(target, Vec3::Y);
@@ -70,6 +74,7 @@ impl Album {
         mut album: ResMut<'_, Self>,
         mut commands: Commands<'_, '_>,
         queues: StreamingQueues<'_, '_>,
+        horizon: Res<'_, HorizonCoverage>,
         mut exit: MessageWriter<'_, AppExit>,
         mut ui: Query<'_, '_, &mut Visibility, With<Node>>,
     ) {
@@ -83,7 +88,10 @@ impl Album {
             }
             return;
         }
-        if queues.generation() != (0, 0) || queues.mesh() != (0, 0) {
+        if horizon.pending != 0
+            || queues.generation() != (0, 0)
+            || queues.mesh() != (0, 0)
+        {
             album.settled = 0;
             return;
         }

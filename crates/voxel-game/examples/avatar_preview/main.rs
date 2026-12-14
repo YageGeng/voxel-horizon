@@ -1,7 +1,7 @@
 //! Captures preview screenshots of the player avatar: third-person front, side and back views,
 //! walking forward and backward, sprinting, tool swings and swimming, the same body seen
-//! from its eyes, a torch held, placed and stored in the off hand, loose stones picked up
-//! and held, the player model screen, the animation roulette with its config panel, an
+//! from its eyes, a torch held, placed and stored in the off hand, the player model
+//! screen, the animation roulette with its config panel, an
 //! extra animation and the bow switch.
 //!
 //! `cargo run -p voxel-game --release --example avatar_preview -- <out-dir> [--fov=60]
@@ -12,9 +12,6 @@
 //! Runs gameplay with fixed frame deltas on a small stage above the fixed-seed spawn. Exits
 //! with an error unless every requested PNG was written.
 
-mod knapping;
-
-use knapping::KnapDriver;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -26,14 +23,13 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::Items;
 use voxel_avatar::{AvatarLibrary, AvatarRoot};
-use voxel_block::BlockId;
+use voxel_core::{GameState, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::{
     HotbarSelection, Inventory, Item, LocalPlayer, Look, PhysicsPos, Player,
     PlayerCamera, PlayerSet, PlayerView,
 };
 use voxel_render::CameraEnvironment;
-use voxel_state::{GameState, WorldSeed};
 use voxel_ui::GameSettings;
 use voxel_world::{ReadVoxels, StreamingStats, VoxelWorld};
 
@@ -73,26 +69,8 @@ enum Act {
     SwingOffhand(usize),
     /// Holds the pickaxe and places the off hand's torch on the wall.
     PlaceOff,
-    /// Looks down at a rock and a flint lying beside the player's feet.
-    Stones,
-    /// Picks up the rock; captured as the hand reaches.
-    PickUp,
-    /// Stands holding flint in both hands.
-    Flint,
-    /// Opens the inventory with a torch in the off hand and flint and rock in the bag.
+    /// Open the inventory with a torch in the off hand.
     OpenInventory,
-    /// Holds flint in both hands under the open sky, where the knapping hint shows.
-    KnapHint,
-    /// Right-clicks the sky and shows the recipe list.
-    KnapPicker,
-    /// Picks the first recipe with half the flake knocked off.
-    KnapHalf,
-    /// As [`Act::KnapHalf`], captured as a blow lands.
-    KnapStrike,
-    /// As [`Act::KnapHalf`], seen by the orbit camera in the rear view.
-    KnapThird,
-    /// Finishes a flake and opens the inventory to show the result.
-    KnapDone,
     /// Opens the player model screen, which turns the camera to face the player.
     ModelScreen,
     /// Opens the animation roulette.
@@ -103,21 +81,6 @@ enum Act {
     Extra(&'static str),
     /// Stands with the built-in model's bow switched off.
     BowOff,
-}
-
-impl Act {
-    /// Whether the shot knaps, holding flint in both hands with the eyes on the sky.
-    const fn knaps(self) -> bool {
-        matches!(
-            self,
-            Self::KnapHint
-                | Self::KnapPicker
-                | Self::KnapHalf
-                | Self::KnapStrike
-                | Self::KnapThird
-                | Self::KnapDone
-        )
-    }
 }
 
 impl Act {
@@ -146,8 +109,8 @@ const PICKAXE: usize = 0;
 const AXE: usize = 1;
 const SHOVEL: usize = 2;
 const STONE: usize = 3;
-/// The first of the two hotbar slots the loose-stone shots stock; a picked-up rock lands here.
-const LOOSE: usize = 4;
+/// The first unstocked slot keeps the main hand empty for menu shots.
+const EMPTY: usize = 4;
 
 /// Every preview, in capture order.
 const SHOTS: &[Shot] = &[
@@ -303,54 +266,9 @@ const SHOTS: &[Shot] = &[
         act: Act::PlaceOff,
     },
     Shot {
-        name: "fp-stones",
-        lens: Lens::First,
-        act: Act::Stones,
-    },
-    Shot {
-        name: "fp-pickup-rock",
-        lens: Lens::First,
-        act: Act::PickUp,
-    },
-    Shot {
-        name: "fp-flint-both",
-        lens: Lens::First,
-        act: Act::Flint,
-    },
-    Shot {
         name: "inventory-offhand",
         lens: Lens::First,
         act: Act::OpenInventory,
-    },
-    Shot {
-        name: "fp-knap-hint",
-        lens: Lens::First,
-        act: Act::KnapHint,
-    },
-    Shot {
-        name: "fp-knap-picker",
-        lens: Lens::First,
-        act: Act::KnapPicker,
-    },
-    Shot {
-        name: "fp-knap-half",
-        lens: Lens::First,
-        act: Act::KnapHalf,
-    },
-    Shot {
-        name: "fp-knap-strike",
-        lens: Lens::First,
-        act: Act::KnapStrike,
-    },
-    Shot {
-        name: "tp-knap",
-        lens: Lens::Orbit(-30.),
-        act: Act::KnapThird,
-    },
-    Shot {
-        name: "inventory-knapped",
-        lens: Lens::First,
-        act: Act::KnapDone,
     },
 ];
 
@@ -379,18 +297,13 @@ struct Progress {
     frame: u32,
 }
 
-/// The stage: its origin and what the off-hand and stone shots hold.
+/// The preview stage and the item used for off-hand shots.
 #[derive(Resource)]
 struct Stage {
     /// The floor cell under the player's start.
     at: IVec3,
     /// The torch the off-hand shots hold.
     torch: Item,
-    /// Loose stones: their items and how they lie on the ground.
-    rock: Item,
-    flint: Item,
-    rock_block: BlockId,
-    flint_block: BlockId,
 }
 
 /// The free camera used for orbit shots.
@@ -440,18 +353,7 @@ fn main() -> AppExit {
         }
     }
     let mut app = App::new();
-    app.add_plugins(GamePlugin)
-        .init_resource::<knapping::ChipFrame>()
-        .add_observer(knapping::ChipFrame::observe);
-    if !shots.is_empty() && shots.iter().all(|shot| shot.act.knaps()) {
-        // The close-up stage and its surrounding landscape fit inside the smallest game view.
-        app.world_mut()
-            .resource_mut::<voxel_world::StreamingConfig>()
-            .radius = 4;
-        app.world_mut()
-            .resource_mut::<GameSettings>()
-            .render_distance = 4;
-    }
+    app.add_plugins(GamePlugin);
     if let Some(degrees) = fov {
         app.world_mut().resource_mut::<GameSettings>().fov = degrees;
     }
@@ -466,8 +368,8 @@ fn main() -> AppExit {
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_secs_f64(1. / 60.),
         ))
-        .insert_resource(voxel_state::DayTime {
-            ticks: voxel_state::DayTime::TUNED,
+        .insert_resource(voxel_core::DayTime {
+            ticks: voxel_core::DayTime::TUNED,
             advance: false,
         })
         .insert_resource(Plan { out, shots })
@@ -520,22 +422,12 @@ impl Stage {
         let at = pos.curr.floor().as_ivec3() + 8 * IVec3::Y;
         let registry = terrain.registry();
         let state = |name: &str| registry.state_by_name(name);
-        let (
-            Some(planks),
-            Some(stone),
-            Some(water),
-            Some(air),
-            Some(rock_block),
-            Some(flint_block),
-        ) = (
-            state("planks"),
+        let (Some(planks), Some(stone), Some(water), Some(air)) = (
+            state("oak_planks"),
             state("stone"),
             state("water"),
             state("air"),
-            state("rock"),
-            state("flint"),
-        )
-        else {
+        ) else {
             tracing::error!("preview stage blocks are missing");
             exit.write(AppExit::error());
             return;
@@ -592,11 +484,9 @@ impl Stage {
             ("stone", 9),
         ]
         .map(|(name, count)| Some((item(name)?, count)));
-        let (Some(stock), Some(torch), Some(rock), Some(flint)) = (
+        let (Some(stock), Some(torch)) = (
             stock.into_iter().collect::<Option<Vec<_>>>(),
             item("horizon:torch"),
-            item("horizon:rock"),
-            item("horizon:flint"),
         ) else {
             exit.write(AppExit::error());
             return;
@@ -619,22 +509,9 @@ impl Stage {
             PreviewCamera,
             CameraEnvironment::bundle(),
         ));
-        commands.insert_resource(Self {
-            at,
-            torch,
-            rock,
-            flint,
-            rock_block,
-            flint_block,
-        });
+        commands.insert_resource(Self { at, torch });
         commands.init_resource::<Progress>();
         tracing::info!("built avatar preview stage at {}", at);
-    }
-
-    /// Where the stone shots' rock lies: diagonally ahead and left of the standing spot; the
-    /// flint lies one cell further left.
-    fn rock_cell(&self) -> IVec3 {
-        self.at + IVec3::new(-4, 0, 1)
     }
 
     /// Where a shot starts: on the platform facing the wall, or afloat in the pool.
@@ -649,7 +526,7 @@ impl Stage {
             | Act::Place
             | Act::SwingOffhand(_)
             | Act::PlaceOff => base,
-            // Standing shots, the stones and every knapping shot.
+            // Standing shots and menus.
             _ => base + Vec3::new(-3., 0., 2.),
         }
     }
@@ -676,8 +553,7 @@ impl Progress {
         mut view: ResMut<'_, PlayerView>,
         mut selection: Single<'_, '_, &mut HotbarSelection, With<LocalPlayer>>,
         mut inventory: Single<'_, '_, &mut Inventory, With<LocalPlayer>>,
-        mut terrain: VoxelWorld<'_, '_>,
-        mut knap: KnapDriver<'_, '_>,
+        primary: Single<'_, '_, Entity, With<PrimaryWindow>>,
         mut typed: MessageWriter<'_, KeyboardInput>,
         mut commands: Commands<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
@@ -712,26 +588,18 @@ impl Progress {
             mouse.reset_all();
             pos.curr = stage.start(shot.act);
             pos.prev = pos.curr;
-            // The pick-up shot turns 45 degrees left, toward its rock.
-            look.yaw = if matches!(shot.act, Act::Stones | Act::PickUp) {
-                std::f32::consts::FRAC_PI_4
-            } else {
-                0.
-            };
+            look.yaw = 0.;
             look.pitch = match shot.act {
                 Act::Swing(_)
                 | Act::Place
                 | Act::SwingOffhand(_)
                 | Act::PlaceOff => -0.15,
                 Act::LookDown(_) => -1.1,
-                Act::Stones | Act::PickUp => -0.83,
-                // Up at the open sky, where a right click knaps.
-                _ if shot.act.knaps() => 0.7,
                 _ => -0.05,
             };
-            *view = match (shot.lens, shot.act) {
-                (Lens::First, _) | (_, Act::KnapThird) => PlayerView::First,
-                (Lens::Rear | Lens::Orbit(_), _) => PlayerView::Rear,
+            *view = match shot.lens {
+                Lens::First => PlayerView::First,
+                Lens::Rear | Lens::Orbit(_) => PlayerView::Rear,
             };
             let slot = match shot.act {
                 Act::Stand(n)
@@ -743,53 +611,18 @@ impl Progress {
                 | Act::Offhand(n)
                 | Act::SwingOffhand(n) => n,
                 Act::Place => STONE,
-                Act::Swim
-                | Act::PlaceOff
-                | Act::Stones
-                | Act::PickUp
-                | Act::OpenInventory => PICKAXE,
-                // Flint in hand and every knapping shot.
-                _ => LOOSE,
+                Act::Swim | Act::PlaceOff | Act::OpenInventory => PICKAXE,
+                _ => EMPTY,
             };
-            // Only the shots that need them hold the off hand and the stone slots.
-            for slot in [LOOSE, LOOSE + 1, Inventory::OFFHAND] {
-                inventory
-                    .slots
-                    .take(slot, voxel_player::TransferAmount::Stack);
-            }
-            let mut give = |slot: usize, item: Item, count: u8| {
-                inventory.slots.insert_within(
-                    slot..slot + 1,
-                    voxel_player::ItemStack::new(item, count),
-                );
-            };
+            // Reset the off hand between shots, including after placing a torch.
+            inventory
+                .slots
+                .take(Inventory::OFFHAND, voxel_player::TransferAmount::Stack);
             if shot.act.torch() {
-                give(Inventory::OFFHAND, stage.torch, 16);
-            }
-            match shot.act {
-                act if matches!(act, Act::Flint) || act.knaps() => {
-                    give(LOOSE, stage.flint, 8);
-                    give(Inventory::OFFHAND, stage.flint, 8);
-                },
-                Act::OpenInventory => {
-                    give(LOOSE, stage.flint, 8);
-                    give(LOOSE + 1, stage.rock, 4);
-                },
-                Act::Stones => {
-                    let flint = stage.rock_cell() - IVec3::X;
-                    for (cell, block) in [
-                        (stage.rock_cell(), stage.rock_block),
-                        (flint, stage.flint_block),
-                    ] {
-                        if let Err(err) = terrain.set_block(cell, block) {
-                            tracing::error!(
-                                "cannot lay a preview stone: {}",
-                                err
-                            );
-                        }
-                    }
-                },
-                _ => {},
+                inventory.slots.insert_within(
+                    Inventory::OFFHAND..Inventory::OFFHAND + 1,
+                    voxel_player::ItemStack::new(stage.torch, 16),
+                );
             }
             if let Some(chosen) = HotbarSelection::new(slot) {
                 **selection = chosen;
@@ -797,34 +630,12 @@ impl Progress {
         }
         // Walking starts at once. Strokes are captured at impact: half of the 300 ms
         // `HandSwing` period is 9 frames at 60 Hz.
-        let capture = if shot.act.knaps() {
-            match knap.drive(
-                shot.act,
-                frame,
-                &mut view,
-                &inventory,
-                stage.flint,
-            ) {
-                Ok(capture) => capture,
-                Err(error) => {
-                    tracing::error!(
-                        "avatar preview {} failed at frame {}: {}",
-                        shot.name,
-                        frame,
-                        error
-                    );
-                    exit.write(AppExit::error());
-                    return;
-                },
-            }
-        } else {
-            match shot.act {
-                Act::Swing(_) | Act::SwingOffhand(_) => LEAD + 9,
-                Act::Place | Act::PlaceOff | Act::PickUp => LEAD + 5,
-                _ => LEAD,
-            }
+        let capture = match shot.act {
+            Act::Swing(_) | Act::SwingOffhand(_) => LEAD + 9,
+            Act::Place | Act::PlaceOff => LEAD + 5,
+            _ => LEAD,
         };
-        let window = knap.pointer.window.0;
+        let window = *primary;
         let mut key = |key_code: KeyCode, character: &str, state| {
             typed.write(KeyboardInput {
                 key_code,
@@ -840,7 +651,9 @@ impl Progress {
             shot.act,
             Act::ModelScreen | Act::Roulette | Act::RouletteConfig
         );
-        if frame + 2 == capture + TAIL && (screen || knap.screen_open()) {
+        if frame + 2 == capture + TAIL
+            && (screen || matches!(shot.act, Act::OpenInventory))
+        {
             key(KeyCode::Escape, "", ButtonState::Pressed);
         }
         if frame + 1 == capture + TAIL {
@@ -856,16 +669,10 @@ impl Progress {
             Act::Swing(_) | Act::SwingOffhand(_) if frame == LEAD => {
                 mouse.press(MouseButton::Left)
             },
-            Act::Place | Act::PlaceOff | Act::PickUp if frame == LEAD => {
+            Act::Place | Act::PlaceOff if frame == LEAD => {
                 mouse.press(MouseButton::Right)
             },
             // The menu toggles on a press the input systems see next frame.
-            Act::KnapDone if frame + 6 == capture => {
-                key(KeyCode::KeyE, "e", ButtonState::Pressed);
-            },
-            Act::KnapDone if frame + 5 == capture => {
-                key(KeyCode::KeyE, "e", ButtonState::Released);
-            },
             Act::OpenInventory if frame == 1 => {
                 key(KeyCode::KeyE, "e", ButtonState::Pressed);
             },
@@ -941,7 +748,6 @@ impl Progress {
     fn frame_camera(
         progress: Res<'_, Self>,
         plan: Res<'_, Plan>,
-        view: Res<'_, PlayerView>,
         players: Query<
             '_,
             '_,
@@ -960,13 +766,6 @@ impl Progress {
             return;
         };
         let orbit = match shot.lens {
-            // The orbit shot also chips through the first-person camera before posing.
-            Lens::Orbit(_)
-                if matches!(shot.act, Act::KnapThird)
-                    && *view == PlayerView::First =>
-            {
-                None
-            },
             Lens::Orbit(degrees) => Some(degrees.to_radians()),
             Lens::First | Lens::Rear => None,
         };

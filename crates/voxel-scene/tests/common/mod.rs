@@ -13,10 +13,10 @@ use voxel_block::{
     ItemDisplay, ItemModel, ModelFile, RegistryBuilder, ResourceLocation,
     TextureRef, TextureTable,
 };
+use voxel_core::GameState;
 use voxel_inventory::Item;
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_scene::VoxelScenePlugin;
-use voxel_state::GameState;
 use voxel_world::{Generator, StreamingAnchor, StreamingConfig};
 
 /// The same non-solid, self-culling water used by the terrain generator.

@@ -11,6 +11,9 @@
     "axis=z": {
       "model": "horizon:block/birch_log",
       "x": 90
+    },
+    "axis=natural": {
+      "model": "horizon:block/bark"
     }
   }
 }

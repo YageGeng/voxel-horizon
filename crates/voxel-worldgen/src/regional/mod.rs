@@ -4,11 +4,13 @@ mod column;
 mod ecology;
 mod erosion;
 mod field;
+pub(crate) mod horizon;
 mod landform;
 mod palette;
 mod profile;
 mod surface;
 mod trees;
+mod weather;
 
 use crate::{TerrainCacheStats, WorldgenConfig, WorldgenError, cache::Cache};
 use column::Tile;
@@ -21,6 +23,13 @@ use typed_builder::TypedBuilder;
 use voxel_block::BlockRegistry;
 use voxel_chunk::BiomeTile;
 use voxel_chunk::{Chunk, ChunkPos};
+
+// The erosion border must cover off-tile roots, their climate anchors and
+// the terrain sampling stencil. Keep these shared budgets below the layers
+// that consume them so the regional solver never depends on a growth model.
+const TREE_REACH: i32 = 36;
+const TREE_HEADROOM: i32 = 96;
+const SITE_SPACING: i64 = 8;
 
 #[derive(TypedBuilder)]
 pub(crate) struct Terrain {

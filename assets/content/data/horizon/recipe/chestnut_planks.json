@@ -1,0 +1,10 @@
+{
+  "type": "horizon:crafting_shapeless",
+  "ingredients": [
+    "horizon:chestnut_log"
+  ],
+  "result": {
+    "id": "horizon:chestnut_planks",
+    "count": 4
+  }
+}

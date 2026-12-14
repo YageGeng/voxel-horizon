@@ -13,7 +13,7 @@ pub struct HandInput {
     /// The held item's id, such as `horizon:stone_pickaxe`.
     #[builder(default)]
     pub item: Option<String>,
-    /// The item's animation category, such as `pickaxe` or `knap`.
+    /// The item's animation category, such as `pickaxe` or `shovel`.
     #[builder(default)]
     pub category: Option<String>,
     /// How far through a swing, from 0 to 1; `None` when not swinging.

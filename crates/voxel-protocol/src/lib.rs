@@ -18,8 +18,8 @@ pub use voxel_core::PlayerId;
 use serde::{Deserialize, Serialize};
 use voxel_block::{BlockId, BlockRegistry};
 
-/// Version thirteen timestamps drop spawns and uses sparse overlays and explicit cell edits.
-pub const PROTOCOL_VERSION: u32 = 13;
+/// Version fourteen synchronizes the 30 Hz clock, local weather and simplified hand actions.
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {
@@ -42,11 +42,21 @@ wire_id!(
 wire_id!(Tick, u64, "Authoritative simulation tick.");
 wire_id!(InputSeq, u32, "Client pose sequence number.");
 
-/// Fingerprint of the session's block state mapping and available items.
+/// Fingerprint of the session's block state mapping, items and shared rules.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ContentDigest(pub [u8; 32]);
 
 impl ContentDigest {
+    /// Bind the registry mapping to the pack's canonical rule and terrain identity.
+    #[must_use]
+    pub fn with_rules(self, rules: [u8; 32]) -> Self {
+        let mut hash =
+            blake3::Hasher::new_derive_key("Voxel Horizon session content v1");
+        hash.update(&self.0);
+        hash.update(&rules);
+        Self(*hash.finalize().as_bytes())
+    }
+
     /// Hashes block states in numeric ID order and items in lexical order.
     pub fn from_registry(
         blocks: &BlockRegistry,

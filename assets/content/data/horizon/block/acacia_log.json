@@ -1,0 +1,25 @@
+{
+  "hardness": 2,
+  "properties": {
+    "axis": [
+      "y",
+      "x",
+      "z",
+      "natural"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque",
+  "tints": [
+    [
+      110,
+      84,
+      66
+    ],
+    [
+      210,
+      104,
+      57
+    ]
+  ]
+}

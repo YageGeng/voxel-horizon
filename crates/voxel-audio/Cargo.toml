@@ -9,8 +9,7 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-assets = { workspace = true, features = ["client"] }
-voxel-core = { workspace = true }
-voxel-state = { workspace = true }
+voxel-core = { workspace = true, features = ["runtime"] }
 
 # Engine
 bevy = { workspace = true, features = ["default"] }

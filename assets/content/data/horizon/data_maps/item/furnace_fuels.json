@@ -12,10 +12,10 @@
     "#horizon:planks": {
       "burn_time": 300
     },
-    "horizon:fence": {
+    "#horizon:fences": {
       "burn_time": 300
     },
-    "horizon:fence_gate": {
+    "#horizon:fence_gates": {
       "burn_time": 300
     },
     "horizon:crafting_table": {

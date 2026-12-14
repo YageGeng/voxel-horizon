@@ -3,22 +3,23 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::ItemRegistry;
+use voxel_core::ResourceLocation;
 use voxel_inventory::{Container, ItemComponents, ItemStack};
 
 use super::SaveError;
 
 /// Name, seed and play times of a saved world.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 pub struct Level {
     /// Format version; worlds from other versions are refused.
     #[builder(default = Level::VERSION)]
     pub version: u32,
     /// Regenerate clean regions only with the same base terrain rules.
-    #[serde(default = "Level::first_regional_revision")]
-    #[builder(default=voxel_worldgen::TERRAIN_REVISION)]
+    #[builder(default = voxel_worldgen::TERRAIN_REVISION)]
     pub terrain_revision: u32,
     /// Name shown in the world list.
     pub name: String,
@@ -30,30 +31,22 @@ pub struct Level {
     /// When the world was last saved, in seconds since the Unix epoch.
     #[builder(default = Level::now())]
     pub last_played: u64,
-    /// The time of day in game ticks, like vanilla `DayTime`; a new world starts at its
-    /// first sunrise.
-    #[builder(default)]
+    /// Absolute solar clock, initialized to the first morning.
+    #[builder(default = voxel_core::DayTime::START)]
     pub day_time: u64,
     /// Chosen spawn cell, shared by every new player in this world.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[builder(default)]
     pub spawn: Option<[i32; 3]>,
     /// Whether the starter chest still waits for its terrain.
-    #[serde(default)]
     #[builder(default)]
     pub starter_chest: bool,
 }
 
 impl Level {
-    /// Regional terrain cannot be stitched onto columns from a finite-map save.
-    pub const VERSION: u32 = 3;
+    /// Require complete player, entity and item records and sparse chunk overlays.
+    pub const VERSION: u32 = 5;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
-
-    /// Earlier format-three saves were produced by the first regional sampler.
-    fn first_regional_revision() -> u32 {
-        1
-    }
 
     /// The current time in seconds since the Unix epoch.
     #[must_use]
@@ -70,36 +63,40 @@ impl Level {
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
         let level: Self =
             serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
-        if level.version != Self::VERSION {
-            let error = SaveError::Corrupt(format!(
-                "unsupported world format {}; expected {}",
-                level.version,
-                Self::VERSION
-            ));
-            tracing::warn!("cannot open world at {}: {}", dir.display(), error);
-            return Err(error);
-        }
-        // The new drainage and elevation fields cannot be joined to old edited columns.
-        if level.terrain_revision != voxel_worldgen::TERRAIN_REVISION {
-            return Err(SaveError::Corrupt(format!(
-                "unsupported terrain revision {}, expected {}",
+        // Untouched regions must regenerate against the same terrain as edited columns.
+        for (field, found, expected) in [
+            ("world format", level.version, Self::VERSION),
+            (
+                "terrain revision",
                 level.terrain_revision,
-                voxel_worldgen::TERRAIN_REVISION
-            )));
+                voxel_worldgen::TERRAIN_REVISION,
+            ),
+        ] {
+            if found != expected {
+                let error = SaveError::Corrupt(format!(
+                    "unsupported {field} {found}, expected {expected}"
+                ));
+                tracing::warn!(
+                    "cannot open world at {}: {}",
+                    dir.display(),
+                    error
+                );
+                return Err(error);
+            }
         }
         Ok(level)
     }
 }
 
-/// A stack as saved: its item's name, so that a changed content pack still reads it.
+/// The item name is stable across registry enumeration orders.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedStack {
     /// Item id, such as `horizon:stone_pickaxe`.
     pub item: String,
     /// Number of items.
     pub count: u8,
-    /// The stack's own data; left out while every component keeps its default.
-    #[serde(default, skip_serializing_if = "SavedComponents::is_default")]
+    /// The stack's persistent components, including zero wear.
     pub components: SavedComponents,
 }
 
@@ -107,16 +104,10 @@ pub struct SavedStack {
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
 )]
+#[serde(deny_unknown_fields)]
 pub struct SavedComponents {
     /// Wear; see [`ItemComponents::damage`].
     pub damage: u16,
-}
-
-impl SavedComponents {
-    /// Whether nothing differs from a new stack, so the file can leave it out.
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 impl From<ItemComponents> for SavedComponents {
@@ -138,13 +129,70 @@ impl From<SavedComponents> for ItemComponents {
 }
 
 /// One occupied slot of a saved container.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SavedSlot {
     /// Slot index.
     pub slot: usize,
     /// What the slot holds.
     #[serde(flatten)]
     pub stack: SavedStack,
+}
+
+/// Decode the exact flat object on disk. A flattened nested deserializer
+/// cannot enforce the outer record's unknown-field policy.
+#[derive(Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+struct SlotRecord {
+    slot: usize,
+    item: String,
+    count: u8,
+    components: SavedComponents,
+}
+
+/// A flattened stack is a named JSON object. Serde's ordinary struct
+/// decoder also accepts positional arrays, so enter through the map API
+/// and forward fields directly without allocating an intermediate JSON tree.
+pub(super) fn stack_record<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    use std::marker::PhantomData;
+
+    struct Record<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Record<T> {
+        type Value = T;
+
+        /// Explain malformed arrays or scalars at the record boundary.
+        fn expecting(
+            &self,
+            f: &mut std::fmt::Formatter<'_>,
+        ) -> std::fmt::Result {
+            f.write_str("a saved item object")
+        }
+
+        /// Preserve duplicate and unknown field checks on the original stream.
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(Record(PhantomData))
+}
+
+impl<'de> Deserialize<'de> for SavedSlot {
+    /// Move the validated fields into the shared inventory representation.
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let record: SlotRecord = stack_record(input)?;
+        Ok(Self {
+            slot: record.slot,
+            stack: SavedStack {
+                item: record.item,
+                count: record.count,
+                components: record.components,
+            },
+        })
+    }
 }
 
 /// Converts stacks between items of the loaded content pack and their saved names.
@@ -162,21 +210,19 @@ impl ItemNames<'_> {
         })
     }
 
-    /// The stack `saved` names, `None` with a warning when the pack no longer has the item,
-    /// and `None` for a stack the item cannot hold.
+    /// Resolve only fully qualified item IDs written by this save format.
     #[must_use]
     pub fn load(&self, saved: &SavedStack) -> Option<ItemStack> {
-        // The two historical family names always denoted these species. Resolve
-        // them only at the save boundary, independent of the current sprite order.
-        let name = match saved.item.as_str() {
-            "horizon:veloren_decor" => "horizon:veloren_decor/anvil",
-            "horizon:veloren_flora" => "horizon:veloren_flora/shortgrass",
-            other => other,
-        };
-        let item = name.parse().ok().and_then(|name| self.0.by_name(&name));
+        let item = saved
+            .item
+            .split_once(':')
+            .and_then(|(namespace, path)| {
+                ResourceLocation::new(namespace, path).ok()
+            })
+            .and_then(|name| self.0.by_name(&name));
         let Some(item) = item else {
             tracing::warn!(
-                "dropping {} saved {} that this content pack lacks",
+                "ignoring {} items with an invalid or unknown saved ID {}",
                 saved.count,
                 saved.item
             );
@@ -213,5 +259,71 @@ impl ItemNames<'_> {
             .iter()
             .filter_map(|saved| Some((saved.slot, self.load(&saved.stack)?)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reader requires the complete current shape even when the version number matches.
+    #[test]
+    fn level_and_stacks_require_the_current_schema() {
+        let level = Level::builder().name("test".into()).seed(7).build();
+        let encoded = serde_json::to_value(&level).unwrap();
+        for key in ["terrain_revision", "starter_chest"] {
+            let mut incomplete = encoded.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            let error =
+                serde_json::from_value::<Level>(incomplete).unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
+        let mut extra = encoded;
+        extra["retired"] = true.into();
+        serde_json::from_value::<Level>(extra).expect_err("unknown field");
+        serde_json::from_str::<SavedStack>(
+            r#"{"item":"horizon:stone","count":1}"#,
+        )
+        .expect_err("missing components");
+        serde_json::from_str::<SavedStack>(
+            r#"{"item":"horizon:stone","count":1,"components":{"damage":0},"extra":0}"#,
+        )
+        .expect_err("unknown stack field");
+    }
+
+    /// Opening an incompatible world must fail before any files are rewritten.
+    #[test]
+    fn incompatible_world_and_terrain_revisions_are_rejected() {
+        let dir = std::env::temp_dir()
+            .join(format!("vh-incompatible-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(Level::FILE);
+        for (version, terrain, reason) in [
+            (
+                Level::VERSION - 1,
+                voxel_worldgen::TERRAIN_REVISION,
+                "unsupported world format",
+            ),
+            (
+                Level::VERSION,
+                voxel_worldgen::TERRAIN_REVISION - 1,
+                "unsupported terrain revision",
+            ),
+        ] {
+            let level = Level::builder()
+                .version(version)
+                .terrain_revision(terrain)
+                .name("earlier".into())
+                .seed(7)
+                .build();
+            let encoded = serde_json::to_vec(&level).unwrap();
+            std::fs::write(&path, &encoded).unwrap();
+            assert!(
+                Level::read(&dir).unwrap_err().to_string().contains(reason)
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), encoded);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

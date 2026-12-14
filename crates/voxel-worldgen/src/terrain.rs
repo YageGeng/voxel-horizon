@@ -86,6 +86,13 @@ impl TerrainGenerator {
         (sample.terrain, sample.biome)
     }
 
+    /// Sample the natural skyline in 256-block tile coordinates. Out-of-world
+    /// origins have no tile. This never fills the near-field chunk cache.
+    #[must_use]
+    pub fn distant_tile(&self, key: glam::IVec2) -> Option<crate::DistantTile> {
+        self.0.distant_tile(key)
+    }
+
     /// Read an already sampled stack without starting work on a presentation or simulation thread.
     pub fn resident_tile(&self, key: (i32, i32)) -> Option<Arc<BiomeTile>> {
         self.0.resident_tile(key)

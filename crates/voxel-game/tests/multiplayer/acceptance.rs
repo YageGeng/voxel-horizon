@@ -16,6 +16,7 @@ use std::{
 use voxel_assets::{Blocks, Items};
 use voxel_block::{BlockId, Face};
 use voxel_chunk::ChunkPos;
+use voxel_core::DayTime;
 use voxel_game::net::{NetSession, RemoteInterpolator};
 use voxel_net::{NetClient, QuicClient, QuicServer};
 use voxel_physics::RayHit;
@@ -23,9 +24,8 @@ use voxel_player::{
     LocalIdentity, LocalPlayer, PlayerId, RemoteBlockAction, VisualOffset,
     VoxelPlayerPlugin,
 };
-use voxel_protocol::{ContentDigest, ControlC2S};
+use voxel_protocol::ControlC2S;
 use voxel_server::{ServerConfig, ServerPlayer, ServerTransport};
-use voxel_state::DayTime;
 use voxel_world::{ChunkData, ChunkMap, VoxelWorld};
 
 struct Peer {
@@ -68,13 +68,11 @@ impl Peer {
             .build();
         let world = client.app.world();
         link.send_control(ControlC2S::Hello {
-            content_digest: ContentDigest::from_registry(
-                &world.resource::<Blocks>().0,
-                world
-                    .resource::<Items>()
-                    .0
-                    .iter()
-                    .map(|item| item.name.to_string()),
+            content_digest: voxel_server::session_digest(
+                world.resource::<Blocks>(),
+                world.resource::<Items>(),
+                *world.resource::<voxel_assets::GameplayHash>(),
+                world.resource::<voxel_assets::WorldgenSettings>(),
             ),
             player_id: world.resource::<LocalIdentity>().0.clone(),
             display_name: format!("player-{seed}"),
@@ -418,7 +416,12 @@ fn impaired_movement_and_reconciliation() {
     for _ in 0..24 {
         game.step();
         let next = game.a.offset();
-        assert!(next < last && next > 0.75 * last, "offset {last} -> {next}");
+        // Visual correction has a 100 ms time constant at any frame rate.
+        let expected = last * (-STEP.as_secs_f32() / 0.10).exp();
+        assert!(
+            next < last && (next - expected).abs() < 1e-4,
+            "offset {last} -> {next}"
+        );
         last = next;
     }
     assert!(last < 0.03);
@@ -512,7 +515,7 @@ fn flowing_water_and_daytime() {
             let local = p.client.app.world().resource::<DayTime>();
             let sample = p.wire.lock().expect("traffic").clock;
             sample == Some(local.ticks)
-                && local.ticks >= start + 20
+                && local.ticks >= start + u64::from(voxel_core::DayTime::TPS)
                 && local.advance == day.advance
                 && day.ticks.abs_diff(local.ticks) <= 3
         })
@@ -664,7 +667,7 @@ fn distant_crafter_closes_only_their_table() {
         })
         .expect("world edit")
         .expect("table");
-    game.equip(game.state("log"), 2);
+    game.equip(game.state("oak_log"), 2);
     for peer in [&mut game.a, &mut game.b] {
         peer.client
             .app
@@ -728,103 +731,6 @@ fn distant_crafter_closes_only_their_table() {
             .resource::<InventoryMenu>()
             .screen(),
         Some(screen)
-    );
-}
-
-impl Peer {
-    /// Reads the real player's flake between input and authoritative acknowledgements.
-    fn flake(&mut self) -> voxel_player::Knapping {
-        let w = self.client.app.world_mut();
-        *w.query_filtered::<&voxel_player::Knapping, With<LocalPlayer>>()
-            .single(w)
-            .expect("local flake")
-    }
-}
-
-/// A real recipe button and cell inputs produce one server-crafted output in the mirror.
-#[test]
-fn knapping_screen_follows_authoritative_cells_and_inventory() {
-    use voxel_inventory::{ItemStack, OFFHAND};
-    use voxel_player::{Inventory, KnapCell, Knapping, RemoteKnappingAction};
-    let mut game = Game::new();
-    let actor = game
-        .a
-        .client
-        .app
-        .world()
-        .resource::<LocalIdentity>()
-        .0
-        .clone();
-    let w = game.server.world_mut();
-    let flint = w
-        .resource::<Items>()
-        .0
-        .by_name(&"horizon:flint".parse().expect("name"))
-        .expect("flint");
-    let (index, recipe) = w
-        .resource::<voxel_assets::KnappingRecipes>()
-        .for_hands(flint, flint)
-        .next()
-        .expect("recipe");
-    let pattern = recipe.pattern;
-    let output = recipe.result;
-    let stone = ItemStack::new(flint, 1);
-    w.query::<&mut ServerPlayer>()
-        .iter_mut(w)
-        .find(|p| p.id == actor)
-        .expect("actor")
-        .inventory = [(0, stone), (OFFHAND, stone)].into_iter().collect();
-    game.a
-        .client
-        .app
-        .world_mut()
-        .write_message(RemoteKnappingAction::Start);
-    game.until(|g| matches!(g.a.flake(), Knapping::Choosing(_)));
-    // Closing the picker returns the reserved stone through InventorySync before retrying.
-    game.a.client.app.world_mut().trigger(voxel_ui::CloseScreen);
-    game.until(|g| matches!(g.a.flake(), Knapping::Idle) && g.a.count() == 2);
-    game.a
-        .client
-        .app
-        .world_mut()
-        .write_message(RemoteKnappingAction::Start);
-    game.until(|g| matches!(g.a.flake(), Knapping::Choosing(_)));
-    let w = game.a.client.app.world_mut();
-    let button = w
-        .query::<(Entity, &Name)>()
-        .iter(w)
-        .find(|(_, n)| n.as_str() == format!("Knapping recipe {index}"))
-        .expect("recipe button")
-        .0;
-    w.trigger(bevy::ui_widgets::Activate { entity: button });
-    assert!(matches!(game.a.flake(), Knapping::Choosing(_)));
-    game.until(|g| matches!(g.a.flake(), Knapping::Striking(_, _)));
-    game.step();
-    let first = pattern.waste().trailing_zeros() as usize;
-    game.a
-        .client
-        .app
-        .world_mut()
-        .trigger(KnapCell::Click(first));
-    assert!(matches!(game.a.flake(),Knapping::Striking(_,w) if w.removed == 0));
-    game.until(|g|matches!(g.a.flake(),Knapping::Striking(_,w) if w.removed == 1 << first));
-    for cell in 0..100 {
-        if cell != first && !pattern.keeps(cell) {
-            game.a.client.app.world_mut().trigger(KnapCell::Sweep(cell));
-        }
-    }
-    game.until(|g| matches!(g.a.flake(), Knapping::Idle) && g.a.count() == 2);
-    let w = game.a.client.app.world_mut();
-    let bag = w
-        .query_filtered::<&Inventory, With<LocalPlayer>>()
-        .single(w)
-        .expect("bag");
-    assert_eq!(bag.slots.stack(0), Some(stone));
-    assert_eq!(bag.slots.stack(1), Some(output));
-    assert!(
-        w.resource::<voxel_player::InventoryMenu>()
-            .screen()
-            .is_none()
     );
 }
 

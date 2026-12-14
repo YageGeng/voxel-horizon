@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use voxel_net::{ClientEvent, NetClient, NetError};
 use voxel_protocol::{ControlC2S, ControlS2C, DatagramC2S, StreamS2C};
 
-pub(super) const STEP: Duration = Duration::from_micros(15_625);
+pub(super) const STEP: Duration = voxel_core::DayTime::TICK;
 
 #[derive(TypedBuilder)]
 pub(super) struct Traffic {

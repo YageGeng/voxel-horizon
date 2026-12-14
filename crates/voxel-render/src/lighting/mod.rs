@@ -63,11 +63,20 @@ impl Plugin for LightingPlugin {
             OcclusionPipeline::register(render);
             ColoredLightFlood::register(render);
         }
+        app.init_resource::<held::ShadowFocus>().add_systems(
+            PostUpdate,
+            held::ShadowFocus::project
+                .after(crate::RenderSet::Hands)
+                .after(crate::RenderSet::Sky)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(in_state(voxel_core::GameState::InGame)),
+        );
         app.init_resource::<HeldLight>().add_systems(
             Last,
             HeldLightBuffer::follow.run_if(
                 resource_exists::<HeldLightBuffer>.and_then(
                     resource_changed::<HeldLight>
+                        .or_eager(resource_changed::<held::ShadowFocus>)
                         .or_eager(resource_added::<HeldLightBuffer>),
                 ),
             ),

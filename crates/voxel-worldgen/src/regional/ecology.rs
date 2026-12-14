@@ -1,6 +1,6 @@
 //! Climate-dependent plant communities, cave floors and mineral deposits.
 use super::{
-    field::{hash, noise},
+    field::{hash, noise, unit},
     palette::Palette,
     profile::{Cover, Scatter},
     surface::Surface,
@@ -47,21 +47,13 @@ impl Surface {
                 _ => BlockId::AIR,
             };
         }
-        if distribution == Scatter::Bare {
+        // Reserve 1.8% bare ground across the dry-land plant distributions.
+        if distribution == Scatter::Bare || chance < 18 {
             return BlockId::AIR;
         }
-        // Reserve the first 18 per thousand for starter resources in all dry habitats.
-        if chance < 18 {
-            return choose(&ids.loose, bits >> 24);
-        }
-        // Explicit, non-overlapping buckets preserve the aggregate placement rate. In badlands,
-        // the 37 extra decorations split into 26 scree rolls and 11 dead bushes.
         match (distribution, chance) {
             (Scatter::Badlands, 18..=28) | (Scatter::Desert, 34..=44) => {
                 return ids.dead_bush;
-            },
-            (Scatter::Badlands, 29..=54) | (Scatter::Scree, 18..=54) => {
-                return choose(&ids.scree, bits >> 16);
             },
             (Scatter::Desert, 18..=33) => return ids.cactus,
             (Scatter::Beach, 18..=51) => return choose(&ids.beach, bits >> 16),
@@ -101,71 +93,91 @@ impl Surface {
         }
     }
 
-    /// Carve winding linked corridors along a warped field contour at a varying depth.
-    pub(super) fn cave(
+    /// Compute the three possible intersections before merging overlapping tunnels.
+    fn passages(
         self,
         config: &WorldgenConfig,
         p: I64Vec2,
-        ids: &Palette,
-    ) -> Option<Cave> {
-        let q = p.as_dvec2() * f64::from(config.cave_frequency);
-        let distance = noise(config.seed, q * 0.42, 71).abs();
-        let width = config.cave_threshold * 1.5;
-        if distance >= width {
-            return None;
-        }
+    ) -> [Option<(i32, i32)>; 3] {
         let floor_limit = ChunkPos::MIN_Y * Chunk::SIZE + 1;
         let ceiling = self
             .terrain
             .ground
             .saturating_sub(config.cave_min_depth.max(2));
-        let altitude = config.sea_level.unwrap_or(0) as f32;
-        let center = (altitude - 38.
-            + (self.terrain.ground as f32 - altitude) * 0.31
-            + noise(config.seed, q * 0.18, 72) * 48.)
-            as i32;
-        let radius = ((1. - distance / width).sqrt()
-            * (7. + noise(config.seed, q * 0.12, 73) * 4.))
-            as i32;
-        let floor = (center - radius).max(floor_limit);
-        let roof = (center + radius).min(ceiling);
-        if roof <= floor + 2 {
-            return None;
+        if config.cave_threshold == 0. || ceiling <= floor_limit + 2 {
+            return [None, None, None];
         }
-        // Ore clusters are exposed on cave floors. Skip the full underground
-        // voxel scan and keep each mineral's placement stable under reordering.
-        let feature = config
-            .ores
-            .iter()
-            .zip(&ids.ores)
-            .find_map(|(rule, &id)| {
-                if !(rule.min_y..=rule.max_y).contains(&(floor + 1)) {
-                    return None;
-                }
-                let salt = rule.salt.map_or_else(
-                    || {
-                        rule.block.path().bytes().fold(0_u64, |h, b| {
-                            h.wrapping_mul(31) + u64::from(b)
-                        })
-                    },
-                    u64::from,
-                );
-                let draw =
-                    (hash(config.seed, p, salt) >> 40) as f32 / 16_777_216.;
-                // Exposed mineral deposits favor arid scarps and bare mountain rock.
-                (draw < rule.chance * self.profile.richness).then_some(id)
+        let q = p.as_dvec2() * f64::from(config.cave_frequency);
+        let altitude = config.sea_level.unwrap_or(0) as f32;
+        let above = self.terrain.ground as f32 - altitude;
+        // Center below sea level, relief coupling, wavelength multiplier, radius, noise channel.
+        let width = config.cave_threshold * 1.5;
+        [
+            (38., 0.31, 0.42, 7., 71),
+            (91., 0.13, 0.28, 10., 117),
+            (161., 0.04, 0.21, 13., 121),
+        ]
+        .map(|(depth, coupling, f, size, channel)| {
+            let distance = noise(config.seed, q * f, channel).abs();
+            if distance >= width {
+                return None;
+            }
+            let vertical = noise(config.seed, q * (f * 0.43), channel + 1);
+            let center =
+                (altitude - depth + above * coupling + vertical * 52.) as i32;
+            let radius = ((1. - (distance / width).powi(2)).sqrt()
+                * (size + noise(config.seed, q * 0.12, channel + 2) * 4.))
+                as i32;
+            let floor = center.saturating_sub(radius).max(floor_limit);
+            let roof = center.saturating_add(radius).min(ceiling);
+            (roof.saturating_sub(floor) > 2).then_some((floor, roof))
+        })
+    }
+
+    /// Intersect three independently warped tunnel networks with one column. Long,
+    /// deep passages ignore most surface relief. Upper galleries follow the hills.
+    pub(super) fn caves(
+        self,
+        config: &WorldgenConfig,
+        p: I64Vec2,
+        ids: &Palette,
+    ) -> [Option<Cave>; 3] {
+        let mut spans = self.passages(config, p);
+        // Merge intersections before placing features so minerals never float
+        // where another passage has removed their floor.
+        spans.sort_unstable();
+        let mut spans = spans.into_iter().flatten().peekable();
+        std::array::from_fn(|_| {
+            let (floor, mut roof) = spans.next()?;
+            while let Some((_, top)) = spans.next_if(|&(base, _)| base < roof) {
+                roof = roof.max(top);
+            }
+            let site = hash(config.seed, p, u64::from(floor.cast_unsigned()));
+            // Ore clusters are exposed on cave floors. Skip the full underground
+            // voxel scan and keep each mineral's placement stable under reordering.
+            let feature = ids
+                .ores
+                .iter()
+                .find_map(|ore| {
+                    if !ore.heights.contains(&(floor + 1)) {
+                        return None;
+                    }
+                    let draw = unit(hash(config.seed, p, ore.salt ^ site));
+                    (draw < ore.chance * self.profile.richness)
+                        .then_some(ore.state)
+                })
+                .unwrap_or({
+                    if site % 100 == 3 {
+                        ids.mushroom
+                    } else {
+                        BlockId::AIR
+                    }
+                });
+            Some(Cave {
+                floor,
+                roof,
+                feature,
             })
-            .unwrap_or_else(|| {
-                if hash(config.seed, p, 76) % 100 == 3 {
-                    ids.mushroom
-                } else {
-                    BlockId::AIR
-                }
-            });
-        Some(Cave {
-            floor,
-            roof,
-            feature,
         })
     }
 }

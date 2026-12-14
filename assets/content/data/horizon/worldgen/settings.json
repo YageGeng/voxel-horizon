@@ -23,7 +23,7 @@
     "desert": {"grass": [202, 174, 93], "foliage": [173, 151, 68], "water": [46, 179, 195]},
     "snowy": {"grass": [157, 180, 164], "foliage": [98, 143, 138], "water": [71, 117, 184]},
     "ice_cap": {"grass": [191, 215, 211], "foliage": [140, 177, 176], "water": [104, 177, 219]},
-    "taiga": {"grass": [107, 151, 113], "foliage": [38, 100, 83], "water": [49, 107, 153]},
+    "taiga": {"grass": [122, 155, 78], "foliage": [57, 100, 54], "water": [49, 107, 153]},
     "tundra": {"grass": [154, 155, 109], "foliage": [96, 131, 82], "water": [78, 135, 165]},
     "mixed_forest": {"grass": [124, 170, 83], "foliage": [76, 134, 64], "water": [43, 124, 159]},
     "meadow": {"grass": [156, 205, 93], "foliage": [96, 169, 66], "water": [61, 146, 188]},
@@ -46,7 +46,6 @@
   "blocks": {
     "grass": "horizon:veloren_grass",
     "flora": "horizon:veloren_flora",
-    "pickups": ["horizon:rock", "horizon:flint", "horizon:fallen_branch"],
     "dirt": "horizon:veloren_earth",
     "stone": "horizon:veloren_rock",
     "strata": [
@@ -72,8 +71,25 @@
     "sand": "horizon:veloren_sand",
     "snow": "horizon:veloren_snow",
     "ice": "horizon:veloren_ice",
-    "log": "horizon:veloren_wood",
-    "leaves": "horizon:veloren_leaves",
+    "woodland": {
+      "oak": {"log": "horizon:oak_log", "leaves": "horizon:oak_leaves"},
+      "chestnut": {"log": "horizon:chestnut_log", "leaves": "horizon:chestnut_leaves"},
+      "birch": {"log": "horizon:birch_log", "leaves": "horizon:birch_leaves"},
+      "maple": {"log": "horizon:maple_log", "leaves": "horizon:maple_leaves"},
+      "pine": {"log": "horizon:pine_log", "leaves": "horizon:pine_leaves"},
+      "fir": {"log": "horizon:fir_log", "leaves": "horizon:fir_leaves"},
+      "larch": {"log": "horizon:larch_log", "leaves": "horizon:larch_leaves"},
+      "redwood": {"log": "horizon:redwood_log", "leaves": "horizon:redwood_leaves"},
+      "acacia": {"log": "horizon:acacia_log", "leaves": "horizon:acacia_leaves"},
+      "baobab": {"log": "horizon:baobab_log", "leaves": "horizon:baobab_leaves"},
+      "kapok": {"log": "horizon:kapok_log", "leaves": "horizon:kapok_leaves"},
+      "willow": {"log": "horizon:willow_log", "leaves": "horizon:willow_leaves"},
+      "cedar": {"log": "horizon:cedar_log", "leaves": "horizon:cedar_leaves"},
+      "cherry": {"log": "horizon:cherry_log", "leaves": "horizon:cherry_leaves"},
+      "frostpine": {"log": "horizon:frostpine_log", "leaves": "horizon:frostpine_leaves"},
+      "palm": {"log": "horizon:palm_log", "leaves": "horizon:palm_leaves"},
+      "mangrove": {"log": "horizon:mangrove_log", "leaves": "horizon:mangrove_leaves"}
+    },
     "water": "horizon:water"
   }
 }

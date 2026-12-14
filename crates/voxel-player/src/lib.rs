@@ -9,7 +9,6 @@ mod hud;
 mod input;
 mod interaction;
 mod inventory;
-mod knapping;
 mod menu;
 mod physics;
 mod save;
@@ -17,7 +16,7 @@ mod spawn;
 
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
-use voxel_state::GameState;
+use voxel_core::GameState;
 use voxel_ui::GameSettings;
 use voxel_world::{DropStep, DroppedItem, Generator};
 
@@ -27,19 +26,13 @@ pub use components::{
     SpectatorCamera, Velocity, ViewToRestore, VisualOffset,
 };
 use debug_hud::DebugHud;
-pub use hand::{
-    ArmsOverride, Gesture, Hand, HandGesture, HandSwing, KnapArms, OffHandTaken,
-};
+pub use hand::{Gesture, Hand, HandGesture, HandSwing};
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
 pub use interaction::{RemoteBlockAction, Target};
 pub use inventory::Inventory;
-pub use knapping::{
-    Blow, KnapCell, KnapCore, KnapHover, Knapping, RemoteKnappingAction,
-    RemoteKnappingScreen, Session, Work,
-};
 use menu::{InventoryInput, InventoryPointer};
 pub use menu::{
     InventoryMenu, MenuBlock, MenuControls, RemoteContainerAction,
@@ -74,12 +67,7 @@ impl Plugin for VoxelPlayerPlugin {
     /// Registers the player systems and observes shared modal requests.
     fn build(&self, app: &mut App) {
         let in_game = in_state(GameState::InGame);
-        // Respect an explicit timestep supplied by a standalone simulation.
-        if !app.world().contains_resource::<Time<Fixed>>() {
-            app.insert_resource(Time::<Fixed>::from_hz(f64::from(
-                voxel_physics::PLAYER_FIXED_HZ,
-            )));
-        }
+        voxel_core::DayTime::configure(app);
         app.add_message::<RemoteContainerAction>()
             .add_message::<RemoteBlockAction>()
             .init_resource::<CameraMode>()
@@ -87,7 +75,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<LocalIdentity>()
             .init_resource::<ViewToRestore>()
             .init_resource::<Target>()
-            .add_plugins((knapping::KnappingPlugin, hud::PerspectiveHud))
+            .add_plugins(hud::PerspectiveHud)
             .add_observer(MinedBlock::commit)
             .add_observer(save::SavedPlayer::save)
             .init_resource::<voxel_render::MiningCracks>()
@@ -107,7 +95,8 @@ impl Plugin for VoxelPlayerPlugin {
             .add_systems(
                 PostUpdate,
                 Inventory::publish_held_light
-                    .after(bevy::transform::TransformSystems::Propagate)
+                    .in_set(voxel_render::RenderSet::Hands)
+                    .before(bevy::transform::TransformSystems::Propagate)
                     .run_if(in_game.clone())
                     .run_if(resource_exists::<voxel_assets::Items>)
                     .run_if(resource_exists::<voxel_assets::Blocks>)

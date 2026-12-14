@@ -3,12 +3,48 @@ use super::{NetSession, possessions::Possessions};
 use bevy::prelude::*;
 use voxel_inventory::{Container, Furnace, FurnaceTimers};
 use voxel_player::{Inventory, LocalPlayer, MenuBlock, RemoteMenuScreen};
-use voxel_protocol::{ContainerKind, FurnaceProgress, WireItemStack};
+use voxel_protocol::{
+    ContainerKind, ControlS2C, FurnaceProgress, WireItemStack,
+};
 use voxel_world::{Chests, Furnaces};
 
 impl NetSession {
+    /// A delayed update or close must never apply to a newer screen.
+    pub(super) fn menu_event(
+        &mut self,
+        world: &mut World,
+        control: ControlS2C,
+    ) -> Result<(), String> {
+        match control {
+            ControlS2C::ContainerOpened {
+                kind,
+                cell,
+                generation,
+                slots,
+                furnace,
+            } if self.epoch.is_some() => {
+                self.open_menu = Some((kind, cell.into(), generation));
+                self.container(world, slots, furnace, true)?;
+            },
+            ControlS2C::ContainerUpdated {
+                generation,
+                slots,
+                furnace,
+            } if self.open_menu.is_some_and(|(_, _, g)| g == generation) => {
+                self.container(world, slots, furnace, false)?
+            },
+            ControlS2C::ContainerClosed { generation }
+                if self.open_menu.is_some_and(|(_, _, g)| g == generation) =>
+            {
+                self.clear_container(world);
+            },
+            _ => {},
+        }
+        Ok(())
+    }
+
     /// Resolves every stack before replacing any visible container state.
-    pub(super) fn container(
+    fn container(
         &self,
         world: &mut World,
         slots: Vec<(u8, WireItemStack)>,

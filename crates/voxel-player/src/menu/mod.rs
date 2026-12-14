@@ -126,8 +126,6 @@ pub enum Screen {
     Inventory(Option<MenuBlock>),
     /// Player preferences, on one of their pages.
     Settings(SettingsPage),
-    /// Knapping flint held in both hands.
-    Knapping,
     /// A named modal supplied by another plugin, without inventory slots.
     Modal(&'static str),
 }
@@ -146,7 +144,7 @@ impl Screen {
             Self::Inventory(Some(MenuBlock::Furnace(_))) => {
                 Some(&MenuLayout::FURNACE)
             },
-            Self::Settings(_) | Self::Knapping | Self::Modal(_) => None,
+            Self::Settings(_) | Self::Modal(_) => None,
         }
     }
 }
@@ -199,7 +197,7 @@ impl InventoryMenu {
     pub(crate) fn block(&self) -> Option<MenuBlock> {
         match self.open.as_ref()?.screen {
             Screen::Inventory(block) => block,
-            Screen::Settings(_) | Screen::Knapping | Screen::Modal(_) => None,
+            Screen::Settings(_) | Screen::Modal(_) => None,
         }
     }
 
@@ -208,23 +206,9 @@ impl InventoryMenu {
         menu.accepts_game_input() || menu.block().is_some()
     }
 
-    /// Whether the knapping screen is open.
-    pub(crate) fn knapping(&self) -> bool {
-        self.screen() == Some(Screen::Knapping)
-    }
-
     /// The screen open, if any.
     pub fn screen(&self) -> Option<Screen> {
         self.open.as_ref().map(|open| open.screen)
-    }
-
-    /// Opens the knapping screen around `panel`, which the knapping module built.
-    pub(crate) fn open_knapping(
-        &mut self,
-        controls: &mut MenuControls<'_, '_>,
-        panel: Entity,
-    ) {
-        self.open_with(controls, Screen::Knapping, panel);
     }
 
     /// Opens a panel and takes ownership of the pointer exactly once.
@@ -322,12 +306,6 @@ impl InventoryMenu {
                 .commands
                 .write_message(RemoteContainerAction::Close);
         }
-        // Closing the remote flake requests settlement exactly once, at the input edge.
-        if controls.remote.is_some() && self.knapping() {
-            controls
-                .commands
-                .write_message(crate::RemoteKnappingAction::Cancel);
-        }
         self.dismiss(controls);
     }
 
@@ -380,11 +358,9 @@ impl InventoryMenu {
             Some(Screen::Settings(SettingsPage::Shaders)) if escape => {
                 controls.commands.trigger(SettingsPage::Main);
             },
-            Some(
-                Screen::Settings(SettingsPage::Main)
-                | Screen::Knapping
-                | Screen::Modal(_),
-            ) if escape => {
+            Some(Screen::Settings(SettingsPage::Main) | Screen::Modal(_))
+                if escape =>
+            {
                 menu.close(&mut controls);
             },
             Some(Screen::Inventory(_)) if escape || inventory => {

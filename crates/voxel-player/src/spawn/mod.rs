@@ -7,8 +7,8 @@ pub(crate) use chest::StarterChest;
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraState};
 use bevy::prelude::*;
 use voxel_assets::{Blocks, Items};
+use voxel_core::GameState;
 use voxel_render::CameraEnvironment;
-use voxel_state::GameState;
 use voxel_world::{Generator, ItemNames, StreamingAnchor, WorldSave};
 
 use crate::save::SavedPlayer;

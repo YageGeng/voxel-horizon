@@ -1,0 +1,54 @@
+{
+  "parent": "horizon:block/block",
+  "textures": {
+    "all": "horizon:block/bark",
+    "cut": "horizon:block/endgrain",
+    "particle": "#all"
+  },
+  "elements": [
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        16
+      ],
+      "faces": {
+        "down": {
+          "texture": "#cut",
+          "cullface": "down",
+          "tintindex": 1
+        },
+        "up": {
+          "texture": "#cut",
+          "cullface": "up",
+          "tintindex": 1
+        },
+        "north": {
+          "texture": "#all",
+          "cullface": "north",
+          "tintindex": 0
+        },
+        "south": {
+          "texture": "#all",
+          "cullface": "south",
+          "tintindex": 0
+        },
+        "west": {
+          "texture": "#all",
+          "cullface": "west",
+          "tintindex": 0
+        },
+        "east": {
+          "texture": "#all",
+          "cullface": "east",
+          "tintindex": 0
+        }
+      }
+    }
+  ]
+}

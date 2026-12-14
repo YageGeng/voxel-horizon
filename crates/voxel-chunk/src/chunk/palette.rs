@@ -4,6 +4,179 @@ use voxel_block::BlockId;
 
 use super::Chunk;
 
+/// A first-occurrence palette and a compact mapping back to a borrowed chunk.
+/// The disk and wire encoders append cells directly after their distinct headers.
+pub struct PaletteSnapshot<'a> {
+    chunk: &'a Chunk,
+    states: Vec<BlockId>,
+    remap: Vec<u16>,
+}
+
+impl<'a> From<&'a Chunk> for PaletteSnapshot<'a> {
+    /// Recycled slots are not stable snapshot IDs. Discover their order once,
+    /// stopping early when every live slot in a packed table has been seen.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "slot indices fit the table or the maximum observed state ID"
+    )]
+    fn from(chunk: &'a Chunk) -> Self {
+        let (states, remap) = match chunk {
+            Chunk::Uniform(id) => (vec![*id], Vec::new()),
+            Chunk::Paletted(storage) => {
+                let palette = &storage.data;
+                let mut states = Vec::with_capacity(palette.live);
+                let mut remap = vec![u16::MAX; palette.table.slots().len()];
+                for i in 0..Chunk::VOLUME {
+                    let (index, id) = palette.cell(i);
+                    if remap[index] == u16::MAX {
+                        remap[index] = states.len() as u16;
+                        states.push(id);
+                        if states.len() == palette.live {
+                            break;
+                        }
+                    }
+                }
+                (states, remap)
+            },
+            Chunk::Dense(storage) => {
+                // Edited dense chunks can fall back below either width boundary.
+                let cells = &storage.data;
+                let max = cells.iter().map(|id| id.0).max().unwrap_or(0);
+                let mut remap = vec![u16::MAX; usize::from(max) + 1];
+                let mut states = Vec::with_capacity(remap.len().min(512));
+                for &id in cells.iter() {
+                    let slot = &mut remap[usize::from(id.0)];
+                    if *slot == u16::MAX {
+                        *slot = states.len() as u16;
+                        states.push(id);
+                    }
+                }
+                (states, remap)
+            },
+        };
+        Self {
+            chunk,
+            states,
+            remap,
+        }
+    }
+}
+
+impl PaletteSnapshot<'_> {
+    /// State IDs in the order required by the encoded cells.
+    pub fn states(&self) -> &[BlockId] {
+        &self.states
+    }
+
+    /// Number of bytes following the header, including the zero-width uniform case.
+    pub fn cell_bytes(&self) -> usize {
+        match self.states.len() {
+            1 => 0,
+            2..=256 => Chunk::VOLUME,
+            _ => 2 * Chunk::VOLUME,
+        }
+    }
+
+    /// Expand packed indices into their final byte width without a cell-sized scratch vector.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the immutable chunk supplied every key in this snapshot"
+    )]
+    pub fn write_cells(&self, output: &mut Vec<u8>) {
+        if self.states.len() == 1 {
+            return;
+        }
+        // Each packed pair and each wide index writes exactly two bytes.
+        // Size the tail once to keep the inner loops free of capacity checks.
+        let start = output.len();
+        output.resize(start + self.cell_bytes(), 0);
+        let cells = output.split_at_mut(start).1;
+        let narrow = |slot: u8| self.remap[usize::from(slot)] as u8;
+        match self.chunk {
+            Chunk::Uniform(_) => {},
+            Chunk::Paletted(storage) => match &storage.data.table {
+                Table::Nibble { indices, .. } => {
+                    for (target, &pair) in cells
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(indices.iter())
+                    {
+                        *target = [narrow(pair & 15), narrow(pair >> 4)];
+                    }
+                },
+                Table::Byte { indices, .. } => {
+                    for (target, &slot) in cells.iter_mut().zip(indices.iter())
+                    {
+                        *target = narrow(slot);
+                    }
+                },
+            },
+            Chunk::Dense(storage) => {
+                let slots =
+                    storage.data.iter().map(|id| self.remap[usize::from(id.0)]);
+                if self.states.len() <= 256 {
+                    for (target, slot) in cells.iter_mut().zip(slots) {
+                        *target = slot as u8;
+                    }
+                } else {
+                    for (target, slot) in
+                        cells.as_chunks_mut::<2>().0.iter_mut().zip(slots)
+                    {
+                        *target = slot.to_le_bytes();
+                    }
+                }
+            },
+        }
+    }
+}
+
+impl Chunk {
+    /// Return standalone first-seen states and little-endian cell indices.
+    #[must_use]
+    pub fn encode_palette(&self) -> (Vec<BlockId>, Vec<u8>) {
+        let snapshot = PaletteSnapshot::from(self);
+        let mut bytes = Vec::new();
+        snapshot.write_cells(&mut bytes);
+        (snapshot.states, bytes)
+    }
+
+    /// Validate the exact byte count and every index after the caller resolves the states.
+    pub fn decode_palette(
+        palette: &[BlockId],
+        cells: &[u8],
+    ) -> Result<Self, &'static str> {
+        if let [only] = palette {
+            return if cells.is_empty() {
+                Ok(Self::Uniform(*only))
+            } else {
+                Err("uniform chunk contains cells")
+            };
+        }
+        let width = match palette.len() {
+            2..=256 => 1,
+            257..=Self::VOLUME => 2,
+            _ => return Err("invalid palette count"),
+        };
+        if cells.len() != Self::VOLUME * width {
+            return Err("incorrect cell count");
+        }
+        let mut decoded = Box::new([BlockId::AIR; Self::VOLUME]);
+        for (target, bytes) in decoded.iter_mut().zip(cells.chunks_exact(width))
+        {
+            let slot = match *bytes {
+                [lo] => u16::from(lo),
+                [lo, hi] => u16::from_le_bytes([lo, hi]),
+                _ => return Err("invalid cell width"),
+            };
+            *target = *palette
+                .get(usize::from(slot))
+                .ok_or("invalid palette slot")?;
+        }
+        Ok(Self::from(decoded))
+    }
+}
+
 /// An unused entry can be reclaimed as soon as its last cell changes.
 #[derive(Clone, Copy, Debug)]
 struct Slot {
@@ -362,6 +535,43 @@ impl ChunkPalette {
                     emit(i, slot);
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalPos;
+
+    /// Recycled slots and holes must yield exactly the same snapshot as a dense scan.
+    #[test]
+    fn snapshots_keep_first_seen_order_after_slot_reuse() {
+        for count in [8, 16, 90, 256] {
+            let mut edited = Chunk::Uniform(BlockId(51_000));
+            for i in 1..count {
+                edited.set(LocalPos::from_index(i).unwrap(), BlockId(i as u16));
+            }
+            edited.set(LocalPos::from_index(1).unwrap(), BlockId(51_000));
+            edited.set(LocalPos::from_index(2).unwrap(), BlockId(3));
+            edited.set(LocalPos::from_index(0).unwrap(), BlockId(u16::MAX));
+            let dense = Chunk::dense_from_fn(|p| edited.get(p));
+            let (states, cells) = edited.encode_palette();
+            assert_eq!(
+                states[..3],
+                [BlockId(u16::MAX), BlockId(51_000), BlockId(3)]
+            );
+            assert_eq!(states.len(), count - 1);
+            assert_eq!(cells[..4], [0, 1, 2, 2]);
+            assert_eq!(cells.len(), Chunk::VOLUME);
+            let snapshot = PaletteSnapshot::from(&edited);
+            let mut raw = Vec::with_capacity(2 + snapshot.cell_bytes());
+            raw.extend_from_slice(b"VH");
+            let initial = raw.as_ptr();
+            snapshot.write_cells(&mut raw);
+            assert_eq!(initial, raw.as_ptr());
+            assert_eq!(&raw[2..], &cells);
+            assert_eq!((states, cells), dense.encode_palette());
         }
     }
 }

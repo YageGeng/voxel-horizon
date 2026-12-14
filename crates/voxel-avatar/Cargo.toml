@@ -11,11 +11,11 @@ workspace = true
 voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-block = { workspace = true }
+voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
 voxel-player = { workspace = true }
 voxel-render = { workspace = true }
 voxel-scene = { workspace = true }
-voxel-state = { workspace = true }
 voxel-ui = { workspace = true }
 voxel-ysm = { workspace = true }
 

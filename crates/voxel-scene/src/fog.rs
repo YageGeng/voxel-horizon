@@ -11,6 +11,11 @@ const FOG_MARGIN: f32 = 1.5;
 /// Where the border fog starts, as a fraction of where it ends.
 const FOG_START: f32 = 0.6;
 
+/// The fully meshed circle shared by the near fade and distant tile overlap.
+pub(super) fn mesh_distance(config: &StreamingConfig) -> f32 {
+    (config.radius as f32 - FOG_MARGIN) * Chunk::SIZE as f32
+}
+
 /// Builds the fog settings from the meshed radius and the world's sea level.
 fn fog_settings(
     config: &StreamingConfig,
@@ -18,7 +23,7 @@ fn fog_settings(
 ) -> FogSettings {
     // The camera can be anywhere in the anchor chunk. End the fog inside the mesh circle
     // even with that offset.
-    let end = (config.radius as f32 - FOG_MARGIN) * Chunk::SIZE as f32;
+    let end = mesh_distance(config);
     FogSettings {
         border: BorderFog {
             start: end * FOG_START,
@@ -32,15 +37,23 @@ fn fog_settings(
 pub(crate) fn publish_fog(
     config: Res<'_, StreamingConfig>,
     generator: Option<Res<'_, Generator>>,
+    horizon: Option<Res<'_, crate::HorizonCoverage>>,
     mut settings: ResMut<'_, FogSettings>,
 ) {
     let new_world = generator.as_ref().is_some_and(|g| g.is_changed());
-    if !config.is_changed() && !new_world {
+    let base_changed = config.is_changed() || new_world;
+    if !base_changed && !horizon.as_ref().is_some_and(|c| c.is_changed()) {
         return;
     }
     let sea_level = generator.and_then(|g| g.config().sea_level);
-    let fog = fog_settings(&config, sea_level);
-    if settings.set_if_neq(fog) {
+    let mut fog = fog_settings(&config, sea_level);
+    if let Some(coverage) = horizon
+        && coverage.distance > fog.border.end
+    {
+        fog.border.end = coverage.distance;
+        fog.border.start = coverage.distance * FOG_START;
+    }
+    if settings.set_if_neq(fog) && base_changed {
         tracing::info!(
             "terrain fades out from {:.0} to {:.0} blocks at radius {}, sea level {:?}",
             fog.border.start,

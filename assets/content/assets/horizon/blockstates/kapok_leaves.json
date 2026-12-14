@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "frosted=false": {
+      "model": "horizon:block/canopy"
+    },
+    "frosted=true": {
+      "model": "horizon:block/snowy_canopy"
+    }
+  }
+}

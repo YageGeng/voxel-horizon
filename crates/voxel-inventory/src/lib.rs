@@ -4,7 +4,6 @@
 mod container;
 mod furnace;
 mod item;
-mod knapping;
 mod layout;
 mod menu;
 mod recipe;
@@ -16,7 +15,6 @@ pub const PLAYER_INVENTORY_SLOTS: usize = 37;
 pub use container::{Container, TransferAmount};
 pub use furnace::{Furnace, FurnaceTimers};
 pub use item::Item;
-pub use knapping::{KnappingPattern, KnappingRecipe};
 pub use layout::{
     CHEST_SLOTS, ContainerKind, ContainerOp, ContainerSlot, HOTBAR_SLOTS,
     MenuLayout, OFFHAND,

@@ -1,0 +1,10 @@
+{
+  "type": "horizon:crafting_shapeless",
+  "ingredients": [
+    "horizon:cedar_log"
+  ],
+  "result": {
+    "id": "horizon:cedar_planks",
+    "count": 4
+  }
+}

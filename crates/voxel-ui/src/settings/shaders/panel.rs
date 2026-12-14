@@ -133,7 +133,7 @@ impl ShaderPanel {
                     flex_grow: 1.,
                     flex_direction: FlexDirection::Column,
                     // Reserve enough room for the tallest tab so the panel stays centered.
-                    min_height: px(324),
+                    min_height: px(360),
                     ..default()
                 },
                 ChildOf(body),

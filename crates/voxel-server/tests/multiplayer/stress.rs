@@ -17,7 +17,7 @@ use voxel_server::ServerPlayer;
 use voxel_world::{ChunkMap, ChunkPlanner, ReadVoxels};
 
 const TICKS: u32 = 128;
-const STEP: Duration = Duration::from_micros(15_625);
+const STEP: Duration = voxel_core::DayTime::TICK;
 const CHEST: IVec3 = IVec3::new(17, 240, 16);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -367,31 +367,43 @@ impl<C: NetClient> StressHarness<C> {
     /// Queues one input per player and tick, with two placement/mining cycles per builder.
     fn input(&mut self, tick: u32) {
         for (i, client) in self.clients.iter_mut().enumerate() {
-            let axis = if self.load == Load::Explore {
-                127
-            } else if tick % 16 < 8 {
-                32
+            // Real clients resend a bounded, ordered suffix so a late UDP
+            // datagram cannot create a permanent hole in the input sequence.
+            let first = if self.load == Load::QuicBuild {
+                tick.saturating_sub(
+                    voxel_protocol::MAX_INPUT_BATCH_FRAMES as u32 - 1,
+                )
+                .max(1)
             } else {
-                -32
+                tick
             };
-            // Mirror motion on the far half so builders remain in reach of the chest.
-            let axis = if self.load == Load::QuicBuild && i % 8 >= 4 {
-                -axis
-            } else {
-                axis
-            };
-            let frame = PlayerInputFrame::builder()
-                .seq(InputSeq(tick))
-                .wish([axis, 0])
-                .flags(0)
-                .yaw(0.)
-                .pitch(0.)
-                .build();
+            let frames = (first..=tick)
+                .map(|seq| {
+                    let axis = if self.load == Load::Explore {
+                        127
+                    } else if seq % 16 < 8 {
+                        32
+                    } else {
+                        -32
+                    };
+                    // Mirror the far half so builders remain in reach of the chest.
+                    let axis = if self.load == Load::QuicBuild && i % 8 >= 4 {
+                        -axis
+                    } else {
+                        axis
+                    };
+                    PlayerInputFrame::builder()
+                        .seq(InputSeq(seq))
+                        .wish([axis, 0])
+                        .flags(0)
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build()
+                })
+                .collect();
             client
                 .io
-                .send_datagram(DatagramC2S::InputBatch {
-                    frames: vec![frame],
-                })
+                .send_datagram(DatagramC2S::InputBatch { frames })
                 .expect("movement input");
             if self.load != Load::Explore {
                 // Fresh cells on the second pass keep loose mined items out of the placement volume.
@@ -482,7 +494,28 @@ impl<C: NetClient> StressHarness<C> {
             }
         }
         self.verify_traffic();
-        self.verify_players();
+        // The measured window above is exactly TICKS long. QUIC transport
+        // may deliver inputs after their poll, so drain at most one redundant
+        // window, then require the *final* sequence from every connection.
+        let expected = if self.load == Load::QuicBuild {
+            for _ in 0..voxel_protocol::MAX_INPUT_BATCH_FRAMES {
+                self.app.update();
+                let world = self.app.world_mut();
+                if world
+                    .query::<&ServerPlayer>()
+                    .iter(world)
+                    .all(|player| player.last_acked_seq == InputSeq(TICKS))
+                {
+                    break;
+                }
+            }
+            InputSeq(TICKS)
+        } else {
+            // Local links deliver synchronously. FixedUpdate consumes the
+            // input queued by Update of the preceding frame.
+            InputSeq(TICKS - 1)
+        };
+        self.verify_players(expected);
         samples.sort_unstable();
         let [p50, p95, p99] = [50usize, 95, 99].map(|p| {
             *samples
@@ -616,9 +649,10 @@ impl<C: NetClient> StressHarness<C> {
                     })
                     .collect();
                 // Roster sends yield to pending reliable controls and datagrams may be lost.
-                println!("player{i} roster ticks={}/40", ticks.len());
+                println!("player{i} roster ticks={}/{TICKS}", ticks.len());
                 assert!(
-                    (32..=40).contains(&ticks.len()),
+                    ((TICKS as usize * 4).div_ceil(5)..=TICKS as usize)
+                        .contains(&ticks.len()),
                     "missing roster updates"
                 );
             }
@@ -667,7 +701,7 @@ impl<C: NetClient> StressHarness<C> {
     }
 
     /// Checks the final input pipeline, all player inventories/cursors and the authoritative chest.
-    fn verify_players(&mut self) {
+    fn verify_players(&mut self, expected: InputSeq) {
         let world = self.app.world_mut();
         let coal = world
             .resource::<voxel_assets::Items>()
@@ -676,8 +710,12 @@ impl<C: NetClient> StressHarness<C> {
             .expect("coal");
         let mut online = 0;
         for player in world.query::<&ServerPlayer>().iter(world) {
-            // Update polls the new input after FixedUpdate consumes the preceding one.
-            assert_eq!(player.last_acked_seq, InputSeq(TICKS - 1));
+            assert_eq!(
+                player.last_acked_seq,
+                expected,
+                "player {}",
+                player.id.as_str()
+            );
             let i = player
                 .id
                 .as_str()

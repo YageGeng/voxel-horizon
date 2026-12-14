@@ -8,16 +8,18 @@ mod regional;
 mod terrain;
 
 pub use config::{
-    GeneratorVersion, OreConfig, Stratum, WorldgenBlocks, WorldgenConfig,
+    GeneratorVersion, OreConfig, Stratum, TreeBlocks, WorldgenBlocks,
+    WorldgenConfig,
 };
 pub use error::WorldgenError;
 pub use geography::{
     Biome, BiomeColors, BiomePalette, TerrainSurface, WaterBody,
 };
+pub use regional::horizon::{Canopy, DistantPoint, DistantTile, DistantTree};
 pub use terrain::TerrainGenerator;
 
-/// Revision five changes the terrain elevation and drainage model.
-pub const TERRAIN_REVISION: u32 = 5;
+/// Identifies the regional terrain and vegetation generated for unedited chunks.
+pub const TERRAIN_REVISION: u32 = 7;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

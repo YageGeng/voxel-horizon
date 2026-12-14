@@ -380,13 +380,13 @@ fn survival_constants_and_computed_queries() {
 fn hand_tests_match_items_and_categories() {
     use voxel_ysm::controller::HandInput;
     let main = HandInput::builder()
-        .item(Some("horizon:flint_pickaxe".to_owned()))
+        .item(Some("horizon:stone_pickaxe".to_owned()))
         .category(Some("pickaxe".to_owned()))
         .build();
     let off = HandInput::default();
     let state = EntityState::default();
     for (src, want) in [
-        ("ctrl.hold('mainhand', '$horizon:flint_pickaxe')", 1.),
+        ("ctrl.hold('mainhand', '$horizon:stone_pickaxe')", 1.),
         ("ctrl.hold('MainHand', ':pickaxe')", 1.),
         ("ctrl.hold('offhand', 'empty')", 1.),
         ("ctrl.hold('mainhand', 'empty')", 0.),

@@ -176,6 +176,11 @@ mod tests {
             ..default()
         };
         let (mut app, handle) = fog_app(Some(settings), 0.5);
+        // Evaluate the full-density morning layer at civil sunrise.
+        app.insert_resource(SkyFrame::from(voxel_core::DayTime {
+            ticks: 6 * voxel_core::DayTime::HOUR,
+            advance: false,
+        }));
         let mut options = ShaderProfile::Low.options();
         options.atmosphere.fog_density = 2.0;
         options.atmosphere.morning_mist = true;

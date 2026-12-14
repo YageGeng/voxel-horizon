@@ -1,6 +1,12 @@
 // Block light colors beyond the warm lamp color every block light starts from: light
 // sources the player holds, and the colored light flooded through the volume around the eye.
 import voxel_render::cell_light::LAMP_COLOR;
+import bevy_pbr::render::{
+    clustered_forward as clustering,
+    mesh_view_bindings::{view, clustered_lights},
+    mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    shadows::fetch_point_shadow,
+};
 
 // `HeldLight`: where the held light starts, and each hand's block light level (0..15) and
 // linear color.
@@ -11,9 +17,44 @@ struct HeldLight {
     off_level: f32,
     off_color: vec3<f32>,
     _pad: f32,
+    projection: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(114)
 var<storage, read> held_light: HeldLight;
+
+// Resolve the actual point light in the view's cluster. Culling, a missing
+// atlas slot, or other lights in the same view must never select a wrong map.
+// X attenuates stationary light, Y the pair of carried lights.
+fn local_visibility(world: vec4<f32>, normal: vec3<f32>, pixel: vec2<f32>, ortho: bool) -> vec2<f32> {
+    let focus = held_light.projection;
+    let delta = focus.xyz - world.xyz;
+    let d2 = dot(delta, delta);
+    if focus.w == 0.0 || d2 < 0.46 || d2 > 256.0 {
+        return vec2(1.0);
+    }
+    let depth = (view.view_from_world * world).z;
+    let index = clustering::view_fragment_cluster_index(pixel, depth, ortho);
+    let range = clustering::unpack_clusterable_object_index_ranges(index);
+    for (var i = range.first_point_light_index_offset; i < range.first_spot_light_index_offset; i++) {
+        let id = clustering::get_clusterable_object_id(i);
+        let light = &clustered_lights.data[id];
+        if ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u
+            || any(abs((*light).position_radius.xyz - focus.xyz) > vec3(0.004)) {
+            continue;
+        }
+        let shadow = fetch_point_shadow(id, world, normal, pixel);
+        let incidence = saturate(dot(normal, normalize(delta)));
+        let visibility = shadow * (0.46 + 0.54 * incidence);
+        if focus.w > 0.0 {
+            return vec2(1.0, 0.045 + 0.955 * visibility);
+        }
+        // The propagated block field still carries bounced light and other
+        // emitters. Attenuate only the nearest source's estimated direct share.
+        let direct = -focus.w * (1.0 - smoothstep(2.0, 14.0, sqrt(d2)));
+        return vec2(1.0 - direct * 0.74 * (1.0 - visibility), 1.0);
+    }
+    return vec2(1.0);
+}
 
 // Blocks a held light loses per block of distance, like Complementary's held lighting: a
 // level 14 torch reaches about 11 blocks.

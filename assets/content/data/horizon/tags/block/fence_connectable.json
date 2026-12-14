@@ -1,6 +1,6 @@
 {
   "values": [
-    "horizon:fence",
-    "horizon:fence_gate"
+    "#horizon:fences",
+    "#horizon:fence_gates"
   ]
 }

@@ -9,7 +9,7 @@ use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectMesh, EffectProperties,
     EffectSimulation, EffectSpawner, ParticleEffect,
 };
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use super::{
     Debris,

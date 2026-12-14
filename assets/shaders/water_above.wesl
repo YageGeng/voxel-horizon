@@ -12,7 +12,7 @@ import bevy_render::maths::PI;
 import super::voxel_sun::{sun_visible, sunlight};
 import super::water_reflection::{mirror_direction, sky_reflection, water_reflection};
 import super::water_refraction::WaterBed;
-import voxel_render::water_optics::{transmission, water_scatter, water_tint};
+import voxel_render::water_optics::{sky_light, transmission, water_scatter, water_tint};
 @if(VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_sampler, view_transmission_texture};
 @if(VIEW_TRANSMISSION_TEXTURE)
@@ -97,7 +97,7 @@ struct WaterShade {
 
 // What the eye sees at the front side of a water face at `position` with face normal
 // `normal`: reflected sky and sun over the lit texture `color` over the water body over the
-// bed behind it. `sky_light` and `lamp` are the face's light levels (0..1),
+// bed behind it. `sky_level` and `lamp` are the face's light levels (0..1),
 // `exposure_scale` the terrain's relative exposure, `foam` (0..1) how much shore foam
 // covers the face, which hides the reflection, and `below` the bed straight behind it.
 fn water_above(
@@ -105,7 +105,7 @@ fn water_above(
     frag_coord: vec4<f32>,
     position: vec3<f32>,
     normal: vec3<f32>,
-    sky_light: f32,
+    sky_level: f32,
     lamp: f32,
     exposure_scale: f32,
     foam: f32,
@@ -125,7 +125,7 @@ fn water_above(
     @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS) {
         if normal.y > 0.5 {
             opaque = true;
-            rippled = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time);
+            rippled = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time, sky_light.air);
             let refracted = refracted_bed(frag_coord, position, rippled, normal, distance, below);
             through = transmission(refracted.bed.path);
             bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, refracted.uv, 0.0).rgb;
@@ -142,7 +142,7 @@ fn water_above(
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - saturate(dot(rippled, eye)), 5.0);
     let direction = mirror_direction(eye, rippled);
     // The sky, or on the optics path terrain on screen as well; foam hides it.
-    var reflection = sky_reflection(direction, sky_light);
+    var reflection = sky_reflection(direction, sky_level);
     if opaque {
         reflection = water_reflection(position, rippled, direction, frag_coord, distance, reflection);
     }
@@ -154,7 +154,7 @@ fn water_above(
     let rgb = shine + (1.0 - fresnel) * color.a * color.rgb
         // Scattering is computed at EV 13; the reflected sky and the glint already carry
         // view.exposure.
-        + entering * (1.0 - through) * water_scatter(water_tint(position.xz), sky_light, lamp)
+        + entering * (1.0 - through) * water_scatter(water_tint(position.xz), sky_level, lamp)
             * exposure_scale;
     // The bed's light crossing the water: what blending would let through, 1 - alpha of it.
     return WaterShade(vec4(rgb / max(alpha, 1e-4), alpha), bed * (entering * through), opaque);

@@ -1,7 +1,7 @@
 //! Content loading: the `content/` pack (MC-style JSON blockstates,
 //! models, block data, item data, tags, recipes, textures and worldgen
 //! settings), assembled
-//! into engine resources during [`voxel_state::GameState::Loading`].
+//! into engine resources during [`voxel_core::GameState::Loading`].
 
 mod assemble;
 mod content;
@@ -25,7 +25,7 @@ mod texture_array;
 #[cfg(feature = "client")]
 use bevy::prelude::*;
 #[cfg(feature = "client")]
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 #[cfg(feature = "client")]
 use crate::handles::LoadingHandles;
@@ -33,8 +33,8 @@ use crate::handles::LoadingHandles;
 #[cfg(feature = "client")]
 pub use content::BlockTextures;
 pub use content::{
-    Blocks, ContentFailure, ContentRules, Hotbar, Items, KnappingRecipes,
-    Recipes, WorldgenSettings,
+    Blocks, ContentFailure, ContentRules, GameplayHash, Hotbar, Items, Recipes,
+    WorldgenSettings,
 };
 pub use error::ContentError;
 #[cfg(feature = "client")]
@@ -53,7 +53,7 @@ pub use sound::{
 #[cfg(feature = "client")]
 pub use texture_array::{TextureArray, TextureArrayBuilder};
 
-/// Loads content during `Loading` and enters the state chosen by [`voxel_state::AfterLoading`].
+/// Loads content during `Loading` and enters the state chosen by [`voxel_core::AfterLoading`].
 /// The game chooses `Title`, while examples and tests default to `InGame`.
 #[cfg(feature = "client")]
 pub struct VoxelAssetsPlugin;
@@ -67,8 +67,11 @@ impl Plugin for VoxelAssetsPlugin {
             app.init_asset::<AudioSource>()
                 .init_asset_loader::<bevy::audio::AudioLoader>();
         }
-        app.init_state::<GameState>()
-            .init_asset::<TextAsset>()
+        // A server embedding the content plugin can already own the lifecycle state.
+        if !app.world().contains_resource::<State<GameState>>() {
+            app.init_state::<GameState>();
+        }
+        app.init_asset::<TextAsset>()
             .register_asset_loader(TextLoader)
             .add_systems(OnEnter(GameState::Loading), LoadingHandles::start)
             .add_systems(

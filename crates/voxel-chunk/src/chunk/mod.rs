@@ -2,6 +2,7 @@
 
 mod palette;
 mod visual;
+pub use palette::PaletteSnapshot;
 pub use visual::VisualStorage;
 
 use palette::ChunkPalette;
@@ -18,39 +19,6 @@ use crate::{LightSources, LocalPos, light::SourceIndex};
 pub enum CellEdit {
     Set(BlockId),
     RemoveOverlay,
-}
-
-/// Aquatic vegetation shares the water cell without affecting its physics.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CellVisual {
-    #[default]
-    Plain,
-    Submerged(BlockId),
-}
-
-impl From<CellVisual> for u32 {
-    /// Encode the optional appearance without occupying a gameplay block ID.
-    fn from(value: CellVisual) -> Self {
-        match value {
-            CellVisual::Plain => 0,
-            CellVisual::Submerged(id) => 0x0200_0000 | u32::from(id.0),
-        }
-    }
-}
-
-impl TryFrom<u32> for CellVisual {
-    type Error = &'static str;
-
-    /// Reject unknown tags and oversized block IDs before installing a snapshot.
-    fn try_from(word: u32) -> Result<Self, Self::Error> {
-        match word.to_le_bytes() {
-            [0, 0, 0, 0] => Ok(Self::Plain),
-            [lo, hi, 0, 2] => {
-                Ok(Self::Submerged(BlockId(u16::from_le_bytes([lo, hi]))))
-            },
-            _ => Err("unknown voxel appearance"),
-        }
-    }
 }
 
 /// Mixed block storage and the lazily built source index shared by all readers of this snapshot.
@@ -93,21 +61,11 @@ impl Chunk {
     /// Number of cells in a chunk.
     pub const VOLUME: usize = 32 * 32 * 32;
 
-    /// Convert dense imported data only at the compatibility boundary.
+    /// Attach sparse vegetation. Only occupied water needs a mixed snapshot.
     #[must_use]
-    pub fn with_visuals(self, values: Box<[CellVisual; Self::VOLUME]>) -> Self {
-        self.with_storage(VisualStorage::compact(values))
-    }
-
-    /// Attach sparse vegetation without allocating a full plane.
-    #[must_use]
-    pub fn with_overlays(self, overlays: VisualStorage) -> Self {
+    pub fn with_overlays(mut self, overlays: VisualStorage) -> Self {
         let occupied = overlays.entries().len() != 0;
-        self.with_storage(occupied.then(|| Arc::new(overlays)))
-    }
-
-    /// Uniform water needs a mixed snapshot only while it carries attachments.
-    fn with_storage(mut self, values: Option<Arc<VisualStorage>>) -> Self {
+        let values = occupied.then(|| Arc::new(overlays));
         if values.is_none() && self.visuals().is_none() {
             return self;
         }

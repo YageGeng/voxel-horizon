@@ -17,12 +17,12 @@ use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::ui_render::UiMaterialPlugin;
 use voxel_assets::{Items, Translations};
+use voxel_core::GameState;
 use voxel_player::{
-    Hand, HotbarSelection, Inventory, InventoryMenu, LocalPlayer, OffHandTaken,
-    Player, PlayerSet, PlayerSpawnSet,
+    Hand, HotbarSelection, Inventory, InventoryMenu, LocalPlayer, Player,
+    PlayerSet, PlayerSpawnSet,
 };
 use voxel_render::VoxelMaterials;
-use voxel_state::GameState;
 use voxel_ui::{AvatarSettings, GameSettings};
 
 use assets::AvatarAssets;
@@ -129,7 +129,7 @@ impl Plugin for AvatarPlugin {
                 .run_if(resource_exists::<Items>)
                 // Skip idle frames so the held renderer only borrows mesh assets for rebuilds.
                 .run_if(
-                    any_match_filter::<(With<voxel_player::Player>, Or<(Changed<Inventory>, Changed<HotbarSelection>, Changed<OffHandTaken>)>)>
+                    any_match_filter::<(With<voxel_player::Player>, Or<(Changed<Inventory>, Changed<HotbarSelection>)>)>
                         .or_eager(resource_exists_and_changed::<Items>)
                         .or_eager(any_match_filter::<Added<HandGrip>>),
                 ),

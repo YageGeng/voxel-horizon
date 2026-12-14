@@ -20,13 +20,13 @@ use bevy::time::TimeUpdateStrategy;
 use voxel_assets::{Blocks, VoxelAssetsPlugin};
 use voxel_block::{Aabb, BlockId};
 use voxel_chunk::ChunkPos;
+use voxel_core::{AfterLoading, GameState};
 use voxel_physics::VoxelCollider;
 use voxel_player::{
     Look, OnGround, PhysicsPos, Player, Target, VoxelPlayerPlugin,
 };
 use voxel_render::{VoxelMaterial, VoxelMaterials};
 use voxel_scene::VoxelScenePlugin;
-use voxel_state::{AfterLoading, GameState};
 use voxel_world::{
     ChunkMap, Edited, EditedChunks, Generator, ReadVoxels, StreamingConfig,
     VoxelReader, VoxelWorld, WorldgenConfig,
@@ -253,7 +253,8 @@ fn walking_steps_onto_a_bottom_slab_and_stops_at_a_gate() {
         registry
             .default_state(registry.block_by_name(name).expect("shipped block"))
     };
-    let (stone, slab, gate) = (id("stone"), id("stone_slab"), id("fence_gate"));
+    let (stone, slab, gate) =
+        (id("stone"), id("stone_slab"), id("oak_fence_gate"));
     assert_eq!(registry.property(slab, "half"), Some("bottom"));
     for z in 8..=10 {
         scene.put(IVec3::new(8, 119, z), stone);
@@ -438,7 +439,8 @@ fn placement_rejects_an_arm_growing_into_the_player() {
     let registry = &scene.0.world().resource::<Blocks>().0;
     let stone =
         registry.default_state(registry.block_by_name("stone").unwrap());
-    let post = registry.default_state(registry.block_by_name("fence").unwrap());
+    let post =
+        registry.default_state(registry.block_by_name("oak_fence").unwrap());
     scene.put(support, stone);
     scene.put(fence, post);
     scene.select(KeyCode::Digit3);
@@ -458,7 +460,7 @@ fn placement_rejects_an_arm_growing_into_the_player() {
 fn generated_fences_reconnect_without_retaining_unedited_chunks() {
     let mut scene = FenceScene::with_terrain(|config| {
         config.snow_line = i32::MIN;
-        config.blocks.snow = "fence".parse().unwrap();
+        config.blocks.snow = "oak_fence".parse().unwrap();
         config.detail_frequency = 0.;
         config.height_spline = vec![[-1., 42.], [1., 42.]];
     });

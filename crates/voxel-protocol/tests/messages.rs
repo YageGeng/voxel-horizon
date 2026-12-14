@@ -117,10 +117,6 @@ fn messages_roundtrip() {
         ControlC2S::OpenContainer { cell },
         ControlC2S::OpenInventory,
         ControlC2S::CloseContainer,
-        ControlC2S::StartKnapping,
-        ControlC2S::ChooseKnappingRecipe { recipe: 42 },
-        ControlC2S::KnapStrike { cell: [7, 3] },
-        ControlC2S::CancelKnapping,
     ] {
         roundtrip(message);
     }
@@ -150,13 +146,6 @@ fn messages_roundtrip() {
             furnace,
         },
         ControlS2C::ContainerClosed { generation: 42 },
-        ControlS2C::KnappingSync {
-            active: true,
-            material: Some(3),
-            recipe: Some(42),
-            cells: 1 << 99,
-            remaining: 12,
-        },
         ControlS2C::DropSpawned {
             server_tick: Tick(13),
             id: id_drop,

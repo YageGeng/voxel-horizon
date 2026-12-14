@@ -332,22 +332,20 @@ impl BlockRegistry {
         format!("{}[{}]", def.name, values.join(","))
     }
 
-    /// State named by [`Self::state_name`]. Properties the block lacks and values outside a
-    /// property's list keep the default; `None` for an unknown block or a malformed name.
+    /// Look up a block state, rejecting every malformed or unknown assignment.
     #[must_use]
     pub fn state_by_name(&self, name: &str) -> Option<BlockId> {
-        let (block, properties) = match name.split_once('[') {
-            Some((block, rest)) => (block, rest.strip_suffix(']')?),
-            None => (name, ""),
+        let Some((block, suffix)) = name.split_once('[') else {
+            return Some(self.default_state(self.block_by_name(name)?));
         };
-        let mut id = self.default_state(self.block_by_name(block)?);
-        for (property, value) in properties
+        let id = self.default_state(self.block_by_name(block)?);
+        suffix
+            .strip_suffix(']')?
             .split(',')
-            .filter_map(|pair| pair.split_once('='))
-        {
-            id = self.with_property(id, property, value).unwrap_or(id);
-        }
-        Some(id)
+            .try_fold(id, |id, pair| {
+                let (property, value) = pair.split_once('=')?;
+                self.with_property(id, property, value)
+            })
     }
 
     /// State equal to `id` except that property `name` is `value`.

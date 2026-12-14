@@ -1,0 +1,15 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "#W#",
+    "#W#"
+  ],
+  "key": {
+    "#": "horizon:stick",
+    "W": "horizon:cherry_planks"
+  },
+  "result": {
+    "id": "horizon:cherry_fence_gate",
+    "count": 1
+  }
+}

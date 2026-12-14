@@ -41,8 +41,10 @@ impl PlayerCamera {
             // Preserve Bevy change detection when the lens already matches.
             if let Projection::Perspective(lens) =
                 projection.bypass_change_detection()
-                && (lens.fov - fov).abs() > f32::EPSILON
+                && ((lens.fov - fov).abs() > f32::EPSILON || lens.far < 3072.)
             {
+                // Include the largest distant terrain ring in frustum culling.
+                lens.far = lens.far.max(3072.);
                 lens.fov = fov;
                 projection.set_changed();
             }

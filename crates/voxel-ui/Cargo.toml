@@ -9,8 +9,8 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-assets = { workspace = true, features = ["client"] }
+voxel-core = { workspace = true, features = ["runtime"] }
 voxel-render = { workspace = true }
-voxel-state = { workspace = true }
 voxel-world = { workspace = true }
 
 # Engine

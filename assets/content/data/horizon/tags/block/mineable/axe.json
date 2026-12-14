@@ -1,13 +1,11 @@
 {
   "values": [
-    "horizon:log",
-    "horizon:birch_log",
+    "#horizon:logs",
+    "#horizon:planks",
     "horizon:carved_log",
-    "horizon:planks",
-    "horizon:fence",
-    "horizon:fence_gate",
+    "#horizon:fences",
+    "#horizon:fence_gates",
     "horizon:chest",
-    "horizon:crafting_table",
-    "horizon:veloren_wood"
+    "horizon:crafting_table"
   ]
 }

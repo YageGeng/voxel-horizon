@@ -1,9 +1,10 @@
-//! Handshake, departure and reliable control delivery.
+//! World identity, player admission and departure.
 
 use super::*;
-use voxel_assets::{Blocks, Items};
-use voxel_net::NetError;
-use voxel_world::{Generator, ItemNames, StreamingAnchor, StreamingRadius};
+use voxel_assets::{Blocks, GameplayHash, Items, WorldgenSettings};
+use voxel_world::{
+    Generator, ItemNames, SaveError, StreamingAnchor, StreamingRadius,
+};
 
 impl WorldIdentity {
     /// Resolves the shared spawn and fingerprints ready registries once on world entry.
@@ -11,13 +12,15 @@ impl WorldIdentity {
         mut commands: Commands<'_, '_>,
         blocks: Res<'_, Blocks>,
         items: Res<'_, Items>,
+        (gameplay, settings): (
+            Res<'_, GameplayHash>,
+            Res<'_, WorldgenSettings>,
+        ),
         generator: Res<'_, Generator>,
         mut save: Option<ResMut<'_, WorldSave>>,
     ) {
-        let digest = ContentDigest::from_registry(
-            &blocks.0,
-            items.0.iter().map(|item| item.name.to_string()),
-        );
+        let digest =
+            crate::session_digest(&blocks, &items, *gameplay, &settings);
         let cell = save
             .as_ref()
             .and_then(|save| save.level().spawn)
@@ -37,12 +40,51 @@ impl WorldIdentity {
     }
 }
 
-impl SessionContext<'_, '_> {
-    /// Maximum reliable backlog before evicting a stalled connection.
-    const CONTROL_LIMIT: usize = 512;
-    /// Grace period for reliable handshake rejections, in server ticks.
-    const REJECTION_TICKS: u64 = 40;
+/// The roster needs just the position and facing while an anchor is deferred.
+#[derive(Clone, Copy)]
+pub(super) struct JoinPose {
+    position: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+}
 
+impl From<&ServerPlayer> for JoinPose {
+    /// Capture the same public pose used by the live roster.
+    fn from(player: &ServerPlayer) -> Self {
+        Self {
+            position: player.motion.position.to_array(),
+            yaw: player.yaw,
+            pitch: player.pitch,
+        }
+    }
+}
+
+impl ClientSession {
+    /// Every viewer receives identity, appearance and action in this order.
+    fn introduction(&self, live: Option<&ServerPlayer>) -> [ControlS2C; 3] {
+        let pose = live.map_or(self.initial_pose, JoinPose::from);
+        [
+            ControlS2C::PlayerJoined {
+                player_id: self.id.clone(),
+                display_name: self.name.clone(),
+                position: pose.position,
+                yaw: pose.yaw,
+                pitch: pose.pitch,
+            },
+            ControlS2C::PlayerAppearanceUpdated {
+                player_id: self.id.clone(),
+                appearance: self.appearance.clone(),
+            },
+            ControlS2C::PlayerActionUpdated {
+                player_id: self.id.clone(),
+                action: live
+                    .map_or_else(|| self.action.clone(), ServerPlayer::action),
+            },
+        ]
+    }
+}
+
+impl SessionContext<'_, '_> {
     /// Validates one new identity before allocating its terrain or advertising it to peers.
     pub(super) fn hello(
         &mut self,
@@ -82,64 +124,54 @@ impl SessionContext<'_, '_> {
             }
             return;
         }
-        let radius = radius.min(self.config.view_radius);
-        let spawn = self.world.spawn;
-        let epoch = ChunkEpoch(conn.0);
-        let mut player = ServerPlayer::new(id.clone(), spawn);
+        match self.restore_player(&id) {
+            Ok(player) => self.join(conn, name, radius, player),
+            Err(error) => {
+                tracing::error!(
+                    "cannot restore player {}: {error}",
+                    id.as_str()
+                );
+                self.transport
+                    .host()
+                    .disconnect(conn, "cannot restore player save".into());
+            },
+        }
+    }
+
+    /// A same-frame reconnect can precede publication of the disconnect
+    /// checkpoint. Prefer the settled in-memory record in that case.
+    fn restore_player(
+        &mut self,
+        id: &PlayerId,
+    ) -> Result<ServerPlayer, SaveError> {
+        let mut player = ServerPlayer::new(id.clone(), self.world.spawn);
         let names = ItemNames(&self.actions.items.0);
-        // A same-frame reconnect may precede publication of its disconnect checkpoint.
-        if let Some(record) = self.sessions.offline.get(&id) {
+        if let Some(record) = self.sessions.offline.get(id) {
             record.restore(&mut player, &names, &mut self.commands);
-        } else if let Some(save) = &self.save {
-            match save.read_player_checkpoint::<SavedServerPlayer>(&id) {
-                Ok(Some(record)) => {
-                    record.restore(&mut player, &names, &mut self.commands)
-                },
-                Ok(None) => {},
-                Err(error) => {
-                    tracing::error!(
-                        "cannot restore player {}: {}",
-                        id.as_str(),
-                        error
-                    );
-                    self.transport
-                        .host()
-                        .disconnect(conn, "cannot restore player save".into());
-                    return;
-                },
-            }
+        } else if let Some(save) = &self.save
+            && let Some(record) =
+                save.read_player_checkpoint::<SavedServerPlayer>(id)?
+        {
+            record.restore(&mut player, &names, &mut self.commands);
         }
         // An operator can remove a previously installed pack between restarts.
         if !self.catalog.allows(&player.appearance) {
             player.appearance = PlayerAppearanceWire::default();
         }
-        let appearance = player.appearance.clone();
-        let update = ControlS2C::PlayerAppearanceUpdated {
-            player_id: id.clone(),
-            appearance: appearance.clone(),
-        };
+        Ok(player)
+    }
+
+    /// Publish one complete baseline before announcing the new player to peers.
+    fn join(
+        &mut self,
+        conn: ConnectionId,
+        name: String,
+        radius: u8,
+        player: ServerPlayer,
+    ) {
+        let radius = radius.min(self.config.view_radius);
+        let epoch = ChunkEpoch(conn.0);
         let spawn = player.motion.position;
-        let pose = player.snapshot();
-        let inventory = player.inventory_sync();
-        let action = player.action();
-        let anchor = self
-            .commands
-            .spawn((
-                StreamingAnchor,
-                // Generate and replicate the very same negotiated disk.
-                StreamingRadius(radius),
-                Transform::from_translation(spawn),
-                player,
-            ))
-            .id();
-        let session = ClientSession::builder()
-            .action(action)
-            .appearance(appearance)
-            .anchor(anchor)
-            .name(name)
-            .id(id)
-            .chunks(ChunkReplicator::new(epoch, radius))
-            .build();
         let mut roster = VecDeque::from([
             ControlS2C::Welcome {
                 session_id: SessionId(conn.0),
@@ -152,35 +184,37 @@ impl SessionContext<'_, '_> {
                 server_tick: Tick(self.sessions.tick),
                 chunk_epoch: epoch,
             },
-            inventory,
+            player.inventory_sync(),
             self.catalog.announcement(),
-            update.clone(),
+            ControlS2C::PlayerAppearanceUpdated {
+                player_id: player.id.clone(),
+                appearance: player.appearance.clone(),
+            },
         ]);
+        let session = ClientSession::builder()
+            .id(player.id.clone())
+            .name(name)
+            .initial_pose(JoinPose::from(&player))
+            .action(player.action())
+            .appearance(player.appearance.clone())
+            .chunks(ChunkReplicator::new(epoch, radius))
+            // Generate and replicate the very same negotiated disk.
+            .anchor(self.commands.spawn((
+                StreamingAnchor,
+                StreamingRadius(radius),
+                Transform::from_translation(spawn),
+                player,
+            )).id())
+            .build();
         for peer in self.sessions.peers.values_mut() {
             if let Some(other) = &peer.session {
-                // A peer accepted in this poll still has a deferred anchor at the shared spawn.
-                let joined = self.players.get(other.anchor).map_or_else(
-                    |_| other.joined(&pose),
-                    |(player, _)| other.joined(&player.snapshot()),
-                );
-                roster.push_back(joined);
-                roster.push_back(ControlS2C::PlayerAppearanceUpdated {
-                    player_id: other.id.clone(),
-                    appearance: other.appearance.clone(),
-                });
-                roster.push_back(ControlS2C::PlayerActionUpdated {
-                    player_id: other.id.clone(),
-                    action: self.players.get(other.anchor).map_or_else(
-                        |_| other.action.clone(),
-                        |(p, _)| p.action(),
-                    ),
-                });
-                peer.controls.push_back(session.joined(&pose));
-                peer.controls.push_back(update.clone());
-                peer.controls.push_back(ControlS2C::PlayerActionUpdated {
-                    player_id: session.id.clone(),
-                    action: session.action.clone(),
-                });
+                let live = self
+                    .players
+                    .get(other.anchor)
+                    .ok()
+                    .map(|(player, _)| player);
+                roster.extend(other.introduction(live));
+                peer.controls.extend(session.introduction(None));
             }
         }
         if let Some(peer) = self.sessions.peers.get_mut(&conn) {
@@ -204,7 +238,6 @@ impl SessionContext<'_, '_> {
         // Disconnect settles private items before the anchor is removed.
         if let Ok((mut player, _)) = self.players.get_mut(session.anchor) {
             player.close_menu(&mut self.commands);
-            player.cancel_knapping(&mut self.commands);
             self.sessions.offline.insert(
                 session.id.clone(),
                 SavedServerPlayer::capture(
@@ -229,54 +262,6 @@ impl SessionContext<'_, '_> {
             peer.controls.push_back(ControlS2C::PlayerLeft {
                 player_id: session.id.clone(),
             });
-        }
-    }
-
-    /// Preserves control ordering under backpressure and expires rejected or stalled peers.
-    pub(super) fn flush_controls(&mut self) {
-        // Coalesce sky updates to one reliable sample per second of simulated time.
-        let sync_day = self.clock.elapsed().saturating_sub(*self.day_clock)
-            >= Duration::from_secs(1);
-        if sync_day {
-            *self.day_clock = self.clock.elapsed();
-        }
-        let tick = self.sessions.tick;
-        let mut closed = Vec::new();
-        for (&conn, peer) in &mut self.sessions.peers {
-            if peer.controls.len() > Self::CONTROL_LIMIT
-                || peer.rejected_at.is_some_and(|start| {
-                    tick.wrapping_sub(start) >= Self::REJECTION_TICKS
-                })
-            {
-                closed.push(conn);
-                continue;
-            }
-            // Mirrored worlds do not run simulation ticks; synchronize their sky clock.
-            if peer.session.is_some() && peer.controls.is_empty() && sync_day {
-                peer.controls.push_back(ControlS2C::DayTimeSync {
-                    ticks: self.day.ticks,
-                    advance: self.day.advance,
-                });
-            }
-            while let Some(message) = peer.controls.front() {
-                match self.transport.host().send_control(conn, message.clone())
-                {
-                    Ok(()) => {
-                        peer.controls.pop_front();
-                    },
-                    Err(NetError::Full) => break,
-                    Err(_) => {
-                        closed.push(conn);
-                        break;
-                    },
-                }
-            }
-        }
-        for conn in closed {
-            self.transport
-                .host()
-                .disconnect(conn, "session closed".into());
-            self.leave(conn);
         }
     }
 }

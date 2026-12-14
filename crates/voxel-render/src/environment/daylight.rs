@@ -8,10 +8,10 @@ use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::storage::ShaderBuffer;
-use voxel_state::DayTime;
+use voxel_core::DayTime;
 
 use super::{CameraEnvironment, DayTimeVisuals, SkyFrame};
-use crate::ShaderOptions;
+use crate::{ShaderOptions, WeatherFrame};
 
 /// Share of the midday sun's light that crosses the game's atmosphere, by solar elevation:
 /// the ground row of Bevy's transmittance LUT divided by its overhead value, as
@@ -97,7 +97,14 @@ impl Daylight {
     }
 }
 
-/// The light every voxel shader reads at binding 111, in two `vec4`s: the sky's light, as
+/// Upload history shared by all views using this application's sky buffer.
+#[derive(Default)]
+pub(crate) struct SkyUpload {
+    daylight: Daylight,
+    wind: Option<Vec4>,
+}
+
+/// The light every voxel shader reads at binding 111, in six `vec4`s: the sky's light, as
 /// [`Daylight::sky_light`] gives it, and the ambient share water faces take, as
 /// [`DayTime::water_ambient`] gives it, so water scatters only the light the sky still gives;
 /// then the cave brightness option, the share of the day's light that is up, which dims
@@ -122,12 +129,12 @@ impl SkyLight {
         Self(buffers.add(buffer))
     }
 
-    /// The buffer's two `vec4`s at `time`, midday without one, and `cave_brightness`.
+    /// Initialize six GPU vectors. Standalone scenes get a clear atmosphere.
     fn contents(
         daylight: &Daylight,
         time: Option<SkyFrame>,
         cave_brightness: f32,
-    ) -> [Vec4; 2] {
+    ) -> [Vec4; 6] {
         let (light, day, sky_factor) =
             time.map_or((Vec4::ONE, 1., 1.), |time| {
                 (
@@ -136,7 +143,15 @@ impl SkyLight {
                     time.sky_factor(),
                 )
             });
-        [light, Vec4::new(cave_brightness, day, sky_factor, 0.)]
+        [
+            light,
+            Vec4::new(cave_brightness, day, sky_factor, 0.),
+            Vec4::ZERO,
+            Vec4::ZERO,
+            time.map_or(Vec3::ONE, |time| time.illuminant().energy)
+                .extend(0.),
+            Vec4::ZERO,
+        ]
     }
 
     /// Lights every voxel shader as the sky does at `time`, midday without one, with
@@ -161,7 +176,7 @@ impl SkyLight {
     fn write(
         &self,
         buffers: &mut Assets<ShaderBuffer>,
-        parts: [Vec4; 2],
+        parts: [Vec4; 6],
         tolerance: f32,
     ) {
         if buffers
@@ -185,31 +200,60 @@ impl SkyLight {
         }
     }
 
-    /// Follows the time of day and the cave brightness option; runs only when the clock or
-    /// the options changed, or the buffer was created.
+    /// Refresh lighting on clock, weather, options or binding changes. The
+    /// previous wind phase is needed even when the light itself is stable.
     pub(crate) fn follow(
         time: Res<'_, SkyFrame>,
+        weather: Res<'_, WeatherFrame>,
         options: Option<Res<'_, ShaderOptions>>,
         sky: Res<'_, Self>,
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
-        daylight: Local<'_, Daylight>,
+        mut history: Local<'_, SkyUpload>,
     ) {
         let cave = options
             .as_ref()
             .map_or(1., |options| options.lighting.cave_brightness);
-        // Preserve exact settings and new bindings. In motion, throttle only changes
-        // smaller than one part in 4096, retaining full frame cadence at twilight.
-        let tolerance =
-            if sky.is_added() || options.is_some_and(|o| o.is_changed()) {
-                0.
+        // Preserve exact settings and new bindings. Normal wind animation
+        // exceeds this tolerance and continues to upload at frame cadence.
+        let tolerance = if sky.is_added()
+            || options.as_ref().is_some_and(|o| o.is_changed())
+        {
+            0.
+        } else {
+            1. / 4096.
+        };
+        let mut parts = Self::contents(&history.daylight, Some(*time), cave);
+        let air = weather.air;
+        let diffuse = 0.43 + 0.57 * weather.transmission();
+        let flash = Vec3::new(0.72, 0.86, 1.) * weather.flash * 2.6;
+        parts[0] = (parts[0].truncate() * diffuse + flash).extend(parts[0].w);
+        parts[1].z *= diffuse;
+        parts[1].w = weather.flash;
+        parts[2] = Vec4::new(air.wind.x, air.wind.y, air.cloud, air.rain);
+        let steps = options.as_deref().map_or(4., |opt| {
+            if opt.classic {
+                1.
             } else {
-                1. / 4096.
-            };
-        sky.write(
-            &mut buffers,
-            Self::contents(&daylight, Some(*time), cave),
-            tolerance,
+                opt.atmosphere.clouds.steps() as f32
+            }
+        });
+        parts[3] = Vec4::new(
+            weather.drift.x,
+            weather.drift.y,
+            steps,
+            f32::from(u8::from(weather.snowy)),
         );
+        // One short periodic phase drives every wind-deformed vertex. The
+        // world tick, unlike render time, stops when a world is paused.
+        let period = 8. * f64::from(DayTime::TPS);
+        let phase =
+            time.ticks().rem_euclid(period) / period * std::f64::consts::TAU;
+        parts[4] =
+            (parts[4].truncate() * weather.transmission()).extend(phase as f32);
+        // The depth pass also needs the previous pose to reproject moving grass.
+        let wind = Vec4::new(air.wind.x, air.wind.y, 0., phase as f32);
+        parts[5] = history.wind.replace(wind).unwrap_or(wind);
+        sky.write(&mut buffers, parts, tolerance);
     }
 }
 
@@ -232,18 +276,25 @@ mod tests {
         let sky = SkyLight::new(&mut buffers);
         let tolerance = 1. / 4096.;
         let initial = SkyLight::contents(&Daylight::default(), None, 1.);
-        let [light, settings] = initial;
+        let [light, settings, air, drift, beam, wind] = initial;
         for (step, expected) in
             [(0.5, light), (2., light - Vec4::X * 2. * tolerance)]
         {
             sky.write(
                 &mut buffers,
-                [light - Vec4::X * step * tolerance, settings],
+                [
+                    light - Vec4::X * step * tolerance,
+                    settings,
+                    air,
+                    drift,
+                    beam,
+                    wind,
+                ],
                 tolerance,
             );
             assert_eq!(
                 buffers.get(&sky.0).unwrap().cast_slice::<Vec4>().unwrap(),
-                &[expected, settings]
+                &[expected, settings, air, drift, beam, wind]
             );
         }
     }
@@ -251,17 +302,17 @@ mod tests {
     /// Noon's sky light is the near-white daylight the scenery was tuned under.
     #[test]
     fn noon_is_nearly_white() {
-        let noon = at(6000);
+        let noon = at(12 * DayTime::HOUR);
         assert!(
             noon.min_element() > 0.9 && noon.max_element() <= 1.,
             "{noon}"
         );
     }
 
-    /// Midnight keeps only vanilla's night sky light: dark, and blue 2.6 times red.
+    /// Midnight keeps only the night sky light: dark, and blue 2.6 times red.
     #[test]
     fn midnight_is_dark_blue() {
-        let midnight = at(18_000);
+        let midnight = at(0);
         let expected = Vec3::new(0.0790, 0.0790, 0.2051);
         assert!(midnight.abs_diff_eq(expected, 1e-3), "{midnight}");
     }

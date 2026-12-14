@@ -4,6 +4,7 @@ mod launch;
 pub mod net;
 pub use net::ClientNetPlugin;
 mod settings;
+mod weather;
 
 pub use launch::LaunchOptions;
 pub use settings::SavedSettings;
@@ -17,12 +18,12 @@ use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::VoxelAssetsPlugin;
+use voxel_core::GameState;
 use voxel_player::{PlayerSet, VoxelPlayerPlugin};
 use voxel_render::{ShaderOptions, VoxelMaterials, VoxelRenderPlugin};
 use voxel_scene::{
     FaceCulling, SectionCulling, TerrainOrder, VoxelScenePlugin,
 };
-use voxel_state::GameState;
 use voxel_ui::VoxelUiPlugin;
 use voxel_world::StreamingSet;
 
@@ -61,6 +62,7 @@ impl Plugin for GamePlugin {
             voxel_audio::VoxelAudioPlugin,
             VoxelRenderPlugin,
             VoxelScenePlugin,
+            weather::WeatherAudioPlugin,
             voxel_particles::WorldParticlePlugin,
             SectionCulling::Cull,
             VoxelUiPlugin,

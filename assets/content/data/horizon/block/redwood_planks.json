@@ -1,0 +1,12 @@
+{
+  "hardness": 2,
+  "solid": true,
+  "render_layer": "opaque",
+  "tints": [
+    [
+      180,
+      87,
+      66
+    ]
+  ]
+}

@@ -38,52 +38,48 @@ pub(super) struct TerrainInbox {
         HashMap<ChunkPos, (ChunkRevision, Task<Result<Chunk, ProtocolError>>)>,
 }
 
-impl TerrainInbox {
-    /// Limit both retirement and installation across all packets in one client update.
-    const COLUMNS_PER_FRAME: usize = 8;
-
+impl NetSession {
     /// Release packets which overtook the ordered control, still checking the current lifetime.
-    pub(super) fn open(
+    pub(super) fn open_column(
         &mut self,
         world: &mut World,
-        epoch: ChunkEpoch,
         key: [i32; 2],
         subscription: u64,
-        controls: &mut VecDeque<ControlC2S>,
     ) -> Result<(), String> {
         for stream in self
+            .terrain
             .subscriptions
             .open(IVec2::from_array(key), subscription)?
         {
-            self.receive(world, Some(epoch), stream, controls)?;
+            self.terrain_frame(world, stream)?;
         }
         Ok(())
     }
 
     /// Validates terrain against the negotiated registry before modifying the mirror.
-    pub(super) fn receive(
+    pub(super) fn terrain_frame(
         &mut self,
         world: &mut World,
-        epoch: Option<ChunkEpoch>,
         stream: StreamS2C,
-        controls: &mut VecDeque<ControlC2S>,
     ) -> Result<(), String> {
+        let epoch = self.epoch;
+        let inbox = &mut self.terrain;
         // Admit only the active lifetime, before spending a worker slot or touching a revision.
-        let Some(stream) = self.subscriptions.admit(stream, epoch)? else {
+        let Some(stream) = inbox.subscriptions.admit(stream, epoch)? else {
             return Ok(());
         };
         let max_id =
             world.resource::<Blocks>().0.state_count().saturating_sub(1) as u16;
         match stream {
             StreamS2C::Column(packet) if Some(packet.epoch) == epoch => {
-                if self.decoding.len() >= 64 {
+                if inbox.decoding.len() >= 64 {
                     return Err("too many terrain packets pending".into());
                 }
                 let key = IVec2::from_array(packet.key);
                 // One job decodes an entire packet, including all uniform runs.
                 let task = AsyncComputeTaskPool::get()
                     .spawn(async move { packet.decode(max_id) });
-                self.decoding.push((key, task));
+                inbox.decoding.push((key, task));
             },
             StreamS2C::ChunkSnapshot(snapshot)
                 if epoch == Some(snapshot.epoch) =>
@@ -91,14 +87,14 @@ impl TerrainInbox {
                 let pos = ChunkPos(snapshot.pos.into());
                 let revision = ChunkRevision(snapshot.rev);
                 // A superseded worker owns no world state and can be cancelled by dropping it.
-                if self
+                if inbox
                     .pending
                     .get(&pos)
                     .is_none_or(|(rev, _)| rev.0 < revision.0)
                 {
                     let task = AsyncComputeTaskPool::get()
                         .spawn(async move { snapshot.decode(max_id) });
-                    self.pending.insert(pos, (revision, task));
+                    inbox.pending.insert(pos, (revision, task));
                 }
             },
             StreamS2C::ChunkDelta(delta) if epoch == Some(delta.epoch) => {
@@ -111,7 +107,7 @@ impl TerrainInbox {
                 }
                 let pos = ChunkPos(delta.pos.into());
                 // A departed revision cannot serve as the base of a returning column.
-                if self.retiring.contains(&pos.0.xz())
+                if inbox.retiring.contains(&pos.0.xz())
                     || !RemoteChunks(world).apply_delta(
                         pos,
                         ChunkRevision(delta.base_rev),
@@ -120,16 +116,21 @@ impl TerrainInbox {
                     )
                 {
                     // Independent bulk streams can deliver a delta before its base.
-                    controls.push_back(ControlC2S::RequestChunkResync {
+                    self.enqueue_control(ControlC2S::RequestChunkResync {
                         epoch: delta.epoch,
                         pos: delta.pos,
-                    });
+                    })?;
                 }
             },
             _ => {},
         }
         Ok(())
     }
+}
+
+impl TerrainInbox {
+    /// Limit both retirement and installation across all packets in one client update.
+    const COLUMNS_PER_FRAME: usize = 8;
 
     /// Share the same bounded installation path for local Arcs and decoded network data.
     pub(super) fn enqueue(&mut self, column: ColumnData) -> Result<(), String> {

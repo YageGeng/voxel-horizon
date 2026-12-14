@@ -1,4 +1,4 @@
-import super::water_sharing::smooth_overlay;
+import voxel_render::water_sharing::smooth_overlay;
 
 @group(0) @binding(0)
 var depth: texture_depth_multisampled_2d;

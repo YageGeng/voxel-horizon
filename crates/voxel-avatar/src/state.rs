@@ -1,5 +1,5 @@
 //! What each hand holds, as the animations see it: the item's id and its animation
-//! category, classified only when the item, knapping or the registries change.
+//! category, classified only when the item or the registries change.
 
 use voxel_assets::ItemRegistry;
 use voxel_block::BlockRegistry;
@@ -13,9 +13,6 @@ const CATEGORIES: [(&str, &str); 3] = [
     ("horizon:mineable/axe", "axe"),
     ("horizon:mineable/shovel", "shovel"),
 ];
-
-/// The category every knapping hand plays, an extension of YSM's names.
-const KNAP: &str = "knap";
 
 /// The content that classifies items, as far as it has loaded.
 pub(super) struct Classifier<'a> {
@@ -42,18 +39,13 @@ impl Classifier<'_> {
             .map(|&(_, category)| category)
     }
 
-    /// The input of a hand holding `item`; knapping plays its own category whatever the
-    /// hand holds.
-    fn classify(&self, item: Option<Item>, knapping: bool) -> HandInput {
+    /// The input of a hand holding the held item.
+    fn classify(&self, item: Option<Item>) -> HandInput {
         let name = item
             .zip(self.items)
             .and_then(|(item, items)| items.get(item))
             .map(|def| def.name.to_string());
-        let category = if knapping {
-            Some(KNAP)
-        } else {
-            item.and_then(|item| self.category(item))
-        };
+        let category = item.and_then(|item| self.category(item));
         HandInput::builder()
             .item(name)
             .category(category.map(str::to_owned))
@@ -64,25 +56,24 @@ impl Classifier<'_> {
 /// One hand's input and what it was classified for.
 #[derive(Debug, Default)]
 struct HeldCache {
-    /// The item and knapping it was classified for; `None` before the first frame.
-    key: Option<(Option<Item>, bool)>,
+    /// The item it was classified for. `None` before the first frame.
+    key: Option<Option<Item>>,
     /// The input.
     input: HandInput,
 }
 
 impl HeldCache {
-    /// The input of a hand holding `item` mid-`stroke`, classified again only when the item,
-    /// knapping or the registries changed.
+    /// The input of a hand holding `item` mid-`stroke`, classified again only when the item
+    /// or the registries changed.
     fn update(
         &mut self,
         classifier: &Classifier<'_>,
         item: Option<Item>,
-        knapping: bool,
         stroke: Option<f32>,
     ) -> &HandInput {
-        let key = Some((item, knapping));
+        let key = Some(item);
         if self.key != key || classifier.reloaded {
-            self.input = classifier.classify(item, knapping);
+            self.input = classifier.classify(item);
             self.key = key;
         }
         self.input.stroke = stroke;
@@ -101,18 +92,16 @@ pub(super) struct HeldHands {
 
 impl HeldHands {
     /// Both hands' inputs this frame from what they hold (`items`, main then off), their
-    /// `strokes`, and whether knapping takes them.
+    /// swing progress.
     pub(super) fn update(
         &mut self,
         classifier: &Classifier<'_>,
         [main_item, off_item]: [Option<Item>; 2],
         [main_stroke, off_stroke]: [Option<f32>; 2],
-        knapping: bool,
     ) -> (&HandInput, &HandInput) {
         (
-            self.main
-                .update(classifier, main_item, knapping, main_stroke),
-            self.off.update(classifier, off_item, knapping, off_stroke),
+            self.main.update(classifier, main_item, main_stroke),
+            self.off.update(classifier, off_item, off_stroke),
         )
     }
 }

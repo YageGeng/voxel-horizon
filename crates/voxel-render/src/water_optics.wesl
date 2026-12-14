@@ -22,7 +22,15 @@ struct SkyLight {
     daylight: f32,
     // Vanilla `visual/sky_light_factor`, which scales the sky's light in classic rendering.
     sky_factor: f32,
-    _pad: f32,
+    // A lightning return stroke, the horizontal wind, cloud fraction and precipitation.
+    flash: f32,
+    air: vec4<f32>,
+    // Pressure-field translation in blocks, cloud sampling budget and snow fraction.
+    drift: vec4<f32>,
+    // Top-of-atmosphere key light in noon units and an eight-second wind phase.
+    beam: vec4<f32>,
+    // Previous wind and phase for temporal reprojection of bending plants.
+    previous_wind: vec4<f32>,
 }
 // Every voxel pipeline binds it at this slot, like the biome map.
 @group(constants::MATERIAL_BIND_GROUP) @binding(111)

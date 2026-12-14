@@ -408,12 +408,8 @@ impl AvatarRoot {
                 continue;
             };
             let hands = context.hands(hand_parts);
-            let (main_hand, off_hand) = held.update(
-                &classifier,
-                hands.items(),
-                hands.strokes(),
-                hands.knap().is_some(),
-            );
+            let (main_hand, off_hand) =
+                held.update(&classifier, hands.items(), hands.strokes());
             let (_, _, velocity, _, look, _) = parts;
             body.follow(look.yaw, velocity.0, dt);
             transform.rotation = Quat::from_rotation_y(body.yaw);
@@ -443,7 +439,7 @@ mod tests {
     use super::*;
     use crate::assets::AvatarAssets;
     use crate::tests::{rig_app, spawn_player};
-    use voxel_player::{ArmsOverride, KnapArms, Look};
+    use voxel_player::Look;
 
     /// The entity of the bone called `name`.
     fn bone(app: &mut App, name: &str) -> Entity {
@@ -537,34 +533,6 @@ mod tests {
         let level = head_forward(0., 0.);
         let up = head_forward(0.5, 0.);
         assert!(up.y > level.y + 0.3, "level {level}, up {up}");
-    }
-
-    /// While knapping, both hands hold the pack's `knap` pose.
-    #[test]
-    fn knapping_sets_the_knap_category() {
-        let mut app = rig_app();
-        let player = spawn_player(&mut app, Look::default());
-        app.world_mut()
-            .entity_mut(player)
-            .insert(ArmsOverride(Some(KnapArms::Ready)));
-        for _ in 0..30 {
-            app.update();
-        }
-        let world = app.world_mut();
-        let root = world
-            .query::<&AvatarRoot>()
-            .single(world)
-            .expect("one avatar");
-        let skeleton = &root.pack.main.skeleton;
-        let pose = root.animator.pose();
-        // `hold_mainhand:knap` turns RightArm [-50, 15, 0]; YSM negates X and Y.
-        let right =
-            pose.bone(skeleton.find("RightArm").expect("bone")).rotation;
-        let expected = Vec3::new(50f32, -15., 0.).map(f32::to_radians);
-        assert!(right.abs_diff_eq(expected, 0.03), "{right}");
-        let left = pose.bone(skeleton.find("LeftArm").expect("bone")).rotation;
-        let expected = Vec3::new(45f32, 15., 0.).map(f32::to_radians);
-        assert!(left.abs_diff_eq(expected, 0.03), "{left}");
     }
 
     /// A new avatar's body faces where its player looks.

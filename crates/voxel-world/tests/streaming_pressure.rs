@@ -6,7 +6,7 @@ use std::{
 };
 use voxel_assets::ContentRules;
 use voxel_chunk::{ChunkPos, SkyScan};
-use voxel_state::{GameState, WorldSeed};
+use voxel_core::{GameState, WorldSeed};
 use voxel_world::{
     ChunkData, ChunkMap, ChunkPlanner, GenTask, Retries, StreamingAnchor,
     StreamingConfig, StreamingStats, Unsaved, VoxelWorldPlugin,
@@ -14,9 +14,9 @@ use voxel_world::{
 
 /// Repeatedly relocate independent views, then check every layer after the final move.
 #[test]
-#[ignore = "Wall-clock Release workload: 16 simultaneous anchors at 64 Hz"]
+#[ignore = "Wall-clock Release workload: 16 simultaneous anchors at 30 Hz"]
 fn simultaneous_relocation() {
-    const STEP: Duration = Duration::from_micros(15625);
+    const STEP: Duration = voxel_core::DayTime::TICK;
     const CAP: usize = 3 * SkyScan::LAYERS;
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, VoxelWorldPlugin))

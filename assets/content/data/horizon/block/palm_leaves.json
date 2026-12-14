@@ -1,0 +1,25 @@
+{
+  "hardness": 0.2,
+  "solid": true,
+  "render_layer": "cutout",
+  "cull_same": true,
+  "properties": {
+    "frosted": [
+      "false",
+      "true"
+    ]
+  },
+  "biome_tint": "foliage",
+  "tints": [
+    [
+      107,
+      168,
+      54
+    ],
+    [
+      220,
+      232,
+      236
+    ]
+  ]
+}

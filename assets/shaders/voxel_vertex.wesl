@@ -1,6 +1,8 @@
 // Shared vertex entry for forward rendering, depth prepasses and shadows.
 
 import super::voxel_io::VoxelOutput;
+@if(VOXEL_WIND)
+import voxel_render::water_optics::sky_light;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
 
@@ -9,24 +11,43 @@ import bevy_pbr::render::{mesh_functions, view_transformations::position_world_t
 @group(constants::MATERIAL_BIND_GROUP) @binding(110)
 var<storage, read> layer_emission: array<vec2<f32>>;
 
+// Crossed stems use an unshaded, inclined face with v=1 at the root. A
+// traveling gust shares its phase along a row, with a weaker crosswind ripple.
+@if(VOXEL_WIND)
+fn bend(world: vec4<f32>, stem: f32, velocity: vec2<f32>, phase: f32) -> vec4<f32> {
+    if stem <= 0.0 {
+        return world;
+    }
+    let wind = velocity / (1.0 + 0.065 * length(velocity));
+    let wave = dot(world.xz, vec2(0.41, 0.32)) + 3.0 * phase;
+    let ripple = dot(world.xz, vec2(-1.49, 0.88)) - 7.0 * phase;
+    let offset = (wind * (0.013 + 0.009 * sin(wave))
+        + vec2(-wind.y, wind.x) * (0.005 * sin(ripple))) * (stem * stem);
+    return world + vec4(offset.x, -0.5 * dot(offset, offset), offset.y, 0.0);
+}
+
 // Both packed and editable meshes use the same clip positions and texture coordinates.
 @vertex
 fn vertex(vertex: VoxelInput) -> VoxelOutput {
     var out: VoxelOutput;
     let v = unpack(vertex);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
-    let world_position = mesh_functions::mesh_position_local_to_world(
+    var world_position = mesh_functions::mesh_position_local_to_world(
             world_from_local,
             vec4<f32>(v.position, 1.0),
         );
+    @if(VOXEL_WIND) {
+        let stem = select(0.0, saturate(1.0 - v.uv.y),
+            v.uv_b.y > 0.0 && v.color.a < 0.5 && dot(v.normal, v.normal) < 0.1);
+        world_position = bend(world_position, stem, sky_light.air.xy, sky_light.beam.w);
+    }
     out.position = position_world_to_clip(world_position.xyz);
     // Keep the original shadow depth on devices that emulate unclipped orthographic depth.
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
-    // Prepass meshes write their own motion; static terrain's previous transform is its
-    // current one, so it moves with the camera alone.
+    // Static terrain moves only with the camera. Crossed stems have their own motion.
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
         out.world_position = world_position;
         let previous = mesh_functions::get_previous_world_from_local(vertex.instance_index);
@@ -34,6 +55,12 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
                 previous,
                 vec4<f32>(v.position, 1.0),
             );
+        @if(VOXEL_WIND) {
+            let previous_stem = select(0.0, saturate(1.0 - v.uv.y),
+                v.uv_b.y > 0.0 && v.color.a < 0.5 && dot(v.normal, v.normal) < 0.1);
+            let last = sky_light.previous_wind;
+            out.previous_world_position = bend(out.previous_world_position, previous_stem, last.xy, last.w);
+        }
     }
     // Zero normals (tilted faces) stay zero and are derived in the fragment stage.
     @if(!PREPASS_PIPELINE) {

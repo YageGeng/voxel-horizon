@@ -5,7 +5,7 @@ use typed_builder::TypedBuilder;
 use voxel_block::Aabb;
 
 /// Player simulation steps per second.
-pub const PLAYER_FIXED_HZ: u32 = 64;
+pub use voxel_core::TICKS_PER_SECOND as PLAYER_FIXED_HZ;
 /// Duration of one simulation step in seconds.
 pub const PLAYER_FIXED_DT: f32 = 1.0 / PLAYER_FIXED_HZ as f32;
 /// Fluid touching a body, as vanilla `updateFluidHeightAndDoFluidPushing` measures it.
@@ -152,7 +152,9 @@ impl PlayerMotion {
             .normalize_or_zero();
         // Vanilla jumps from the ground in water up to 0.4 deep, and swims up anywhere deeper.
         let wading = self.on_ground && water.depth <= Self::WADE_DEPTH;
-        if water.wet {
+        let mut vertical_step = None;
+        if water.wet && !(input.jump && wading) {
+            // A jump launched from shallow water follows the dry ballistic arc.
             // Vanilla travel in water: a 0.8 drag per tick pulls the velocity toward a slow
             // stroke, a gentle sink or a rise while jumping, plus the current.
             let rise = if input.jump && !wading {
@@ -164,9 +166,6 @@ impl PlayerMotion {
                 + Vec3::Y * rise
                 + water.flow * Self::CURRENT_SPEED;
             *v += (target - *v) * (1.0 - (-Self::WATER_DRAG * dt).exp());
-            if input.jump && wading {
-                v.y = Self::JUMP_SPEED;
-            }
         } else {
             // Horizontal: approach the wished velocity in yaw space.
             let speed = if input.sprint {
@@ -184,14 +183,27 @@ impl PlayerMotion {
                 .move_towards(Vec2::new(target.x, target.z), accel * dt);
             v.x = horizontal.x;
             v.z = horizontal.y;
-            // Vertical: gravity and jumping.
-            v.y = (v.y - Self::GRAVITY * dt).max(-Self::TERMINAL_SPEED);
-            if self.on_ground && input.jump {
-                v.y = Self::JUMP_SPEED;
-            }
+            // Apply the jump impulse at the start of the step. Integrate the
+            // parabolic segment up to terminal velocity, then coast. Using the
+            // end velocity for the whole step changes jump height with tick rate.
+            let initial = if self.on_ground && input.jump {
+                Self::JUMP_SPEED
+            } else {
+                v.y.max(-Self::TERMINAL_SPEED)
+            };
+            let accelerated = ((initial + Self::TERMINAL_SPEED)
+                / Self::GRAVITY)
+                .clamp(0., dt);
+            v.y = (initial - Self::GRAVITY * dt).max(-Self::TERMINAL_SPEED);
+            vertical_step = Some(
+                (initial + v.y) * 0.5 * accelerated + v.y * (dt - accelerated),
+            );
         }
         let falling = v.y <= 0.0;
-        let delta = *v * dt;
+        let mut delta = *v * dt;
+        if let Some(dy) = vertical_step {
+            delta.y = dy;
+        }
         let sweep = if self.on_ground && falling {
             collider.sweep_with_step(body, delta, Self::STEP_HEIGHT)
         } else {

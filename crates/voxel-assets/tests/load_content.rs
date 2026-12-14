@@ -9,14 +9,14 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, ContentRules, Hotbar, ItemIcons,
-    ItemRegistry, Items, KnappingRecipes, Recipes, SoundBank, Translations,
-    VoxelAssetsPlugin, WorldgenSettings,
+    ItemRegistry, Items, Recipes, SoundBank, Translations, VoxelAssetsPlugin,
+    WorldgenSettings,
 };
 use voxel_block::{
     BiomeTint, BlockId, DisplayTransform, Face, Layer, SupportType,
 };
+use voxel_core::GameState;
 use voxel_inventory::{Item, ItemStack};
-use voxel_state::GameState;
 
 const PACK_SETTINGS: &str =
     include_str!("../../../assets/content/data/horizon/worldgen/settings.json");
@@ -102,7 +102,13 @@ fn rules_match_the_full_asset_load() {
 
     let client_items = &client.resource::<Items>().0;
     let rules_items = &headless.resource::<Items>().0;
-    // A client and a headless server must agree on the handshake digest for the shipped pack.
+    // A client and a headless server must agree even with asynchronous file loading.
+    let gameplay = |world: &World| {
+        world
+            .resource::<voxel_assets::GameplayHash>()
+            .for_world(world.resource::<WorldgenSettings>())
+    };
+    assert_eq!(gameplay(client), gameplay(&headless));
     let digest = |blocks: &voxel_block::BlockRegistry, items: &ItemRegistry| {
         voxel_protocol::ContentDigest::from_registry(
             blocks,
@@ -140,10 +146,6 @@ fn rules_match_the_full_asset_load() {
         client.resource::<Recipes>().0
     );
     assert_eq!(
-        headless.resource::<KnappingRecipes>().0,
-        client.resource::<KnappingRecipes>().0
-    );
-    assert_eq!(
         headless.resource::<Hotbar>().0,
         client.resource::<Hotbar>().0
     );
@@ -165,6 +167,8 @@ fn real_content_reaches_in_game() {
     let sources = app.world().resource::<Assets<AudioSource>>();
     for name in [
         "horizon:ui.chime",
+        "horizon:ambient.rain",
+        "horizon:ambient.thunder",
         "horizon:ambient.wind",
         "horizon:music.dusk",
     ] {
@@ -173,8 +177,8 @@ fn real_content_reaches_in_game() {
     }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    // Each of the five terracotta bands adds a distinct mineable block.
-    assert_eq!(blocks.0.block_count(), 64);
+    // Seventeen distinct wood families have five blocks each, including posts and gates.
+    assert_eq!(blocks.0.block_count(), 136);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -195,10 +199,13 @@ fn real_content_reaches_in_game() {
             Some((Face::South, SupportType::Full))
         ]
     );
-    assert_eq!(blocks.0.block(slots[1]).name.to_string(), "horizon:fence");
+    assert_eq!(
+        blocks.0.block(slots[1]).name.to_string(),
+        "horizon:oak_fence"
+    );
     assert_eq!(
         blocks.0.block(slots[5]).name.to_string(),
-        "horizon:fence_gate"
+        "horizon:oak_fence_gate"
     );
     assert_eq!(app.world().resource::<Hotbar>().0.len(), 9);
     // Placement may replace water and tall grass.
@@ -220,11 +227,11 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 48 still block PNGs including distinct terrain materials, 10 destroy stages, 2 composites, 32 water frames, the lit furnace
+    // 46 still block PNGs including distinct terrain materials, 10 destroy stages, 2 composites, 32 water frames, the lit furnace
     // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
     // only a composite source.
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 106);
+    assert_eq!(layers, 107);
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -303,8 +310,7 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
     assert!(!registry.has_tag(water, cover));
 }
 
-/// Grass, its plants, leaves and water take biome colors on their tinted faces, birch
-/// leaves keep the vanilla fixed birch color, and reeds keep their painted colors.
+/// Terrain and plants use biome swatches while tree leaves retain their own base color.
 #[test]
 fn shipped_vegetation_and_water_follow_biome_colors() {
     let mut app = app_for("../../assets");
@@ -318,7 +324,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         ("tall_grass", BiomeTint::Grass),
         ("fern", BiomeTint::Grass),
         ("meadow_tussock", BiomeTint::Grass),
-        ("leaves", BiomeTint::Foliage),
+        ("oak_leaves", BiomeTint::Foliage),
         ("water", BiomeTint::Water),
     ] {
         let state = registry.state(
@@ -334,7 +340,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         });
         assert!(biomes.contains(&Some(biome as u8)), "{name}: {biomes:?}");
     }
-    // Every birch leaf face, and at least one, keeps the vanilla birch color.
+    // Every birch leaf face carries both the species swatch and the foliage channel.
     let birch = registry.block_by_name("birch_leaves").unwrap();
     let mut paints = std::collections::BTreeSet::new();
     registry
@@ -345,7 +351,10 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
                 (paint.tint, paint.biome.map(|b| b as u8))
             }));
         });
-    assert_eq!(paints, [([128, 167, 85], None)].into());
+    assert_eq!(
+        paints,
+        [([162, 191, 67], Some(BiomeTint::Foliage as u8))].into()
+    );
 }
 
 /// Verify harvest requirements and mining times for the shipped stone tools.
@@ -383,6 +392,20 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         names.sort_unstable();
         (tool_kind, names)
     });
+    // Every species contributes four axe-mined blocks. Leaves are not timber.
+    let settings: serde_json::Value =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    let mut timber = vec![
+        String::from("carved_log"),
+        "chest".into(),
+        "crafting_table".into(),
+    ];
+    for species in settings["blocks"]["woodland"].as_object().unwrap().keys() {
+        for kind in ["fence", "fence_gate", "log", "planks"] {
+            timber.push(format!("{species}_{kind}"));
+        }
+    }
+    timber.sort_unstable();
     assert_eq!(
         covered,
         [
@@ -410,20 +433,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "yellow_terracotta"
                 ]
             ),
-            (
-                "axe",
-                vec![
-                    "birch_log",
-                    "carved_log",
-                    "chest",
-                    "crafting_table",
-                    "fence",
-                    "fence_gate",
-                    "log",
-                    "planks",
-                    "veloren_wood"
-                ]
-            ),
+            ("axe", timber.iter().map(String::as_str).collect()),
             (
                 "shovel",
                 vec![
@@ -500,7 +510,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         // Source deposits occupy air cells but still yield the crafting materials.
         ("veloren_iron", 15.0, 1.125, "raw_iron"),
         ("veloren_coal", 15.0, 1.125, "coal"),
-        ("log", 3.0, 0.75, "log"),
+        ("oak_log", 3.0, 0.75, "oak_log"),
         ("chest", 3.75, 0.9375, "chest"),
         ("crafting_table", 3.75, 0.9375, "crafting_table"),
         ("dirt", 0.75, 0.1875, "dirt"),
@@ -536,7 +546,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     }
 }
 
-/// The GPU paint palette mirrors the registry: default white first, the fence tint present.
+/// The GPU paint palette mirrors the registry: default white first, the oak board tint present.
 #[test]
 fn paint_palette_buffer_matches_registry() {
     let mut app = app_for("../../assets");
@@ -560,7 +570,7 @@ fn paint_palette_buffer_matches_registry() {
         .collect();
     assert_eq!(entries.len(), count);
     assert_eq!(entries[0], 0x01FF_FFFF);
-    assert!(entries.contains(&0x01BE_D3E0), "fence tint missing");
+    assert!(entries.contains(&0x015E_9AC8), "oak board tint missing");
 }
 
 /// All four placements show the latch on a single front quad and collide only with the inset box.
@@ -658,25 +668,28 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
             .map(|pixel| pixel[3] != 0)
             .collect::<Vec<_>>()
     };
-    let [fence, gate, planks] = ["fence", "fence_gate", "planks"].map(mask);
+    let [fence, gate, planks] =
+        ["oak_fence", "oak_fence_gate", "oak_planks"].map(mask);
     assert_ne!(fence, gate);
     assert_ne!(fence, planks);
     assert_ne!(gate, planks);
     assert_eq!(planks, mask("stone"), "full cubes share a silhouette");
     let colors: std::collections::HashSet<_> =
-        named("planks").iter().filter(|p| p[3] != 0).collect();
+        named("oak_planks").iter().filter(|p| p[3] != 0).collect();
     assert!(
         colors.len() > 3,
         "each lit cube face must retain the wood grain"
     );
-    assert_ne!(named("planks"), named("stone"));
+    assert_ne!(named("oak_planks"), named("stone"));
+    assert_ne!(named("oak_fence"), named("birch_fence"));
+    assert_ne!(named("cherry_fence_gate"), named("redwood_fence_gate"));
     assert!(named("water").iter().all(|p| p[3] <= 64));
 }
 
-/// Legacy stone tools keep their shared pose; every hafted flint tool also has a
+/// Stone tools share a hand pose and each has a
 /// three-dimensional model, a hand pose and a visible inventory icon.
 #[test]
-fn stone_and_flint_tools_load_as_unplaceable_single_items() {
+fn stone_tools_load_as_unplaceable_single_items() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -685,16 +698,7 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
     let icons = world.resource::<ItemIcons>();
     let images = world.resource::<Assets<Image>>();
     let mut stone_poses = Vec::new();
-    for name in [
-        "stone_pickaxe",
-        "stone_axe",
-        "stone_shovel",
-        "flint_axe",
-        "flint_pickaxe",
-        "flint_shovel",
-        "flint_knife",
-        "flint_hoe",
-    ] {
+    for name in ["stone_pickaxe", "stone_axe", "stone_shovel"] {
         let tool = shipped(items, name);
         let def = items.get(tool).unwrap();
         assert_eq!((tool.max_stack_size(), def.block), (1, None), "{name}");
@@ -714,9 +718,7 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
             DisplayTransform::default(),
             "{name}"
         );
-        if name.starts_with("stone_") {
-            stone_poses.push(def.model.display);
-        }
+        stone_poses.push(def.model.display);
         let icon = images.get(icons.get(tool).unwrap()).unwrap();
         assert_eq!(icon.size(), UVec2::splat(64), "{name}");
         assert!(
@@ -730,200 +732,20 @@ fn stone_and_flint_tools_load_as_unplaceable_single_items() {
     assert_eq!((item.id(), item.max_stack_size()), (stone, 64));
 }
 
-/// The bark texture's vertical grain follows each branch segment at its original texel density.
+/// No discarded surface find may remain as a block or item in the shipped registries.
 #[test]
-fn fallen_branch_bark_runs_along_both_long_sides() {
+fn survival_materials_exclude_surface_finds() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let blocks = &app.world().resource::<Blocks>().0;
-    let branch =
-        blocks.default_state(blocks.block_by_name("fallen_branch").unwrap());
-    let bark = app
-        .world()
-        .resource::<BlockTextures>()
-        .table
-        .get(&"horizon:block/trunk_side".parse().unwrap())
-        .expect("shipped bark");
-    let mut sides = 0;
-    blocks
-        .state(branch)
-        .for_each_face_group(IVec3::ZERO, |faces| {
-            for face in faces {
-                // On vertical bark faces the bottom edge runs along the branch.
-                if face.texture == bark && face.normal.y.abs() < 0.001 {
-                    let length = face.corners[0].distance(face.corners[1]);
-                    let uv = face.uvs[1] - face.uvs[0];
-                    assert!(
-                        uv.x.abs() < 0.001
-                            && (uv.y.abs() - length).abs() < 0.001
-                    );
-                    sides += 1;
-                }
-            }
-        });
-    assert_eq!(sides, 6);
-}
-
-/// The shipped branch's three wooden segments outline their own rotated edges, each visible
-/// edge once, never the twelve pick boxes; a plain cube draws its selection boxes instead.
-#[test]
-fn fallen_branch_outlines_each_visible_edge_once() {
-    let mut app = app_for("../../assets");
-    run_until_settled(&mut app);
-    let blocks = &app.world().resource::<Blocks>().0;
-    let state = |name| {
-        blocks.state(blocks.default_state(blocks.block_by_name(name).unwrap()))
-    };
-    let branch = state("fallen_branch");
-    let mut edges = Vec::new();
-    assert!(branch.for_each_model_outline_edge(IVec3::ZERO, 0., |a, b| {
-        edges.push((a, b));
-    }));
-    assert_eq!(edges.len(), 36);
-    branch.for_each_face_group(IVec3::ZERO, |faces| {
-        for face in faces {
-            for (a, b) in
-                face.corners.iter().zip(face.corners.iter().cycle().skip(1))
-            {
-                let lines = edges
-                    .iter()
-                    .filter(|(p, q)| (p == a && q == b) || (p == b && q == a))
-                    .count();
-                assert_eq!(lines, 1, "edge {a} to {b}");
-            }
-        }
-    });
-    assert!(!state("stone").for_each_model_outline_edge(
-        IVec3::ZERO,
-        0.,
-        |_, _| panic!("stone uses its selection boxes")
-    ));
-}
-
-/// Loose finds keep their supporting ground and drop a usable item. Stones can be set back
-/// down and held in the fist, while a gathered branch becomes an ordinary crafting stick.
-#[test]
-fn loose_ground_finds_load() {
-    let mut app = app_for("../../assets");
-    run_until_settled(&mut app);
-    let world = app.world();
-    let blocks = &world.resource::<Blocks>().0;
-    let items = &world.resource::<Items>().0;
-    let replaceable = blocks
-        .tag(&"horizon:replaceable".parse().unwrap())
-        .expect("shipped replaceable tag");
-    for (name, pickup) in [
-        ("rock", "rock"),
-        ("flint", "flint"),
-        ("fallen_branch", "stick"),
-    ] {
-        let block = blocks
-            .block_by_name(&format!("horizon:{name}"))
-            .unwrap_or_else(|| panic!("shipped {name}"));
-        let state = blocks.default_state(block);
-        assert!(blocks.is_loose(state), "{name}");
-        assert!(blocks.needs_support(state), "{name}");
-        assert!(!blocks.has_tag(state, replaceable), "{name}");
-        let shape = blocks.state(state);
-        assert!(
-            !shape.selection.is_empty() && shape.collision.is_empty(),
-            "{name}"
-        );
-        let item = shipped(items, pickup);
-        assert_eq!(items.block_drop(state), Some(item), "{name}");
-        assert_eq!(item.max_stack_size(), 64, "{name}");
-        let def = items.get(item).unwrap();
-        assert_eq!(
-            def.block.map(|placement| placement.kind),
-            (name == pickup).then_some(block),
-            "{pickup}"
-        );
-        if def.block.is_some() {
-            assert_eq!(
-                def.model.display.third_person.scale,
-                Vec3::splat(0.35),
-                "{name}"
-            );
-        }
+    let items = &app.world().resource::<Items>().0;
+    for name in ["horizon:rock", "horizon:fallen_branch", "horizon:flint"] {
+        assert!(blocks.block_by_name(name).is_none(), "{name}");
+        assert!(items.by_name(&name.parse().unwrap()).is_none(), "{name}");
     }
-}
-
-/// Flint knaps into five parts, each named in both languages and modelled after the outline
-/// its recipe keeps.
-#[test]
-fn shipped_knapping_recipes_load() {
-    let mut app = app_for("../../assets");
-    run_until_settled(&mut app);
-    let world = app.world();
-    let items = &world.resource::<Items>().0;
-    let recipes = world.resource::<voxel_assets::KnappingRecipes>();
-    let translations = world.resource::<Translations>();
-    let icons = world.resource::<ItemIcons>();
-    let images = world.resource::<Assets<Image>>();
-    let flint = shipped(items, "flint");
-    assert_eq!(recipes.0.len(), 5);
-    assert_eq!(recipes.for_hands(flint, flint).count(), 5);
-    for recipe in &recipes.0 {
-        let def = items.get(recipe.result.item).unwrap();
-        for locale in ["en_us", "zh_cn"] {
-            let name = translations.item_name(locale, def);
-            assert!(!name.starts_with("item."), "{} in {locale}", def.name);
-        }
-        assert!(def.model.faces.len() >= 6, "{}", def.name);
-        let icon = images.get(icons.get(recipe.result.item).unwrap()).unwrap();
-        assert!(
-            icon.data.as_ref().unwrap().chunks(4).any(|p| p[3] != 0),
-            "{} icon",
-            def.name
-        );
-    }
-}
-
-/// Every knapped part fits a stick in the player's grid. Mining tools retain their stone
-/// tier, while the knife and hoe are carried as individual items until they get actions.
-#[test]
-fn knapped_heads_haft_into_working_tools_in_the_inventory() {
-    let mut app = app_for("../../assets");
-    run_until_settled(&mut app);
-    let world = app.world();
-    let items = &world.resource::<Items>().0;
-    let recipes = &world.resource::<Recipes>().0;
-    let item = |name: &str| {
-        let id = format!("horizon:{name}").parse().unwrap();
-        items.by_name(&id).unwrap()
-    };
-    let stick = Some(ItemStack::new(item("stick"), 1));
-    for (part, name, counterpart) in [
-        ("flint_axe_head", "flint_axe", Some("stone_axe")),
-        ("flint_pickaxe_head", "flint_pickaxe", Some("stone_pickaxe")),
-        ("flint_shovel_head", "flint_shovel", Some("stone_shovel")),
-        ("flint_knife_blade", "flint_knife", None),
-        ("flint_hoe_head", "flint_hoe", None),
-    ] {
-        let head = Some(ItemStack::new(item(part), 1));
-        let grid = [head, None, None, stick];
-        let result = recipes
-            .craft(&grid, 2)
-            .unwrap_or_else(|| panic!("no hafting recipe for {part}"));
-        assert_eq!(recipes.craft(&[None, stick, head, None], 2), Some(result));
-        assert_eq!(recipes.craft(&[head, None, None, None], 2), None);
-        let def = items.get(result.item).unwrap();
-        assert_eq!(def.name.path(), name);
-        assert_eq!(result.count, 1);
-        assert_eq!(result.item.max_stack_size(), 1);
-        // The stone tools' block coverage is checked against the full content pack.
-        let stone = counterpart.map(item);
-        assert_eq!(
-            def.tool,
-            stone.and_then(|id| items.get(id).unwrap().tool),
-            "{name} mining rules"
-        );
-        assert_eq!(
-            result.item.max_damage(),
-            stone.and_then(Item::max_damage),
-            "{name} durability"
-        );
-    }
+    assert!(items.get(shipped(items, "stick")).unwrap().block.is_none());
+    let stone = blocks.default_state(blocks.block_by_name("stone").unwrap());
+    assert_eq!(items.block_drop(stone), Some(shipped(items, "cobblestone")));
 }
 
 /// The shipped recipes take a log to planks in the 2×2 grid, planks to sticks, and both to a
@@ -935,7 +757,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    assert_eq!(recipes.len(), 26);
+    assert_eq!(recipes.len(), 72);
     let one = |name: &str| Some(ItemStack::new(shipped(items, name), 1));
     let craft = |grid: &[Option<ItemStack>], width| {
         recipes.craft(grid, width).map(|stack| {
@@ -947,23 +769,22 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     };
     assert_eq!(
         craft(&[None, one("birch_log"), None, None], 2),
-        Some(("planks".into(), 4))
+        Some(("birch_planks".into(), 4))
     );
     assert_eq!(
-        craft(&[one("planks"), None, one("planks"), None], 2),
+        craft(&[one("oak_planks"), None, one("oak_planks"), None], 2),
         Some(("stick".into(), 4))
     );
-    // The workbench still makes wooden and iron tools, while flint heads replace
-    // the three former cobblestone-and-stick recipes.
+    // All three tool tiers use the same shape at the workbench.
     for (tool, pattern) in [
         ("pickaxe", ["XXX", " # ", " # "]),
         ("axe", ["XX ", "X# ", " # "]),
         ("shovel", [" X ", " # ", " # "]),
     ] {
         for (material, tier) in [
-            ("planks", Some("wooden")),
-            ("iron_ingot", Some("iron")),
-            ("cobblestone", None),
+            ("oak_planks", "wooden"),
+            ("iron_ingot", "iron"),
+            ("cobblestone", "stone"),
         ] {
             let grid: Vec<_> = pattern
                 .into_iter()
@@ -976,7 +797,7 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
                 .collect();
             assert_eq!(
                 craft(&grid, 3),
-                tier.map(|tier| (format!("{tier}_{tool}"), 1)),
+                Some((format!("{tier}_{tool}"), 1)),
                 "{material} {tool}"
             );
         }
@@ -1024,8 +845,8 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
         [
             "coal",
             "charcoal",
-            "log",
-            "planks",
+            "oak_log",
+            "oak_planks",
             "chest",
             "wooden_axe",
             "stick",
@@ -1186,8 +1007,20 @@ fn fence_and_gate_geometry_matches_their_connected_states() {
     let registry = &app.world().resource::<Blocks>().0;
     let default_id =
         |name| registry.default_state(registry.block_by_name(name).unwrap());
-    let fence = default_id("fence");
-    let gate = default_id("fence_gate");
+    let fence = default_id("oak_fence");
+    let gate = default_id("oak_fence_gate");
+    // A shared connection tag lets different woods meet without changing either identity.
+    for adjacent in ["birch_fence", "cherry_fence_gate"] {
+        let other = default_id(adjacent);
+        let connected = registry.connected_state(fence, |side| {
+            (side == Face::East).then_some(other)
+        });
+        assert_eq!(registry.property(connected, "east"), Some("true"));
+        assert_eq!(
+            registry.state(connected).block,
+            registry.state(fence).block
+        );
+    }
     let stone = default_id("stone");
     let bounds = |lo: [f32; 3], hi: [f32; 3]| Aabb {
         min: Vec3::from_array(lo) / 16.,
@@ -1477,15 +1310,12 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
         let expected = match name {
             "coal_ore" | "veloren_coal" => "coal",
             "iron_ore" | "veloren_iron" => "raw_iron",
-            "fallen_branch" => "stick",
             "stone"
             | "veloren_rock"
             | "veloren_glowing_rock"
             | "veloren_weak_rock"
             | "veloren_glowing_weak_rock" => "cobblestone",
-            "veloren_art_leaves" | "veloren_leaves" => "leaves",
             "veloren_art_snow" | "veloren_snow" => "snow",
-            "veloren_wood" => "log",
             "veloren_grass" => "grass",
             "veloren_earth" => "dirt",
             "veloren_sand" => "sand",
@@ -1583,4 +1413,156 @@ fn terracotta_bands_keep_distinct_pickaxe_drops_and_fixed_colors() {
             icons.insert(world.resource::<ItemIcons>().get(item).unwrap().id())
         );
     }
+}
+
+/// Each recipe consumes the registered output of the preceding harvesting or crafting
+/// step. A name-only check would miss a changed terrain drop or incorrect tool tier.
+#[test]
+fn woodland_to_iron_uses_real_drops_and_recipe_results() {
+    let rules = ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .expect("shipping pack");
+    let blocks = &rules.blocks.0;
+    let items = &rules.items.0;
+    let recipes = &rules.recipes.0;
+    let harvest = |name: &str, held: Option<ItemStack>| {
+        let block = blocks.default_state(
+            blocks.block_by_name(name).expect("terrain material"),
+        );
+        let tool = held.and_then(|s| items.get(s.item).unwrap().tool);
+        let (_, drops) = voxel_assets::Tool::breaking(blocks, block, tool);
+        if drops {
+            items.block_drop(block).map(|item| ItemStack::new(item, 1))
+        } else {
+            None
+        }
+    };
+    let log = harvest("redwood_log", None).expect("hand harvest");
+    let planks = recipes
+        .craft(&[Some(log), None, None, None], 2)
+        .expect("redwood planks");
+    let stick = recipes
+        .craft(&[Some(planks), None, Some(planks), None], 2)
+        .expect("sticks");
+    let make_pick = |head| {
+        recipes
+            .craft(
+                &[
+                    Some(head),
+                    Some(head),
+                    Some(head),
+                    None,
+                    Some(stick),
+                    None,
+                    None,
+                    Some(stick),
+                    None,
+                ],
+                3,
+            )
+            .expect("workbench pickaxe")
+    };
+    let wood = make_pick(planks);
+    assert_eq!(wood.item, shipped(items, "wooden_pickaxe"));
+    assert!(harvest("veloren_iron", Some(wood)).is_none());
+    let stone =
+        make_pick(harvest("veloren_rock", Some(wood)).expect("cobblestone"));
+    assert_eq!(stone.item, shipped(items, "stone_pickaxe"));
+    let ore = harvest("veloren_iron", Some(stone)).expect("stone tier harvest");
+    assert_eq!(ore.item, shipped(items, "raw_iron"));
+    let iron = recipes.smelting(ore).expect("smelt iron");
+    let fuel = harvest("veloren_coal", Some(wood)).expect("coal");
+    assert!(recipes.burn_time(fuel.item).unwrap() >= iron.cooking_time() * 3);
+    assert_eq!(
+        make_pick(iron.result()).item,
+        shipped(items, "iron_pickaxe")
+    );
+}
+
+/// All three members of every family round-trip independently. Planks may
+/// share an ingredient tag without merging their actual inventory stacks.
+#[test]
+fn species_survive_mining_stacking_crafting_and_placement() {
+    let rules = ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .expect("shipping pack");
+    let blocks = &rules.blocks.0;
+    let items = &rules.items.0;
+    let recipes = &rules.recipes.0;
+    let settings: serde_json::Value =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    let families = settings["blocks"]["woodland"].as_object().unwrap();
+    assert_eq!(families.len(), 17);
+    // Logs and leaves from all habitats fit in the standard inventory.
+    // A separate stock holds the three building products from each family.
+    let mut bag = voxel_inventory::Container::<36>::default();
+    let mut stock = voxel_inventory::Container::<51>::default();
+    let stick = Some(ItemStack::new(shipped(items, "stick"), 1));
+    let mut boards = Vec::new();
+    for (species, pair) in families {
+        let [log, _, planks, fence, gate] =
+            ["log", "leaves", "planks", "fence", "fence_gate"].map(|kind| {
+                let name = format!("{species}_{kind}");
+                let item = shipped(items, &name);
+                if matches!(kind, "log" | "leaves") {
+                    assert_eq!(pair[kind], format!("horizon:{name}"));
+                }
+                let block =
+                    blocks.block_by_name(&name).expect("distinct block");
+                let def = blocks.block(block);
+                for offset in 0..def.state_count {
+                    assert_eq!(
+                        items.block_drop(BlockId(def.first_state.0 + offset)),
+                        Some(item)
+                    );
+                }
+                let placement =
+                    items.get(item).unwrap().block.expect("placeable");
+                let placed =
+                    placement.placement_state(blocks, Face::East, Vec3::Z);
+                assert_eq!(blocks.state(placed).block, block);
+                if kind == "log" {
+                    assert_eq!(blocks.property(placed, "axis"), Some("x"));
+                }
+                if matches!(kind, "planks" | "fence" | "fence_gate") {
+                    assert_eq!(stock.insert(ItemStack::new(item, 1)), 0);
+                } else {
+                    assert_eq!(bag.insert(ItemStack::new(item, 1)), 0);
+                }
+                ItemStack::new(item, 1)
+            });
+        let result = recipes.craft(&[Some(log), None, None, None], 2).unwrap();
+        assert_eq!(result, ItemStack::new(planks.item, 4));
+        assert_eq!(recipes.burn_time(log.item), Some(300));
+        assert_eq!(recipes.burn_time(planks.item), Some(300));
+        let wood = Some(planks);
+        let posts = [wood, stick, wood, wood, stick, wood, None, None, None];
+        let hinges = [stick, wood, stick, stick, wood, stick, None, None, None];
+        assert_eq!(
+            recipes.craft(&posts, 3),
+            Some(ItemStack::new(fence.item, 3))
+        );
+        assert_eq!(recipes.craft(&hinges, 3), Some(gate));
+        assert_eq!(recipes.burn_time(fence.item), Some(300));
+        assert_eq!(recipes.burn_time(gate.item), Some(300));
+        if let Some(previous) = boards.last() {
+            let mut mixed = posts;
+            mixed[0] = *previous;
+            assert_eq!(recipes.craft(&mixed, 3), None, "ambiguous mixed rails");
+        }
+        boards.push(wood);
+    }
+    let mut harvested = bag.as_ref().iter().flatten();
+    assert_eq!(harvested.clone().count(), 34);
+    assert!(harvested.all(|s| s.count == 1));
+    assert!(
+        stock
+            .as_ref()
+            .iter()
+            .all(|slot| slot.is_some_and(|s| s.count == 1))
+    );
+    let table = recipes.craft(&boards[..4], 2).expect("mixed timber");
+    assert_eq!(table.item, shipped(items, "crafting_table"));
 }

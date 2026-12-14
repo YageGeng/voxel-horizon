@@ -1,6 +1,21 @@
 {
   "values": [
-    "horizon:log",
-    "horizon:birch_log"
+    "horizon:oak_log",
+    "horizon:chestnut_log",
+    "horizon:birch_log",
+    "horizon:maple_log",
+    "horizon:pine_log",
+    "horizon:fir_log",
+    "horizon:larch_log",
+    "horizon:redwood_log",
+    "horizon:acacia_log",
+    "horizon:baobab_log",
+    "horizon:kapok_log",
+    "horizon:willow_log",
+    "horizon:cedar_log",
+    "horizon:cherry_log",
+    "horizon:frostpine_log",
+    "horizon:palm_log",
+    "horizon:mangrove_log"
   ]
 }

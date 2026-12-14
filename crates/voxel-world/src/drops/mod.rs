@@ -11,9 +11,9 @@ pub(crate) use merge::MergeSlot;
 use bevy::prelude::*;
 use voxel_block::Face;
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_core::GameState;
 use voxel_inventory::{Container, Item, ItemStack};
 use voxel_physics::SolidQuery;
-use voxel_state::GameState;
 
 use crate::{ChunkMap, StreamingSet};
 use motion::DropMotion;

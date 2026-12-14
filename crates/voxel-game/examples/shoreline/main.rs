@@ -24,9 +24,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::VoxelAssetsPlugin;
+use voxel_core::{GameState, WorldSeed};
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
 use voxel_scene::{ChunkMeshes, VoxelScenePlugin};
-use voxel_state::{GameState, WorldSeed};
 use voxel_world::{StreamingAnchor, StreamingConfig};
 
 /// Runs the production render and streaming plugins with one offscreen camera.

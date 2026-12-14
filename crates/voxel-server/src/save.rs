@@ -16,9 +16,8 @@ use crate::{ServerPlayer, sessions::ServerSessions};
 
 /// The durable subset of an authenticated player including items temporarily held outside the inventory.
 #[derive(Deserialize, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SavedServerPlayer {
-    // Older checkpoints predate appearance replication.
-    #[serde(default)]
     appearance: voxel_protocol::PlayerAppearanceWire,
     position: [f32; 3],
     velocity: [f32; 3],
@@ -26,15 +25,10 @@ pub(crate) struct SavedServerPlayer {
     pitch: f32,
     hotbar: u8,
     inventory: Vec<SavedSlot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[builder(default)]
     carried: Option<SavedStack>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[builder(default)]
     crafting: Vec<SavedSlot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[builder(default)]
-    knapping_return: Option<SavedStack>,
     on_ground: bool,
     in_water: bool,
 }
@@ -56,7 +50,6 @@ impl SavedServerPlayer {
             // Record private ownership without interrupting the live interaction.
             .carried(player.carried.and_then(|stack| names.save(stack)))
             .crafting(names.save_slots(&player.grid))
-            .knapping_return(player.knapping.as_ref().and_then(|flake| names.save(flake.returnable_core()?)))
             .on_ground(player.motion.on_ground)
             .in_water(player.motion.in_water)
             .build()
@@ -78,7 +71,7 @@ impl SavedServerPlayer {
         player.pitch = self.pitch;
         player.hotbar = self.hotbar.min(8);
         player.inventory = names.load_slots(&self.inventory);
-        // A fresh connection starts with closed menus and no reserved knapping core.
+        // Return the private crafting grid and cursor when reconnecting with closed menus.
         for stack in self
             .carried
             .iter()
@@ -86,13 +79,6 @@ impl SavedServerPlayer {
             .filter_map(|stack| names.load(stack))
         {
             player.give(stack, commands);
-        }
-        if let Some(core) = self
-            .knapping_return
-            .as_ref()
-            .and_then(|stack| names.load(stack))
-        {
-            player.return_core(core, commands);
         }
     }
 }
@@ -149,5 +135,37 @@ impl ServerCheckpoint<'_, '_> {
         self.save
             .commit_checkpoint(&level, &entities, &records)
             .map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reconnecting requires the complete appearance and crafting record.
+    #[test]
+    fn server_checkpoint_requires_player_state() {
+        let player = SavedServerPlayer::builder()
+            .appearance(default())
+            .position([0.; 3])
+            .velocity([0.; 3])
+            .yaw(0.)
+            .pitch(0.)
+            .hotbar(0)
+            .inventory(Vec::new())
+            .on_ground(false)
+            .in_water(false)
+            .build();
+        let saved = serde_json::to_value(player).unwrap();
+        for field in ["appearance", "crafting"] {
+            let mut incomplete = saved.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            let Err(error) =
+                serde_json::from_value::<SavedServerPlayer>(incomplete)
+            else {
+                panic!("accepted snapshot without {field}");
+            };
+            assert!(error.to_string().contains(field), "{error}");
+        }
     }
 }

@@ -6417,6 +6417,7 @@ name = "voxel-assets"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "blake3",
  "fastrand",
  "lewton",
  "opus-pure",
@@ -6427,9 +6428,9 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxel-block",
+ "voxel-core",
  "voxel-inventory",
  "voxel-protocol",
- "voxel-state",
 ]
 
 [[package]]
@@ -6444,7 +6445,6 @@ dependencies = [
  "typed-builder",
  "voxel-assets",
  "voxel-core",
- "voxel-state",
 ]
 
 [[package]]
@@ -6459,11 +6459,11 @@ dependencies = [
  "voxel-audio",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-inventory",
  "voxel-player",
  "voxel-render",
  "voxel-scene",
- "voxel-state",
  "voxel-ui",
  "voxel-world",
  "voxel-ysm",
@@ -6494,6 +6494,8 @@ dependencies = [
 name = "voxel-core"
 version = "0.1.0"
 dependencies = [
+ "bevy",
+ "glam",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -6515,6 +6517,7 @@ dependencies = [
  "voxel-avatar",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-inventory",
  "voxel-net",
  "voxel-particles",
@@ -6524,7 +6527,6 @@ dependencies = [
  "voxel-render",
  "voxel-scene",
  "voxel-server",
- "voxel-state",
  "voxel-ui",
  "voxel-world",
  "voxel-worldgen",
@@ -6579,10 +6581,10 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-mesh",
  "voxel-render",
  "voxel-scene",
- "voxel-state",
  "voxel-world",
 ]
 
@@ -6593,6 +6595,7 @@ dependencies = [
  "glam",
  "typed-builder",
  "voxel-block",
+ "voxel-core",
 ]
 
 [[package]]
@@ -6614,7 +6617,6 @@ dependencies = [
  "voxel-physics",
  "voxel-render",
  "voxel-scene",
- "voxel-state",
  "voxel-ui",
  "voxel-world",
  "voxel-worldgen",
@@ -6649,9 +6651,10 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-mesh",
- "voxel-state",
  "wgpu-types",
+ "wgsl-parse",
 ]
 
 [[package]]
@@ -6665,11 +6668,11 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-inventory",
  "voxel-mesh",
  "voxel-physics",
  "voxel-render",
- "voxel-state",
  "voxel-world",
  "voxel-worldgen",
 ]
@@ -6694,18 +6697,9 @@ dependencies = [
  "voxel-net",
  "voxel-physics",
  "voxel-protocol",
- "voxel-state",
  "voxel-world",
  "voxel-ysm",
  "zip",
-]
-
-[[package]]
-name = "voxel-state"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "voxel-core",
 ]
 
 [[package]]
@@ -6716,8 +6710,8 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxel-assets",
+ "voxel-core",
  "voxel-render",
- "voxel-state",
  "voxel-world",
 ]
 
@@ -6735,9 +6729,9 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
  "voxel-inventory",
  "voxel-physics",
- "voxel-state",
  "voxel-worldgen",
 ]
 
@@ -6754,6 +6748,7 @@ dependencies = [
  "voxel-assets",
  "voxel-block",
  "voxel-chunk",
+ "voxel-core",
 ]
 
 [[package]]

@@ -5,35 +5,40 @@ use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::Items;
 use voxel_inventory::{Furnace, FurnaceTimers};
 
-use super::{ItemNames, SaveWorld, SavedSlot, SavedStack, WorldSave};
+use super::{
+    ItemNames, SaveWorld, SavedComponents, SavedSlot, SavedStack, WorldSave,
+};
 use crate::drops::DormantDrops;
 use crate::fluid::FluidTicks;
 use crate::{Chests, DroppedItem, Furnaces};
 
 /// Contents of `entities.json`.
 #[derive(Default, Deserialize, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 pub struct EntitiesFile {
     /// Every chest that was ever opened, with its slots.
-    #[serde(default)]
     chests: Vec<SavedChest>,
     /// Every furnace that was ever opened, with its slots and counters.
-    #[serde(default)]
     furnaces: Vec<SavedFurnace>,
     /// Ground stacks, loaded or parked in unloaded chunks.
-    #[serde(default)]
     drops: Vec<SavedDrop>,
     /// Pending fluid ticks in due order: the cell and milliseconds until it falls due.
-    #[serde(default)]
     fluid_ticks: Vec<[i32; 4]>,
+}
+
+impl EntitiesFile {
+    /// Both new worlds and published checkpoints contain this file beside level.json.
+    pub(super) const FILE: &str = "entities.json";
 }
 
 /// A chest's inventory at its cell.
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct SavedChest {
     cell: [i32; 3],
     slots: Vec<SavedSlot>,
@@ -41,6 +46,7 @@ struct SavedChest {
 
 /// A furnace's slots and counters at its cell; the counters keep vanilla NBT names.
 #[derive(Deserialize, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 struct SavedFurnace {
     cell: [i32; 3],
     slots: Vec<SavedSlot>,
@@ -79,13 +85,42 @@ impl SavedFurnace {
 }
 
 /// A ground stack in motion or at rest.
-#[derive(Deserialize, Serialize, TypedBuilder)]
+#[derive(Serialize, TypedBuilder)]
 struct SavedDrop {
     #[serde(flatten)]
     stack: SavedStack,
     position: [f32; 3],
     velocity: [f32; 3],
     pickup_delay: f32,
+}
+
+/// Validate the stack and motion fields together at the flat JSON boundary.
+#[derive(Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+struct DropRecord {
+    item: String,
+    count: u8,
+    components: SavedComponents,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    pickup_delay: f32,
+}
+
+impl<'de> Deserialize<'de> for SavedDrop {
+    /// Restore the nested stack after checking the complete ground record.
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let record: DropRecord = super::level::stack_record(input)?;
+        Ok(Self::builder()
+            .stack(SavedStack {
+                item: record.item,
+                count: record.count,
+                components: record.components,
+            })
+            .position(record.position)
+            .velocity(record.velocity)
+            .pickup_delay(record.pickup_delay)
+            .build())
+    }
 }
 
 /// The state a save writes to `entities.json` and entering the world reads back.
@@ -108,9 +143,6 @@ pub struct WorldEntities<'w, 's> {
 }
 
 impl WorldEntities<'_, '_> {
-    /// File name inside the world's folder.
-    const FILE: &str = "entities.json";
-
     /// The current state in its saved form.
     fn snapshot(&self, names: &ItemNames<'_>) -> EntitiesFile {
         let chests = self.chests.as_deref().map_or_else(Vec::new, |chests| {
@@ -170,7 +202,7 @@ impl WorldEntities<'_, '_> {
             .build()
     }
 
-    /// Encodes the same world entities used by legacy saves in a coordinated checkpoint.
+    /// Encodes world entities at the same checkpoint boundary as player records.
     pub fn checkpoint_bytes(
         &self,
         names: &ItemNames<'_>,
@@ -203,7 +235,7 @@ impl WorldEntities<'_, '_> {
             file.drops.len(),
             file.fluid_ticks.len(),
         );
-        match save.write_json(Self::FILE, &file) {
+        match save.write_json(EntitiesFile::FILE, &file) {
             Ok(()) => tracing::info!(
                 "saved {} chests, {} furnaces, {} ground stacks and {} fluid ticks",
                 chests,
@@ -212,7 +244,11 @@ impl WorldEntities<'_, '_> {
                 ticks
             ),
             Err(error) => {
-                tracing::error!("cannot write {}: {}", Self::FILE, error);
+                tracing::error!(
+                    "cannot write {}: {}",
+                    EntitiesFile::FILE,
+                    error
+                );
             },
         }
     }
@@ -226,19 +262,9 @@ impl WorldEntities<'_, '_> {
         let Some(items) = &entities.items else {
             return;
         };
-        // Open already verified and decoded the manifest's immutable entity snapshot.
-        let file = if let Some(file) = save.restored_entities.take() {
-            file
-        } else {
-            match save.read_json::<EntitiesFile>(
-                save.checkpoint.as_ref().map_or(Self::FILE, |c| &c.entities),
-            ) {
-                Ok(file) => file.unwrap_or_default(),
-                Err(error) => {
-                    tracing::error!("cannot restore {}: {}", Self::FILE, error);
-                    return;
-                },
-            }
+        // Opening the world has already verified the complete entity snapshot.
+        let Some(file) = save.restored_entities.take() else {
+            return;
         };
         let names = ItemNames(&items.0);
         let now = entities.time.elapsed();
@@ -289,5 +315,77 @@ impl WorldEntities<'_, '_> {
             file.drops.len(),
             file.fluid_ticks.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Check the actual flat inventory and ground-item shapes used on disk.
+    #[test]
+    fn flattened_stacks_require_exact_saved_fields() {
+        use serde_json::{from_value, json, to_value};
+        let file = json!({
+            "chests": [{"cell":[0,0,0], "slots":[{
+                "slot":0, "item":"horizon:stone", "count":2,
+                "components":{"damage":0}
+            }]}],
+            "furnaces": [],
+            "drops": [{
+                "item":"horizon:stone", "count":1, "components":{"damage":0},
+                "position":[1.0,2.0,3.0], "velocity":[0.0,0.0,0.0],
+                "pickup_delay":0.5
+            }],
+            "fluid_ticks": []
+        });
+        let parsed = from_value::<EntitiesFile>(file.clone()).unwrap();
+        assert_eq!(to_value(parsed).unwrap(), file);
+        // A named record must not implicitly accept positional arrays.
+        for (path, array) in [
+            (
+                "/chests/0/slots/0",
+                json!([0, "horizon:stone", 2, {"damage":0}]),
+            ),
+            (
+                "/drops/0",
+                json!(["horizon:stone", 1, {"damage":0}, [1.0,2.0,3.0], [0.0,0.0,0.0], 0.5]),
+            ),
+        ] {
+            let mut broken = file.clone();
+            *broken.pointer_mut(path).unwrap() = array;
+            assert!(from_value::<EntitiesFile>(broken).is_err(), "{path}");
+        }
+        for path in ["/chests/0/slots/0", "/drops/0"] {
+            for field in ["extra", "components"] {
+                let mut broken = file.clone();
+                let stack =
+                    broken.pointer_mut(path).unwrap().as_object_mut().unwrap();
+                if field == "extra" {
+                    stack.insert(field.into(), json!(42));
+                } else {
+                    stack.remove(field);
+                }
+                let Err(error) = from_value::<EntitiesFile>(broken) else {
+                    panic!("accepted invalid {field} in {path}");
+                };
+                assert!(error.to_string().contains(field), "{error}");
+            }
+        }
+    }
+
+    /// Empty collections are valid, but a partial entity snapshot is not empty.
+    #[test]
+    fn all_entity_collections_are_required() {
+        let saved = serde_json::to_value(EntitiesFile::default()).unwrap();
+        for field in ["chests", "furnaces", "drops", "fluid_ticks"] {
+            let mut incomplete = saved.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            let Err(error) = serde_json::from_value::<EntitiesFile>(incomplete)
+            else {
+                panic!("accepted snapshot without {field}");
+            };
+            assert!(error.to_string().contains(field), "{error}");
+        }
     }
 }

@@ -1,149 +1,95 @@
-//! Celestial trajectories and lighting curves for exact world times and rendered frames.
+//! Continuous celestial motion shared by terrain, water, the sky and shadows.
 mod clock;
 mod light;
 
 use bevy::light::SunDisk;
 use bevy::prelude::*;
-use voxel_state::DayTime;
+use voxel_core::DayTime;
 
 pub use clock::SkyFrame;
 
-/// Keyframes of one of the vanilla day timeline tracks, `(tick of the day, value)` in tick order,
-/// linear in between and wrapping around the day.
-struct Track(&'static [(u16, f32)]);
+/// The lowest open-sky light fraction used by the inexpensive lighting path.
+const STARLIGHT: f32 = 0.24;
+/// Match water scattering to the illumination of a matte surface under the same exposure.
+const NIGHT_WATER_AMBIENT: f32 =
+    0.2051 / DayTime::NIGHT_AMBIENT.z * (1.2 * 8192.) / 0.45;
 
-impl Track {
-    /// The value at `tick` of the day.
-    fn sample(&self, tick: f64) -> f32 {
-        let Some(&(first, first_value)) = self.0.first() else {
-            return 0.;
-        };
-        let day = DayTime::DAY as f32;
-        // Ticks before the first keyframe run on from the previous day's last one.
-        let mut tick = tick as f32;
-        if tick < f32::from(first) {
-            tick += day;
-        }
-        let keys = self
-            .0
-            .iter()
-            .map(|&(at, value)| (f32::from(at), value))
-            .chain(std::iter::once((f32::from(first) + day, first_value)));
-        keys.clone()
-            .zip(keys.skip(1))
-            .find(|&(_, (to, _))| tick < to)
-            .map_or(first_value, |((from, start), (to, end))| {
-                start + (end - start) * (tick - from) / (to - from)
-            })
-    }
+/// Convert a fractional civil tick into the orbit shared by snapshots and interpolated frames.
+fn orbit(tick: f64) -> f32 {
+    ((tick / DayTime::DAY as f64 - 0.5) * std::f64::consts::TAU) as f32
 }
 
-/// How far the sun's path leans south (+Z) from the zenith. Vanilla sun crosses the
-/// zenith; the lean keeps noon shadows off the vertical and puts the sun the scenery
-/// was tuned under on the path, at [`DayTime::TUNED`].
-const TILT: f32 = 17_f32.to_radians();
-/// Vanilla `visual/star_brightness`, the brightness of the stars at night.
-const STARS: Track = Track(&[
-    (92, 0.037),
-    (627, 0.),
-    (11_373, 0.),
-    (11_732, 0.016),
-    (11_959, 0.044),
-    (12_399, 0.143),
-    (12_729, 0.258),
-    (13_228, 0.5),
-    (22_772, 0.5),
-    (23_032, 0.364),
-    (23_356, 0.225),
-    (23_758, 0.101),
-]);
-/// Vanilla `visual/sky_light_factor`, which dims the sky's light at night; its
-/// `visual/sky_light_color` turns blue on the same keyframes.
-const SKY_LIGHT: Track =
-    Track(&[(730, 1.), (11_270, 1.), (13_140, 0.24), (22_860, 0.24)]);
-/// Mist over valleys and water: full at sunrise, gone two game hours later, light from
-/// dusk through the night and rising again before dawn. Not a vanilla track.
-const MIST: Track = Track(&[
-    (500, 1.),
-    (2000, 0.),
-    (11_500, 0.),
-    (13_500, 0.3),
-    (22_000, 0.3),
-    (23_500, 1.),
-]);
-/// [`DayTime::NIGHT_SKY`] per cd/m² of [`DayTime::NIGHT_AMBIENT`].
-const NIGHT_SKY_SCALE: f32 = 0.2051 / DayTime::NIGHT_AMBIENT.z;
-/// Share of Bevy's ambient light that water faces take at full night. Water has no
-/// diffuse color of its own; its texture stands in for the light it scatters, which dims
-/// to [`DayTime::NIGHT_SKY`], where rough faces keep 0.45 of [`DayTime::NIGHT_AMBIENT`] at
-/// Bevy's EV 13 exposure, 1 / (1.2 × 2¹³). Both share one hue, so one ratio, about 0.17,
-/// dims the texture with the scattering.
-const NIGHT_WATER_AMBIENT: f32 = NIGHT_SKY_SCALE * (1.2 * 8192.) / 0.45;
-
-/// The lighting and celestial curves sampled from the shared world clock.
+/// A solar day starts at midnight. In this Y-up coordinate system sunrise is
+/// due east (+X) and noon points straight up. All passes use this same orbit.
 pub trait DayTimeVisuals: Copy {
-    /// Fractional game ticks since the start of the current day.
+    /// Fractional simulation ticks since the start of the current solar day.
     #[must_use]
     fn tick_of_day(self) -> f64;
 
-    /// Whole days elapsed, used for the moon cycle.
+    /// Complete days elapsed, retained separately for precision in old worlds.
     #[must_use]
     fn day_index(self) -> u64;
 
-    /// Ambient light, in cd/m², that lights open ground on a full night in place of vanilla
-    /// night lightmap, which at the default brightness leaves a texture about 0.32 of its
-    /// sRGB color and 0.49 in blue. Blue is 2.6 times red, that ratio in linear light;
-    /// the level puts mid-toned ground near the vanilla game's after ACES tone mapping, whose toe
-    /// darkens dark ground more and leaves light ground brighter.
+    /// Diffuse night illuminance in the three linear color channels.
     const NIGHT_AMBIENT: Vec3 = Vec3::new(10_000., 10_000., 26_000.);
-    /// Vanilla night lightmap under open sky, in linear light relative to the day's: the
-    /// 0.49 of sRGB blue it leaves a texture (0.2051 linear), at the [`Self::NIGHT_AMBIENT`]
-    /// hue. Light computed outside Bevy's PBR, such as water's scattering, dims by it, as it
-    /// has no ambient term or tone mapping to tune against.
-    const NIGHT_SKY: Vec3 = Vec3::new(
-        Self::NIGHT_AMBIENT.x * NIGHT_SKY_SCALE,
-        Self::NIGHT_AMBIENT.y * NIGHT_SKY_SCALE,
-        0.2051,
-    );
+    /// Relative skylight for effects that do not use the scene's ambient light.
+    const NIGHT_SKY: Vec3 = Vec3::new(0.0789, 0.0789, 0.2051);
 
-    /// Vanilla `visual/sun_angle` in radians: 0 at noon with the sun overhead, a full turn a
-    /// day, eased by `cubic_bezier(0.362, 0.241, 0.638, 0.759)` so the sun crosses the
-    /// horizon faster than the zenith.
+    /// Angle about the horizon's north axis, measured from noon.
     #[must_use]
     fn sun_angle(self) -> f32 {
-        solar_angle(self.tick_of_day())
+        orbit(self.tick_of_day())
     }
 
-    /// The sky's rotation: vanilla celestial frame, whose +Y points at the sun, turned by
-    /// [`Self::sun_angle`] from east (+X) over to west and leaned by `TILT`. The
-    /// moon sits at its -Y and the stars turn with it, as vanilla `moon_angle` and
-    /// `star_angle` follow the sun's.
+    /// Rotate the sky frame's positive Y axis into the apparent sun direction.
     #[must_use]
     fn sky_rotation(self) -> Quat {
-        solar_rotation(self.tick_of_day())
+        Quat::from_rotation_z(self.sun_angle())
     }
 
-    /// The moon's phase, 0 (full) to 7, a new one each day, like vanilla `moon.json`.
+    /// Fraction of the 40-day lunar orbit. Quantization only happens when choosing
+    /// a phase sprite, so the moon moves continuously through the star field.
     #[must_use]
-    fn moon_phase(self) -> u64 {
-        self.day_index() % 8
+    fn lunar_orbit(self) -> f32 {
+        ((self.day_index() % 40) as f64 / 40.
+            + self.tick_of_day() / (40 * DayTime::DAY) as f64) as f32
     }
 
-    /// Vanilla `visual/star_brightness`: 0 by day up to 0.5 at night.
+    /// Rotate the anti-solar point around the slightly inclined lunar axis.
+    #[must_use]
+    fn moon_rotation(self) -> Quat {
+        let axis = Vec3::new(0.1, 0.1, -1.).normalize();
+        Quat::from_axis_angle(axis, self.lunar_orbit() * std::f32::consts::TAU)
+            * self.sky_rotation()
+    }
+
+    /// Closest of the eight atlas phases, starting with the full moon.
+    #[must_use]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "The lunar orbit is a fraction of a positive period."
+    )]
+    fn moon_phase(self) -> u64 {
+        (self.lunar_orbit() * 8.).round() as u64 % 8
+    }
+
+    /// Stars appear as the sun moves below the horizon and twilight fades.
     #[must_use]
     fn star_brightness(self) -> f32 {
-        STARS.sample(self.tick_of_day())
+        let elevation = (self.sky_rotation() * Vec3::Y).y;
+        0.5 * (1. - twilight(-0.22, 0.015, elevation))
     }
 
-    /// The mist's share of its full density at this time of day.
+    /// Radiative cooling gathers fog in the valleys before dawn. It disperses
+    /// through the morning and stays light during the evening.
     #[must_use]
     fn mist(self) -> f32 {
-        MIST.sample(self.tick_of_day())
+        let sun = self.sky_rotation() * Vec3::Y;
+        let morning = twilight(-0.1, 0.75, sun.x);
+        (0.23 + 0.77 * morning) * (1. - twilight(0.0, 0.55, sun.y))
     }
 
-    /// Light shaft strength for the sun's height, as Complementary weakens shafts toward
-    /// noon: an eighth with the sun overhead, all of it on the horizon, and none once the
-    /// sun has set, when the shaft passes are skipped.
+    /// Longer paths through air make shafts stronger toward the horizon.
     #[must_use]
     fn shaft_strength(self) -> f32 {
         let height = (self.sky_rotation() * Vec3::Y).y;
@@ -153,30 +99,75 @@ pub trait DayTimeVisuals: Copy {
         (1. - height.clamp(0., 1.)).powi(2) * 0.875 + 0.125
     }
 
-    /// Vanilla `visual/sky_light_factor`: 1 by day down to 0.24 at night, which scales the
-    /// sky's light in classic rendering.
+    /// Relative sky contribution in the low-cost renderer.
     #[must_use]
     fn sky_factor(self) -> f32 {
-        SKY_LIGHT.sample(self.tick_of_day())
+        sky_factor((self.sky_rotation() * Vec3::Y).y)
     }
 
-    /// How far into night the sky's light has dimmed, 0 by day to 1 at night, following
-    /// Vanilla `visual/sky_light_factor`.
+    /// Night fraction, including civil twilight on either side of the horizon.
     #[must_use]
     fn night(self) -> f32 {
-        (1. - self.sky_factor()) / (1. - 0.24)
+        ((1. - self.sky_factor()) / (1. - STARLIGHT)).clamp(0., 1.)
     }
 
-    /// Share of Bevy's ambient light water faces take: all of the daytime sky's, easing to
-    /// the night ambient share as darkness falls.
+    /// Share of ambient light scattered by the water surface.
     #[must_use]
     fn water_ambient(self) -> f32 {
         1.0.lerp(NIGHT_WATER_AMBIENT, self.night())
     }
 }
 
+/// Day and night share one directional shadow atlas. Its source can change
+/// only below the twilight horizon, where the direct solar beam is already gone.
+pub(super) struct Illuminant {
+    pub(super) rotation: Quat,
+    pub(super) energy: Vec3,
+    pub(super) lunar: bool,
+}
+
+impl SkyFrame {
+    /// Express sunlight and moonlight in noon irradiance units. The two paths
+    /// both fade to zero at handover, so the atlas never jumps under a lit scene.
+    pub(super) fn illuminant(self) -> Illuminant {
+        let altitude = (self.sky_rotation() * Vec3::Y).y;
+        if altitude >= -0.15 {
+            return Illuminant {
+                rotation: self.sky_rotation(),
+                energy: Vec3::splat(twilight(-0.15, -0.09, altitude)),
+                lunar: false,
+            };
+        }
+        let rotation =
+            self.moon_rotation() * Quat::from_rotation_z(std::f32::consts::PI);
+        let elevation = (rotation * Vec3::Y).y;
+        let phase =
+            0.5 + 0.5 * (self.lunar_orbit() * std::f32::consts::TAU).cos();
+        let intensity = phase
+            * phase
+            * twilight(0., 0.22, elevation)
+            * twilight(0.15, 0.26, -altitude);
+        Illuminant {
+            rotation,
+            energy: Vec3::new(0.028, 0.048, 0.077) * intensity,
+            lunar: true,
+        }
+    }
+}
+
+/// Use a continuous first derivative at both ends of an elevation interval.
+fn twilight(low: f32, high: f32, height: f32) -> f32 {
+    let t = ((height - low) / (high - low)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// The lower atmosphere scatters light before the disk appears and after it sets.
+fn sky_factor(elevation: f32) -> f32 {
+    STARLIGHT.lerp(1., twilight(-0.18, 0.16, elevation))
+}
+
 impl DayTimeVisuals for DayTime {
-    /// Reduce integer ticks before conversion to preserve precision in old worlds.
+    /// Reduce the integer counter before conversion to retain subsecond precision.
     fn tick_of_day(self) -> f64 {
         (self.ticks % Self::DAY) as f64
     }
@@ -187,155 +178,52 @@ impl DayTimeVisuals for DayTime {
     }
 }
 
-/// Tilt the same orbit for fixed-time queries and the shared frame sample.
-fn solar_rotation(tick: f64) -> Quat {
-    Quat::from_rotation_x(TILT) * Quat::from_rotation_z(solar_angle(tick))
-}
-
-/// Evaluate the vanilla solar easing curve at fractional game time.
-fn solar_angle(tick: f64) -> f32 {
-    let bezier = |s: f32, (a, b): (f32, f32)| {
-        3. * (1. - s) * (1. - s) * s * a + 3. * (1. - s) * s * s * b + s * s * s
-    };
-    let day = DayTime::DAY as f64;
-    let progress = ((tick - 6000.).rem_euclid(day) / day) as f32;
-    // The curve's x is monotonic, so bisection finds its parameter.
-    let (mut low, mut high) = (0_f32, 1_f32);
-    for _ in 0..24 {
-        let mid = (low + high) / 2.;
-        if bezier(mid, (0.362, 0.638)) < progress {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    bezier((low + high) / 2., (0.241, 0.759)) * std::f32::consts::TAU
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The time at `ticks`, with the clock running.
-    fn at(ticks: u64) -> DayTime {
+    /// Sample civil time by integral hour, including hours beyond the first day.
+    fn at(hour: u64) -> DayTime {
         DayTime {
-            ticks,
-            advance: true,
+            ticks: hour * DayTime::HOUR,
+            advance: false,
         }
     }
 
-    /// The sun follows the vanilla eased angle: low in the east at sunrise, overhead at noon,
-    /// low in the west at sunset and underfoot at midnight, the same every day.
+    /// Shadow casting, shafts and star visibility agree about each horizon crossing.
     #[test]
-    fn the_sun_follows_vanilla_angle() {
-        for (ticks, degrees) in [
-            (0, 282.37),
-            (6000, 0.),
-            (12_000, 77.63),
-            (18_000, 180.),
-            (24_000 * 3 + 12_000, 77.63),
+    fn orbit_and_twilight_follow_solar_elevation() {
+        for (hour, axis) in [
+            (0, Vec3::NEG_Y),
+            (6, Vec3::X),
+            (12, Vec3::Y),
+            (18, Vec3::NEG_X),
+            (24, Vec3::NEG_Y),
         ] {
-            let angle = at(ticks).sun_angle().to_degrees() % 360.;
-            assert!((angle - degrees).abs() < 0.01, "{ticks}: {angle}");
-        }
-        let sunrise = at(0).sky_rotation() * Vec3::Y;
-        assert!(sunrise.x > 0.9 && sunrise.y > 0.2, "{sunrise}");
-        let sunset = at(12_000).sky_rotation() * Vec3::Y;
-        assert!(sunset.x < -0.9 && sunset.y > 0.2, "{sunset}");
-        // The tuned scenery's sun, (0.4, 1, 0.3) normalized.
-        let tuned = at(DayTime::TUNED).sky_rotation() * Vec3::Y;
-        assert!(
-            tuned.angle_between(Vec3::new(0.4, 1., 0.3)) < 0.01,
-            "{tuned}"
-        );
-    }
-
-    /// Stars and night darkness follow the vanilla keyframes and ease linearly between them,
-    /// across midnight's wrap too.
-    #[test]
-    fn stars_and_night_follow_vanilla_keyframes() {
-        for (ticks, stars, night) in [
-            (6000, 0., 0.),
-            (13_228, 0.5, 1.),
-            (18_000, 0.5, 1.),
-            (12_205, 0.0994, 0.5),
-            // Halfway from the last keyframe at 23758 to the first, 92, of the next day.
-            (24_000 * 2 + 23_925, 0.069, 0.4305),
-        ] {
-            let time = at(ticks);
             assert!(
-                (time.star_brightness() - stars).abs() < 1e-3,
-                "{ticks}: {}",
-                time.star_brightness()
-            );
-            assert!(
-                (time.night() - night).abs() < 1e-3,
-                "{ticks}: {}",
-                time.night()
+                (at(hour).sky_rotation() * Vec3::Y).abs_diff_eq(axis, 1e-5)
             );
         }
+        assert_eq!(at(0).star_brightness(), 0.5);
+        assert_eq!(at(0).shaft_strength(), 0.);
+        assert_eq!(at(12).star_brightness(), 0.);
+        assert_eq!(at(12).mist(), 0.);
+        assert!(at(6).mist() > at(18).mist());
+        assert!(at(18).shaft_strength() > at(12).shaft_strength());
+        assert!((0.45..0.55).contains(&at(6).night()));
+        assert!((0.16..0.18).contains(&at(0).water_ambient()));
+        assert_eq!(at(12).water_ambient(), 1.);
     }
 
-    /// Water faces keep the day's ambient and take about a sixth of the night's, the share
-    /// that dims them with the light water scatters.
+    /// The moon returns to the same part of the sky after all eight phases.
     #[test]
-    fn water_takes_a_sixth_of_the_night_ambient() {
-        assert_eq!(at(6000).water_ambient(), 1.);
-        let midnight = at(18_000).water_ambient();
-        assert!((midnight - 0.2051 / 1.1902).abs() < 1e-3, "{midnight}");
-        assert!(
-            DayTime::NIGHT_SKY
-                .abs_diff_eq(Vec3::new(0.0789, 0.0789, 0.2051), 1e-4),
-            "{}",
-            DayTime::NIGHT_SKY
-        );
-    }
-
-    /// Mist is full at sunrise, gone by mid-morning, light all night, and rises before dawn.
-    #[test]
-    fn mist_follows_its_keyframes() {
-        for (ticks, mist) in [
-            (0, 1.0),
-            (1250, 0.5),
-            (6000, 0.0),
-            (18_000, 0.3),
-            (22_750, 0.65),
-            (23_999, 1.0),
-            (24_000 + 250, 1.0),
-        ] {
-            let sampled = at(ticks).mist();
-            assert!((sampled - mist).abs() < 1e-3, "{ticks}: {sampled}");
+    fn inclined_moon_completes_its_orbit_in_forty_days() {
+        for phase in 0..=8 {
+            assert_eq!(at(phase * 5 * 24).moon_phase(), phase % 8);
         }
-    }
-
-    /// Shafts are weakest with the sun high and strongest low in the sky.
-    #[test]
-    fn shafts_weaken_toward_noon() {
-        let noon = at(6000).shaft_strength();
-        let low = at(12_000).shaft_strength();
-        assert!((0.125..0.13).contains(&noon), "{noon}");
-        assert!(low > 0.6, "{low}");
-        assert_eq!(at(18_000).shaft_strength(), 0., "midnight");
-    }
-
-    /// The moon starts full and wanes, one phase a day over eight days.
-    #[test]
-    fn the_moon_changes_phase_each_day() {
-        assert_eq!(
-            [0, 23_999, 24_000, 7 * 24_000, 8 * 24_000 + 5]
-                .map(|ticks| at(ticks).moon_phase()),
-            [0, 0, 1, 7, 0]
-        );
-    }
-
-    /// A stopped clock stays put.
-    #[test]
-    fn a_stopped_clock_does_not_tick() {
-        let mut time = at(10);
-        time.tick();
-        assert_eq!(time.ticks, 11);
-        time.advance = false;
-        time.tick();
-        assert_eq!(time.ticks, 11);
+        let moon = |hour| at(hour).moon_rotation() * Vec3::NEG_Y;
+        assert!(moon(0).abs_diff_eq(moon(40 * 24), 1e-5));
+        assert!(moon(0).y > 0.99 && moon(20 * 24).y < -0.9);
+        assert!(moon(30 * 24).z.abs() > 0.18);
     }
 }

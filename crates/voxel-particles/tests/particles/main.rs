@@ -12,9 +12,9 @@ use scene::Scene;
 use std::time::{Duration, Instant};
 use voxel_assets::Blocks;
 use voxel_block::{BlockId, Face};
+use voxel_core::GameState;
 use voxel_particles::MiningDebris;
 use voxel_scene::LightFrom;
-use voxel_state::GameState;
 use voxel_world::StreamingConfig;
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -70,7 +70,7 @@ fn native_fragments_follow_voxel_terrain() {
         point: Vec3::new(17.8, 16.6, 16.),
         away: Vec3::Y,
     });
-    scene.wait_image("simultaneous hit and flint effects", |image| {
+    scene.wait_image("simultaneous hit and rock effects", |image| {
         image.pixels.iter().any(|(p, _)| p.x < 15.4)
             && image.pixels.iter().any(|(p, _)| p.x > 17.6)
     });
@@ -93,7 +93,7 @@ fn native_fragments_follow_voxel_terrain() {
         point: post,
         away: Vec3::Y,
     });
-    scene.wait_image("knapping flakes before impact", |image| {
+    scene.wait_image("chipping flakes before impact", |image| {
         !image.pixels.is_empty()
     });
     scene.frames(13, FRAME);
@@ -211,10 +211,10 @@ fn native_fragments_follow_voxel_terrain() {
     assert_eq!(scene.emitters(), 2);
 }
 
-/// The first knapping action must reach the framebuffer at 60 Hz with Bevy's asynchronous GPU pipelines.
+/// The first chipping action must reach the framebuffer at 60 Hz with Bevy's asynchronous GPU pipelines.
 #[test]
 #[ignore = "requires a graphics adapter with asynchronous compute pipelines"]
-fn first_knapping_hit_survives_cold_async_pipelines() {
+fn first_chipping_hit_survives_cold_async_pipelines() {
     let mut scene = Scene::new(false);
     scene
         .app
@@ -261,7 +261,7 @@ fn first_knapping_hit_survives_cold_async_pipelines() {
             .expect("simulation clock advanced");
         assert!(
             elapsed < Duration::from_millis(500),
-            "the first cold knapping hit expired without a visible frame"
+            "the first cold chipping hit expired without a visible frame"
         );
         let image = scene.capture_with_step(FRAME);
         if !image.pixels.is_empty() {
@@ -273,10 +273,10 @@ fn first_knapping_hit_survives_cold_async_pipelines() {
                 .checked_sub(before)
                 .expect("simulation clock advanced");
             eprintln!(
-                "first cold knapping readback requested at {elapsed:?}, delivered at {delivered:?}, {} pixels",
+                "first cold chipping readback requested at {elapsed:?}, delivered at {delivered:?}, {} pixels",
                 image.pixels.len()
             );
-            image.save("first-knapping");
+            image.save("first-chipping");
             break;
         }
     }
@@ -288,8 +288,8 @@ fn first_knapping_hit_survives_cold_async_pipelines() {
 fn shipped_particle_surfaces_preserve_color_and_alpha() {
     let mut scene = Scene::new(true);
     // Compare under neutral noon light so dawn does not warm the slate texture.
-    scene.app.insert_resource(voxel_state::DayTime {
-        ticks: 6000,
+    scene.app.insert_resource(voxel_core::DayTime {
+        ticks: voxel_core::DayTime::DAY / 2,
         advance: false,
     });
     let cell = IVec3::splat(16);

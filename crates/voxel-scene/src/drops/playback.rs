@@ -23,9 +23,8 @@ pub struct DropPlayback {
 }
 
 impl DropPlayback {
-    // A 50 ms timer on the 64 Hz authority normally spans three or four steps.
-    // One long interval covers the ordinary cadence without delaying by two packets.
-    const DELAY: f64 = 0.0625;
+    // Two server frames absorb an isolated missing packet before extrapolation.
+    const DELAY: f64 = 2. / voxel_core::DayTime::TPS as f64;
     const MAX_GAP: f64 = 0.25;
     /// Snap a discontinuous relocation rather than sliding through intervening blocks.
     const MAX_STEP: f32 = 4.;
@@ -135,9 +134,18 @@ mod tests {
         let landed =
             DroppedItem::mirrored(stack, Vec3::Y * 1.25, Vec3::ZERO).unwrap();
         playback.push(0.15625, 0.0625, &landed);
-        assert_eq!(playback.sample(0.15625), (Vec3::Y * 1.625, false));
-        assert_eq!(playback.sample(0.21875), (Vec3::Y * 1.375, false));
-        assert_eq!(playback.sample(0.25), (landed.position(), true));
+        assert_eq!(
+            playback.sample(0.09375 + DropPlayback::DELAY),
+            (Vec3::Y * 1.625, false)
+        );
+        assert_eq!(
+            playback.sample(0.15625 + DropPlayback::DELAY),
+            (Vec3::Y * 1.375, false)
+        );
+        assert_eq!(
+            playback.sample(0.1875 + DropPlayback::DELAY),
+            (landed.position(), true)
+        );
         assert_eq!(playback.sample(5.), (landed.position(), true));
     }
 

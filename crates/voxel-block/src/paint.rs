@@ -16,7 +16,7 @@ pub struct Paint {
 }
 
 impl Default for Paint {
-    /// White with the normal material lighting preserves legacy models.
+    /// Neutral paint leaves the source texture unchanged under normal lighting.
     fn default() -> Self {
         Self {
             tint: [255; 3],

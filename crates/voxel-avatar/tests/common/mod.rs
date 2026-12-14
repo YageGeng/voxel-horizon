@@ -23,9 +23,7 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{
     CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent, WindowRef,
 };
-use voxel_assets::{
-    Blocks, ItemRegistry, Items, KnappingRecipes, Translations,
-};
+use voxel_assets::{Blocks, ItemRegistry, Items, Translations};
 use voxel_avatar::{AvatarLibrary, AvatarPlugin, AvatarRoot};
 use voxel_block::{
     BlockDataFile, BlockId, BlockRegistry, BlockStateFile, FromJson,
@@ -33,18 +31,17 @@ use voxel_block::{
     ResourceLocation, TextureRef, TextureTable,
 };
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_core::GameState;
 use voxel_inventory::{
-    ContainerMenu, Ingredient, ItemFilter, ItemStack, KnappingPattern,
-    KnappingRecipe, MenuSlot, Section, SectionKind,
+    ContainerMenu, ItemFilter, MenuSlot, Section, SectionKind,
 };
 use voxel_player::{Inventory, Item, PhysicsPos, Player, VoxelPlayerPlugin};
 use voxel_scene::DroppedItemPlugin;
-use voxel_state::GameState;
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator, WorldgenConfig,
 };
 
-/// Bakes the stone floor, the flint used for knapping and the torch used for held light.
+/// Bakes the stone floor and the torch used for held light.
 fn registry() -> BlockRegistry {
     let id = |name: &str| name.parse::<ResourceLocation>().expect("block id");
     let state = BlockStateFile::from_json(
@@ -53,12 +50,6 @@ fn registry() -> BlockRegistry {
     .expect("fixture blockstate");
     let data: BTreeMap<_, _> = [
         ("stone", r#"{"solid":true,"render_layer":"opaque"}"#),
-        (
-            "flint",
-            include_str!(
-                "../../../../assets/content/data/horizon/block/flint.json"
-            ),
-        ),
         (
             "torch",
             include_str!(
@@ -110,23 +101,21 @@ pub fn pickaxe_items(
         max_damage: std::num::NonZeroU16::new(131),
         tool: None,
     };
-    let generated = [
-        ("stone_pickaxe", pickaxe),
-        ("stick", ItemDataFile::BLOCK),
-        ("flint_knife_blade", ItemDataFile::BLOCK),
-    ]
-    .map(|(name, data)| {
-        (
-            name.parse().expect("item id"),
-            data,
-            ItemModel::generated(
-                TextureRef { base_layer: 0 },
-                16,
-                |_| true,
-                display,
-            ),
-        )
-    });
+    let generated =
+        [("stone_pickaxe", pickaxe), ("stick", ItemDataFile::BLOCK)].map(
+            |(name, data)| {
+                (
+                    name.parse().expect("item id"),
+                    data,
+                    ItemModel::generated(
+                        TextureRef { base_layer: 0 },
+                        16,
+                        |_| true,
+                        display,
+                    ),
+                )
+            },
+        );
     ItemRegistry::build(blocks, ItemDisplay::default(), generated)
         .expect("avatar item registry")
 }
@@ -172,8 +161,7 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
         "cave_frequency": 0.0, "cave_threshold": 0.0, "cave_min_depth": 1,
         "ores": [],
         "blocks": {"grass":"stone", "dirt":"stone",
-                   "stone":"stone", "sand":"stone", "snow":"stone",
-                   "log":"stone", "leaves":"stone"}
+                   "stone":"stone", "sand":"stone", "snow":"stone"}
     }"#,
     )
     .expect("flat avatar terrain settings");
@@ -188,34 +176,6 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
         ItemDisplay::default(),
     ))));
     app.insert_resource(Blocks(Arc::new(blocks)));
-
-    // The first recipe keeps one cell; the second finishes when the last cell is removed.
-    let ingredient = Ingredient::from(item(&app, "flint"));
-    let blade = item(&app, "flint_knife_blade");
-    let knapping = [false, true].map(|finish_in_one_hit| {
-        let rows: Vec<String> = (0..10)
-            .map(|row| {
-                (0..10)
-                    .map(|col| {
-                        let cell = row * 10 + col;
-                        let keep = if finish_in_one_hit {
-                            cell != 99
-                        } else {
-                            cell == 0
-                        };
-                        if keep { '#' } else { '_' }
-                    })
-                    .collect()
-            })
-            .collect();
-        KnappingRecipe {
-            ingredient: ingredient.clone(),
-            pattern: KnappingPattern::parse(&rows)
-                .expect("fixture knapping pattern"),
-            result: ItemStack::new(blade, 1),
-        }
-    });
-    app.insert_resource(KnappingRecipes(knapping.into()));
 
     // Menu tests exercise the labels from the shipped localization files.
     let mut translations = Translations::default();

@@ -43,9 +43,6 @@ pub struct ServerPlayer {
     inputs: VecDeque<PlayerInputFrame>,
     #[builder(default)]
     pub(crate) mining: Option<MiningSession>,
-    /// Owns the reserved offhand stone until settlement.
-    #[builder(default)]
-    pub(crate) knapping: Option<crate::knapping::Flake>,
     #[builder(default)]
     pub(crate) yaw: f32,
     #[builder(default)]
@@ -64,7 +61,6 @@ impl ServerPlayer {
                     .stack(voxel_inventory::OFFHAND)
                     .map(Into::into),
             )
-            .knapping(self.knapping.is_some())
             .swing_tick(self.swing_tick)
             .extra_anim(self.extra_anim.clone())
             .build()

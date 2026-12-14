@@ -1,4 +1,4 @@
-//! World-space GPU debris effects for voxel mining and knapping.
+//! World-space GPU debris effects for voxel mining.
 mod burst;
 mod effect;
 mod emitters;
@@ -17,8 +17,8 @@ use bevy_hanabi::prelude::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BlockId, Face, Layer};
+use voxel_core::GameState;
 use voxel_render::{BiomeMap, RenderSet, ShaderOptions, SkyFrame};
-use voxel_state::GameState;
 use voxel_world::StreamingSet;
 
 use self::burst::Burst;
@@ -39,13 +39,13 @@ pub enum MiningDebris {
         /// Face the player is striking.
         face: Face,
     },
-    /// A knapped cell sheds a few tiny flakes of `state` from `point`, thrown toward `away`.
+    /// A hard surface sheds fine fragments alongside the larger impact particles.
     Chips {
         /// What the flakes are made of.
         state: BlockId,
-        /// Where the cell was.
+        /// Where the tool touched the rock.
         point: Vec3,
-        /// Unit direction the flakes fly off in, away from the knapper's eyes.
+        /// Unit direction pointing away from the exposed face.
         away: Vec3,
     },
     /// A removed block bursts into fragments filling its cell.
@@ -238,7 +238,7 @@ impl FragmentEffects {
     }
 
     /// Bakes the pack's surface and collision tables on entering a world, so the first hit
-    /// or knap does not stall on them.
+    /// does not stall on them.
     fn prepare(
         blocks: Res<'_, Blocks>,
         textures: Res<'_, BlockTextures>,
@@ -278,8 +278,8 @@ impl Debris {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
+    use voxel_core::DayTime;
     use voxel_render::{DayTimeVisuals, ShaderProfile};
-    use voxel_state::DayTime;
 
     use super::*;
 
@@ -289,7 +289,7 @@ mod tests {
     fn fragment_sun_marks_classic_mode() {
         let mut world = World::new();
         let night = DayTime {
-            ticks: 18_000,
+            ticks: 0,
             advance: false,
         };
         let sky = SkyFrame::from(night);

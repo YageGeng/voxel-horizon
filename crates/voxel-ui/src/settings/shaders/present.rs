@@ -81,10 +81,14 @@ impl ShaderPresentation for ShaderOption {
             | Self::Occlusion
             | Self::ColoredLight
             | Self::HeldLight
+            | Self::LocalShadows
+            | Self::TerrainLighting
             | Self::CaveBrightness => ShaderCategory::Lighting,
             Self::CaveFog
             | Self::MorningMist
             | Self::SunGlow
+            | Self::Clouds
+            | Self::Horizon
             | Self::LightShafts
             | Self::FogDensity => ShaderCategory::Atmosphere,
             Self::WaterDetail
@@ -111,6 +115,8 @@ impl ShaderPresentation for ShaderOption {
             Self::Occlusion => "settings.shader.occlusion",
             Self::ColoredLight => "settings.shader.colored_light",
             Self::HeldLight => "settings.shader.held_light",
+            Self::LocalShadows => "settings.shader.local_shadows",
+            Self::TerrainLighting => "settings.shader.terrain_light",
             Self::AmbientModel => "settings.shader.ambient_model",
             Self::CaveBrightness => "settings.shader.cave_brightness",
             Self::AntiAliasing => "settings.shader.anti_aliasing",
@@ -125,6 +131,8 @@ impl ShaderPresentation for ShaderOption {
             Self::CaveFog => "settings.shader.cave_fog",
             Self::MorningMist => "settings.shader.morning_mist",
             Self::SunGlow => "settings.shader.sun_glow",
+            Self::Horizon => "settings.shader.horizon",
+            Self::Clouds => "settings.shader.clouds",
             Self::LightShafts => "settings.shader.light_shafts",
             Self::FogDensity => "settings.shader.fog_density",
             Self::RenderScale => "settings.shader.render_scale",
@@ -144,6 +152,8 @@ impl ShaderPresentation for ShaderOption {
             Self::Occlusion => "settings.shader.occlusion.desc",
             Self::ColoredLight => "settings.shader.colored_light.desc",
             Self::HeldLight => "settings.shader.held_light.desc",
+            Self::LocalShadows => "settings.shader.local_shadows.desc",
+            Self::TerrainLighting => "settings.shader.terrain_light.desc",
             Self::AmbientModel => "settings.shader.ambient_model.desc",
             Self::CaveBrightness => "settings.shader.cave_brightness.desc",
             Self::AntiAliasing => "settings.shader.anti_aliasing.desc",
@@ -158,6 +168,8 @@ impl ShaderPresentation for ShaderOption {
             Self::CaveFog => "settings.shader.cave_fog.desc",
             Self::MorningMist => "settings.shader.morning_mist.desc",
             Self::SunGlow => "settings.shader.sun_glow.desc",
+            Self::Horizon => "settings.shader.horizon.desc",
+            Self::Clouds => "settings.shader.clouds.desc",
             Self::LightShafts => "settings.shader.light_shafts.desc",
             Self::FogDensity => "settings.shader.fog_density.desc",
             Self::RenderScale => "settings.shader.render_scale.desc",
@@ -189,6 +201,24 @@ impl ShaderPresentation for ShaderOption {
                 "settings.shader.tone_mapper.aces",
                 "settings.shader.tone_mapper.agx",
                 "settings.shader.tone_mapper.tony_mc_mapface",
+            ],
+            Self::Horizon => &[
+                "settings.shader.horizon.off",
+                "settings.shader.horizon.short",
+                "settings.shader.horizon.medium",
+                "settings.shader.horizon.long",
+                "settings.shader.horizon.very_long",
+            ],
+            Self::TerrainLighting => &[
+                "settings.shader.terrain_light.lambert",
+                "settings.shader.terrain_light.blinn_phong",
+                "settings.shader.terrain_light.ashikhmin",
+            ],
+            Self::Clouds => &[
+                "settings.shader.clouds.flat",
+                "settings.shader.clouds.low",
+                "settings.shader.clouds.high",
+                "settings.shader.clouds.ultra",
             ],
             Self::LightShafts => &[
                 "settings.shader.light_shafts.off",
@@ -222,6 +252,7 @@ impl ShaderPresentation for ShaderOption {
             | Self::TextureEmission
             | Self::AmbientModel
             | Self::HeldLight
+            | Self::LocalShadows
             | Self::CaveBrightness
             | Self::EyeAdaptation
             | Self::ExposureCompensation

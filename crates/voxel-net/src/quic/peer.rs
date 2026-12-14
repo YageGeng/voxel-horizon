@@ -59,12 +59,12 @@ impl<E> Peer<E> {
         if self.connection.close_reason().is_some() {
             return Err(NetError::Disconnected);
         }
-        self.control
-            .try_send(encode_frame(message)?)
-            .map_err(|err| match err {
-                mpsc::error::TrySendError::Full(_) => NetError::Full,
-                mpsc::error::TrySendError::Closed(_) => NetError::Disconnected,
-            })
+        let permit = self.control.try_reserve().map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => NetError::Full,
+            mpsc::error::TrySendError::Closed(_) => NetError::Disconnected,
+        })?;
+        permit.send(encode_frame(message)?);
+        Ok(())
     }
 
     /// Applies the protocol budget before Quinn's path-MTU check.

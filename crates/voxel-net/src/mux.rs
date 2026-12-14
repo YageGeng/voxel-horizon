@@ -90,6 +90,14 @@ impl NetServer for ServerMux {
     ) -> Result<(), NetError> {
         self.route(conn)?.send_control(conn, message)
     }
+    /// Preserve borrowed control frames through local and remote retries.
+    fn send_control_ref(
+        &mut self,
+        conn: ConnectionId,
+        message: &ControlS2C,
+    ) -> Result<(), NetError> {
+        self.route(conn)?.send_control_ref(conn, message)
+    }
     /// Routes a terrain transfer to its owning transport.
     fn send_stream_ref(
         &mut self,

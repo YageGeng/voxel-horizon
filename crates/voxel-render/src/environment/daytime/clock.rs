@@ -1,9 +1,9 @@
 //! Predict presentation time without writing to the replicated world clock.
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
-use voxel_state::{DayTime, GameState};
+use voxel_core::{DayTime, GameState};
 
-use super::{DayTimeVisuals, SKY_LIGHT, solar_rotation};
+use super::{DayTimeVisuals, sky_factor};
 
 /// Time relative to the latest server sample, kept separate from simulation and saves.
 pub(crate) struct SolarClock {
@@ -34,7 +34,7 @@ impl SolarClock {
             *self = sample.into();
             return;
         }
-        let step = DayTime::TICK.as_secs_f64();
+        let step = 1. / f64::from(DayTime::TPS);
         self.offset += seconds / step * self.rate;
         if sample.ticks != self.sample.ticks {
             self.offset -= (sample.ticks - self.sample.ticks) as f64;
@@ -105,18 +105,24 @@ impl DayTimeVisuals for SkyFrame {
 }
 
 impl SkyFrame {
-    /// Apply the offset to the local phase before sampling the tilted orbit.
+    /// Continuous absolute ticks for weather interpolation across packet and day boundaries.
+    pub fn ticks(self) -> f64 {
+        self.day as f64 * DayTime::DAY as f64 + self.tick
+    }
+
+    /// Apply the offset to the local phase before sampling the solar orbit.
     fn at(ticks: u64, offset: f64) -> Self {
         let tick = ((ticks % DayTime::DAY) as f64 + offset)
             .rem_euclid(DayTime::DAY as f64);
+        let rotation = Quat::from_rotation_z(super::orbit(tick));
         Self::builder()
             .day(
                 ticks.saturating_add_signed(offset.floor() as i64)
                     / DayTime::DAY,
             )
             .tick(tick)
-            .rotation(solar_rotation(tick))
-            .sky_factor(SKY_LIGHT.sample(tick))
+            .rotation(rotation)
+            .sky_factor(sky_factor((rotation * Vec3::Y).y))
             .build()
     }
 
@@ -171,7 +177,7 @@ mod tests {
     fn sun_moves_between_packets_and_across_noon() {
         let mut app = App::new();
         app.insert_resource(State::new(GameState::InGame))
-            .insert_resource(at(5990))
+            .insert_resource(at(26_990))
             .init_resource::<Time<Virtual>>()
             .init_resource::<GlobalAmbientLight>()
             .init_resource::<SkyFrame>()
@@ -183,7 +189,7 @@ mod tests {
         app.update();
         let mut previous = direction(&app);
         for frame in 1..=240 {
-            let ticks = 5990 + frame / 120 * 20;
+            let ticks = 26_990 + frame / 120 * 30;
             app.world_mut()
                 .resource_mut::<DayTime>()
                 .set_if_neq(at(ticks));
@@ -200,38 +206,40 @@ mod tests {
             assert_eq!(*app.world().resource::<DayTime>(), at(ticks));
             previous = current;
         }
-        assert!(previous.abs_diff_eq(at(6030).sky_rotation() * Vec3::Y, 1e-6));
+        assert!(
+            previous.abs_diff_eq(at(27_050).sky_rotation() * Vec3::Y, 1e-6)
+        );
         // Entering another world with a nearby time must discard the old prediction.
         app.world_mut()
             .insert_resource(State::new(GameState::InGame));
-        app.world_mut().insert_resource(at(6035));
+        app.world_mut().insert_resource(at(27_055));
         app.update();
         assert!(
             direction(&app)
-                .abs_diff_eq(at(6035).sky_rotation() * Vec3::Y, 1e-6)
+                .abs_diff_eq(at(27_055).sky_rotation() * Vec3::Y, 1e-6)
         );
     }
 
     /// Delay corrections cannot reverse the sun, and explicit clock changes apply immediately.
     #[test]
     fn solar_motion_handles_jitter_pauses_and_time_skips() {
-        let mut clock = SolarClock::from(at(23990));
-        clock.advance(at(23990), 1.2);
-        clock.advance(at(24010), 0.);
-        assert!((clock.offset - 4.).abs() < 1e-8);
+        let mut clock = SolarClock::from(at(53_990));
+        clock.advance(at(53_990), 1.2);
+        clock.advance(at(54_020), 0.);
+        assert!((clock.offset - 6.).abs() < 1e-8);
         assert!(
-            SkyFrame::at(24010, clock.offset)
+            SkyFrame::at(54_020, clock.offset)
                 .sky_rotation()
-                .abs_diff_eq(at(14).sky_rotation(), 1e-6)
+                .abs_diff_eq(at(26).sky_rotation(), 1e-6)
         );
-        clock.advance(at(24030), 0.8);
+        clock.advance(at(54_050), 0.8);
         assert!((0.9..=1.1).contains(&clock.rate));
-        let mut stopped = at(24030);
+        let mut stopped = at(54_050);
         stopped.advance = false;
         clock.advance(stopped, 5.);
         clock.advance(stopped, 1.);
         assert!(clock.offset.abs() < f64::EPSILON);
-        for ticks in [24030, 36000, 200] {
+        for ticks in [54_050, 36000, 200] {
             clock.advance(at(ticks), 0.01);
             assert_eq!(clock.sample, at(ticks));
             assert!(clock.offset.abs() < f64::EPSILON);
@@ -244,11 +252,11 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time<Virtual>>()
             .init_resource::<SkyFrame>()
-            .insert_resource(at(6000))
+            .insert_resource(at(27_000))
             .add_systems(Update, SkyFrame::update);
         app.update();
         assert!(app.world().resource::<SkyFrame>().shaft_strength() > 0.);
-        app.world_mut().insert_resource(at(18000));
+        app.world_mut().insert_resource(at(0));
         app.update();
         assert_eq!(app.world().resource::<SkyFrame>().shaft_strength(), 0.);
     }
@@ -257,7 +265,7 @@ mod tests {
     #[test]
     fn lighting_tracks_share_the_predicted_phase() {
         for (ticks, offset) in
-            [(12780, 3.), (23200, 19.), (23999, 2.), (24000, -1.)]
+            [(13_500, 3.), (40_500, 19.), (53_999, 2.), (54_000, -1.)]
         {
             let frame = SkyFrame::at(ticks, offset);
             let exact = at(ticks.saturating_add_signed(offset as i64));
@@ -270,8 +278,8 @@ mod tests {
             assert_eq!(frame.shaft_strength(), exact.shaft_strength());
             assert_eq!(frame.night(), exact.night());
         }
-        let twilight = SkyFrame::at(12205, 0.5);
-        assert!(twilight.night() > at(12205).night());
-        assert!(twilight.night() < at(12206).night());
+        let twilight = SkyFrame::at(40_505, 0.5);
+        assert!(twilight.night() > at(40_505).night());
+        assert!(twilight.night() < at(40_506).night());
     }
 }

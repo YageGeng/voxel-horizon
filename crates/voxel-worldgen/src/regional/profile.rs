@@ -11,6 +11,7 @@ pub(super) enum Crown {
     Flat,
     Jungle,
     Willow,
+    Palm,
 }
 
 /// The primary substrate before local slope and water overrides.
@@ -45,7 +46,6 @@ pub(super) enum Scatter {
     Bare,
     Desert,
     Badlands,
-    Scree,
     Beach,
     Wet,
     Dry,
@@ -165,12 +165,11 @@ impl From<Biome> for BiomeProfile {
                 .crown(Crown::Flat)
                 .soil(3)
                 .ground(Ground::RedRock)
-                .scatter(Scatter::Scree)
                 .richness(1.65)
                 .build(),
             Beach => base
-                .trees(0.)
-                .crown(Crown::Round)
+                .trees(0.28)
+                .crown(Crown::Palm)
                 .soil(1)
                 .ground(Ground::Sand)
                 .scatter(Scatter::Beach)
@@ -230,7 +229,6 @@ impl From<Biome> for BiomeProfile {
                 .crown(Crown::Conifer)
                 .soil(0)
                 .ground(Ground::Rock)
-                .scatter(Scatter::Scree)
                 .richness(1.65)
                 .build(),
         }

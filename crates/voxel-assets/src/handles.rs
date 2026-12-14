@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::assemble::{ContentAssets, LoadStatus};
 use crate::path::ContentKind;
-use voxel_state::{AfterLoading, GameState};
+use voxel_core::{AfterLoading, GameState};
 
 use crate::ContentFailure;
 

@@ -51,6 +51,7 @@ fn digest(rules: &ContentRules) -> ContentDigest {
         &rules.blocks.0,
         rules.items.0.iter().map(|item| item.name.to_string()),
     )
+    .with_rules(rules.gameplay.for_world(&rules.worldgen))
 }
 
 /// Inspect either delivery path at a particular layer, including its epoch and revision.

@@ -178,6 +178,9 @@ pub struct ColoredLightVolume {
     /// Chunk occupancy waiting for upload, by chunk position.
     #[builder(default)]
     pending: HashMap<IVec3, Arc<[u8]>>,
+    /// Block emitters indexed once per occupancy update. Empty chunks cost no storage.
+    #[builder(default)]
+    sources: HashMap<IVec3, Vec<(u16, u8)>>,
     /// Whether the window jumped too far to keep any light, so the render world clears it.
     #[builder(default)]
     reset: bool,
@@ -268,11 +271,15 @@ impl ColoredLightVolume {
             .is_none_or(|old| (corner - old).abs().cmpgt(self.half()).any());
         if far {
             self.pending.clear();
+            self.sources.clear();
             self.reset = true;
         }
         let (min, max) = self.window(corner);
         if !far {
             // Chunks that left the window have nowhere to go.
+            self.sources.retain(|chunk, _| {
+                chunk.cmpge(min).all() && chunk.cmplt(max).all()
+            });
             self.pending.retain(|chunk, _| {
                 chunk.cmpge(min).all() && chunk.cmplt(max).all()
             });
@@ -299,8 +306,72 @@ impl ColoredLightVolume {
     /// then y), for upload while the chunk lies in the window.
     pub fn write_chunk(&mut self, chunk: IVec3, cells: Arc<[u8]>) {
         if self.contains(chunk) {
+            let mut sources = Vec::new();
+            if !Arc::ptr_eq(&cells, &self.codes.clear) {
+                for (index, &code) in cells.iter().enumerate() {
+                    if code >= LightCodes::FIRST_SOURCE
+                        && let Ok(local) = u16::try_from(index)
+                    {
+                        sources.push((local, code));
+                    }
+                }
+            }
+            if sources.is_empty() {
+                self.sources.remove(&chunk);
+            } else {
+                self.sources.insert(chunk, sources);
+            }
             self.pending.insert(chunk, cells);
         }
+    }
+
+    /// Select the nearest shadow caster among already resident sources. A
+    /// one-block preference for the previous source avoids flicker at bisectors.
+    /// Lexicographic tie-breaking keeps equal distances independent of hashing.
+    pub(super) fn nearest(
+        &self,
+        eye: Vec3,
+        previous: Option<Vec3>,
+    ) -> Option<(Vec3, Vec3)> {
+        let mut best: Option<(f32, IVec3, u8)> = None;
+        for (&chunk, entries) in &self.sources {
+            let origin = ChunkPos(chunk).origin();
+            let closest = eye
+                .clamp(origin.as_vec3(), origin.as_vec3() + Chunk::SIZE as f32);
+            if eye.distance_squared(closest) >= 18. * 18. {
+                continue;
+            }
+            for &(index, code) in entries {
+                let Some(local) = LocalPos::from_index(usize::from(index))
+                else {
+                    continue;
+                };
+                let cell = origin + local.as_ivec3();
+                let point = cell.as_vec3() + 0.5;
+                let distance = point.distance(eye);
+                if distance >= 18. {
+                    continue;
+                }
+                let score = if previous == Some(point) {
+                    distance - 1.
+                } else {
+                    distance
+                };
+                if best.is_none_or(|(min, other, _)| {
+                    (score, cell.to_array()) < (min, other.to_array())
+                }) {
+                    best = Some((score, cell, code));
+                }
+            }
+        }
+        let (_, cell, code) = best?;
+        let radiance = self
+            .codes
+            .palette
+            .get(usize::from(code - LightCodes::FIRST_SOURCE))?
+            .truncate();
+        let tint = (radiance / LightCodes::SOURCE_SCALE).map(f32::sqrt);
+        Some((cell.as_vec3() + 0.5, tint))
     }
 
     /// Takes this frame's uploads, leaving nothing pending.
@@ -474,6 +545,38 @@ mod tests {
         assert!(Arc::ptr_eq(&codes.encode(&air), &codes.clear_chunk()));
         let rock = codes.encode(&Chunk::Uniform(BlockId(1)));
         assert!(rock.iter().all(|c| *c == LightCodes::OCCLUDER));
+    }
+
+    /// Two nearby sources are chosen stably as the eye moves. Air updates and
+    /// long jumps evict the shadow candidates as well as their flood data.
+    #[test]
+    fn shadow_focus_uses_resident_emitters_with_hysteresis() {
+        let torch = StateLight {
+            level: 15,
+            color: Vec3::new(1., 0.3, 0.1),
+            occluder: false,
+        };
+        let mut volume = volume(&[CLEAR, torch]);
+        volume.recenter(Vec3::ZERO);
+        let emitters = Chunk::from_fn(|cell| {
+            BlockId(u16::from(matches!(cell.index(), 0 | 4)))
+        });
+        let codes = volume.codes().encode(&emitters);
+        volume.write_chunk(IVec3::ZERO, codes);
+        let first = Vec3::splat(0.5);
+        let last = first + 4. * Vec3::X;
+        let at = |x| Vec3::new(x, 0.5, 0.5);
+        let (light, color) = volume.nearest(at(2.5), None).unwrap();
+        assert_eq!(light, first);
+        assert!(color.abs_diff_eq(torch.color, 1e-5));
+        assert_eq!(volume.nearest(at(2.7), Some(first)).unwrap().0, first);
+        assert_eq!(volume.nearest(at(3.5), Some(first)).unwrap().0, last);
+        assert!(volume.nearest(at(40.), None).is_none());
+        volume.write_chunk(IVec3::ZERO, volume.codes().clear_chunk());
+        assert!(volume.nearest(at(2.5), None).is_none());
+        volume.write_chunk(IVec3::ZERO, volume.codes().encode(&emitters));
+        volume.recenter(Vec3::splat(-2000.));
+        assert!(volume.nearest(at(2.5), None).is_none());
     }
 
     /// Draining hands over the pending chunks once; chunks outside the window never queue.

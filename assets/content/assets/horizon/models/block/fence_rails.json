@@ -1,6 +1,6 @@
 {
   "parent": "horizon:block/block",
-  "textures": {"wood": "horizon:block/wood"},
+  "textures": {"wood": "horizon:block/beam"},
   "elements": [
     {
       "from": [7, 6, 0],

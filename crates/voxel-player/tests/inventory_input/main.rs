@@ -4,11 +4,11 @@ mod chest;
 mod common;
 mod crafting;
 mod furnace;
-mod hafting;
 mod menu;
 mod offhand;
 mod settings;
 mod shader_settings;
+mod survival;
 mod throwing;
 
 use common::{capture, click_named, key, named, tap};

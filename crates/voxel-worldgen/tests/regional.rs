@@ -6,6 +6,37 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
+/// This inland reservoir crosses a negative region boundary and two vertical slices.
+#[test]
+fn basin_spill_stays_level_across_independent_tiles() {
+    let (rules, config) = pack();
+    let lake = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
+    for z in (568..=696).step_by(8) {
+        for x in (-1096..=-968).step_by(8) {
+            let surface = lake.surface_at(x, z);
+            assert_eq!(
+                surface.water,
+                Some((voxel_worldgen::WaterBody::Lake, 256))
+            );
+            assert!(surface.ground < 256);
+        }
+    }
+    for x in [-1025, -1024] {
+        for y in [255, 256, 257] {
+            let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, 632));
+            let state = lake.generate(pos).get(local);
+            if y <= 256 {
+                assert_eq!(
+                    rules.blocks.0.block_of(state).name,
+                    *lake.config().blocks.water.as_ref().unwrap()
+                );
+            } else {
+                assert_eq!(state, BlockId::AIR);
+            }
+        }
+    }
+}
+
 /// Read real state IDs and the world's shipped rules without linking a client renderer.
 fn pack() -> (ContentRules, WorldgenConfig) {
     let rules = ContentRules::load_dir(
@@ -66,43 +97,38 @@ fn minerals_stay_inside_their_bands_and_caves_under_the_surface() {
     assert!(air > 0 && minerals > 0);
 }
 
-/// Validate grounded pickups and ensure removing their roles leaves trees and ground unchanged.
+/// Clear ground at known scatter sites while retaining nearby vegetation.
 #[test]
-fn optional_pickups_have_support_and_do_not_move_trees() {
+fn regional_surfaces_do_not_scatter_loose_items() {
     let (rules, mut config) = pack();
-    config.seed = 65;
     let registry = &rules.blocks.0;
-    let g =
-        TerrainGenerator::new(config.clone(), registry).expect("shipping pack");
-    config.blocks.pickups = None;
-    let plain =
-        TerrainGenerator::new(config, registry).expect("without pickups");
-    // Follow the woodland surface even when relief changes its vertical slice.
-    let pos = ChunkPos(IVec3::new(
-        3,
-        g.surface_height(108, -499).div_euclid(Chunk::SIZE),
-        -16,
-    ));
-    let a = g.generate(pos);
-    let b = plain.generate(pos);
-    let mut pickups = 0;
+    config.seed = 65;
+    let terrain =
+        TerrainGenerator::new(config, registry).expect("shipping pack");
+    // Include the two former fallen branches and the forest canopy in the same chunk.
+    let pos = ChunkPos(IVec3::new(3, 6, -16));
+    let chunk = terrain.generate(pos);
     let mut trees = 0;
+    let mut plants = 0;
     for index in 0..Chunk::VOLUME {
         let p = LocalPos::from_index(index).expect("in bounds");
-        let id = a.get(p);
-        let at = pos.origin() + p.as_ivec3();
-        if registry.is_loose(id) {
-            pickups += 1;
-            let surface = g.surface_at(at.x, at.z);
-            assert_eq!(surface.ground + 1, at.y);
-            assert!(surface.water.is_none());
-            assert!(!registry.is_loose(b.get(p)));
-        } else if registry.block_of(id).name == g.config().blocks.log {
-            trees += 1;
-            assert_eq!(id, b.get(p));
-        }
+        let id = chunk.get(p);
+        plants += usize::from(registry.property(id, "source_sprite").is_some());
+        trees += usize::from(
+            terrain
+                .config()
+                .blocks
+                .woodland
+                .values()
+                .any(|pair| registry.block_of(id).name == pair.log),
+        );
     }
-    assert!(pickups > 0 && trees > 0);
+    assert!(trees > 0 && plants > 0);
+    for cell in [IVec3::new(118, 198, -499), IVec3::new(110, 198, -493)] {
+        let (column, local) = ChunkPos::from_world(cell);
+        assert_eq!(column, pos);
+        assert_eq!(chunk.get(local), BlockId::AIR, "{cell}");
+    }
 }
 
 /// A custom pack can replace a surface by a connecting block without scanning ordinary palettes.
@@ -110,7 +136,7 @@ fn optional_pickups_have_support_and_do_not_move_trees() {
 fn configured_surfaces_collect_exact_connection_candidates() {
     let (rules, mut config) = pack();
     let registry = &rules.blocks.0;
-    config.blocks.snow = "horizon:fence".parse().expect("role");
+    config.blocks.snow = "horizon:oak_fence".parse().expect("role");
     config.snow_line = i32::MIN;
     config.tree_chance = 0.;
     config.detail_frequency = 0.;

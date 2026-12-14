@@ -11,7 +11,7 @@ use bevy::prelude::{Resource, World};
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockRegistry, ResourceLocation};
-use voxel_inventory::{Item, KnappingRecipe, RecipeBook};
+use voxel_inventory::RecipeBook;
 
 use crate::ContentError;
 use crate::items::ItemRegistry;
@@ -24,6 +24,44 @@ use voxel_block::TextureTable;
 #[derive(Clone, Debug, Resource)]
 pub struct Blocks(pub Arc<BlockRegistry>);
 
+/// Canonical gameplay files from the loaded pack, excluding client presentation.
+#[derive(Clone, Copy, Debug, Resource, PartialEq, Eq)]
+pub struct GameplayHash(pub(crate) blake3::Hash);
+
+impl GameplayHash {
+    /// Compare active terrain and gameplay rules when connecting to a server.
+    /// The server supplies the seed and near-field tints. The BLAKE3 context
+    /// identifies this digest independently of the world save format.
+    #[must_use]
+    pub fn for_world(self, settings: &WorldgenSettings) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new_derive_key(
+            "Voxel Horizon gameplay and terrain v1",
+        );
+        hash.update(self.0.as_bytes());
+        // Settings can be overridden after pack loading, for example for a
+        // flat arena. Never reuse a digest of the original settings here.
+        match serde_json::from_str::<serde_json::Value>(&settings.0) {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("seed");
+                    object.remove("biome_colors");
+                }
+                value.sort_all_objects();
+                hash.update(value.to_string().as_bytes());
+            },
+            Err(error) => {
+                // The world loader reports malformed overrides at startup.
+                // Keep invalid documents distinct even before compilation.
+                tracing::warn!(
+                    "cannot normalize world generation rules for the handshake: {error}"
+                );
+                hash.update(settings.0.as_bytes());
+            },
+        }
+        *hash.finalize().as_bytes()
+    }
+}
+
 /// The shared item registry of the same content pack as [`Blocks`].
 #[derive(Clone, Debug, Resource)]
 pub struct Items(pub Arc<ItemRegistry>);
@@ -31,32 +69,6 @@ pub struct Items(pub Arc<ItemRegistry>);
 /// The crafting recipes of the same content pack as [`Items`], in id order.
 #[derive(Clone, Debug, Default, Resource)]
 pub struct Recipes(pub RecipeBook);
-
-/// The knapping recipes of the same content pack as [`Items`], in id order.
-#[derive(Clone, Debug, Default, Resource)]
-pub struct KnappingRecipes(pub Vec<KnappingRecipe>);
-
-impl KnappingRecipes {
-    /// The recipes, with their indices, whose ingredient takes both what the main hand and
-    /// what the off hand hold.
-    pub fn for_hands(
-        &self,
-        main: Item,
-        off: Item,
-    ) -> impl Iterator<Item = (usize, &KnappingRecipe)> {
-        self.0.iter().enumerate().filter(move |(_, recipe)| {
-            recipe.ingredient.contains(main) && recipe.ingredient.contains(off)
-        })
-    }
-
-    /// Whether some recipe takes what the main and the off hand hold; an empty hand allows none.
-    #[must_use]
-    pub fn allows(&self, (main, off): (Option<Item>, Option<Item>)) -> bool {
-        main.zip(off).is_some_and(|(main, off)| {
-            self.for_hands(main, off).next().is_some()
-        })
-    }
-}
 
 /// The block texture array, its per-layer animation table and the face paint palette.
 #[derive(Clone, Debug, Resource, TypedBuilder)]
@@ -173,14 +185,14 @@ impl std::fmt::Display for ContentStats {
 /// Gameplay resources shared by the client and headless worlds.
 #[derive(Debug, TypedBuilder)]
 pub struct ContentRules {
+    /// Identity of data files used for simulation and crafting.
+    pub gameplay: GameplayHash,
     /// Block states, behavior and physical shapes.
     pub blocks: Blocks,
     /// Item definitions, tools and block drops.
     pub items: Items,
     /// Crafting, smelting and furnace fuel rules.
     pub recipes: Recipes,
-    /// Knapping patterns and ingredients.
-    pub knapping: KnappingRecipes,
     /// Settings to compile against the block registry.
     pub worldgen: WorldgenSettings,
     /// Initial hotbar block slots.
@@ -190,10 +202,10 @@ pub struct ContentRules {
 impl ContentRules {
     /// Installs the rules into an ECS world without starting an asset server.
     pub fn insert(self, world: &mut World) {
+        world.insert_resource(self.gameplay);
         world.insert_resource(self.blocks);
         world.insert_resource(self.items);
         world.insert_resource(self.recipes);
-        world.insert_resource(self.knapping);
         world.insert_resource(self.worldgen);
         world.insert_resource(self.hotbar);
     }

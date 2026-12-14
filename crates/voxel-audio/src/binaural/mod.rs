@@ -78,8 +78,10 @@ impl HrtfProfile {
         let listener = listeners.iter().next().copied().unwrap_or_default();
         let rotation = listener.rotation().inverse();
         for (id, transform, emitter, player) in &emitters {
-            let offset =
-                rotation * (transform.translation() - listener.translation());
+            let offset = rotation
+                * emitter.direction.unwrap_or_else(|| {
+                    transform.translation() - listener.translation()
+                });
             if !offset.is_finite() {
                 tracing::warn!(
                     "discarding spatial voice {id} with an invalid listener or emitter transform"
@@ -107,6 +109,7 @@ impl HrtfProfile {
 pub(crate) struct SpatialEmitter {
     pub(crate) dry: DrySound,
     pub(crate) pitch: f32,
+    pub(crate) direction: Option<Vec3>,
 }
 
 /// A newly spawned voice has no player until its first valid world transform.

@@ -6,9 +6,10 @@
 use std::ops::RangeInclusive;
 
 use super::{
-    AntiAliasing, AtmosphereOptions, ColoredLight, LightingOptions, Occlusion,
-    PostOptions, ShaderOptions, ShadowCascades, ShadowMapSize, ShaftQuality,
-    SoftShadows, ToneMapper, WaterReflections,
+    AntiAliasing, AtmosphereOptions, CloudQuality, ColoredLight,
+    HorizonDistance, LightingOptions, Occlusion, PostOptions, ShaderOptions,
+    ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, ToneMapper,
+    WaterReflections,
 };
 
 /// One option's value, as the settings screen passes it around.
@@ -49,6 +50,8 @@ pub enum ShaderOption {
     SoftShadows,
     /// [`LightingOptions::emission`].
     TextureEmission,
+    /// [`LightingOptions::terrain`].
+    TerrainLighting,
     /// [`LightingOptions::ambient`].
     AmbientModel,
     /// [`LightingOptions::occlusion`].
@@ -57,6 +60,8 @@ pub enum ShaderOption {
     ColoredLight,
     /// [`LightingOptions::held_light`].
     HeldLight,
+    /// [`LightingOptions::local_shadows`].
+    LocalShadows,
     /// [`LightingOptions::cave_brightness`].
     CaveBrightness,
     /// [`AtmosphereOptions::cave_fog`].
@@ -65,6 +70,10 @@ pub enum ShaderOption {
     MorningMist,
     /// [`AtmosphereOptions::sun_glow`].
     SunGlow,
+    /// [`AtmosphereOptions::clouds`].
+    Clouds,
+    /// [`AtmosphereOptions::horizon`].
+    Horizon,
     /// [`AtmosphereOptions::light_shafts`].
     LightShafts,
     /// [`AtmosphereOptions::fog_density`].
@@ -124,19 +133,23 @@ pub trait Choices: Copy + Default + PartialEq + 'static {
 
 impl ShaderOption {
     /// All options in menu order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 29] = [
         Self::ShadowMapSize,
         Self::ShadowCascades,
         Self::SoftShadows,
         Self::TextureEmission,
+        Self::TerrainLighting,
         Self::AmbientModel,
         Self::Occlusion,
         Self::ColoredLight,
         Self::HeldLight,
+        Self::LocalShadows,
         Self::CaveBrightness,
         Self::CaveFog,
         Self::MorningMist,
         Self::SunGlow,
+        Self::Clouds,
+        Self::Horizon,
         Self::LightShafts,
         Self::FogDensity,
         Self::WaterDetail,
@@ -168,11 +181,16 @@ impl ShaderOption {
             },
             Self::ToneMapper => OptionDomain::Choices(ToneMapper::ALL.len()),
             Self::SoftShadows => OptionDomain::Choices(SoftShadows::ALL.len()),
+            Self::TerrainLighting => {
+                OptionDomain::Choices(super::TerrainLighting::ALL.len())
+            },
             Self::Occlusion => OptionDomain::Choices(Occlusion::ALL.len()),
             Self::ColoredLight => {
                 OptionDomain::Choices(ColoredLight::ALL.len())
             },
             Self::CaveBrightness => percent(LightingOptions::CAVE_BRIGHTNESS),
+            Self::Horizon => OptionDomain::Choices(HorizonDistance::ALL.len()),
+            Self::Clouds => OptionDomain::Choices(CloudQuality::ALL.len()),
             Self::LightShafts => OptionDomain::Choices(ShaftQuality::ALL.len()),
             Self::WaterReflections => {
                 OptionDomain::Choices(WaterReflections::ALL.len())
@@ -189,6 +207,7 @@ impl ShaderOption {
             Self::EyeAdaptation
             | Self::TextureEmission
             | Self::HeldLight
+            | Self::LocalShadows
             | Self::AmbientModel
             | Self::CaveFog
             | Self::MorningMist
@@ -234,6 +253,12 @@ impl ShaderOption {
                 OptionValue::Index(options.lighting.colored_light.index())
             },
             Self::HeldLight => OptionValue::Flag(options.lighting.held_light),
+            Self::LocalShadows => {
+                OptionValue::Flag(options.lighting.local_shadows)
+            },
+            Self::TerrainLighting => {
+                OptionValue::Index(options.lighting.terrain.index())
+            },
             Self::AmbientModel => OptionValue::Flag(options.lighting.ambient),
             Self::CaveBrightness => {
                 OptionValue::Number(options.lighting.cave_brightness)
@@ -241,6 +266,8 @@ impl ShaderOption {
             Self::CaveFog => OptionValue::Flag(atmosphere.cave_fog),
             Self::MorningMist => OptionValue::Flag(atmosphere.morning_mist),
             Self::SunGlow => OptionValue::Flag(atmosphere.sun_glow),
+            Self::Horizon => OptionValue::Index(atmosphere.horizon.index()),
+            Self::Clouds => OptionValue::Index(atmosphere.clouds.index()),
             Self::LightShafts => {
                 OptionValue::Index(atmosphere.light_shafts.index())
             },
@@ -299,8 +326,14 @@ impl ShaderOption {
             (Self::ColoredLight, OptionValue::Index(i)) => {
                 options.lighting.colored_light = ColoredLight::at(i);
             },
+            (Self::LocalShadows, OptionValue::Flag(on)) => {
+                options.lighting.local_shadows = on;
+            },
             (Self::HeldLight, OptionValue::Flag(on)) => {
                 options.lighting.held_light = on;
+            },
+            (Self::TerrainLighting, OptionValue::Index(i)) => {
+                options.lighting.terrain = super::TerrainLighting::at(i);
             },
             (Self::AmbientModel, OptionValue::Flag(on)) => {
                 options.lighting.ambient = on;
@@ -319,6 +352,12 @@ impl ShaderOption {
             },
             (Self::SunGlow, OptionValue::Flag(on)) => {
                 options.atmosphere.sun_glow = on;
+            },
+            (Self::Horizon, OptionValue::Index(i)) => {
+                options.atmosphere.horizon = HorizonDistance::at(i);
+            },
+            (Self::Clouds, OptionValue::Index(i)) => {
+                options.atmosphere.clouds = CloudQuality::at(i);
             },
             (Self::LightShafts, OptionValue::Index(i)) => {
                 options.atmosphere.light_shafts = ShaftQuality::at(i);

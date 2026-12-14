@@ -1,4 +1,5 @@
 {
+  "generator_version": "regional",
   "seed": 20261128,
   "continent_frequency": 0.002,
   "detail_frequency": 0.02,
@@ -10,7 +11,7 @@
   "cave_frequency": 0.03,
   "cave_threshold": 0.08,
   "cave_min_depth": 4,
-  "tree_chance": 0.02,
+  "tree_chance": 0.0,
   "ores": [
     { "block": "horizon:coal_ore", "min_y": -128, "max_y": 120, "chance": 0.012 },
     { "block": "horizon:iron_ore", "min_y": -128, "max_y": 60, "chance": 0.006 }
@@ -20,8 +21,6 @@
     "dirt": "horizon:dirt",
     "stone": "horizon:stone",
     "sand": "horizon:sand",
-    "snow": "horizon:snow",
-    "log": "horizon:log",
-    "leaves": "horizon:leaves"
+    "snow": "horizon:snow"
   }
 }

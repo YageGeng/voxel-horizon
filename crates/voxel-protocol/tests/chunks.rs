@@ -3,7 +3,7 @@
 use flate2::{Compression, write::ZlibEncoder};
 use std::io::Write;
 use voxel_block::BlockId;
-use voxel_chunk::Chunk;
+use voxel_chunk::{Chunk, LocalPos};
 use voxel_protocol::*;
 
 /// Builds compressed wire fixtures independently of the chunk encoder.
@@ -105,11 +105,10 @@ fn rejects_invalid_zlib_or_expansion() {
 /// An appearance plane round-trips over a uniform baseline. One edit only clears its own decoration.
 #[test]
 fn aquatic_sprites_follow_baselines_and_edits() {
-    use voxel_chunk::{CellVisual, LocalPos};
-    let mut values = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-    values[1] = CellVisual::Submerged(BlockId(82));
-    values[2] = CellVisual::Submerged(BlockId(15));
-    let chunk = Chunk::Uniform(BlockId(2)).with_visuals(values);
+    let values = [(1, 82), (2, 15)]
+        .map(|(index, id)| (LocalPos::from_index(index).unwrap(), BlockId(id)));
+    let chunk =
+        Chunk::Uniform(BlockId(2)).with_overlays(values.into_iter().collect());
     let snapshot = ChunkSnapshot::encode(ChunkEpoch(5), [0; 3], 7, &chunk)
         .expect("encode");
     snapshot.decode(81).expect_err("out-of-range underwater ID");
@@ -130,15 +129,19 @@ fn aquatic_sprites_follow_baselines_and_edits() {
 #[test]
 fn columns_compress_plain_runs_without_losing_appearances_or_revisions() {
     use std::sync::Arc;
-    use voxel_chunk::{CellVisual, ChunkPos, SkyScan};
+    use voxel_chunk::{ChunkPos, SkyScan};
     let mut layers =
         vec![(0, Arc::new(Chunk::Uniform(BlockId::AIR))); SkyScan::LAYERS];
     layers[1].0 = 7;
     layers[2] = (
         1,
-        Arc::new(Chunk::Uniform(BlockId(2)).with_visuals(Box::new(
-            [CellVisual::Submerged(BlockId(1)); Chunk::VOLUME],
-        ))),
+        Arc::new(
+            Chunk::Uniform(BlockId(2)).with_overlays(
+                (0..Chunk::VOLUME)
+                    .map(|i| (LocalPos::from_index(i).unwrap(), BlockId(1)))
+                    .collect(),
+            ),
+        ),
     );
     let data = ColumnData::builder()
         .key([-4, 6])
@@ -189,18 +192,21 @@ fn bounds_column_runs_and_requests() {
 #[test]
 fn dense_columns_split_at_the_frame_limit_and_keep_coordinates() {
     use std::sync::Arc;
-    use voxel_chunk::{CellVisual, ChunkPos};
+    use voxel_chunk::ChunkPos;
     // Incompressible underwater sprite IDs exercise the same bounded split path
     // without inventing a separate per-cell color payload.
     let mut seed = 53_u32;
-    let mut visuals = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-    for cell in &mut visuals {
+    let visuals = (0..Chunk::VOLUME).map(|index| {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
-        *cell = CellVisual::Submerged(BlockId((seed as u16).max(1)));
-    }
-    let chunk = Arc::new(Chunk::Uniform(BlockId(4)).with_visuals(visuals));
+        (
+            LocalPos::from_index(index).unwrap(),
+            BlockId((seed as u16).max(1)),
+        )
+    });
+    let chunk =
+        Arc::new(Chunk::Uniform(BlockId(4)).with_overlays(visuals.collect()));
     // A tall split stack should pay exactly once for its horizontal biome grid.
     let tile = Arc::new(voxel_chunk::BiomeTile {
         cells: std::array::from_fn(|i| {

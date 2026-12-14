@@ -11,8 +11,8 @@ workspace = true
 voxel-assets = { workspace = true, features = ["client"] }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
+voxel-core = { workspace = true, features = ["client"] }
 voxel-mesh = { workspace = true }
-voxel-state = { workspace = true }
 
 # Engine
 bevy = { workspace = true, features = ["default", "experimental_pbr_pcss", "free_camera"] }
@@ -26,3 +26,7 @@ indexmap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Engine
+wgsl-parse = { workspace = true }

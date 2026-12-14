@@ -3,7 +3,9 @@
 // like Complementary's reflections. Hits fade near the screen's edges and at long range,
 // and misses fall back to the sky, so terrain off screen or hidden from the eye mirrors as
 // sky.
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::{view, lights};
+import voxel_render::weather_sky::cloud_ray;
+import voxel_render::cell_light::relative_exposure;
 import super::voxel_fog::sky_color;
 @if(VOXEL_WATER_SSR && VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
@@ -32,8 +34,8 @@ const REFINEMENTS: u32 = 6u;
 // Share of the screen, at each edge, over which hits fade into the sky.
 const EDGE_FADE: f32 = 0.1;
 // Ray length, in blocks, after which hits fade, and over which they fade out.
-const FAR_FADE_START: f32 = 64.0;
-const FAR_FADE_LENGTH: f32 = 32.0;
+const FAR_FADE_START: f32 = 72.0;
+const FAR_FADE_LENGTH: f32 = REACH - FAR_FADE_START;
 
 // A point of the march: its pixel in the scene copy and how far, in blocks along the view
 // axis, it lies behind the scene surface there; negative in front.
@@ -131,7 +133,12 @@ fn mirror_direction(eye: vec3<f32>, rippled: vec3<f32>) -> vec3<f32> {
 // Sky the surface mirrors along `direction`, before Fresnel. Covered water, of sky light
 // `sky_light` (0..1), reflects less sky, as it scatters less skylight.
 fn sky_reflection(direction: vec3<f32>, sky_light: f32) -> vec3<f32> {
-    return sky_color(direction).rgb * (sky_light * sky_light);
+    var sky = sky_color(direction).rgb;
+    if lights.n_directional_lights > 0u {
+        let clouds = cloud_ray(view.world_position, normalize(direction), lights.directional_lights[0].direction_to_light, 2u, 0.0);
+        sky = mix(sky, clouds.rgb * relative_exposure(view.exposure), clouds.a);
+    }
+    return sky * (sky_light * sky_light);
 }
 
 // What the rippled surface at `position`, `distance` from the eye, with rippled normal

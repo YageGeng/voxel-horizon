@@ -10,7 +10,7 @@ use bevy::{ecs::system::RunSystemOnce, prelude::*, state::app::StatesPlugin};
 use voxel_assets::{Blocks, ContentRules};
 use voxel_block::BlockId;
 use voxel_chunk::{CellEdit, ChunkPos};
-use voxel_state::{GameState, WorldSeed};
+use voxel_core::{GameState, WorldSeed};
 use voxel_world::{
     ChunkData, ChunkEdited, ChunkMap, ChunkRevision, Level, NeedsMesh,
     SaveWorld, StreamingAnchor, StreamingConfig, Unsaved, VoxelWorld,
@@ -266,7 +266,7 @@ fn propagated_support_edits_publish_each_changed_chunk_once() {
 #[test]
 fn checkpoint_retains_only_referenced_files() {
     use std::{collections::BTreeMap, fs};
-    use voxel_state::PlayerId;
+    use voxel_core::PlayerId;
     let app = headless_app();
     let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
     let level = Level::builder().name("Generation".into()).seed(7).build();
@@ -278,19 +278,22 @@ fn checkpoint_retains_only_referenced_files() {
             .expect("create");
     let first = PlayerId::local();
     let second = PlayerId::new("guest").expect("id");
+    let entities =
+        br#"{"chests":[],"furnaces":[],"drops":[],"fluid_ticks":[]}"#;
     let both = BTreeMap::from([
         (first.clone(), b"1".to_vec()),
         (second.clone(), b"2".to_vec()),
     ]);
     assert_eq!(
-        save.commit_checkpoint(&level, b"{}", &both).expect("first"),
+        save.commit_checkpoint(&level, entities, &both)
+            .expect("first"),
         1
     );
     let changed = BTreeMap::from([(first.clone(), b"3".to_vec())]);
     // Fail after staging all generation files but before replacing the manifest.
     let temp_manifest = dir.0.join("checkpoint.json.tmp");
     fs::create_dir(&temp_manifest).expect("block publication");
-    save.commit_checkpoint(&level, b"{}", &changed)
+    save.commit_checkpoint(&level, entities, &changed)
         .expect_err("blocked manifest must fail");
     assert_eq!(
         save.read_player_checkpoint::<u8>(&first)
@@ -299,7 +302,7 @@ fn checkpoint_retains_only_referenced_files() {
     );
     fs::remove_dir(&temp_manifest).expect("allow retry");
     assert_eq!(
-        save.commit_checkpoint(&level, b"{}", &changed)
+        save.commit_checkpoint(&level, entities, &changed)
             .expect("second"),
         2
     );
@@ -321,7 +324,7 @@ fn checkpoint_retains_only_referenced_files() {
         save.read_player_checkpoint::<u8>(&first).expect("online"),
         Some(3)
     );
-    save.commit_checkpoint(&level, b"{}", &both)
+    save.commit_checkpoint(&level, entities, &both)
         .expect("replace both");
     assert!(!old.exists());
 }
@@ -589,7 +592,7 @@ fn breaking_a_holder_drops_the_supported_species_across_chunks() {
 /// detaches from its water cell, including on the mirror replaying the delta.
 #[test]
 fn hanging_and_submerged_sprites_detach_without_removing_water() {
-    use voxel_chunk::{CellVisual, Chunk};
+    use voxel_chunk::Chunk;
     use voxel_world::{DroppedItem, RemoteChunks};
     let mut app = headless_app();
     let holder = IVec3::new(4, 228, 3);
@@ -613,13 +616,13 @@ fn hanging_and_submerged_sprites_detach_without_removing_water() {
         .with_property(flora, "source_sprite", "CeilingMushroom")
         .unwrap();
     let water = state("water");
-    let mut plane = Box::new([CellVisual::Plain; Chunk::VOLUME]);
-    plane[water_cell.index()] = CellVisual::Submerged(seagrass);
     let mut chunk = Chunk::Uniform(BlockId::AIR);
     chunk.set(local, state("stone"));
     chunk.set(water_cell, water);
     chunk.set(ceiling_cell, hanging);
-    let initial = Arc::new(chunk.with_visuals(plane));
+    let initial = Arc::new(
+        chunk.with_overlays([(water_cell, seagrass)].into_iter().collect()),
+    );
     let entity = world.resource::<ChunkMap>().0[&pos];
     world.get_mut::<ChunkData>(entity).unwrap().0 = Arc::clone(&initial);
     let mut cursor = world
@@ -717,9 +720,9 @@ fn late_flower_layer_rechecks_an_already_removed_holder() {
     );
 }
 
-/// The old bare names denote specific species even if later content sorts before them.
+/// Saved species require their full item identities. A family is not an item.
 #[test]
-fn legacy_stacks_rewrite_to_stable_species_names() {
+fn saved_stacks_require_the_species_name() {
     use voxel_world::{ItemNames, SavedStack};
     let app = headless_app();
     let names = ItemNames(&app.world().resource::<voxel_assets::Items>().0);
@@ -731,9 +734,17 @@ fn legacy_stacks_rewrite_to_stable_species_names() {
             count: 3,
             components: default(),
         };
-        let stack = names.load(&old).unwrap();
-        let saved = names.save(stack).unwrap();
-        assert_eq!(saved.item, format!("horizon:{family}/{species}"));
-        assert_eq!(names.load(&saved), Some(stack));
+        assert!(names.load(&old).is_none());
+        let unqualified = SavedStack {
+            item: format!("{family}/{species}"),
+            ..old
+        };
+        assert!(names.load(&unqualified).is_none());
+        let saved = SavedStack {
+            item: format!("horizon:{family}/{species}"),
+            ..old
+        };
+        let stack = names.load(&saved).unwrap();
+        assert_eq!(names.save(stack), Some(saved));
     }
 }

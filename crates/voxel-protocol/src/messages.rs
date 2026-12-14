@@ -117,15 +117,6 @@ pub enum ControlC2S {
     ContainerAction {
         op: ContainerOp,
     },
-    StartKnapping,
-    /// Selects a recipe by its index in the negotiated content pack.
-    ChooseKnappingRecipe {
-        recipe: u16,
-    },
-    KnapStrike {
-        cell: [u8; 2],
-    },
-    CancelKnapping,
     /// Opens the personal crafting grid without a world target.
     OpenInventory,
     RequestYsmPack {
@@ -196,6 +187,11 @@ pub enum ControlS2C {
         ticks: u64,
         advance: bool,
     },
+    /// One compact pair of forecasts per cell crossing or five-second weather interval.
+    WeatherSync {
+        server_tick: Tick,
+        grid: Box<voxel_core::WeatherGrid>,
+    },
     InventorySync {
         hotbar: u8,
         slots: Vec<(u8, WireItemStack)>,
@@ -230,15 +226,6 @@ pub enum ControlS2C {
     },
     ContainerClosed {
         generation: u64,
-    },
-    KnappingSync {
-        active: bool,
-        /// Reserved stone registry ID, including while the offhand appears empty.
-        material: Option<u16>,
-        recipe: Option<u16>,
-        /// Removed cells, numbered row-major from the upper left.
-        cells: u128,
-        remaining: u16,
     },
 }
 

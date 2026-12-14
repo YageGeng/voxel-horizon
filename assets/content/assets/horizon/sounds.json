@@ -1,5 +1,7 @@
 {
   "ui.chime": { "sounds": ["ui/chime"] },
+  "ambient.rain": { "sounds": ["ambient/rain"] },
+  "ambient.thunder": { "sounds": ["ambient/thunder"] },
   "ambient.wind": { "sounds": ["ambient/wind"] },
   "music.dusk": { "sounds": ["music/dusk"] }
 }

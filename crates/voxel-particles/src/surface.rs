@@ -17,8 +17,8 @@ use bevy_hanabi::{
 };
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BakedFace, BlockId, BlockRegistry, BlockState, Paint};
+use voxel_core::DayTime;
 use voxel_render::{DayTimeVisuals, Daylight, SkyFrame};
-use voxel_state::DayTime;
 
 /// One immutable texture of face records and eligible texels, plus lazy geometry by state.
 #[derive(Default, Resource)]

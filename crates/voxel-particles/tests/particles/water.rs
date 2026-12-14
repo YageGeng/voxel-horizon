@@ -2,10 +2,10 @@
 use super::{FRAME, HOLD, Scene};
 use bevy::prelude::*;
 use voxel_block::Aabb;
+use voxel_core::DayTime;
 use voxel_mesh::{LightLevels, WaterVolume};
 use voxel_particles::MiningDebris;
 use voxel_render::{CameraEnvironment, WaterRegion};
-use voxel_state::DayTime;
 use voxel_world::StreamingConfig;
 
 /// Measures the same glass and stone bursts through six blocks of dark water and with the water behind them.
@@ -18,7 +18,7 @@ fn submerged_glass_and_stone_follow_the_same_optical_path() {
     let world = scene.app.world_mut();
     world.resource_mut::<StreamingConfig>().max_in_flight = 4;
     world.insert_resource(DayTime {
-        ticks: 6000,
+        ticks: DayTime::DAY / 2,
         advance: false,
     });
     let camera = world

@@ -7,11 +7,11 @@ mod source;
 use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
 use voxel_assets::SoundBank;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 pub use playback::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,
-    SoundRequest, SoundSource, VoiceId,
+    SoundRequest, SoundSource, VoiceId, VoiceVolume,
 };
 use playback::{MusicTrack, Voice};
 
@@ -21,6 +21,10 @@ pub const GAME_LISTENER: SpatialListener = SpatialListener {
     left_ear_offset: Vec3::new(0.1, 0., 0.),
     right_ear_offset: Vec3::new(-0.1, 0., 0.),
 };
+
+/// Schedule live audio automation before the mixer updates device gains.
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone, Copy)]
+pub struct MixVoices;
 
 /// Installs the game mixer over Bevy's audio backend. Content-only apps can omit it.
 pub struct VoxelAudioPlugin;
@@ -40,11 +44,14 @@ impl Plugin for VoxelAudioPlugin {
             .add_systems(
                 PostUpdate,
                 Voice::remix
+                    .in_set(MixVoices)
                     .before(bevy::transform::TransformSystems::Propagate)
                     .run_if(
-                        resource_changed::<SoundMix>.or_eager(
-                            resource_exists_and_changed::<GlobalVolume>,
-                        ),
+                        resource_changed::<SoundMix>
+                            .or_eager(
+                                resource_exists_and_changed::<GlobalVolume>,
+                            )
+                            .or_eager(any_match_filter::<Changed<VoiceVolume>>),
                     ),
             )
             .add_systems(Last, Voice::confirm_output)

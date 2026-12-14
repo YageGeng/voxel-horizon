@@ -4,8 +4,8 @@ use bevy::app::{App, Plugins};
 use clap::Parser;
 use std::{ffi::OsString, net::SocketAddr};
 use typed_builder::TypedBuilder;
+use voxel_core::{AfterLoading, GameState, WorldSeed};
 use voxel_scene::{FaceCulling, TerrainOrder};
-use voxel_state::{AfterLoading, GameState, WorldSeed};
 use voxel_ui::JoinRequest;
 use voxel_world::SaveRoot;
 

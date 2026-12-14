@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use bevy::prelude::Reflect;
 use bevy_hanabi::prelude::*;
 
-/// GPU motion modifier shared by mining and knapping fragments.
+/// GPU motion modifier shared by block debris and fine fragments.
 #[derive(Debug, Clone, Copy, Reflect)]
 pub(crate) struct TerrainMotion;
 

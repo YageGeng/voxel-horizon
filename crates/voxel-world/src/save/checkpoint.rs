@@ -8,11 +8,14 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use typed_builder::TypedBuilder;
-use voxel_state::PlayerId;
+use voxel_core::PlayerId;
 
-use super::{Level, RegionStore, SaveError, WorldSave, replace_file};
+use super::{
+    EntitiesFile, Level, RegionStore, SaveError, WorldSave, replace_file,
+};
 
 #[derive(Clone, Deserialize, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     generation: u64,
     pub(super) level: String,
@@ -30,8 +33,8 @@ impl Checkpoint {
         let value: Self = serde_json::from_slice(&fs::read(manifest)?)?;
         let generation = value.generation;
         let prefix = format!("checkpoints/g{generation}");
-        if value.level != format!("{prefix}/level.json")
-            || value.entities != format!("{prefix}/entities.json")
+        if value.level != format!("{prefix}/{}", Level::FILE)
+            || value.entities != format!("{prefix}/{}", EntitiesFile::FILE)
             || !value.players.iter().all(|(id, path)| {
                 let Some((number, _)) = path
                     .strip_prefix("checkpoints/g")
@@ -272,7 +275,7 @@ impl Publisher {
         fs::create_dir_all(dir.join("players"))?;
         let metadata = serde_json::to_vec_pretty(level)?;
         replace_file(&dir.join(Level::FILE), &metadata)?;
-        replace_file(&dir.join("entities.json"), entities_json)?;
+        replace_file(&dir.join(EntitiesFile::FILE), entities_json)?;
         let mut paths = previous.map(|c| c.players.clone()).unwrap_or_default();
         for (id, bytes) in players {
             let path = format!("{prefix}/players/{}.json", id.as_str());
@@ -282,8 +285,8 @@ impl Publisher {
         self.regions.snapshot_into(&dir.join("regions"))?;
         let manifest = Checkpoint::builder()
             .generation(generation)
-            .level(format!("{prefix}/level.json"))
-            .entities(format!("{prefix}/entities.json"))
+            .level(format!("{prefix}/{}", Level::FILE))
+            .entities(format!("{prefix}/{}", EntitiesFile::FILE))
             .players(paths)
             .build();
         for path in [dir.join("players"), dir, self.dir.join("checkpoints")] {

@@ -271,7 +271,7 @@ fn swing_falls_back_to_swing_hand() {
     let mut rig =
         Rig::new(&format!(r#"{{"swing_hand":{}}}"#, hold("RightArm", 40.)));
     rig.main_hand = HandInput::builder()
-        .category(Some("knap".to_owned()))
+        .category(Some("custom".to_owned()))
         .stroke(Some(0.))
         .build();
     rig.step(0.01);

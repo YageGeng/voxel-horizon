@@ -29,6 +29,7 @@ use voxel_block::{
     ResourceLocation, TagFile, TextureRef, TextureTable, ToolFile,
 };
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_core::GameState;
 use voxel_inventory::{
     ContainerMenu, Ingredient, ItemFilter, ItemStack, MenuSlot, Recipe,
     RecipeBook, Section, SectionKind, Smelting,
@@ -36,7 +37,6 @@ use voxel_inventory::{
 use voxel_player::{
     Inventory, Item, Look, PhysicsPos, Player, VoxelPlayerPlugin,
 };
-use voxel_state::GameState;
 use voxel_world::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator, WorldgenConfig,
 };
@@ -130,7 +130,7 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         (
             "leaves",
             include_str!(
-                "../../../../assets/content/data/horizon/block/leaves.json"
+                "../../../../assets/content/data/horizon/block/oak_leaves.json"
             ),
         ),
         (
@@ -157,19 +157,6 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             "torch",
             include_str!(
                 "../../../../assets/content/data/horizon/block/torch.json"
-            ),
-        ),
-        // The shipped loose stones, picked up by hand.
-        (
-            "rock",
-            include_str!(
-                "../../../../assets/content/data/horizon/block/rock.json"
-            ),
-        ),
-        (
-            "flint",
-            include_str!(
-                "../../../../assets/content/data/horizon/block/flint.json"
             ),
         ),
     ]
@@ -412,41 +399,10 @@ pub fn pickaxe_items(
             material("stick"),
             material("iron_ingot"),
             material("coal"),
-            material("flint_knife_blade"),
             wooden,
         ],
     )
     .expect("test items")
-}
-
-/// Two knapping recipes over flint, both making a knife blade: recipe 0 keeps only the
-/// top-left cell, so 99 cells come off; recipe 1 keeps all but the last cell, so one does.
-pub fn knapping(items: &ItemRegistry) -> voxel_assets::KnappingRecipes {
-    let item = |name: &str| {
-        items
-            .by_name(&name.parse().expect("item id"))
-            .expect("fixture item")
-    };
-    let flint = item("flint");
-    let pattern = |keep: &dyn Fn(usize) -> bool| {
-        let rows: Vec<String> = (0..10)
-            .map(|row| {
-                (0..10)
-                    .map(|col| if keep(row * 10 + col) { '#' } else { '_' })
-                    .collect()
-            })
-            .collect();
-        voxel_inventory::KnappingPattern::parse(&rows).expect("fixture pattern")
-    };
-    let recipe = |pattern| voxel_inventory::KnappingRecipe {
-        ingredient: Ingredient::from(flint),
-        pattern,
-        result: ItemStack::new(item("flint_knife_blade"), 1),
-    };
-    voxel_assets::KnappingRecipes(vec![
-        recipe(pattern(&|cell| cell == 0)),
-        recipe(pattern(&|cell| cell != 99)),
-    ])
 }
 
 /// Vanilla recipes over the fixture's items: a log makes four planks, two stacked planks four
@@ -599,7 +555,6 @@ pub fn player_app_prepared(
     app.insert_resource(Hotbar(vec![log]));
     let items = pickaxe_items(&registry, ItemDisplay::default());
     app.insert_resource(recipes(&items));
-    app.insert_resource(knapping(&items));
     app.insert_resource(Items(Arc::new(items)));
     app.insert_resource(Blocks(registry));
     app.insert_resource(translations());

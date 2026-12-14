@@ -4,21 +4,17 @@ mod mining;
 
 pub(crate) use mining::{MinedBlock, Mining};
 
-use crate::inventory::{Inventory, InventoryFull};
+use crate::inventory::Inventory;
 use crate::menu::{MenuBlock, OpenBlockMenu};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::{BlockItem, Items, KnappingRecipes};
-use voxel_block::{
-    BlockId, BlockRegistry, BlockState, Face, SupportType, TagId,
-};
-use voxel_inventory::Item;
+use voxel_assets::Items;
+use voxel_block::{BlockId, BlockState, TagId};
 use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::hand::{Gesture, Gestures, Hand};
-use crate::knapping::StartKnapping;
 use crate::{
     CameraMode, HotbarSelection, LocalPlayer, Look, PhysicsPos, Player,
 };
@@ -103,12 +99,7 @@ pub(crate) struct Clicks<'w, 's> {
 }
 
 impl Clicks<'_, '_> {
-    /// Whether the player can use held items at the open sky under the crosshair.
-    pub(crate) fn aims_at_air(&self) -> bool {
-        self.active() && self.target.0.is_none()
-    }
-
-    /// Whether either Shift is held, which sets loose stones down deliberately.
+    /// Include the current Shift modifier in remote placement requests.
     fn sneaking(&self) -> bool {
         self.keys
             .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
@@ -173,8 +164,7 @@ impl Target {
         }
     }
 
-    /// Uses the targeted chest, furnace, crafting table or toggle first, then picks up a loose
-    /// stone, then tries to place the held block against its face.
+    /// Use an interactive target first, then try placing the held block.
     pub(crate) fn place_block(
         clicks: Clicks<'_, '_>,
         mut held: HeldBlock<'_, '_>,
@@ -187,11 +177,6 @@ impl Target {
             return;
         }
         let Some((hit, direction)) = view.aim.pick(&world.view()) else {
-            // At the open sky, two knappable stones start knapping.
-            // The knapping observer routes remote inputs to the authority.
-            if held.can_knap() {
-                commands.trigger(StartKnapping);
-            }
             return;
         };
         let Some(target) = world.block(hit.cell) else {
@@ -236,13 +221,6 @@ impl Target {
             }
             return;
         }
-        // A loose stone comes up by hand; a full bag keeps it on the ground and the click.
-        if world.registry().is_loose(target) {
-            if held.pick_up(&mut world, hit.cell, target) {
-                view.gestures.play(Gesture::Interact, Hand::Main);
-            }
-            return;
-        }
         // Content loads once per run, so the tag lookup is cached on the
         // first click instead of parsing the id on every click.
         let tag = *replaceable.get_or_insert_with(|| {
@@ -255,20 +233,12 @@ impl Target {
             id == BlockId::AIR
                 || tag.is_some_and(|tag| world.registry().has_tag(id, tag))
         };
-        // Loose stones need the struck face itself to support them. Ordinary blocks
-        // can still replace a plant hit from any direction.
-        let can_set_stone = clicks.sneaking()
-            && hit.face == Face::Up
-            && world
-                .registry()
-                .state(target)
-                .is_face_sturdy(Face::Up, SupportType::Full);
         // The main hand places if it can, even when that placement fails; only a main hand
         // with nothing it may place lets the off hand place.
         let Some((hand, item, block)) =
             [Hand::Main, Hand::Off].into_iter().find_map(|hand| {
-                held.placeable(hand, can_set_stone, world.registry())
-                    .map(|(item, block)| (hand, item, block))
+                let item = held.inventory.held(hand, &held.selection)?;
+                Some((hand, item, held.items.0.get(item)?.block?))
             })
         else {
             return;
@@ -365,61 +335,9 @@ pub(crate) struct HeldBlock<'w, 's> {
     inventory: Single<'w, 's, &'static mut Inventory, With<LocalPlayer>>,
     selection: Single<'w, 's, &'static HotbarSelection, With<LocalPlayer>>,
     items: Res<'w, Items>,
-    /// Tells the player when a picked-up stone has no room.
-    full: MessageWriter<'w, InventoryFull>,
-    /// Absent until content loads.
-    knapping: Option<Res<'w, KnappingRecipes>>,
 }
 
 impl HeldBlock<'_, '_> {
-    /// Whether both hands hold a stone some knapping recipe takes.
-    fn can_knap(&self) -> bool {
-        self.knapping.as_deref().is_some_and(|recipes| {
-            recipes.allows(self.inventory.hands(&self.selection))
-        })
-    }
-
-    /// What `hand` may place with this click: its block, except that a loose stone is set
-    /// down only with Shift held over a supporting top face.
-    fn placeable(
-        &self,
-        hand: Hand,
-        can_set_stone: bool,
-        registry: &BlockRegistry,
-    ) -> Option<(Item, BlockItem)> {
-        let item = self.inventory.held(hand, &self.selection)?;
-        let block = self.items.0.get(item)?.block?;
-        let loose = registry.is_loose(block.default_state(registry));
-        (!loose || can_set_stone).then_some((item, block))
-    }
-
-    /// Picks up the loose `state` lying in `cell` into the bag; returns whether it came up.
-    /// Without room in the bag it stays on the ground and the player is told.
-    fn pick_up(
-        &mut self,
-        world: &mut VoxelWorld<'_, '_>,
-        cell: IVec3,
-        state: BlockId,
-    ) -> bool {
-        // Use the same state-aware lookup as mining.
-        let Some(item) = self.items.0.block_drop(state) else {
-            return false;
-        };
-        if !self.inventory.room_for(item) {
-            self.full.write(InventoryFull);
-            return false;
-        }
-        // The stone leaves the ground before it enters the bag, so a failed edit never
-        // copies it.
-        match world.set_block(cell, BlockId::AIR) {
-            Ok(_) => self.inventory.collect_one(item),
-            Err(err) => {
-                tracing::debug!("pick up at {} failed: {}", cell, err);
-                false
-            },
-        }
-    }
-
     /// Wears the selected tool by one use, as mining a block that takes time to break does
     /// in vanilla; a worn-out tool leaves its slot empty. Items that are not tools do not wear.
     fn wear_tool(&mut self) {

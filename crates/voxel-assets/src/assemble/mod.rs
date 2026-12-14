@@ -11,22 +11,26 @@ use std::{fs, path::Path, sync::Arc};
 
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    BlockDataFile, BlockStateFile, FuelMapFile, ItemDataFile, KnappingFile,
-    ModelFile, ModelResolver, RecipeFile, RegistryBuilder, ResourceLocation,
-    TagFile, TextureRef, TextureTable,
+    BlockDataFile, BlockStateFile, FuelMapFile, ItemDataFile, ModelFile,
+    ModelResolver, RecipeFile, RegistryBuilder, ResourceLocation, TagFile,
+    TextureRef, TextureTable,
 };
 
 use crate::items::{ItemBaker, ItemRegistry};
 use crate::path::ContentKind;
 use crate::recipes::RecipeResolver;
 use crate::{
-    Blocks, ContentError, ContentRules, Hotbar, Items, KnappingRecipes,
+    Blocks, ContentError, ContentRules, GameplayHash, Hotbar, Items,
     OpaqueTexels, Recipes, WorldgenSettings,
 };
 
 /// Content files parsed from the pack, by id.
 #[derive(TypedBuilder)]
 struct RuleFiles {
+    /// File enumeration is asynchronous on the client. Reduce the digests
+    /// in the same deterministic order as the headless loader.
+    #[builder(default)]
+    hashes: BTreeMap<(&'static str, ResourceLocation), blake3::Hash>,
     #[builder(default)]
     states: BTreeMap<ResourceLocation, BlockStateFile>,
     #[builder(default)]
@@ -43,9 +47,6 @@ struct RuleFiles {
     /// Crafting and smelting recipes, matched in id order.
     #[builder(default)]
     recipes: BTreeMap<ResourceLocation, RecipeFile>,
-    /// Knapping recipes, listed in id order.
-    #[builder(default)]
-    knapping: BTreeMap<ResourceLocation, KnappingFile>,
     /// Furnace fuel maps by namespace, merged in id order.
     #[builder(default)]
     fuels: BTreeMap<ResourceLocation, FuelMapFile>,
@@ -66,6 +67,31 @@ impl RuleFiles {
         text: &str,
     ) -> Result<(), serde_json::Error> {
         let default_ns = id.namespace() == ResourceLocation::DEFAULT_NAMESPACE;
+        // Preserve array order and recipe IDs. Sort JSON object keys so a
+        // formatting change cannot invalidate an otherwise identical pack.
+        let domain = match kind {
+            ContentKind::BlockData => Some("block"),
+            ContentKind::ItemData => Some("item"),
+            ContentKind::Tag => Some("block-tag"),
+            ContentKind::ItemTag => Some("item-tag"),
+            ContentKind::Recipe => Some("recipe"),
+            ContentKind::Fuels => Some("fuel"),
+            _ => None,
+        };
+        if let Some(domain) = domain {
+            let mut value: serde_json::Value = serde_json::from_str(text)?;
+            if kind == ContentKind::BlockData
+                && let Some(data) = value.as_object_mut()
+            {
+                data.remove("tints");
+                data.remove("biome_tint");
+            }
+            value.sort_all_objects();
+            self.hashes.insert(
+                (domain, id.clone()),
+                blake3::hash(value.to_string().as_bytes()),
+            );
+        }
         match kind {
             ContentKind::BlockState => {
                 self.states.insert(id, serde_json::from_str(text)?);
@@ -87,9 +113,6 @@ impl RuleFiles {
             },
             ContentKind::Recipe => {
                 self.recipes.insert(id, serde_json::from_str(text)?);
-            },
-            ContentKind::Knapping => {
-                self.knapping.insert(id, serde_json::from_str(text)?);
             },
             ContentKind::Fuels => {
                 self.fuels.insert(id, serde_json::from_str(text)?);
@@ -161,13 +184,22 @@ impl RuleFiles {
             ItemRegistry::build(&registry, baker.block_poses()?, generated)?;
         let resolver = RecipeResolver::new(&items, &self.item_tags)?;
         let recipes = resolver.book(&self.recipes, &self.fuels)?;
-        let knapping = KnappingRecipes(resolver.knapping(&self.knapping)?);
 
+        let mut hash =
+            blake3::Hasher::new_derive_key("Voxel Horizon gameplay files v1");
+        for ((domain, id), digest) in &self.hashes {
+            // Length prefixes separate both names even for nested namespaces.
+            for field in [*domain, &id.to_string()] {
+                hash.update(&(field.len() as u64).to_le_bytes());
+                hash.update(field.as_bytes());
+            }
+            hash.update(digest.as_bytes());
+        }
         Ok(ContentRules::builder()
+            .gameplay(GameplayHash(hash.finalize()))
             .blocks(Blocks(Arc::new(registry)))
             .items(Items(Arc::new(items)))
             .recipes(Recipes(recipes))
-            .knapping(knapping)
             .worldgen(WorldgenSettings(worldgen.into()))
             .hotbar(hotbar)
             .build())

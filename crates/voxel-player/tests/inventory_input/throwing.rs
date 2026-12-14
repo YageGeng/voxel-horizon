@@ -32,8 +32,8 @@ fn scene() -> App {
 /// player and puts them back on the scene's spot.
 fn reenter(app: &mut App) {
     app.world_mut()
-        .resource_mut::<NextState<voxel_state::GameState>>()
-        .set(voxel_state::GameState::InGame);
+        .resource_mut::<NextState<voxel_core::GameState>>()
+        .set(voxel_core::GameState::InGame);
     let spawned = (0..10).any(|_| {
         app.update();
         let world = app.world_mut();
@@ -82,6 +82,9 @@ fn throws_one_then_the_selected_stack() {
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].stack(), ItemStack::new(Item::new(2, 64), 1));
         let origin = first[0].position();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            voxel_core::DayTime::TICK,
+        ));
         app.update();
         let next = drops(&mut app);
         assert_eq!(next.len(), 1);
@@ -323,7 +326,7 @@ fn unavailable_world_throws_do_not_charge_the_slot() {
 /// Releasing Ctrl between sessions cannot turn the next world's first Q press into a stack throw.
 #[test]
 fn throw_modifiers_do_not_survive_the_world() {
-    use voxel_state::GameState;
+    use voxel_core::GameState;
 
     let mut app = scene();
     key(&mut app, KeyCode::ControlLeft, Pressed);
@@ -452,7 +455,7 @@ fn throws_follow_cursor_capture_order() {
 /// A physical modifier held through loading is already down at the next world's first throw.
 #[test]
 fn ctrl_held_during_loading_applies_to_the_first_throw() {
-    use voxel_state::GameState;
+    use voxel_core::GameState;
     for ctrl in [KeyCode::ControlLeft, KeyCode::ControlRight] {
         let mut app = scene();
         app.world_mut()

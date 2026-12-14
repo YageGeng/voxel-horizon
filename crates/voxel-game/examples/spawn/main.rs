@@ -27,6 +27,7 @@ use bevy::{
     },
     window::PrimaryWindow,
 };
+use voxel_core::WorldSeed;
 use voxel_game::GamePlugin;
 use voxel_player::{LocalPlayer, Look, PhysicsPos, PlayerSet};
 use voxel_render::{
@@ -34,7 +35,6 @@ use voxel_render::{
     ShadowCascades, ShadowMapSize, ShaftQuality, SoftShadows, WaterReflections,
 };
 use voxel_scene::{FaceCulling, TerrainOrder};
-use voxel_state::WorldSeed;
 use voxel_world::{Generator, StreamingStats};
 
 /// Applies a command-line edit of the preset before it: `smaa`, `render-scale <x>`,

@@ -11,7 +11,7 @@ use bevy::tasks::futures::check_ready;
 use voxel_assets::{Blocks, ContentFailure, WorldgenSettings};
 use voxel_block::BlockRegistry;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
-use voxel_state::WorldSeed;
+use voxel_core::WorldSeed;
 use voxel_worldgen::{
     TerrainGenerator, TerrainSurface, WorldgenConfig, WorldgenError,
 };

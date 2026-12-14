@@ -9,7 +9,9 @@ use bevy::ui_widgets::ValueChange;
 use super::{captured_scene, click_named, common, named, tap, texts};
 use common::press;
 
-use voxel_render::{AntiAliasing, ShaderProfile, ShaftQuality};
+use voxel_render::{
+    AntiAliasing, ShaderProfile, ShaftQuality, TerrainLighting,
+};
 use voxel_ui::{GameSettings, ShaderPreset};
 
 /// A captured scene on the high preset with the shader settings screen open.
@@ -75,6 +77,34 @@ fn right_press_then_click_steps_back_once() {
     assert!(!app.world().resource::<GameSettings>().shaders.custom);
 }
 
+/// Cycle through the terrain reflectance models and reapply the high preset.
+#[test]
+fn lighting_tab_cycles_and_restores_the_terrain_model() {
+    let (mut app, window) = shader_screen();
+    let terrain = |app: &App| {
+        app.world()
+            .resource::<GameSettings>()
+            .shaders
+            .effective(ShaderProfile::High)
+            .lighting
+            .terrain
+    };
+    assert_eq!(terrain(&app), TerrainLighting::BlinnPhong);
+    for model in [TerrainLighting::Ashikhmin, TerrainLighting::Lambertian] {
+        click_named(
+            &mut app,
+            window,
+            "TerrainLighting shader option",
+            PointerButton::Primary,
+        );
+        assert_eq!(terrain(&app), model);
+        assert!(app.world().resource::<GameSettings>().shaders.custom);
+    }
+    press(&mut app, "Shader reset");
+    assert_eq!(terrain(&app), TerrainLighting::BlinnPhong);
+    assert!(!app.world().resource::<GameSettings>().shaders.custom);
+}
+
 /// An edited value is marked until reset restores the preset.
 #[test]
 fn edited_rows_are_marked_and_reset_restores_the_base() {
@@ -130,13 +160,16 @@ fn hovering_a_row_shows_its_description() {
 fn tabs_switch_the_visible_rows() {
     let (mut app, _) = shader_screen();
     app.update();
-    assert_eq!(shown_rows(&mut app), 9);
+    assert_eq!(shown_rows(&mut app), 11);
     press(&mut app, "Post tab");
     assert_eq!(shown_rows(&mut app), 8);
     press(&mut app, "Atmosphere tab");
-    assert_eq!(shown_rows(&mut app), 5);
+    assert_eq!(shown_rows(&mut app), 7);
+    for option in ["Horizon", "Clouds"] {
+        assert!(named(&mut app, &format!("{option} shader row")).is_some());
+    }
     press(&mut app, "Lighting tab");
-    assert_eq!(shown_rows(&mut app), 9);
+    assert_eq!(shown_rows(&mut app), 11);
 }
 
 /// Switching categories transfers the selected border and label color in the same update.
@@ -168,7 +201,7 @@ fn active_tab_highlight_follows_the_category() {
 
 /// The lighting tab holds the shadow options and the light the voxel shaders add.
 #[test]
-fn lighting_tab_shows_nine_rows() {
+fn lighting_tab_includes_local_shadows() {
     let (mut app, _) = shader_screen();
     app.update();
     for option in [
@@ -180,6 +213,7 @@ fn lighting_tab_shows_nine_rows() {
         "Occlusion",
         "ColoredLight",
         "HeldLight",
+        "LocalShadows",
         "CaveBrightness",
     ] {
         assert!(

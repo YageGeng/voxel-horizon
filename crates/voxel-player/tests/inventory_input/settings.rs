@@ -3,16 +3,14 @@ use bevy::input::ButtonState;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui_widgets::ValueChange;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{CursorGrabMode, CursorOptions};
 
 use super::{
     button, captured_scene, center, click_named, common, key, layout, named,
     pointer, tap, texts,
 };
 use common::press;
-use voxel_player::{
-    Inventory, Item, MoveIntent, PlayerCamera, SpectatorCamera,
-};
+use voxel_player::{Inventory, MoveIntent, PlayerCamera, SpectatorCamera};
 use voxel_ui::{GameSettings, ShaderPreset};
 
 /// Escape opens settings that block play and free the cursor; Escape again gives both back.
@@ -136,20 +134,10 @@ fn settings_controls_translate_text_and_move_the_lens() {
 /// a carried stack hide the name.
 #[test]
 fn hovered_stacks_show_their_translated_name() {
-    let mut app = common::player_app(true);
-    app.world_mut().spawn((
-        Window::default(),
-        PrimaryWindow,
-        CursorOptions::default(),
-    ));
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
     app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
-    let log = app
-        .world()
-        .resource::<voxel_assets::Blocks>()
-        .0
-        .block_by_name("log")
-        .unwrap();
-    common::inventory_mut(&mut app).collect_one(Item::new(log, 64));
+    let birch = common::item(&app, "birch_log");
+    common::inventory_mut(&mut app).collect_one(birch);
     tap(&mut app, KeyCode::KeyE);
     layout(&mut app);
     let tooltip = named(&mut app, "Item name").unwrap();
@@ -160,7 +148,7 @@ fn hovered_stacks_show_their_translated_name() {
     };
     pointer(&mut app, center(0));
     app.update();
-    assert_eq!(shown(&mut app).as_deref(), Some("原木"));
+    assert_eq!(shown(&mut app).as_deref(), Some("白桦原木"));
     pointer(&mut app, center(1));
     app.update();
     assert_eq!(shown(&mut app), None);
@@ -169,7 +157,7 @@ fn hovered_stacks_show_their_translated_name() {
     app.update();
     pointer(&mut app, center(0));
     app.update();
-    assert_eq!(shown(&mut app).as_deref(), Some("Log"));
+    assert_eq!(shown(&mut app).as_deref(), Some("Birch Log"));
     app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
     // The empty off-hand cell names itself.
     pointer(&mut app, center(Inventory::OFFHAND));

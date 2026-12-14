@@ -8,6 +8,24 @@ use typed_builder::TypedBuilder;
 use super::Choices;
 use crate::ScreenSpaceOcclusion;
 
+/// Reflectance model for the main celestial light on opaque voxel surfaces.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Reflect)]
+#[reflect(Default)]
+pub enum TerrainLighting {
+    /// Pure cosine response with no view-dependent highlight.
+    Lambertian,
+    /// Diffuse reflectance with a normalized half-vector highlight.
+    #[default]
+    BlinnPhong,
+    /// Energy-conserving diffuse and specular lobes with a Fresnel term.
+    Ashikhmin,
+}
+
+impl Choices for TerrainLighting {
+    const ALL: &'static [Self] =
+        &[Self::Lambertian, Self::BlinnPhong, Self::Ashikhmin];
+}
+
 /// Screen-space ambient occlusion in corners and crevices.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Reflect)]
 #[reflect(Default)]
@@ -81,6 +99,9 @@ impl ColoredLight {
 #[derive(Clone, Copy, Debug, PartialEq, Reflect, TypedBuilder)]
 #[reflect(Default)]
 pub struct LightingOptions {
+    /// Sun and moon response on terrain and solid buildings.
+    #[builder(default)]
+    pub terrain: TerrainLighting,
     /// Whether bright texels of emissive textures, such as a torch's flame, glow.
     pub emission: bool,
     /// Whether sky light dims only the ambient light, with sunlight following the shadows
@@ -93,6 +114,9 @@ pub struct LightingOptions {
     pub colored_light: ColoredLight,
     /// Whether light sources in the player's hands light their surroundings.
     pub held_light: bool,
+    /// Project one cubemap for a held emitter or the nearest colored block source.
+    #[builder(default)]
+    pub local_shadows: bool,
     /// Scale of the dim light left where no sky light reaches, 1 by default.
     pub cave_brightness: f32,
 }

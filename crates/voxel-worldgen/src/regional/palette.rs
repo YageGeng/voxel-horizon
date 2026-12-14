@@ -1,7 +1,26 @@
 //! Bind the project's installed material and sprite states once, outside generation loops.
+use super::trees::Species;
 use crate::{WorldgenConfig, WorldgenError};
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry};
+use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
+
+/// Resolved states for one species. Frost and growth orientation are local states,
+/// whereas a different species always has its own block and inventory identity.
+#[derive(Clone, Copy)]
+pub(super) struct Timber {
+    pub log: BlockId,
+    pub leaves: BlockId,
+    pub frost: BlockId,
+}
+
+/// Immutable ore rule with its name-derived sampling channel resolved once.
+#[derive(TypedBuilder)]
+pub(super) struct Deposit {
+    pub state: BlockId,
+    pub salt: u64,
+    pub heights: std::ops::RangeInclusive<i32>,
+    pub chance: f32,
+}
 
 #[derive(TypedBuilder)]
 pub(super) struct Palette {
@@ -14,11 +33,9 @@ pub(super) struct Palette {
     pub snow: BlockId,
     pub ice: BlockId,
     pub water: BlockId,
-    pub wood: BlockId,
-    pub leaves: BlockId,
-    pub loose: [BlockId; 3],
-    pub scree: [BlockId; 2],
-    pub ores: Vec<BlockId>,
+    trees: [Timber; Species::ALL.len()],
+    pub(super) logs: [BlockId; Species::ALL.len()],
+    pub ores: Vec<Deposit>,
     pub grasses: [BlockId; 4],
     pub flowers: [BlockId; 5],
     pub shrubs: [BlockId; 3],
@@ -35,60 +52,40 @@ pub(super) struct Palette {
     pub reef: [BlockId; 4],
 }
 
-impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
-    type Error = WorldgenError;
-    /// Fail pack loading early if a required block or one of its variants is absent.
-    fn try_from(
-        (config, blocks): (&WorldgenConfig, &BlockRegistry),
-    ) -> Result<Self, Self::Error> {
-        let missing = |name: &str| WorldgenError::InvalidSettings {
-            details: format!("missing regional terrain material {name}"),
-        };
+impl std::ops::Index<Species> for Palette {
+    type Output = Timber;
 
-        // Resolve names at load time. The material stored in a column is always a registry ID.
-        let role = |name: &voxel_block::ResourceLocation| {
-            blocks
-                .block_by_id(name)
-                .map(|kind| blocks.default_state(kind))
-                .ok_or_else(|| missing(&name.to_string()))
-        };
-        let roles = &config.blocks;
-        // A sequence never needs more layers than the entire supported world height.
-        let mut strata = Vec::new();
-        for band in &roles.strata {
-            let count = usize::from(band.thickness.get());
-            if strata.len() + count
-                > voxel_chunk::SkyScan::LAYERS
-                    * voxel_chunk::Chunk::SIZE as usize
-            {
-                return Err(WorldgenError::InvalidSettings {
-                    details: "strata exceed the world height".into(),
-                });
-            }
-            let id = role(&band.block)?;
-            if !blocks.state(id).solid {
-                return Err(WorldgenError::InvalidSettings {
-                    details: format!("stratum {} must be solid", band.block),
-                });
-            }
-            strata.extend(std::iter::repeat_n(id, count));
-        }
-        let water = match &roles.water {
-            Some(name) => role(name)?,
-            None if config.sea_level.is_some() => {
-                return Err(WorldgenError::MissingWaterBlock);
-            },
-            None => BlockId::AIR,
-        };
-        // Packs without ecological decorations do not require any sprite or pickup IDs.
-        let flora = roles
+    /// Every variant is generated in lockstep with its bound material slot.
+    fn index(&self, species: Species) -> &Self::Output {
+        self.trees
+            .get(species as usize)
+            .expect("bound tree species")
+    }
+}
+
+/// Borrow the pack and registry only while resolving the terrain palette.
+struct Materials<'a> {
+    config: &'a WorldgenConfig,
+    blocks: &'a BlockRegistry,
+    sprites: Option<(BlockId, &'a [String])>,
+}
+
+impl<'a> Materials<'a> {
+    /// Locate the shared sprite property once for all decoration groups.
+    fn new(
+        config: &'a WorldgenConfig,
+        blocks: &'a BlockRegistry,
+    ) -> Result<Self, WorldgenError> {
+        // Packs without ecological decorations do not require any sprite IDs.
+        let flora = config
+            .blocks
             .flora
             .as_ref()
             .map(|name| {
                 blocks
                     .block_by_id(name)
                     .map(|id| blocks.block(id))
-                    .ok_or_else(|| missing(&name.to_string()))
+                    .ok_or_else(|| Self::missing(&name.to_string()))
             })
             .transpose()?;
         // Bind the shared sprite property once. Every named group below resolves through it.
@@ -98,95 +95,235 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
                 // Bind the same ordered species that the item registry uses for harvests.
                 let variants = definition
                     .sprite_variants()
-                    .ok_or_else(|| missing("source_sprite"))?;
+                    .ok_or_else(|| Self::missing("source_sprite"))?;
                 Some((definition.first_state, variants))
             },
         };
-        let plant = |name: &str| {
-            let Some((base, variants)) = sprites else {
-                return Ok(BlockId::AIR);
-            };
-            let index = variants
-                .iter()
-                .position(|s| s == name)
-                .ok_or_else(|| missing(name))?;
-            Ok::<_, WorldgenError>(BlockId(base.0 + index as u16))
-        };
-        let [rock, flint, branch] = match &roles.pickups {
-            Some([rock, flint, branch]) => {
-                [role(rock)?, role(flint)?, role(branch)?]
-            },
-            None => [BlockId::AIR; 3],
-        };
-        let reed = plant("Reed")?;
-        let dead_bush = plant("DeadBush")?;
-        Ok(Self::builder()
-            .rock(role(&roles.stone)?)
-            .strata(strata.into_boxed_slice())
-            .earth(role(&roles.dirt)?)
-            .grass(role(&roles.grass)?)
-            .sand(role(&roles.sand)?)
-            .snow(role(&roles.snow)?)
-            .ice(role(roles.ice.as_ref().unwrap_or(&roles.snow))?)
-            .water(water)
-            .wood(role(&roles.log)?)
-            .leaves(role(&roles.leaves)?)
-            .loose([rock, flint, branch])
-            .scree([rock, flint])
-            .ores(
-                config
-                    .ores
+        Ok(Self {
+            config,
+            blocks,
+            sprites,
+        })
+    }
+
+    /// Include the pack role or registry name in every missing-material error.
+    fn missing(name: &str) -> WorldgenError {
+        WorldgenError::InvalidSettings {
+            details: format!("missing regional terrain material {name}"),
+        }
+    }
+
+    /// Resolve an installed block to its default state.
+    fn role(&self, name: &ResourceLocation) -> Result<BlockId, WorldgenError> {
+        self.blocks
+            .block_by_id(name)
+            .map(|kind| self.blocks.default_state(kind))
+            .ok_or_else(|| Self::missing(&name.to_string()))
+    }
+
+    /// Preserve pack order and the sprite offsets used for harvesting.
+    fn plants<const N: usize>(
+        &self,
+        names: [&str; N],
+    ) -> Result<[BlockId; N], WorldgenError> {
+        let mut states = [BlockId::AIR; N];
+        if let Some((base, variants)) = self.sprites {
+            for (name, state) in names.into_iter().zip(&mut states) {
+                let index = variants
                     .iter()
-                    .map(|rule| role(&rule.block))
-                    .collect::<Result<_, _>>()?,
-            )
-            .grasses([
-                plant("ShortGrass")?,
-                plant("MediumGrass")?,
-                plant("LongGrass")?,
-                plant("TallSavannaGrass")?,
-            ])
-            .flowers([
-                plant("BlueFlower")?,
-                plant("PinkFlower")?,
-                plant("PurpleFlower")?,
-                plant("RedFlower")?,
-                plant("WhiteFlower")?,
-            ])
-            .shrubs([
-                plant("Fern")?,
-                plant("LeafyPlant")?,
-                plant("SavannaBush")?,
-            ])
-            .aquatic([
-                plant("Seagrass")?,
-                plant("SeaweedTemperate")?,
-                plant("SeaweedTropical")?,
-                plant("BullKelp")?,
-            ])
-            .jungle([
-                plant("JungleFern")?,
-                plant("JungleLeafyPlant")?,
-                plant("Bamboo")?,
-            ])
-            .dry([plant("SavannaGrass")?, plant("RedSavannaGrass")?, dead_bush])
-            .boreal([
-                plant("TaigaGrass")?,
-                plant("LingonBerry")?,
-                plant("Blueberry")?,
-            ])
-            .wet([reed, plant("SporeReed")?, plant("LushMushroom")?])
-            .beach([plant("Seashells")?, plant("Coconut")?])
-            .reef([
-                plant("StonyCoral")?,
-                plant("SoftCoral")?,
-                plant("MermaidsFan")?,
-                plant("SeaAnemone")?,
-            ])
-            .cactus(plant("ShortCactus")?)
+                    .position(|s| s == name)
+                    .ok_or_else(|| Self::missing(name))?;
+                *state = BlockId(base.0 + index as u16);
+            }
+        }
+        Ok(states)
+    }
+
+    /// Expand the validated canyon sequence into one state per vertical layer.
+    fn strata(&self) -> Result<Box<[BlockId]>, WorldgenError> {
+        // A sequence never needs more layers than the entire supported world height.
+        let mut strata = Vec::new();
+        for band in &self.config.blocks.strata {
+            let count = usize::from(band.thickness.get());
+            if strata.len() + count
+                > voxel_chunk::SkyScan::LAYERS
+                    * voxel_chunk::Chunk::SIZE as usize
+            {
+                return Err(WorldgenError::InvalidSettings {
+                    details: "strata exceed the world height".into(),
+                });
+            }
+            let id = self.role(&band.block)?;
+            if !self.blocks.state(id).solid {
+                return Err(WorldgenError::InvalidSettings {
+                    details: format!("stratum {} must be solid", band.block),
+                });
+            }
+            strata.extend(std::iter::repeat_n(id, count));
+        }
+        Ok(strata.into_boxed_slice())
+    }
+
+    /// Require a distinct log and leaves for every enabled species.
+    fn woodland(&self) -> Result<[Timber; Species::ALL.len()], WorldgenError> {
+        let roles = &self.config.blocks;
+        // Treeless packs need no wood at all. Never silently use a default
+        // species when a tree-bearing pack omits or aliases one of its roles.
+        let mut trees = [Timber {
+            log: BlockId::AIR,
+            leaves: BlockId::AIR,
+            frost: BlockId::AIR,
+        }; Species::ALL.len()];
+        if self.config.tree_chance > 0. || !roles.woodland.is_empty() {
+            if let Some(extra) = roles.woodland.keys().find(|key| {
+                !Species::ALL.iter().any(|s| s.name() == key.as_str())
+            }) {
+                return Err(WorldgenError::InvalidSettings {
+                    details: format!("unknown tree species {extra}"),
+                });
+            }
+            let mut assigned = std::collections::BTreeSet::new();
+            for (&species, timber) in Species::ALL.iter().zip(&mut trees) {
+                let name = species.name();
+                let pair = roles.woodland.get(name).ok_or_else(|| {
+                    Self::missing(&format!("blocks.woodland.{name}"))
+                })?;
+                for material in [&pair.log, &pair.leaves] {
+                    if !assigned.insert(material) {
+                        return Err(WorldgenError::InvalidSettings {
+                            details: format!(
+                                "tree species {name} reuses material {material}"
+                            ),
+                        });
+                    }
+                }
+                let log = self.role(&pair.log)?;
+                let leaves = self.role(&pair.leaves)?;
+                if log == BlockId::AIR || leaves == BlockId::AIR {
+                    return Err(WorldgenError::InvalidSettings {
+                        details: format!(
+                            "tree species {name} requires a trunk and leaves"
+                        ),
+                    });
+                }
+                *timber = Timber {
+                    log: self
+                        .blocks
+                        .with_property(log, "axis", "natural")
+                        .unwrap_or(log),
+                    leaves,
+                    frost: self
+                        .blocks
+                        .with_property(leaves, "frosted", "true")
+                        .unwrap_or(leaves),
+                };
+            }
+        }
+        Ok(trees)
+    }
+
+    /// Keep placement independent of rule order and the numeric registry ID.
+    fn ores(&self) -> Result<Vec<Deposit>, WorldgenError> {
+        self.config
+            .ores
+            .iter()
+            .map(|rule| {
+                let salt = rule.salt.map_or_else(
+                    || {
+                        rule.block.path().bytes().fold(0_u64, |h, b| {
+                            h.wrapping_mul(31).wrapping_add(u64::from(b))
+                        })
+                    },
+                    u64::from,
+                );
+                Ok(Deposit::builder()
+                    .state(self.role(&rule.block)?)
+                    .salt(salt)
+                    .heights(rule.min_y..=rule.max_y)
+                    .chance(rule.chance)
+                    .build())
+            })
+            .collect()
+    }
+}
+
+impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
+    type Error = WorldgenError;
+
+    /// Fail pack loading before workers can observe incomplete material bindings.
+    fn try_from(
+        (config, blocks): (&WorldgenConfig, &BlockRegistry),
+    ) -> Result<Self, Self::Error> {
+        let bind = Materials::new(config, blocks)?;
+        let roles = &config.blocks;
+        let strata = bind.strata()?;
+        let water = match &roles.water {
+            Some(name) => bind.role(name)?,
+            None if config.sea_level.is_some() => {
+                return Err(WorldgenError::MissingWaterBlock);
+            },
+            None => BlockId::AIR,
+        };
+        let trees = bind.woodland()?;
+        let mut logs = trees.map(|tree| tree.log);
+        logs.sort_unstable();
+        let [reed, dead_bush, cactus, mushroom] =
+            bind.plants(["Reed", "DeadBush", "ShortCactus", "GlowMushroom"])?;
+        Ok(Self::builder()
+            .rock(bind.role(&roles.stone)?)
+            .strata(strata)
+            .earth(bind.role(&roles.dirt)?)
+            .grass(bind.role(&roles.grass)?)
+            .sand(bind.role(&roles.sand)?)
+            .snow(bind.role(&roles.snow)?)
+            .ice(bind.role(roles.ice.as_ref().unwrap_or(&roles.snow))?)
+            .water(water)
+            .trees(trees)
+            .logs(logs)
+            .ores(bind.ores()?)
+            .grasses(bind.plants([
+                "ShortGrass",
+                "MediumGrass",
+                "LongGrass",
+                "TallSavannaGrass",
+            ])?)
+            .flowers(bind.plants([
+                "BlueFlower",
+                "PinkFlower",
+                "PurpleFlower",
+                "RedFlower",
+                "WhiteFlower",
+            ])?)
+            .shrubs(bind.plants(["Fern", "LeafyPlant", "SavannaBush"])?)
+            .aquatic(bind.plants([
+                "Seagrass",
+                "SeaweedTemperate",
+                "SeaweedTropical",
+                "BullKelp",
+            ])?)
+            .jungle(bind.plants([
+                "JungleFern",
+                "JungleLeafyPlant",
+                "Bamboo",
+            ])?)
+            .dry(bind.plants([
+                "SavannaGrass",
+                "RedSavannaGrass",
+                "DeadBush",
+            ])?)
+            .boreal(bind.plants(["TaigaGrass", "LingonBerry", "Blueberry"])?)
+            .wet(bind.plants(["Reed", "SporeReed", "LushMushroom"])?)
+            .beach(bind.plants(["Seashells", "Coconut"])?)
+            .reef(bind.plants([
+                "StonyCoral",
+                "SoftCoral",
+                "MermaidsFan",
+                "SeaAnemone",
+            ])?)
+            .cactus(cactus)
             .reed(reed)
             .dead_bush(dead_bush)
-            .mushroom(plant("GlowMushroom")?)
+            .mushroom(mushroom)
             .build())
     }
 }
@@ -201,16 +338,14 @@ impl Palette {
             self.snow,
             self.ice,
             self.earth,
-            self.wood,
-            self.leaves,
             self.water,
             self.mushroom,
             self.cactus,
         ]
         .into_iter()
-        .chain(self.ores.iter().copied())
+        .chain(self.trees.iter().flat_map(|b| [b.log, b.leaves, b.frost]))
+        .chain(self.ores.iter().map(|ore| ore.state))
         .chain(self.strata.iter().copied())
-        .chain(self.loose)
         .chain(self.flowers)
         .chain(self.grasses)
         .chain(self.shrubs)

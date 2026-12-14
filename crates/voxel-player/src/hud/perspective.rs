@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use voxel_state::GameState;
+use voxel_core::GameState;
 use voxel_ui::LocalizedText;
 use voxel_ui::theme::popup;
 

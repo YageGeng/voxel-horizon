@@ -5,7 +5,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::PathBuf,
@@ -239,10 +239,7 @@ impl RemoteAvatars {
         action: RemoteActionState,
         tick: Tick,
     ) -> Result<(), String> {
-        use voxel_player::{
-            ArmsOverride, HandSwing, HotbarSelection, Inventory, KnapArms,
-            OffHandTaken,
-        };
+        use voxel_player::{HandSwing, HotbarSelection, Inventory};
         let previous = self.actions.get(&id);
         let equipment_changed = previous.is_none_or(|p| {
             p.main_hand != action.main_hand || p.off_hand != action.off_hand
@@ -276,12 +273,6 @@ impl RemoteAvatars {
             player.insert((
                 Inventory { slots, ..default() },
                 HotbarSelection::default(),
-            ));
-        }
-        if previous.is_none_or(|p| p.knapping != action.knapping) {
-            player.insert((
-                ArmsOverride(action.knapping.then_some(KnapArms::Ready)),
-                OffHandTaken(action.knapping),
             ));
         }
         if let Some(start) = action.swing_tick
@@ -348,46 +339,48 @@ impl RemoteAvatars {
         Ok(())
     }
 
-    /// Applies available selections and schedules one requested digest across all waiters.
-    pub(super) fn apply(
+    /// Convert changed settings only when the selected wire appearance differs.
+    fn preference_update(&mut self, world: &World) -> Option<ControlC2S> {
+        let settings = world.get_resource_ref::<GameSettings>()?;
+        if self.preference.is_some() && !settings.is_changed() {
+            return None;
+        }
+        let saved = &settings.avatar;
+        let pref = PlayerAppearanceWire::builder()
+            .model(saved.model.clone())
+            .texture(saved.texture.clone())
+            .config_values(
+                saved
+                    .configs
+                    .get(&saved.model)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.clone(), ConfigValueWire::Float(*v)))
+                    .collect(),
+            )
+            .build();
+        if self.preference.as_ref() == Some(&pref) {
+            return None;
+        }
+        self.preference = Some(pref.clone());
+        Some(ControlC2S::SetAppearance(pref))
+    }
+
+    /// Apply available selections and pick one missing pack across all waiters.
+    fn apply_pending(
         &mut self,
         world: &mut World,
         players: &HashMap<PlayerId, Entity>,
-        controls: &mut VecDeque<ControlC2S>,
-    ) {
-        if self.cache.is_none() {
-            return;
-        }
-        if let Some(settings) = world.get_resource_ref::<GameSettings>()
-            && (self.preference.is_none() || settings.is_changed())
-        {
-            let saved = &settings.avatar;
-            let pref = PlayerAppearanceWire::builder()
-                .model(saved.model.clone())
-                .texture(saved.texture.clone())
-                .config_values(
-                    saved
-                        .configs
-                        .get(&saved.model)
-                        .into_iter()
-                        .flatten()
-                        .map(|(k, v)| (k.clone(), ConfigValueWire::Float(*v)))
-                        .collect(),
-                )
-                .build();
-            if self.preference.as_ref() != Some(&pref) {
-                self.preference = Some(pref.clone());
-                controls.push_back(ControlC2S::SetAppearance(pref));
-            }
-        }
+    ) -> Option<ControlC2S> {
         if self.pending.is_empty() {
-            return;
+            return None;
         }
         let local = world.resource::<LocalIdentity>().0.clone();
         let local_entity = world
             .query_filtered::<Entity, With<LocalPlayer>>()
             .single(world)
             .ok();
+        let mut request = None;
         self.pending.retain(|id, appearance| {
             let entry = self.entries.get(&appearance.model);
             let missing = entry.filter(|e| !self.ready.contains(&e.pack_hash));
@@ -397,7 +390,7 @@ impl RemoteAvatars {
                 && !self.cache_checks.contains_key(&entry.pack_hash)
             {
                 self.download = Some(Download::from(entry));
-                controls.push_back(ControlC2S::RequestYsmPack {
+                request = Some(ControlC2S::RequestYsmPack {
                     pack_hash: entry.pack_hash,
                 });
             }
@@ -448,6 +441,7 @@ impl RemoteAvatars {
             }
             missing.is_some()
         });
+        request
     }
 
     /// Hands the completed transfer to a worker so hashing and disk writes cannot stall a frame.
@@ -476,6 +470,26 @@ impl RemoteAvatars {
 }
 
 impl super::NetSession {
+    /// Resolve cache hits before selecting a download and preserve the
+    /// ordering between local preferences and requests for remote models.
+    pub(super) fn sync_avatars(
+        &mut self,
+        world: &mut World,
+    ) -> Result<(), String> {
+        self.avatars.poll_tasks(world)?;
+        if self.avatars.cache.is_some() {
+            if let Some(update) = self.avatars.preference_update(world) {
+                self.enqueue_control(update)?;
+            }
+            if let Some(request) =
+                self.avatars.apply_pending(world, &self.players)
+            {
+                self.enqueue_control(request)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Publishes changes after gameplay and animation have both completed their frame.
     pub(in crate::net) fn collect_avatar_actions(
         mut session: ResMut<'_, Self>,
@@ -507,27 +521,63 @@ impl super::NetSession {
         let previous = session.avatars.local_clip.as_ref().map(
             |(name, generation, locked)| (name.as_str(), *generation, *locked),
         );
-        if clip != previous {
+        let animation = (clip != previous).then(|| {
             let name = clip.map(|(name, _, _)| name.to_owned());
-            session
-                .pending_controls
-                .push_back(ControlC2S::TriggerExtraAnim { name, locked });
             session.avatars.local_clip =
                 clip.map(|(name, generation, locked)| {
                     (name.to_owned(), generation, locked)
                 });
-        }
+            ControlC2S::TriggerExtraAnim { name, locked }
+        });
         let start = swing.start();
-        if start != session.avatars.local_swing && start.is_some() {
-            session.pending_controls.push_back(ControlC2S::TriggerSwing);
-        }
+        let swing = (start != session.avatars.local_swing && start.is_some())
+            .then_some(ControlC2S::TriggerSwing);
         session.avatars.local_swing = start;
+        if animation.is_some() || swing.is_some() {
+            session.forward_controls(animation.into_iter().chain(swing));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A settings change can arrive while the previous frame's intents
+    /// still fill the queue, before the gameplay systems run again.
+    #[test]
+    fn appearance_update_retries_the_old_head_before_overflow() {
+        use crate::net::session::NetSession;
+        use voxel_net::{NetServer, ServerEvent, local_pair};
+
+        let (mut server, client) = local_pair(1);
+        let mut session = NetSession::new(Box::new(client), None);
+        let mut world = World::new();
+        world.init_resource::<GameSettings>();
+        session.avatars.cache = Some(PathBuf::new());
+        for _ in 0..512 {
+            session.enqueue_control(ControlC2S::TriggerSwing).unwrap();
+        }
+        session.sync_avatars(&mut world).unwrap();
+        session.sync_avatars(&mut world).unwrap();
+        let mut events = Vec::new();
+        server.poll_events(&mut events);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ServerEvent::Connected(_),
+                ServerEvent::Control {
+                    message: ControlC2S::TriggerSwing,
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(session.pending_controls.len(), 512);
+        assert!(matches!(
+            session.pending_controls.back(),
+            Some(ControlC2S::SetAppearance(_))
+        ));
+    }
 
     /// Rejects overlaps without mutating coverage and bridges out-of-order slices exactly once.
     #[test]

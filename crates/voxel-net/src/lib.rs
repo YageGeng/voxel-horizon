@@ -117,6 +117,14 @@ pub trait NetServer: Send + Sync {
         conn: ConnectionId,
         message: ControlS2C,
     ) -> Result<(), NetError>;
+    /// Borrow a queued message so a full transport need not copy its payload.
+    fn send_control_ref(
+        &mut self,
+        conn: ConnectionId,
+        message: &ControlS2C,
+    ) -> Result<(), NetError> {
+        self.send_control(conn, message.clone())
+    }
     /// Queues an independent bulk transfer.
     fn send_stream(
         &mut self,
@@ -157,6 +165,13 @@ pub trait NetClient: Send + Sync {
     fn poll_events(&mut self, out: &mut Vec<ClientEvent>);
     /// Queues an ordered control message.
     fn send_control(&mut self, message: ControlC2S) -> Result<(), NetError>;
+    /// Keep the pending head owned by the client until the send succeeds.
+    fn send_control_ref(
+        &mut self,
+        message: &ControlC2S,
+    ) -> Result<(), NetError> {
+        self.send_control(message.clone())
+    }
     /// Submits a loss-tolerant update.
     fn send_datagram(&mut self, message: DatagramC2S) -> Result<(), NetError>;
     /// Closes the session with a peer-visible reason.

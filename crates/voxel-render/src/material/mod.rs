@@ -24,7 +24,7 @@ use voxel_block::Layer;
 use crate::lighting::{ColoredLightImage, HeldLightBuffer};
 use crate::water::WaterNormals;
 use crate::water::scene::WaterScene;
-use crate::{BiomeMap, FogBuffer, PACKED_VERTEX, SkyLight};
+use crate::{BiomeMap, FogBuffer, HeightMap, PACKED_VERTEX, SkyLight};
 
 pub use item::ItemSurface;
 
@@ -57,6 +57,9 @@ impl DebugView {
 /// use it: every extra instruction per fragment shows on integrated GPUs under dense foliage.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Reflect, TypedBuilder)]
 pub struct VoxelFeatures {
+    /// Specialize the direct light response without branching per pixel.
+    #[builder(default)]
+    pub terrain: crate::TerrainLighting,
     /// Bright texels of emissive textures glow.
     pub emission: bool,
     /// Custom light follows the view's exposure, which eye adaptation and exposure
@@ -255,6 +258,11 @@ pub struct VoxelExt {
     #[storage(117, read_only)]
     #[builder(default)]
     pub light_volume_params: Handle<ShaderBuffer>,
+    /// A rolling terrain and canopy height texture, shared with the distant surface.
+    #[texture(118)]
+    #[sampler(119)]
+    #[builder(default, setter(strip_option))]
+    pub heights: Option<Handle<Image>>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -327,6 +335,14 @@ impl VoxelExt {
             (features.colored_light, "VOXEL_COLORED_LIGHT"),
             (features.held_light, "VOXEL_HELD_LIGHT"),
             (features.ambient, "VOXEL_AMBIENT"),
+            (
+                features.terrain == crate::TerrainLighting::Lambertian,
+                "VOXEL_LAMBERT",
+            ),
+            (
+                features.terrain == crate::TerrainLighting::Ashikhmin,
+                "VOXEL_ASHIKHMIN",
+            ),
             (features.classic, "VOXEL_CLASSIC"),
         ];
         Self::define(
@@ -393,6 +409,11 @@ impl MaterialExtension for VoxelExt {
             }
             descriptor.vertex.shader_defs.push("EDITABLE_VOXEL".into());
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+        }
+        // Depth, motion vectors and directional shadow maps must bend the
+        // same cutout geometry as the visible pass.
+        if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
+            descriptor.vertex.shader_defs.push("VOXEL_WIND".into());
         }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
@@ -527,6 +548,7 @@ struct VoxelBindings<'a> {
     textures: &'a BlockTextures,
     water: &'a WaterScene,
     biome: &'a BiomeMap,
+    heights: &'a HeightMap,
     fog: &'a FogBuffer,
     sky: &'a SkyLight,
     normals: &'a WaterNormals,
@@ -573,6 +595,7 @@ impl VoxelBindings<'_> {
                 .water_normal(self.normals.0.clone())
                 .paints(textures.paints.clone())
                 .biome(self.biome.image.clone())
+                .heights(self.heights.image.clone())
                 .biome_palette(self.biome.palette.clone())
                 .fluid(textures.fluid_array.clone())
                 .fluid_animations(textures.fluid_animations.clone())
@@ -602,6 +625,7 @@ impl VoxelMaterials {
     ) {
         let water = WaterScene::new(&mut buffers);
         let biome = BiomeMap::new(&mut images);
+        let heights = HeightMap::new(&mut images);
         let fog = FogBuffer::new(&mut buffers);
         let sky = SkyLight::new(&mut buffers);
         let normals = WaterNormals(assets.load(WaterNormals::PATH));
@@ -611,6 +635,7 @@ impl VoxelMaterials {
             .textures(&textures)
             .water(&water)
             .biome(&biome)
+            .heights(&heights)
             .fog(&fog)
             .sky(&sky)
             .normals(&normals)
@@ -620,6 +645,7 @@ impl VoxelMaterials {
         commands.insert_resource(bindings.layers(&mut materials));
         commands.insert_resource(water);
         commands.insert_resource(biome);
+        commands.insert_resource(heights);
         commands.insert_resource(fog);
         commands.insert_resource(sky);
         commands.insert_resource(normals);

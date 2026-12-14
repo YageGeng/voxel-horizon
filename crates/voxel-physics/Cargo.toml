@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 # Internal crates
 voxel-block = { workspace = true }
+voxel-core = { workspace = true }
 
 # Math
 glam = { workspace = true }

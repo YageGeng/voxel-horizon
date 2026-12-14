@@ -1,0 +1,34 @@
+{
+  "hardness": 2,
+  "properties": {
+    "north": [
+      "false",
+      "true"
+    ],
+    "east": [
+      "false",
+      "true"
+    ],
+    "south": [
+      "false",
+      "true"
+    ],
+    "west": [
+      "false",
+      "true"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque",
+  "tints": [
+    [
+      167,
+      145,
+      98
+    ]
+  ],
+  "behaviors": {
+    "connects_to": "horizon:fence_connectable",
+    "collision": "fence"
+  }
+}

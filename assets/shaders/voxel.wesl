@@ -1,5 +1,5 @@
 // Voxel forward fragment shader: samples the block texture array (with
-// per-layer frame animation), hands the result to Bevy's PBR lighting and fogs it.
+// per-layer frame animation), lights terrain and transparent surfaces, then applies fog.
 
 @if(VOXEL_BLEND)
 import voxel_render::water_surface::surface_color;
@@ -11,6 +11,11 @@ import super::water_foam::{FOAM, foam_cover};
 import super::water_refraction::{WaterBed, bed_behind};
 import voxel_render::water_optics::{sky_light, water_light};
 import super::voxel_fog::apply_fog;
+import super::landscape::landscape_color;
+import super::terrain_shadow::terrain_visibility;
+@if(!VOXEL_BLEND && !VOXEL_CLASSIC)
+import super::terrain_light::terrain_lighting;
+import voxel_render::weather_sky::cloud_shadow;
 @if(VOXEL_CLASSIC)
 import super::voxel_fog::fog;
 @if(VOXEL_CLASSIC)
@@ -24,6 +29,8 @@ import super::voxel_sun::{beyond_shadows, daylight, sun_visible};
 import voxel_render::cell_light::{LAMP_COLOR, LightShares, illuminate_cell, lamp_dim, light_shares, relative_exposure};
 @if(VOXEL_HELD_LIGHT)
 import super::voxel_lamp::held_lamp;
+@if(VOXEL_HELD_LIGHT || VOXEL_COLORED_LIGHT)
+import super::voxel_lamp::local_visibility;
 @if(VOXEL_COLORED_LIGHT)
 import super::voxel_lamp::block_light_color;
 import bevy_pbr::render::mesh_view_bindings::{lights, view};
@@ -150,25 +157,35 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     @if(VERTEX_COLORS) {
         // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
         var pigment = in.color.rgb;
+        // Recover the owning voxel before any shading. Normal-axis boundaries
+        // stay exact even on steep slopes across independently meshed chunks.
+        let normal = in.world_normal;
+        let walls = round(in.world_position.xyz) - step(vec3(0.5), normal);
+        let owner = select(floor(in.world_position.xyz), walls, abs(normal) > vec3(0.999));
         if in.biome != 0u {
-            // Integer wall planes belong to the block on their inner side.
-            // Subtract a whole column only after rounding the normal axis;
-            // sub-texel offsets disappear at distant world coordinates.
-            let normal = in.world_normal.xz;
-            let wall = round(in.world_position.xz) - step(vec2<f32>(0.5), normal);
-            let cell = select(in.world_position.xz, wall, abs(normal) > vec2<f32>(0.999));
-            let swatch = biome_color(cell, in.biome);
-            pigment = mix(pigment, swatch.rgb, swatch.a);
+            let swatch = biome_color(owner.xz, in.biome);
+            // Leaves carry a species swatch. Local humidity adds a small
+            // common tint while preserving red maple, golden larch and frost.
+            let strength = select(1.0, 0.11, in.biome == 2u);
+            pigment = mix(pigment, swatch.rgb, swatch.a * strength);
         }
-        // Earth shows beneath the grassy lip on steep banks. Derive its
-        // irregular edge from the tile, so merged quads still repeat per cell.
+        // Unshaded paint carries an authored color for sprites and editable
+        // geometry. The block-scale ramp belongs to lit surfaces only.
+        if in.color.a > 0.5 && in.uv_b.y > 0.0 && !water && (in.biome != 0u || any(in.color.rgb < vec3(0.995))) {
+            pigment = landscape_color(owner, pigment, in.biome == 1u || in.biome == 2u);
+        }
         if in.color.a > 1.5 {
-            let depth = fract(in.uv.y);
-            let lip = 0.18 + 0.31 * texel.g;
-            let soil = vec3<f32>(0.115, 0.069, 0.044) * (0.65 + 1.7 * pigment.g);
-            let cover = 1.0 - smoothstep(lip - 0.06, lip + 0.06, depth);
-            // Bottom faces stay bare soil even when the item tilts in the player's hand.
-            pigment = mix(soil, pigment, select(cover, 0.0, in.color.a > 2.5));
+            let soil = vec3(0.115, 0.069, 0.044) * (0.65 + 1.7 * pigment.g);
+            // Grassy steps carry their full hue down the bank. Steeper cuts
+            // expose real soil layers. A held grass cube keeps a visible lip.
+            if in.color.a > 2.5 {
+                pigment = soil;
+            } else if in.uv_b.y == 0.0 {
+                let lip = 0.18 + 0.31 * texel.g;
+                pigment = mix(pigment, soil, smoothstep(lip - 0.06, lip + 0.06, fract(in.uv.y)));
+            } else {
+                pigment *= vec3(0.93, 0.97, 1.03);
+            }
         }
         modulation *= pigment;
         shaded = in.color.a > 0.5;
@@ -229,9 +246,16 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         pbr_input.diffuse_occlusion *= ambient;
         pbr_input.specular_occlusion *= ambient;
     }
+    // Snow does not create a specular film of water.
+    let wet = sky_light.air.w * (1.0 - sky_light.drift.w) * sky * sky * max(0.0, vertex.world_normal.y);
     var lit: vec3<f32>;
     if shaded {
-        out.color = apply_pbr_lighting(pbr_input);
+        @if(!VOXEL_BLEND && !VOXEL_CLASSIC) {
+            out.color = terrain_lighting(pbr_input, wet);
+        }
+        @else {
+            out.color = apply_pbr_lighting(pbr_input);
+        }
         lit = out.color.rgb;
         @if(VOXEL_FOLIAGE) {
             lit += foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
@@ -245,7 +269,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
         // term gives the rough faces around them. The daylight share is relative to EV 13;
         // the ambient term is already exposed.
         let night = 0.45 * lights.ambient_color.rgb * view.exposure;
-        let day = daylight(in.world_position.xyz) * exposure_scale;
+        let day = daylight(in.world_position.xyz) * exposure_scale * sky_light.beam.rgb;
         if !detailed {
             lit = out.color.rgb * (day + night);
         } else {
@@ -261,20 +285,45 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     // Warm diffuse block light remains visible in shadow and passes through the usual fog and
     // water optics. Water faces keep the model water was tuned under; see `water_light`.
     let albedo = pbr_input.material.base_color.rgb;
+    // The cascade maps handle close edits. Mountain silhouettes still block
+    // the beam when the ridgeline lies well beyond the loaded voxel circle.
+    if lights.n_directional_lights > 0u && sky > 0.1 && in.uv_b.y != 0.0 {
+        let sun = lights.directional_lights[0].direction_to_light;
+        let view_z = (view.view_from_world * in.world_position).z;
+        let visibility = terrain_visibility(in.world_position.xyz, sun, beyond_shadows(view_z));
+        let beam = 0.27 + 0.54 * max(0.0, dot(vertex.world_normal, sun));
+        lit *= 1.0 - (1.0 - visibility) * beam * sky;
+    }
+    // Sunlight reaches outdoor surfaces through the same moving clouds the sky draws.
+    if lights.n_directional_lights > 0u && sky_light.air.z > 0.008 {
+        let sun = lights.directional_lights[0].direction_to_light;
+        let cover = cloud_shadow(in.world_position.xyz, sun);
+        let direct = 0.34 + 0.66 * max(0.0, dot(vertex.world_normal, sun));
+        lit *= mix(vec3(1.0), vec3(cover, cover, mix(cover, 1.0, 0.14)), direct * sky);
+    }
+    if sky_light.air.w > 0.0 && !water {
+        // The upper faces darken with wetness, retaining a cool grazing sheen.
+        let glancing = pow(1.0 - saturate(dot(pbr_input.V, vertex.world_normal)), 4.0);
+        lit = lit * (1.0 - wet * 0.22) + vec3(0.065, 0.085, 0.11) * (wet * glancing * sky_light.daylight);
+    }
     if water {
         out.color = vec4(water_light(lit, albedo, sky, block_light, exposure_scale), out.color.a);
     } else {
         var lamp = vec3(0.0);
+        var visibility = vec2(1.0);
+        @if(VOXEL_HELD_LIGHT || VOXEL_COLORED_LIGHT) {
+            visibility = local_visibility(in.world_position, vertex.world_normal, in.position.xy, pbr_input.is_orthographic);
+        }
         // Most daylit faces have no block light, and skip its color.
         if block_light > 0.0 {
             var lamp_color = LAMP_COLOR;
             @if(VOXEL_COLORED_LIGHT) {
                 lamp_color = block_light_color(in.world_position.xyz, vertex.world_normal);
             }
-            lamp = lamp_color * (block_light * block_light);
+            lamp = lamp_color * (block_light * block_light * visibility.x);
         }
         @if(VOXEL_HELD_LIGHT) {
-            lamp += held_lamp(in.world_position.xyz);
+            lamp += held_lamp(in.world_position.xyz) * visibility.y;
         }
         if detailed {
             lamp *= lamp_dim(sky, sky_light.daylight);

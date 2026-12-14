@@ -1,5 +1,5 @@
 //! Sparse, copy-on-write aquatic attachments in local index order.
-use super::{CellVisual, Chunk};
+use super::Chunk;
 use crate::LocalPos;
 use std::sync::Arc;
 use voxel_block::BlockId;
@@ -23,24 +23,6 @@ impl FromIterator<(LocalPos, BlockId)> for VisualStorage {
 }
 
 impl VisualStorage {
-    /// Accept an existing dense import without retaining an empty volume.
-    pub(super) fn compact(
-        plane: Box<[CellVisual; Chunk::VOLUME]>,
-    ) -> Option<Arc<Self>> {
-        let entries = plane
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(i, v)| match v {
-                CellVisual::Submerged(id) if id != BlockId::AIR => {
-                    Some((i as u16, id))
-                },
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        (!entries.is_empty()).then(|| Arc::new(Self(entries)))
-    }
-
     /// Iterate only live decorations, never a chunk-sized run of empty slots.
     pub fn entries(
         &self,
@@ -58,8 +40,7 @@ impl VisualStorage {
         }
     }
 
-    /// Validate the complete sparse section before publishing it. Saves may
-    /// resolve removed species to air while the wire rejects unknown IDs.
+    /// Require ordered, occupied slots for both disk and network snapshots.
     pub fn decode(
         input: &mut &[u8],
         resolve: impl Fn(u16) -> Option<BlockId>,
@@ -85,10 +66,9 @@ impl VisualStorage {
             }
             last = Some(index);
             let id = resolve(u16::from_le_bytes([a, b]))
+                .filter(|&id| id != BlockId::AIR)
                 .ok_or("unknown underwater sprite")?;
-            if id != BlockId::AIR {
-                entries.push((index, id));
-            }
+            entries.push((index, id));
         }
         *input = tail;
         Ok(Self(entries))
@@ -129,46 +109,48 @@ mod tests {
     use super::*;
     use voxel_block::BlockId;
 
+    /// A saved or replicated sprite must resolve to a real block.
+    #[test]
+    fn air_is_not_an_overlay() {
+        let mut bytes = [1, 0, 3, 0, 4, 0].as_slice();
+        VisualStorage::decode(&mut bytes, |_| Some(BlockId::AIR))
+            .expect_err("air is not a sprite");
+    }
+
     /// Exercise both sides of row boundaries, copy on write and the last-overlay transition.
     #[test]
     fn sparse_edits_preserve_other_instances_and_drop_the_last_plane() {
-        let mut cells = Box::new([CellVisual::Plain; Chunk::VOLUME]);
         let indices = [0, 63, 64, 127, Chunk::VOLUME - 1];
-        for i in indices {
-            cells[i] = CellVisual::Submerged(BlockId(12));
-        }
-        let mut plane = VisualStorage::compact(cells.clone());
-        let original = Arc::clone(plane.as_ref().unwrap());
-        assert!(cells.iter().enumerate().all(|(i, v)| {
-            original
-                .at(LocalPos::from_index(i).unwrap())
-                .map(CellVisual::Submerged)
-                .unwrap_or_default()
-                == *v
-        }));
+        let original =
+            Arc::new(VisualStorage::from_iter(indices.map(|index| {
+                (LocalPos::from_index(index).unwrap(), BlockId(12))
+            })));
+        let mut plane = Some(Arc::clone(&original));
         assert!(original.storage_bytes() < 10000);
         VisualStorage::clear(&mut plane, 1);
         assert!(Arc::ptr_eq(plane.as_ref().unwrap(), &original));
-        for i in indices {
-            VisualStorage::clear(&mut plane, i);
+        for index in indices {
+            VisualStorage::clear(&mut plane, index);
         }
         assert!(plane.is_none());
-        assert!(cells.iter().enumerate().all(|(i, v)| {
-            original
-                .at(LocalPos::from_index(i).unwrap())
-                .map(CellVisual::Submerged)
-                .unwrap_or_default()
-                == *v
-        }));
-        cells.fill(CellVisual::Submerged(BlockId(7)));
-        let dense = VisualStorage::compact(cells.clone()).unwrap();
-        assert_eq!(dense.storage_bytes(), size_of_val(&*cells));
-        assert!(cells.iter().enumerate().all(|(i, v)| {
-            dense
-                .at(LocalPos::from_index(i).unwrap())
-                .map(CellVisual::Submerged)
-                .unwrap_or_default()
-                == *v
-        }));
+        for index in 0..Chunk::VOLUME {
+            assert_eq!(
+                original.at(LocalPos::from_index(index).unwrap()),
+                indices.contains(&index).then_some(BlockId(12))
+            );
+        }
+        let dense =
+            VisualStorage::from_iter((0..Chunk::VOLUME).map(|index| {
+                (LocalPos::from_index(index).unwrap(), BlockId(7))
+            }));
+        assert_eq!(
+            dense.storage_bytes(),
+            Chunk::VOLUME * size_of::<(u16, BlockId)>()
+        );
+        assert!(
+            (0..Chunk::VOLUME)
+                .all(|index| dense.at(LocalPos::from_index(index).unwrap())
+                    == Some(BlockId(7)))
+        );
     }
 }

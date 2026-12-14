@@ -21,6 +21,8 @@ mod streaming;
 mod task;
 mod tick;
 mod unload;
+mod weather;
+pub use weather::{Forecast, ForecastStamp, WeatherSimulation, WeatherZone};
 
 use std::sync::Arc;
 
@@ -28,7 +30,7 @@ use bevy::prelude::*;
 use voxel_assets::{Blocks, WorldgenSettings};
 use voxel_block::BlockId;
 use voxel_chunk::Chunk;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use fluid::FluidTicks;
 
@@ -57,7 +59,9 @@ pub use stats::StreamingStats;
 pub use task::TaskOutcome;
 // Terrain is native. Cancellation only coordinates the integrated server and UI.
 pub use generate::WorldPreparation;
-pub use voxel_worldgen::{WaterBody, WorldgenConfig};
+pub use voxel_worldgen::{
+    Canopy, DistantTile, DistantTree, WaterBody, WorldgenConfig,
+};
 
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -78,11 +82,16 @@ pub struct VoxelWorldPlugin;
 impl Plugin for VoxelWorldPlugin {
     /// Installs terrain compilation, world lifecycle systems and chunk streaming.
     fn build(&self, app: &mut App) {
+        voxel_core::DayTime::configure(app);
+        app.init_resource::<voxel_core::DayTime>();
         if !app.is_plugin_added::<DropSimPlugin>() {
             app.add_plugins(DropSimPlugin);
         }
-        app.init_state::<GameState>()
-            .add_message::<ChunkEdited>()
+        // Content loading installs this state first in a full client.
+        if !app.world().contains_resource::<State<GameState>>() {
+            app.init_state::<GameState>();
+        }
+        app.add_message::<ChunkEdited>()
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
             .init_resource::<biomes::BiomeJobs>()
@@ -92,6 +101,7 @@ impl Plugin for VoxelWorldPlugin {
             .init_resource::<FluidTicks>()
             .init_resource::<ChunkPlanner>()
             .init_resource::<StreamingStats>()
+            .init_resource::<WeatherSimulation>()
             .add_observer(WorldSave::save)
             .add_observer(save::WorldEntities::save)
             .configure_sets(
@@ -129,6 +139,7 @@ impl Plugin for VoxelWorldPlugin {
                 OnExit(GameState::InGame),
                 (
                     ChunkMap::leave,
+                    WeatherSimulation::leave,
                     (Chests::clear, Furnaces::clear, FluidTicks::clear),
                 )
                     .chain(),

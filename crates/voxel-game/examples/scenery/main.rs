@@ -15,10 +15,10 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use voxel_avatar::HidePlayerAvatar;
 use voxel_block::BlockId;
+use voxel_core::{DayTime, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::{PlayerSet, SpectatorCamera};
 use voxel_render::{ShaderOptions, ShaderProfile};
-use voxel_state::{DayTime, WorldSeed};
 use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelWorld};
 
 /// Output directory for screenshots.

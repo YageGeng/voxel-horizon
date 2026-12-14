@@ -38,6 +38,7 @@ voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-avatar = { workspace = true }
 voxel-chunk = { workspace = true }
+voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
 voxel-net = { workspace = true }
 voxel-particles = { workspace = true }
@@ -47,7 +48,6 @@ voxel-protocol = { workspace = true }
 voxel-render = { workspace = true }
 voxel-scene = { workspace = true }
 voxel-server = { workspace = true }
-voxel-state = { workspace = true }
 voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
 

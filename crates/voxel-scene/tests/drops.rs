@@ -10,10 +10,10 @@ use std::{sync::Arc, time::Duration};
 use voxel_assets::{Blocks, Items};
 use voxel_block::{BlockId, Face, ItemDisplay};
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_core::GameState;
 use voxel_inventory::{Container, ItemStack};
 use voxel_render::{ItemSurface, VoxelMaterial, VoxelMaterials};
 use voxel_scene::DroppedItemPlugin;
-use voxel_state::GameState;
 use voxel_world::{ChunkCoord, ChunkData, ChunkMap, DroppedItem};
 
 /// Builds an air chunk with an entire slab layer immediately beneath its test bodies.

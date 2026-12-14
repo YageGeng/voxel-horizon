@@ -109,7 +109,7 @@ impl BlockActions<'_, '_> {
         if self.clock.elapsed().saturating_sub(attempt.started_at)
             < attempt
                 .required_duration
-                .saturating_sub(Duration::from_millis(50))
+                .saturating_sub(voxel_core::DayTime::TICK)
         {
             return false;
         }

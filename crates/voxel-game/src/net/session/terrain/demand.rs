@@ -99,20 +99,27 @@ impl NetSession {
             });
         let center = ChunkPos::from_world(position.floor().as_ivec3()).0;
         let keys = session.terrain.requests.next(center, yaw, time.elapsed());
-        if !keys.is_empty()
-            && session
-                .client
-                .send_control(ControlC2S::RequestColumns {
-                    epoch,
-                    keys: keys.clone(),
-                })
-                .is_err()
-        {
-            let demand = &mut session.terrain.requests;
-            for key in keys {
-                demand.outstanding.remove(&IVec2::from_array(key));
-            }
-            demand.view = None;
+        if keys.is_empty() {
+            return;
+        }
+        let request = ControlC2S::RequestColumns { epoch, keys };
+        match session.client.send_control_ref(&request) {
+            Ok(()) => {},
+            Err(voxel_net::NetError::Full) => {
+                // Hints depend on the current view. Replan on the next
+                // frame instead of queuing stale demand ahead of gameplay.
+                if let ControlC2S::RequestColumns { keys, .. } = request {
+                    let demand = &mut session.terrain.requests;
+                    for key in keys {
+                        demand.outstanding.remove(&IVec2::from_array(key));
+                    }
+                    demand.view = None;
+                }
+            },
+            Err(error) => {
+                tracing::warn!("could not request terrain columns: {error}");
+                session.client.disconnect(error.to_string());
+            },
         }
     }
 }

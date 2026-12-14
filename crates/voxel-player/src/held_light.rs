@@ -13,15 +13,15 @@ impl Inventory {
     const HELD_LIGHT_DROP: f32 = 0.7;
 
     /// Writes what the hands hold into [`HeldLight`], from the player's chest height in
-    /// every view, never from a camera behind the player. Runs after transforms propagate,
-    /// so the light starts where the player is drawn this frame.
+    /// every view. The local player is a world root. Read the interpolated transform
+    /// before propagation so this frame's point shadow can follow that same position.
     pub(crate) fn publish_held_light(
         items: Res<'_, Items>,
         blocks: Res<'_, Blocks>,
         player: Single<
             '_,
             '_,
-            (&Self, &HotbarSelection, &GlobalTransform),
+            (&Self, &HotbarSelection, &Transform),
             With<LocalPlayer>,
         >,
         mut light: ResMut<'_, HeldLight>,
@@ -42,7 +42,7 @@ impl Inventory {
         // Hands without light leave the buffer alone however the player moves.
         let held = if main.level > 0. || off.level > 0. {
             HeldLight {
-                origin: transform.translation()
+                origin: transform.translation
                     + Vec3::Y * (Player::EYE_HEIGHT - Self::HELD_LIGHT_DROP),
                 main,
                 off,

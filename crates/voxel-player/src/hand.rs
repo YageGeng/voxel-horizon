@@ -1,4 +1,4 @@
-//! Gameplay state for hand actions, gestures and knapping.
+//! Gameplay state for hand actions and gestures.
 
 use std::time::Duration;
 
@@ -14,28 +14,6 @@ pub enum Hand {
     /// The left hand, holding the off-hand slot.
     Off,
 }
-
-/// The arms' knapping action, which takes both hands over every other action.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum KnapArms {
-    /// Holding the core and the hammerstone ready.
-    Ready,
-    /// A blow (strike or recoil), `phase` from 0 to 1.
-    Blow {
-        /// How far through the blow.
-        phase: f32,
-    },
-}
-
-/// Another system's hold on the arms, such as knapping. It changes every frame of a blow,
-/// so held models do not watch it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-pub struct ArmsOverride(pub Option<KnapArms>);
-
-/// Whether something else, such as a flake being knapped, takes the off hand's place, so its
-/// item model gives way.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Component)]
-pub struct OffHandTaken(pub bool);
 
 /// The hand's visual swing, independent of block hardness; every view sees the same one.
 #[derive(Default, Component)]

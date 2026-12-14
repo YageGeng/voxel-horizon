@@ -19,9 +19,8 @@ pub enum GeneratorVersion {
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct WorldgenConfig {
-    /// An omitted version selects regional terrain; unsupported versions fail while loading the pack.
+    /// Terrain algorithm required by this pack.
     #[builder(default)]
-    #[serde(default)]
     pub generator_version: GeneratorVersion,
     /// World seed.
     pub seed: i32,
@@ -140,6 +139,14 @@ pub struct Stratum {
     pub thickness: std::num::NonZeroU8,
 }
 
+/// Independent inventory and terrain identities for a species.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TreeBlocks {
+    pub log: ResourceLocation,
+    pub leaves: ResourceLocation,
+}
+
 /// Block ids for each terrain role.
 #[derive(Clone, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -149,9 +156,6 @@ pub struct WorldgenBlocks {
     /// Species variants on the optional ground-cover block.
     #[builder(default)]
     pub flora: Option<ResourceLocation>,
-    /// Loose rock, flint and branches, in that order.
-    #[builder(default)]
-    pub pickups: Option<[ResourceLocation; 3]>,
     /// Soil under grass.
     pub dirt: ResourceLocation,
     /// Bedrock-free underground filler.
@@ -167,10 +171,10 @@ pub struct WorldgenBlocks {
     /// Optional solid glacial material. Minimal packs can reuse snow.
     #[builder(default)]
     pub ice: Option<ResourceLocation>,
-    /// Tree trunk (default state, vertical).
-    pub log: ResourceLocation,
-    /// Tree canopy.
-    pub leaves: ResourceLocation,
+    /// Each species needs a distinct trunk and leaf block whenever trees are enabled.
+    #[builder(default)]
+    #[serde(default)]
+    pub woodland: std::collections::BTreeMap<String, TreeBlocks>,
     /// Block for still water, required when a sea level is configured.
     #[builder(default, setter(strip_option))]
     pub water: Option<ResourceLocation>,
@@ -178,7 +182,7 @@ pub struct WorldgenBlocks {
 
 #[cfg(test)]
 mod tests {
-    use super::{GeneratorVersion, WorldgenConfig};
+    use super::WorldgenConfig;
     use voxel_block::FromJson;
 
     /// Excessive spatial frequencies must name the offending pack setting.
@@ -219,17 +223,29 @@ mod tests {
         }
     }
 
-    /// Unversioned packs select the current generator; retired and future versions report an error.
+    /// Reject retired terrain fields and require the generator selected by the pack.
     #[test]
     fn generation_version_is_checked_on_load() {
         let mut pack: serde_json::Value = serde_json::from_str(include_str!(
             "../../../assets/content/data/horizon/worldgen/settings.json"
         ))
         .unwrap();
+        let mut obsolete = pack.clone();
+        obsolete["blocks"]["pickups"] =
+            serde_json::json!(["rock", "fallen_branch"]);
+        assert!(
+            serde_json::from_value::<WorldgenConfig>(obsolete)
+                .unwrap_err()
+                .to_string()
+                .contains("pickups")
+        );
         pack.as_object_mut().unwrap().remove("generator_version");
-        let config =
-            serde_json::from_value::<WorldgenConfig>(pack.clone()).unwrap();
-        assert_eq!(config.generator_version, GeneratorVersion::Regional);
+        assert!(
+            serde_json::from_value::<WorldgenConfig>(pack.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("generator_version")
+        );
         for version in ["v1", "v2", "v3", "veloren"] {
             pack["generator_version"] = version.into();
             let err = serde_json::from_value::<WorldgenConfig>(pack.clone())

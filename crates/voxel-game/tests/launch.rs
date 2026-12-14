@@ -14,10 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 use voxel_assets::VoxelAssetsPlugin;
+use voxel_core::{GameState, WorldSeed};
 use voxel_game::LaunchOptions;
 use voxel_player::{Inventory, LocalPlayer, VoxelPlayerPlugin};
 use voxel_scene::{DroppedItemPlugin, FaceCulling, TerrainOrder};
-use voxel_state::{GameState, WorldSeed};
 use voxel_ui::LocalizedText;
 use voxel_world::{ChunkMap, Generator, SaveRoot, WorldSave};
 

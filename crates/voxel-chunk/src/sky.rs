@@ -11,6 +11,7 @@ use crate::{Chunk, ChunkPos, LocalPos};
 #[derive(Clone, Debug)]
 pub struct SkyHeights {
     heights: [i16; Self::AREA],
+    rain: [i16; Self::AREA],
     bounds: [i16; 2],
 }
 
@@ -37,6 +38,12 @@ impl SkyHeights {
         i32::from(self.heights[local.index() % Self::AREA])
     }
 
+    /// First dry surface for precipitation. Transparent roofs and water can
+    /// stop a raindrop without blocking skylight.
+    pub fn rain_height(&self, local: LocalPos) -> i32 {
+        i32::from(self.rain[local.index() % Self::AREA])
+    }
+
     /// Rescans one edited ray, preserving in-flight snapshots when its height changes.
     pub fn rescan(
         self: &mut Arc<Self>,
@@ -45,9 +52,11 @@ impl SkyHeights {
     ) -> i32 {
         let row = local.index() % Self::AREA;
         let old = self.heights[row];
-        let (new, _) = scan.height(row);
-        if old != new {
+        let (ray, _) = scan.height(row);
+        let new = ray.light;
+        if old != new || self.rain[row] != ray.rain {
             let column = Arc::make_mut(self);
+            column.rain[row] = ray.rain;
             column.heights[row] = new;
             let [lo, hi] = column.bounds;
             // Only losing a previous extreme requires inspecting the rest of the column.
@@ -62,6 +71,13 @@ impl SkyHeights {
     }
 }
 
+/// The same interfaces answer two different questions during a single descent.
+#[derive(Clone, Copy)]
+struct Ray {
+    light: i16,
+    rain: i16,
+}
+
 /// Top-down visibility against one complete stack, with layers ordered bottom first.
 pub struct SkyScan<'a> {
     /// Includes every in-world layer so missing terrain cannot be mistaken for sky.
@@ -74,9 +90,27 @@ impl SkyScan<'_> {
     /// Number of chunk layers in the world.
     pub const LAYERS: usize = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) as usize;
 
-    /// Finds the highest closed downward boundary, returning its height and the number of inspected interfaces.
-    fn height(&self, row: usize) -> (i16, usize) {
+    /// Record the first solid or fluid surface, then continue to the highest
+    /// closed optical boundary. The incremental budget charges each interface once.
+    fn height(&self, row: usize) -> (Ray, usize) {
         let mut work = 0;
+        let mut roof = None;
+        let catches_rain = |id| {
+            let state = self.registry.state(id);
+            state.solid
+                || state.fluid.is_some()
+                || self.registry.block_of(id).view_medium
+                    == voxel_block::ViewMedium::Water
+        };
+        let finish = |light: i32, roof: Option<i32>, work| {
+            (
+                Ray {
+                    light: light as i16,
+                    rain: roof.unwrap_or(light) as i16,
+                },
+                work,
+            )
+        };
         let mut above = BlockId::AIR;
         let mut top = ChunkPos::MAX_Y * Chunk::SIZE;
         let blocked = |a, b| {
@@ -100,11 +134,14 @@ impl SkyScan<'_> {
             previous = Some((chunk, above));
             if let Some(id) = chunk.uniform() {
                 work += 1;
+                if roof.is_none() && id != BlockId::AIR && catches_rain(id) {
+                    roof = Some(top);
+                }
                 if blocked(above, id) {
-                    return (top as i16, work);
+                    return finish(top, roof, work);
                 }
                 if id != BlockId::AIR && blocked(id, id) {
-                    return ((top - 1) as i16, work + 1);
+                    return finish(top - 1, roof, work + 1);
                 }
                 work += usize::from(id != BlockId::AIR);
                 above = id;
@@ -113,9 +150,15 @@ impl SkyScan<'_> {
                     let id = chunk.at_index(
                         row + y.cast_unsigned() as usize * SkyHeights::AREA,
                     );
+                    let surface = top - Chunk::SIZE + y + 1;
+                    if roof.is_none() && id != BlockId::AIR && catches_rain(id)
+                    {
+                        roof = Some(surface);
+                    }
                     if blocked(above, id) {
-                        return (
-                            (top - Chunk::SIZE + y + 1) as i16,
+                        return finish(
+                            surface,
+                            roof,
                             work + (Chunk::SIZE - y).cast_unsigned() as usize,
                         );
                     }
@@ -125,17 +168,27 @@ impl SkyScan<'_> {
             }
             top -= Chunk::SIZE;
         }
-        (SkyHeights::BOTTOM as i16, work)
+        finish(SkyHeights::BOTTOM, roof, work)
     }
 }
 
 impl From<&SkyScan<'_>> for SkyHeights {
     /// Bakes the full map once when the streamed stack becomes available.
     fn from(scan: &SkyScan<'_>) -> Self {
-        let heights = std::array::from_fn(|row| scan.height(row).0);
+        let rays: [Ray; Self::AREA] =
+            std::array::from_fn(|row| scan.height(row).0);
+        rays.into()
+    }
+}
+
+impl From<[Ray; SkyHeights::AREA]> for SkyHeights {
+    /// Keep direct light contiguous for mesh workers, and the rain map beside it.
+    fn from(rays: [Ray; Self::AREA]) -> Self {
+        let heights = rays.map(|ray| ray.light);
         Self {
             bounds: Self::bounds(&heights),
             heights,
+            rain: rays.map(|ray| ray.rain),
         }
     }
 }
@@ -143,7 +196,7 @@ impl From<&SkyScan<'_>> for SkyHeights {
 /// Partial column retained between streaming updates until every ray is known.
 #[derive(Default)]
 pub struct SkyBake {
-    rays: Vec<i16>,
+    rays: Vec<Ray>,
 }
 
 impl SkyBake {
@@ -164,13 +217,10 @@ impl SkyBake {
         if self.rays.len() < SkyHeights::AREA {
             return None;
         }
-        let heights = std::mem::take(&mut self.rays)
+        let rays: [Ray; SkyHeights::AREA] = std::mem::take(&mut self.rays)
             .try_into()
-            .expect("one height per ray");
-        Some(SkyHeights {
-            bounds: SkyHeights::bounds(&heights),
-            heights,
-        })
+            .unwrap_or_else(|_| unreachable!("one height per ray"));
+        Some(rays.into())
     }
 
     /// Refreshes an already scanned ray; future rows will read the new voxel data directly.

@@ -10,11 +10,11 @@ use std::sync::Arc;
 use voxel_assets::Blocks;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
+use voxel_core::GameState;
 use voxel_inventory::{
     Container, ContainerMenu, Item, ItemFilter, ItemStack, MenuSlot, QuickMove,
     Route, Section, SectionKind,
 };
-use voxel_state::GameState;
 use voxel_world::{
     BlockEntityId, Chests, ChunkData, ChunkMap, DroppedItem, EditError,
     Generator, VoxelWorld,

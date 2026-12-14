@@ -17,10 +17,10 @@ use bevy::{
     window::{PresentMode, PrimaryWindow},
     winit::WinitSettings,
 };
+use voxel_core::{GameState, WorldSeed};
 use voxel_game::GamePlugin;
 use voxel_player::PlayerSet;
 use voxel_render::ShaderProfile;
-use voxel_state::{GameState, WorldSeed};
 
 /// Records raw wall-clock frame intervals or an independently acknowledged capture sequence.
 #[derive(Resource)]

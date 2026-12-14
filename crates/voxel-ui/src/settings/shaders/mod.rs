@@ -218,15 +218,10 @@ mod tests {
     #[test]
     fn matching_another_profile_stays_custom() {
         let mut settings = on(ShaderPreset::High);
-        // Everything that separates high from ultra.
-        for (option, value) in [
-            (ShaderOption::LightShafts, OptionValue::Index(3)),
-            (ShaderOption::WaterReflections, OptionValue::Index(2)),
-            (ShaderOption::Occlusion, OptionValue::Index(2)),
-            (ShaderOption::SoftShadows, OptionValue::Index(3)),
-            (ShaderOption::ColoredLight, OptionValue::Index(2)),
-        ] {
-            settings.edit(ShaderProfile::High, option, value);
+        // Edit the whole catalog, including the independent cloud and distance choices.
+        let target = ShaderProfile::Ultra.options();
+        for option in ShaderOption::ALL {
+            settings.edit(ShaderProfile::High, option, option.get(&target));
         }
         assert!(settings.custom);
         assert_eq!(settings.preset, ShaderPreset::High);

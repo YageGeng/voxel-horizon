@@ -239,6 +239,38 @@ fn bounded_local_close() {
     assert!(events.is_empty());
 }
 
+/// A full channel short-circuits encoding. When a permit is available an
+/// invalid request must release it so the next valid action can proceed.
+#[test]
+fn local_client_reserves_capacity_before_encoding() {
+    let (mut server, mut client) = local_pair(1);
+    client.send_control(ControlC2S::TriggerSwing).unwrap();
+    let request = ControlC2S::RequestColumns {
+        epoch: ChunkEpoch(7),
+        keys: Vec::new(),
+    };
+    assert!(matches!(
+        client.send_control(request.clone()),
+        Err(NetError::Full)
+    ));
+    let mut events = Vec::new();
+    server.poll_events(&mut events);
+    assert!(matches!(
+        client.send_control(request),
+        Err(NetError::Protocol(_))
+    ));
+    client.send_control(ControlC2S::CancelMining).unwrap();
+    events.clear();
+    server.poll_events(&mut events);
+    assert!(matches!(
+        events.as_slice(),
+        [ServerEvent::Control {
+            message: ControlC2S::CancelMining,
+            ..
+        }]
+    ));
+}
+
 /// An initial terrain burst cannot delay a control message beyond the next client poll.
 #[test]
 fn local_terrain_leaves_room_for_gameplay() {

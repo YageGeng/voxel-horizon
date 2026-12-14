@@ -12,13 +12,12 @@ voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
-voxel-core = { workspace = true }
+voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
 voxel-particles = { workspace = true }
 voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
 voxel-scene = { workspace = true }
-voxel-state = { workspace = true }
 voxel-ui = { workspace = true }
 voxel-world = { workspace = true }
 

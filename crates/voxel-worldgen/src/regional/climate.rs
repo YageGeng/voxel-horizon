@@ -10,7 +10,10 @@ pub(super) struct Climate {
     pub temperature: f32,
     pub moisture: f32,
     pub altitude: f32,
+    /// Regional gradient used to place whole habitats.
     pub slope: f32,
+    /// Individual scarps and soil-bearing ledges within that habitat.
+    pub face_slope: f32,
     pub hardness: f32,
     pub bank: f32,
 }
@@ -41,7 +44,6 @@ impl Climate {
     // Altitudes, depth and the snow-line offset use blocks. Slopes use rise over run.
     // Climate and hardness bands use the normalized fields in the regional sampler.
     // Jitter the shared sites, never the individual block decisions.
-    pub(super) const SITE_SPACING: i64 = 8;
     const EDGE_SCALE: f64 = 48.;
     const PATCH_WEIGHT: f32 = 0.42;
     const DEEP_WATER: Band = Band(18., 38.);
@@ -83,7 +85,7 @@ impl Climate {
     /// block breaks up grid lines while leaving a connected core to every patch.
     /// Return the unshifted anchor so climate samples are shared across tile seams.
     pub(super) fn land_site(seed: i32, world: I64Vec2) -> I64Vec2 {
-        let spacing = I64Vec2::splat(Self::SITE_SPACING);
+        let spacing = I64Vec2::splat(super::SITE_SPACING);
         let base = world.div_euclid(spacing);
         // Classify a 2x2 patch at its center, in half-block units. This removes
         // single-cell tips at Voronoi junctions, including at negative coordinates.
@@ -226,6 +228,7 @@ mod tests {
             .moisture(moisture)
             .altitude(82.)
             .slope(0.08)
+            .face_slope(0.08)
             .hardness(0.55)
             .bank(0.)
             .build()

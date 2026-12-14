@@ -1,4 +1,4 @@
-//! Loading `settings.toml` written by an older version or edited by hand.
+//! Loading a hand-edited `settings.toml`.
 //!
 //! The settings plugin reads the file from the user's config directory, which only the
 //! environment chooses. The parent test therefore re-runs this binary with a private
@@ -9,24 +9,34 @@ use std::process::Command;
 
 use bevy::prelude::*;
 use voxel_game::SavedSettings;
-use voxel_render::{AntiAliasing, ShadowMapSize};
+use voxel_render::{
+    AntiAliasing, CloudQuality, HorizonDistance, ShadowMapSize, TerrainLighting,
+};
 use voxel_ui::{GameSettings, ShaderPreset};
 
 /// Marks the re-run child process and names its config directory.
 const CHILD: &str = "VOXEL_SETTINGS_FILE_CHILD";
 
-/// A file from before shader presets, plus a hand-edited custom preset with a NaN.
+/// A custom shader preset with a non-finite bloom value.
 const FILE: &str = r#"[game]
-graphics = "High"
 fov = 70.0
 render_distance = 8
 
 [game.shaders]
+enabled = true
 preset = "Low"
 custom = true
 
 [game.shaders.options.post]
 bloom = nan
+
+[game.shaders.options.lighting]
+terrain = "Ashikhmin"
+local_shadows = true
+
+[game.shaders.options.atmosphere]
+clouds = "High"
+horizon = "Long"
 
 [game.avatar]
 model = "pack/jk.zip"
@@ -35,10 +45,9 @@ model = "pack/jk.zip"
 "v.roaming.red_bow_headdress" = 0.0
 "#;
 
-/// The old `graphics` key is ignored, other preferences survive, and the custom preset loads
-/// with its NaN repaired.
+/// Keep valid hand-edited preferences and repair non-finite values.
 #[test]
-fn hand_edited_and_legacy_files_load() {
+fn hand_edited_settings_load() {
     let config = std::env::temp_dir()
         .join(format!("voxel-settings-file-{}", std::process::id()));
     let status = Command::new(std::env::current_exe().unwrap())
@@ -56,10 +65,10 @@ fn hand_edited_and_legacy_files_load() {
     assert!(status.success(), "child test failed: {status}");
 }
 
-/// The child half of [`hand_edited_and_legacy_files_load`]; does nothing unless its parent
+/// The child half of [`hand_edited_settings_load`]; does nothing unless its parent
 /// set a private config directory.
 #[test]
-#[ignore = "runs inside hand_edited_and_legacy_files_load's private config directory"]
+#[ignore = "runs inside hand_edited_settings_load's private config directory"]
 fn load_in_private_config() {
     let Some(config) = std::env::var_os(CHILD).map(PathBuf::from) else {
         return;
@@ -78,15 +87,18 @@ fn load_in_private_config() {
     assert_eq!(settings.render_distance, 8);
     assert_eq!(settings.shaders.preset, ShaderPreset::Low);
     assert!(settings.shaders.custom);
-    // Files from before the shaders switch keep shaders on.
     assert!(settings.shaders.enabled);
     let bloom = settings.shaders.options.post.bloom;
     assert!((0.0..=1.0).contains(&bloom), "bloom {bloom}");
-    // Keys the file leaves out take the cheapest values, so options added by later versions
-    // never put costly effects on a hand-tuned low preset.
+    // Omitted shader options keep the low preset inexpensive.
     let options = &settings.shaders.options;
     assert_eq!(options.post.anti_aliasing, AntiAliasing::Off);
     assert!(!options.lighting.emission);
+    assert_eq!(options.lighting.terrain, TerrainLighting::Ashikhmin);
+    assert_eq!(options.features().terrain, TerrainLighting::Ashikhmin);
+    assert!(options.lighting.local_shadows);
+    assert_eq!(options.atmosphere.clouds, CloudQuality::High);
+    assert_eq!(options.atmosphere.horizon, HorizonDistance::Long);
     assert_eq!(options.shadows.map_size, ShadowMapSize::S1024);
     // The player model and its per-model config values; the texture was left out.
     let avatar = &settings.avatar;

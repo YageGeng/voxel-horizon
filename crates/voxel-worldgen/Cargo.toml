@@ -10,6 +10,7 @@ workspace = true
 # Internal crates
 voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
+voxel-core = { workspace = true }
 
 # Math
 glam = { workspace = true }

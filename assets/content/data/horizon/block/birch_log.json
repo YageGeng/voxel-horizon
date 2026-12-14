@@ -4,9 +4,22 @@
     "axis": [
       "y",
       "x",
-      "z"
+      "z",
+      "natural"
     ]
   },
   "solid": true,
-  "render_layer": "opaque"
+  "render_layer": "opaque",
+  "tints": [
+    [
+      212,
+      198,
+      167
+    ],
+    [
+      236,
+      213,
+      160
+    ]
+  ]
 }

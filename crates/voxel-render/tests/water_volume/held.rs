@@ -21,6 +21,30 @@ impl Scene {
         scene
     }
 
+    /// Enable the production cubemap path without combining the two readback targets.
+    pub(super) fn local_shadows(
+        &mut self,
+        colored: voxel_render::ColoredLight,
+    ) {
+        let mut options = voxel_render::ShaderProfile::Low.options();
+        options.lighting.ambient = true;
+        options.lighting.held_light = true;
+        options.lighting.local_shadows = true;
+        options.lighting.colored_light = colored;
+        options.post.render_scale = 1.;
+        self.app
+            .world_mut()
+            .entity_mut(self.views.first().expect("shadow reference view").1)
+            .insert(bevy::camera::ShadowLodOrigin);
+        self.app
+            .insert_resource(State::new(GameState::InGame))
+            .insert_resource(options)
+            .insert_resource(voxel_core::DayTime {
+                ticks: 0,
+                advance: false,
+            });
+    }
+
     /// Holds `main` in the main hand at `origin`.
     fn hold(&mut self, origin: Vec3, main: HandLight) {
         self.app.insert_resource(HeldLight {
@@ -78,4 +102,44 @@ fn unlit_hands_match_held_light_off() {
             .fold(0., f32::max);
         assert!(worst < 1e-3, "{view}: pixels differ by up to {worst}");
     }
+}
+
+/// A cubemap occluder between the hand and a cave floor shadows the latter
+/// without hiding it from the camera. Dropping the torch releases the map.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn local_shadow_follows_the_held_source() {
+    let mut scene = Scene::held();
+    scene.local_shadows(voxel_render::ColoredLight::Off);
+    let near = Vec3::new(-1.2, 2., POINT.z);
+    let far = Vec3::new(1.2, 2., POINT.z);
+    scene.hold(far, TORCH);
+    let open = scene.ground("unobstructed point light", &[POINT]);
+    scene.spawn_unlit(
+        Color::BLACK,
+        Vec3::new(0.2, 3., 4.),
+        Vec3::new(0., 1.5, POINT.z),
+    );
+    let hidden = scene.ground("lamp behind a wall", &[POINT]);
+    scene.hold(near, TORCH);
+    let moved = scene.ground("lamp moves around the wall", &[POINT]);
+    for (((view, clear), (_, blocked)), (_, lit)) in
+        open.iter().zip(hidden).zip(moved)
+    {
+        let clear = clear[0].element_sum();
+        let blocked = blocked[0].element_sum();
+        let lit = lit[0].element_sum();
+        assert!(
+            clear > 0.2 && blocked < clear * 0.35 && lit > clear,
+            "{view}: unobstructed {clear}, blocked {blocked}, moved {lit}"
+        );
+    }
+    let count = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&PointLight>().iter(world).count()
+    };
+    assert_eq!(count(&mut scene.app), 1);
+    scene.hold(near, HandLight::default());
+    scene.app.update();
+    assert_eq!(count(&mut scene.app), 0);
 }

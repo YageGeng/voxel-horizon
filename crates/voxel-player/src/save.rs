@@ -8,12 +8,13 @@ use voxel_assets::Items;
 use voxel_world::{ItemNames, SaveWorld, SavedSlot, SavedStack, WorldSave};
 
 use crate::{
-    HotbarSelection, Inventory, Knapping, LocalIdentity, LocalPlayer, Look,
-    PhysicsPos, Player, PlayerIdentity, PlayerView, Velocity, ViewToRestore,
+    HotbarSelection, Inventory, LocalIdentity, LocalPlayer, Look, PhysicsPos,
+    Player, PlayerIdentity, PlayerView, Velocity, ViewToRestore,
 };
 
 /// The player as saved. As a resource, it places a returning player at spawn.
 #[derive(Clone, Debug, Deserialize, Resource, Serialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SavedPlayer {
     /// Feet position.
     position: [f32; 3],
@@ -24,20 +25,15 @@ pub(crate) struct SavedPlayer {
     /// View rotation up and down.
     pitch: f32,
     /// Whether the camera follows from behind.
-    #[serde(default)]
     rear_view: bool,
     /// Selected hotbar slot.
-    #[serde(default)]
     hotbar: usize,
     /// Occupied inventory slots.
-    #[serde(default)]
     inventory: Vec<SavedSlot>,
     /// The stack an open menu's pointer carried, which returns to the bag on load.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[builder(default)]
     carried: Option<SavedStack>,
     /// Occupied crafting grid cells of an open menu, which return to the bag on load.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[builder(default)]
     crafting: Vec<SavedSlot>,
 }
@@ -50,7 +46,6 @@ type PlayerSnapshot<'a> = (
     &'a Look,
     &'a Inventory,
     &'a HotbarSelection,
-    &'a Knapping,
     Has<LocalPlayer>,
 );
 
@@ -103,38 +98,23 @@ impl SavedPlayer {
             return;
         };
         let names = ItemNames(&items.0);
-        for (entity, id, pos, velocity, look, bag, hotbar, knapping, local) in
+        for (entity, id, pos, velocity, look, bag, hotbar, local) in
             &record.players
         {
-            // Only the local player's record follows the client camera. Knapping stores
-            // the pitch from before it took over the eyes.
+            // Only the local player's record follows the client camera.
             let view = if local {
                 record.restore.0.unwrap_or(*record.view)
             } else {
                 PlayerView::First
             };
-            let (view, pitch) = knapping
-                .view_to_save()
-                .map_or((view, look.pitch), |(before, pitch)| {
-                    (if local { before } else { view }, pitch)
-                });
-            // Reload abandons an unfinished flake. Settle a copy so autosave leaves the
-            // live session free to finish or cancel once.
-            let inventory = if matches!(knapping, Knapping::Striking(..)) {
-                let mut snapshot = bag.slots.clone();
-                knapping.settle_core(&mut snapshot);
-                names.save_slots(&snapshot)
-            } else {
-                names.save_slots(&bag.slots)
-            };
             let saved = Self::builder()
                 .position(pos.curr.to_array())
                 .velocity(velocity.0.to_array())
                 .yaw(look.yaw)
-                .pitch(pitch)
+                .pitch(look.pitch)
                 .rear_view(view == PlayerView::Rear)
                 .hotbar(hotbar.index())
-                .inventory(inventory)
+                .inventory(names.save_slots(&bag.slots))
                 .carried(bag.carried.and_then(|stack| names.save(stack)))
                 .crafting(names.save_slots(&bag.crafting))
                 .build();
@@ -187,5 +167,34 @@ impl SavedPlayer {
             saved.inventory.len()
         );
         commands.insert_resource(saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A partial player file cannot supply an empty bag or a new view implicitly.
+    #[test]
+    fn player_snapshot_requires_inventory_and_view() {
+        let player = SavedPlayer::builder()
+            .position([0.; 3])
+            .velocity([0.; 3])
+            .yaw(0.)
+            .pitch(0.)
+            .rear_view(false)
+            .hotbar(0)
+            .inventory(Vec::new())
+            .build();
+        let saved = serde_json::to_value(player).unwrap();
+        for field in ["rear_view", "hotbar", "inventory", "crafting"] {
+            let mut incomplete = saved.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            let Err(error) = serde_json::from_value::<SavedPlayer>(incomplete)
+            else {
+                panic!("accepted snapshot without {field}");
+            };
+            assert!(error.to_string().contains(field), "{error}");
+        }
     }
 }

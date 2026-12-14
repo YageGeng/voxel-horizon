@@ -1065,12 +1065,9 @@ mod tests {
     fn underwater_cutout_and_fluid_share_one_cell() {
         let r = registry();
         let p = LocalPos::new(6, 7, 8).unwrap();
-        let mut visual =
-            Box::new([voxel_chunk::CellVisual::Plain; Chunk::VOLUME]);
-        visual[p.index()] =
-            voxel_chunk::CellVisual::Submerged(id(&r, "leaves"));
-        let chunk =
-            chunk_with(&[([6, 7, 8], water_level(&r, 0))]).with_visuals(visual);
+        let visual = [(p, id(&r, "leaves"))].into_iter().collect();
+        let chunk = chunk_with(&[([6, 7, 8], water_level(&r, 0))])
+            .with_overlays(visual);
         let output = mesh_hood(&r, &ChunkNeighborhood::new(Arc::new(chunk)));
         assert!(!output.cutout.is_empty());
         assert!(!output.water.is_empty());

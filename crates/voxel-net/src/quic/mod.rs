@@ -190,7 +190,15 @@ impl NetServer for QuicServer {
         conn: ConnectionId,
         message: ControlS2C,
     ) -> Result<(), NetError> {
-        self.remote(conn)?.peer.control(&message)
+        self.send_control_ref(conn, &message)
+    }
+    /// Keep large forecast payloads borrowed until the stream has capacity.
+    fn send_control_ref(
+        &mut self,
+        conn: ConnectionId,
+        message: &ControlS2C,
+    ) -> Result<(), NetError> {
+        self.remote(conn)?.peer.control(message)
     }
     /// Reserves one transfer slot until the peer acknowledges or stops this stream.
     fn send_stream_ref(
@@ -387,7 +395,14 @@ impl NetClient for QuicClient {
     }
     /// Queues ordered client control traffic.
     fn send_control(&mut self, message: ControlC2S) -> Result<(), NetError> {
-        self.peer.control(&message)
+        self.send_control_ref(&message)
+    }
+    /// Reuse the queued payload while waiting for a stream permit.
+    fn send_control_ref(
+        &mut self,
+        message: &ControlC2S,
+    ) -> Result<(), NetError> {
+        self.peer.control(message)
     }
     /// Sends a native QUIC pose datagram.
     fn send_datagram(&mut self, message: DatagramC2S) -> Result<(), NetError> {

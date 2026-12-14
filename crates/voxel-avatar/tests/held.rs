@@ -5,15 +5,13 @@ mod common;
 
 use std::sync::Arc;
 
-use bevy::input::ButtonState;
-use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_assets::{Blocks, Items};
 use voxel_avatar::{AvatarPlugin, FirstPersonGrip, HandGrip, HeldModel};
 use voxel_block::{DisplayTransform, ItemDisplay};
 use voxel_player::{
-    CameraMode, Hand, HotbarSelection, Inventory, Item, ItemStack, KnapCore,
-    Player, PlayerCamera, PlayerView, TransferAmount,
+    CameraMode, Hand, HotbarSelection, Inventory, Item, ItemStack, Player,
+    PlayerView, TransferAmount,
 };
 use voxel_render::{HandLight, HeldLight, VoxelMaterial, VoxelMaterials};
 use voxel_scene::ItemPose;
@@ -247,89 +245,6 @@ fn held_models_light_from_the_player() {
         .map(|(light, _)| light.0)
         .collect();
     assert_eq!(lights, [player]);
-}
-
-/// A player of [`scene`] with flint in the selected slot and `off` flint in the off hand,
-/// both hands gripping and the eyes on the sky, knapping recipe `recipe`.
-fn knapping(off: u8, recipe: usize) -> (App, Entity) {
-    let (mut app, _) = scene();
-    app.init_asset::<StandardMaterial>().init_asset::<Image>();
-    let flint = common::item(&app, "flint");
-    let mut bag = common::inventory_mut(&mut app);
-    bag.slots = [
-        (0, ItemStack::new(flint, 2)),
-        (Inventory::OFFHAND, ItemStack::new(flint, off)),
-    ]
-    .into_iter()
-    .collect();
-    let off_grip = app.world_mut().spawn(HandGrip(Hand::Off)).id();
-    common::place_player(&mut app, Vec3::new(0.5, 0., 0.5));
-    let world = app.world_mut();
-    world
-        .query_filtered::<&mut voxel_player::Look, With<voxel_player::Player>>()
-        .single_mut(world)
-        .expect("one player")
-        .pitch = 1.2;
-    app.update();
-    for state in [ButtonState::Pressed, ButtonState::Released] {
-        app.world_mut().write_message(MouseButtonInput {
-            button: MouseButton::Right,
-            state,
-            window: Entity::PLACEHOLDER,
-        });
-        app.update();
-    }
-    common::press(&mut app, &format!("Knapping recipe {recipe}"));
-    app.update();
-    (app, off_grip)
-}
-
-/// Knapping cores, which hang in front of the eyes.
-fn cores(app: &mut App) -> usize {
-    let world = app.world_mut();
-    world
-        .query_filtered::<(), With<KnapCore>>()
-        .iter(world)
-        .count()
-}
-
-/// While striking, the off hand's flint model gives way to the flake being worked.
-#[test]
-fn striking_swaps_the_off_hand_for_the_core() {
-    let (mut app, off) = knapping(3, 0);
-    assert!(held(&mut app, off).is_empty(), "the flint model gives way");
-    let world = app.world_mut();
-    let parent = world
-        .query_filtered::<&ChildOf, With<KnapCore>>()
-        .single(world)
-        .expect("one flake")
-        .parent();
-    let camera = world
-        .query_filtered::<Entity, With<PlayerCamera>>()
-        .single(world)
-        .expect("one player camera");
-    assert_eq!(parent, camera, "the flake hangs from the camera");
-}
-
-/// Spending the last flint on a finished flake leaves the hand empty, with no flake left.
-#[test]
-fn finished_core_leaves_the_hand() {
-    let (mut app, off) = knapping(1, 1);
-    assert_eq!(cores(&mut app), 1);
-    app.world_mut().trigger(voxel_player::KnapCell::Click(99));
-    for _ in 0..20 {
-        app.update();
-    }
-    let world = app.world();
-    let player = common::local_player(world);
-    assert!(
-        !world
-            .get::<voxel_player::Knapping>(player)
-            .unwrap()
-            .is_active()
-    );
-    assert_eq!(cores(&mut app), 0);
-    assert!(held(&mut app, off).is_empty());
 }
 
 /// Puts a torch in the main hand: it lands in slot 2 and moves into the selected slot 0.

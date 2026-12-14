@@ -3,8 +3,8 @@
 //! block light dims under the daytime sky.
 
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
+use voxel_core::GameState;
 use voxel_render::{ShaderOptions, ShaderProfile};
-use voxel_state::GameState;
 
 use super::fog::solid_environment;
 use super::optics::{ABOVE, Frames, horizontal, mean};
@@ -113,6 +113,47 @@ impl Scene {
                 (view, colors)
             })
             .collect()
+    }
+}
+
+/// Switching BRDFs changes the sunlit highlight but never the ambient
+/// response of otherwise identical geometry hidden under the same roof.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn terrain_models_change_the_beam_but_keep_lit_and_shaded_regions_separate() {
+    use voxel_render::TerrainLighting;
+
+    let mut scene = Scene::ambient(SUN);
+    scene.shade_left();
+    scene.spawn_ground(&[
+        quadrant(SHADE_TOP, 15, 0, false),
+        quadrant(SUN_TOP, 15, 0, false),
+    ]);
+    let samples = [Vec3::new(0.5, 0., -0.5), SHADE_TOP];
+    let [lambert, blinn, ashikhmin] = [
+        TerrainLighting::Lambertian,
+        TerrainLighting::BlinnPhong,
+        TerrainLighting::Ashikhmin,
+    ]
+    .map(|model| {
+        scene.compile(|features| features.terrain = model);
+        scene.ground(&format!("{model:?}"), &samples)
+    });
+    for ((view, base), ((_, soft), (_, glossy))) in
+        lambert.iter().zip(blinn.iter().zip(&ashikhmin))
+    {
+        let [l, b, a] =
+            [base, soft, glossy].map(|pixels| brightness(pixels[0]));
+        assert!(
+            l > 0.1 && b > l + 0.002 && a > b + 0.008,
+            "{view} Lambert {l}, Blinn-Phong {b}, Ashikhmin {a}"
+        );
+        assert!(
+            base[1].abs_diff_eq(soft[1], 0.002)
+                && base[1].abs_diff_eq(glossy[1], 0.002),
+            "{view} shielded terrain changed with the sun response"
+        );
+        assert!(brightness(base[1]) < l * 0.75, "{view} no shadow");
     }
 }
 
@@ -310,5 +351,62 @@ fn old_model_dims_sunlight_by_sky_light() {
         let (low, open) = (brightness(colors[0]), brightness(colors[1]));
         assert!(open > 0.1, "{view}: open ground {open}");
         assert!(low < 0.2 * open, "{view}: sky 4 {low}, sky 15 {open}");
+    }
+}
+
+/// A remote mountain can occlude a sunlit surface even when it is outside the
+/// local shadow cascades. Eviction must restore both the GPU map and lighting.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn remote_mountain_shadow_clears_on_tile_eviction() {
+    use voxel_render::{BorderFog, HeightMap, HeightPatch};
+    let mut scene = Scene::ambient(2. * SUN);
+    scene.aim_sun(Vec3::new(-1., -0.46, 0.), Vec3::Y);
+    scene.spawn_ground(&[quadrant(SUN_BOTTOM, 15, 0, false)]);
+    scene.write_fog(
+        TerrainFog::builder()
+            .border(BorderFog {
+                start: 768.,
+                end: 1024.,
+            })
+            .build(),
+    );
+    let ridge = |scene: &mut Scene, present: bool| {
+        scene.app.world_mut().resource_scope(
+            |world, mut map: Mut<'_, HeightMap>| {
+                map.begin_frame();
+                let mut images = world.resource_mut::<Assets<Image>>();
+                // The origin lies at the edge of two tiles. Fill both so a filter
+                // footprint can never dilute the artificial ridge with unloaded space.
+                for z in [-1, 0] {
+                    let patch = present.then(|| {
+                        std::iter::repeat_n((310, 0), HeightPatch::SIDE.pow(2))
+                            .collect()
+                    });
+                    map.replace(&mut images, IVec2::new(1, z), patch);
+                }
+            },
+        );
+    };
+    let before = scene.ground("open valley", &[SUN_BOTTOM]);
+    ridge(&mut scene, true);
+    let blocked = scene.ground("ridge to the east", &[SUN_BOTTOM]);
+    ridge(&mut scene, false);
+    let after = scene.ground("ridge evicted", &[SUN_BOTTOM]);
+    for (((view, bright), (_, dark)), (_, restored)) in
+        before.iter().zip(&blocked).zip(&after)
+    {
+        let lit = brightness(bright[0]);
+        assert!(lit > 0.1, "{view} received {lit}");
+        assert!(
+            brightness(dark[0]) < lit * 0.72,
+            "{view} ridge {:?}, open {lit}",
+            dark[0]
+        );
+        assert!(
+            (brightness(restored[0]) - lit).abs() < 0.018,
+            "{view} cleared to {:?}, open {lit}",
+            restored[0]
+        );
     }
 }

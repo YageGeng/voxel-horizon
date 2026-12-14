@@ -259,3 +259,50 @@ fn colored_light_follows_the_option() {
         assert!(worst < 1e-3, "{view}: pixels differ by up to {worst}");
     }
 }
+
+/// A fixed lamp retains its diffuse flood behind an occluder, but loses its
+/// direct beam. A source edit must move or release the same shadow cubemap.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn stationary_lamp_shadows_follow_the_resident_volume() {
+    let mut scene = Scene::lamps();
+    scene.local_shadows(voxel_render::ColoredLight::Near);
+    let lamp = |x| Sources {
+        red: Some(IVec3::new(x, 2, -2)),
+        blue: None,
+    };
+    scene.light_volume(lamp(1));
+    let open = scene.settled("resident lamp", &[RED_POINT]);
+    // Only the shadow caster changes. The flood occupancy stays identical.
+    scene.spawn_unlit(
+        Color::BLACK,
+        Vec3::new(0.2, 3., 4.),
+        Vec3::new(0., 1.5, RED_POINT.z),
+    );
+    let hidden = scene.settled("resident lamp behind wall", &[RED_POINT]);
+    scene.relight_volume(lamp(-2));
+    let moved = scene.settled("resident lamp on near side", &[RED_POINT]);
+    for (((view, before), (_, after)), (_, near)) in
+        open.iter().zip(hidden).zip(moved)
+    {
+        let (clear, shaded, local) = (before[0].x, after[0].x, near[0].x);
+        assert!(
+            clear > 0.1
+                && shaded > 0.01
+                && shaded < clear * 0.76
+                && local > clear,
+            "{view}: direct {clear}, indirect {shaded}, moved {local}"
+        );
+    }
+    let count = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&PointLight>().iter(world).count()
+    };
+    assert_eq!(count(&mut scene.app), 1);
+    scene.relight_volume(Sources {
+        red: None,
+        blue: None,
+    });
+    scene.app.update();
+    assert_eq!(count(&mut scene.app), 0);
+}

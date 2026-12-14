@@ -1,7 +1,5 @@
-//! The stars and the moon the vanilla game draws over its sky, on a dome that follows the camera and
-//! turns with the time of day. Both add their light over the atmosphere's sky and behind
-//! all terrain. While shaders are off the dome also carries the classic sun, which the
-//! atmosphere draws otherwise, and its parts take the classic game's brightness.
+//! A rotating stellar field and a phased moon, drawn behind weather and terrain.
+//! The low-cost sky also draws a solar disk in place of atmospheric scattering.
 
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 
@@ -12,7 +10,7 @@ use bevy::light::NotShadowCaster;
 use bevy::math::Affine2;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use voxel_state::GameState;
+use voxel_core::GameState;
 
 use super::{CameraEnvironment, DayTimeVisuals, SkyFrame};
 use crate::ShaderOptions;
@@ -21,7 +19,7 @@ use crate::ShaderOptions;
 /// it updates and the parts it shows and hides.
 #[derive(Component, typed_builder::TypedBuilder)]
 pub(crate) struct SkyDome {
-    /// The stars' material, as bright as vanilla `visual/star_brightness`.
+    /// Vertex magnitude and temperature are modulated by twilight.
     stars: Handle<StandardMaterial>,
     /// The moon's material, showing one cell of the phases texture.
     moon: Handle<StandardMaterial>,
@@ -39,69 +37,70 @@ pub(crate) struct SkyDome {
 pub(crate) struct DomeAppearance {
     classic: bool,
     show_sun: bool,
+    show_moon: bool,
     brightness: f32,
     phase: u64,
 }
 
 impl SkyDome {
-    /// Distance of the stars and the moon, beyond any loaded terrain so that terrain hides
-    /// them; vanilla draws them at 100, so sizes scale by a hundredth of it.
+    /// Keep the moon and stellar field beyond the streamed world and weather layer.
     const RADIUS: f32 = 4096.;
-    /// Vanilla sky frame faces its sun along +Y after turning -90° about Y; the stars and
-    /// the moon are built in that frame so they keep their vanilla places around the sun.
+    /// Turn local phase texture coordinates into the sky's equatorial frame.
     const FRAME: Quat = Quat::from_xyzw(0., -FRAC_1_SQRT_2, 0., FRAC_1_SQRT_2);
-    /// Linear brightness of a star per unit of the vanilla star brightness, so a full night's
-    /// stars read like vanilla half-white ones after tone mapping.
-    const STAR_GAIN: f32 = 0.6;
-    /// Linear brightness of the moon's texture, so it reads near white after tone mapping
-    /// like vanilla.
-    const MOON_GAIN: f32 = 2.;
-    /// [`Self::STAR_GAIN`] and [`Self::MOON_GAIN`] while shaders are off: classic rendering
-    /// has no tone mapping, so the parts show at their texture's brightness.
+    const STAR_GAIN: f32 = 1.26;
+    const MOON_GAIN: f32 = 1.65;
     const CLASSIC_GAIN: f32 = 1.;
-    /// Half the width of the classic sun: vanilla's 30 at distance 100.
-    const SUN_HALF: f32 = 0.3 * Self::RADIUS;
+    const SUN_HALF: f32 = 0.076 * Self::RADIUS;
+    const STARS: usize = 3600;
 
-    /// Stars made the way the vanilla game makes them, from a fixed seed so every world shares one sky:
-    /// 1500 tries, keeping points inside the unit ball but not at its center, each a square
-    /// of side 0.3 to 0.5 at distance 100 facing the center, turned by a random angle.
+    /// Uniform equal-area sampling outside an inclined, denser stellar belt.
+    /// Most stars are dim pinpoints. A few orange or ice-blue giants survive
+    /// the brightest twilight and give the sky a recognizable orientation.
     fn stars() -> Mesh {
-        let mut random = fastrand::Rng::with_seed(10_842);
-        let mut positions = Vec::new();
-        let mut normals = Vec::new();
-        for _ in 0..1500 {
-            let point = Vec3::new(
-                random.f32() * 2. - 1.,
-                random.f32() * 2. - 1.,
-                random.f32() * 2. - 1.,
-            );
-            let half = (0.15 + random.f32() * 0.1) * Self::RADIUS / 100.;
-            let length = point.length();
-            if length <= 0.01 || length >= 1. {
-                continue;
-            }
-            let center = point / length * Self::RADIUS;
-            let spin = random.f32() * TAU;
-            // JOML's `rotateTowards(-center, up)`: local +Z faces the center.
-            let facing = -center.normalize();
-            let side = Vec3::Y.cross(facing).normalize();
-            let turn = Mat3::from_cols(side, facing.cross(side), facing)
-                * Mat3::from_rotation_z(-spin);
-            for (x, y) in
-                [(half, -half), (half, half), (-half, half), (-half, -half)]
-            {
-                positions
-                    .push(Self::FRAME * (turn * Vec3::new(x, y, 0.) + center));
-                normals.push(Self::FRAME * facing);
+        let mut random = fastrand::Rng::with_seed(0xdaa7_1802);
+        let mut positions = Vec::with_capacity(Self::STARS * 4);
+        let mut normals = Vec::with_capacity(Self::STARS * 4);
+        let mut colors = Vec::with_capacity(Self::STARS * 4);
+        let tilt = Quat::from_rotation_x(0.91) * Quat::from_rotation_z(-0.37);
+        for index in 0..Self::STARS {
+            let longitude = random.f32() * TAU;
+            let y = if index < Self::STARS / 3 {
+                let latitude =
+                    (random.f32() + random.f32() + random.f32() - 1.5) * 0.19;
+                latitude + (longitude * 3.).sin() * 0.028
+            } else {
+                random.f32() * 2. - 1.
+            };
+            let radius = (1. - y * y).sqrt();
+            let radial = tilt
+                * Vec3::new(
+                    longitude.cos() * radius,
+                    y,
+                    longitude.sin() * radius,
+                );
+            let center = radial * Self::RADIUS;
+            let facing = -radial;
+            let side = facing.any_orthonormal_vector();
+            let up = facing.cross(side);
+            let size = random.f32().powi(4);
+            let half = (0.00085 + size * 0.00156) * Self::RADIUS;
+            let warmth = random.f32();
+            let hue = Vec3::new(0.46, 0.71, 1.)
+                .lerp(Vec3::new(1., 0.81, 0.61), warmth);
+            let tint = (hue * (0.29 + size * 1.3)).extend(1.).to_array();
+            for (x, y) in [(1., -1.), (1., 1.), (-1., 1.), (-1., -1.)] {
+                positions.push(center + (side * x + up * y) * half);
+                normals.push(facing);
+                colors.push(tint);
             }
         }
         Self::quads(positions, normals, None)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     }
 
-    /// Vanilla moon: a square of half-width 20 at distance 100 opposite the sun, mapped to
-    /// one phase cell, which [`StandardMaterial::uv_transform`] picks.
+    /// The disk covers about five degrees, large enough to read the phase at low resolution.
     fn moon() -> Mesh {
-        let half = 0.2 * Self::RADIUS;
+        let half = 0.063 * Self::RADIUS;
         let corners = [
             (Vec3::new(-half, -Self::RADIUS, half), [1., 1.]),
             (Vec3::new(half, -Self::RADIUS, half), [0., 1.]),
@@ -256,28 +255,41 @@ impl SkyDome {
         cameras: Query<
             '_,
             '_,
-            (&Camera, &GlobalTransform),
+            (&Camera, &super::CameraPose),
             With<CameraEnvironment>,
         >,
         dome: Single<'_, '_, (&mut Self, &mut Transform)>,
-        mut parts: Query<'_, '_, &mut Visibility>,
+        mut parts: Query<
+            '_,
+            '_,
+            (&mut Visibility, &mut Transform),
+            Without<SkyDome>,
+        >,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
         let (mut dome, mut transform) = dome.into_inner();
         if let Some((_, camera)) =
             cameras.iter().find(|(camera, _)| camera.is_active)
         {
-            transform.translation = camera.translation();
+            transform.translation = camera.translation;
         }
         // Horizon crossings are frame-sensitive even when the server clock is unchanged.
         transform.rotation = sky.sky_rotation();
         let classic = options.is_some_and(|options| options.classic);
         let show_sun = classic && (transform.rotation * Vec3::Y).y > 0.;
+        let moon = sky.moon_rotation();
+        // The moon mesh faces the anti-solar point in dome coordinates.
+        // Apply only the relative lunar orbit to avoid rotating it twice.
+        if let Ok((_, mut local)) = parts.get_mut(dome.night[1]) {
+            local.rotation = transform.rotation.inverse() * moon;
+        }
+        let show_moon = (moon * Vec3::NEG_Y).y > -0.12;
         let phase = sky.moon_phase();
         let brightness = sky.star_brightness();
         let appearance = DomeAppearance::builder()
             .classic(classic)
             .show_sun(show_sun)
+            .show_moon(show_moon)
             .brightness(brightness)
             .phase(phase)
             .build();
@@ -291,7 +303,7 @@ impl SkyDome {
             (Self::STAR_GAIN, Self::MOON_GAIN)
         };
         let star = brightness * star_gain;
-        // While the stars are out the moon is below the horizon, so by day neither shows.
+        // The inclined lunar orbit may be visible before the first stars appear.
         let shown = |on: bool| {
             if on {
                 Visibility::Inherited
@@ -301,10 +313,10 @@ impl SkyDome {
         };
         for (entity, on) in [
             (dome.night[0], star > 0.),
-            (dome.night[1], star > 0.),
+            (dome.night[1], show_moon),
             (dome.sun, show_sun),
         ] {
-            if let Ok(mut visibility) = parts.get_mut(entity) {
+            if let Ok((mut visibility, _)) = parts.get_mut(entity) {
                 visibility.set_if_neq(shown(on));
             }
         }
@@ -371,8 +383,7 @@ mod tests {
         }
     }
 
-    /// About the ball's share of the cube, π/6, of the 1500 tries become stars, and every
-    /// star lies on the dome.
+    /// Every star lies on the same shell and has a finite, positive color.
     #[test]
     fn stars_lie_on_the_dome() {
         let stars = SkyDome::stars();
@@ -382,8 +393,15 @@ mod tests {
         else {
             panic!("stars have positions");
         };
+        let Some(VertexAttributeValues::Float32x4(colors)) =
+            stars.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("stellar magnitudes");
+        };
+        assert_eq!(colors.len(), positions.len());
+        assert!(colors.iter().flatten().all(|v| v.is_finite() && *v > 0.));
         let stars = positions.len() / 4;
-        assert!((700..=870).contains(&stars), "{stars} stars");
+        assert_eq!(stars, SkyDome::STARS);
         for corner in positions {
             let distance = Vec3::from(*corner).length();
             assert!(

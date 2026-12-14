@@ -25,7 +25,7 @@ impl WorkBudget {
         maximum.saturating_mul(self.share).div_ceil(Self::FULL)
     }
 
-    /// Leave headroom within a 64 Hz tick; hysteresis avoids oscillating around the target.
+    /// Leave headroom within a 30 Hz tick; hysteresis avoids oscillating around the target.
     pub(super) fn observe(&mut self, elapsed: Duration) {
         if elapsed > Duration::from_millis(10) {
             self.share = (self.share / 2).max(1);

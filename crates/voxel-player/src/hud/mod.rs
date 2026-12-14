@@ -10,8 +10,8 @@ use crate::LocalPlayer;
 use crate::inventory::InventoryFull;
 use crate::menu::{InventoryMenu, MenuLayout, Slot};
 use bevy::prelude::*;
+use voxel_core::GameState;
 use voxel_inventory::{MenuSlot, Section, SectionKind};
-use voxel_state::GameState;
 use voxel_ui::LocalizedText;
 use voxel_ui::theme::{
     DIVIDER, GlassScreen, TEXT_DIM, TEXT_ON_DARK, TEXT_SHADOW, hud_bar, popup,

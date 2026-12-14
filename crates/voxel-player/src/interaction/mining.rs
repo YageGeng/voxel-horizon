@@ -220,6 +220,20 @@ impl Mining {
             ) {
                 Damage::InProgress(progress, chips) if held => {
                     if chips {
+                        // A matching tool throws fine flakes off a hard face in
+                        // addition to the larger fragments of a regular impact.
+                        let blocks = world.registry();
+                        if blocks.block_of(state).requires_tool
+                            && tool.is_some_and(|t| {
+                                blocks.has_tag(state, t.blocks)
+                            })
+                        {
+                            commands.trigger(MiningDebris::Chips {
+                                state,
+                                point: hit.point,
+                                away: hit.face.normal().as_vec3(),
+                            });
+                        }
                         commands.trigger(MiningDebris::Hit {
                             state,
                             point: hit.point,

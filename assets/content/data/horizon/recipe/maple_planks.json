@@ -1,0 +1,10 @@
+{
+  "type": "horizon:crafting_shapeless",
+  "ingredients": [
+    "horizon:maple_log"
+  ],
+  "result": {
+    "id": "horizon:maple_planks",
+    "count": 4
+  }
+}

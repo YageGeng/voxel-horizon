@@ -28,9 +28,9 @@ use bevy::{
 };
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_block::ViewMedium;
+use voxel_core::{GameState, WorldSeed};
 use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
 use voxel_scene::VoxelScenePlugin;
-use voxel_state::{GameState, WorldSeed};
 use voxel_world::{
     Generator, ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats,
     VoxelReader,

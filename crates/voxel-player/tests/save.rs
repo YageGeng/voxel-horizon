@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use voxel_assets::Blocks;
+use voxel_core::GameState;
 use voxel_player::{
     HotbarSelection, Inventory, ItemStack, Look, Player, PlayerCamera,
     PlayerView, SpectatorCamera, ViewToRestore,
 };
-use voxel_state::GameState;
 use voxel_world::{Generator, Level, SaveWorld, WorldSave};
 
 /// Opens or creates a world.

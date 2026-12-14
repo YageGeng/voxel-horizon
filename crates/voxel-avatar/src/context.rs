@@ -7,14 +7,13 @@ use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use voxel_state::DayTime;
+use voxel_core::DayTime;
 use voxel_ysm::EntityState;
 
 use super::state::Classifier;
 use voxel_player::{
-    ArmsOverride, CameraMode, Hand, HandGesture, HandSwing, HotbarSelection,
-    InWater, Inventory, KnapArms, Look, MoveIntent, OnGround, PhysicsPos,
-    PlayerView, Velocity,
+    CameraMode, Hand, HandGesture, HandSwing, HotbarSelection, InWater,
+    Inventory, Look, MoveIntent, OnGround, PhysicsPos, PlayerView, Velocity,
 };
 
 /// Horizontal speed in blocks per second above which the body counts as moving.
@@ -101,7 +100,6 @@ pub(super) type HandParts<'a> = (
     &'a HotbarSelection,
     &'a HandSwing,
     &'a HandGesture,
-    &'a ArmsOverride,
 );
 
 /// A player's hands sampled at the current animation time.
@@ -222,24 +220,13 @@ impl AvatarContext<'_> {
 }
 
 impl AvatarHands<'_> {
-    /// Knapping's hold on the arms, if any.
-    pub(super) fn knap(&self) -> Option<KnapArms> {
-        self.parts.4.0
-    }
-
     /// What `hand` holds.
     pub(super) fn held(&self, hand: Hand) -> Option<voxel_inventory::Item> {
         self.parts.0.held(hand, self.parts.1)
     }
 
-    /// How far `hand` is through a swing: a knapping blow, the mining swing or a gesture.
+    /// How far `hand` is through a swing: the mining swing or a gesture.
     pub(super) fn stroke(&self, hand: Hand) -> Option<f32> {
-        if let Some(knap) = self.knap() {
-            return match (knap, hand) {
-                (KnapArms::Blow { phase }, Hand::Main) => Some(phase),
-                _ => None,
-            };
-        }
         let swing = (hand == Hand::Main)
             .then(|| self.parts.2.phase(self.now))
             .flatten();

@@ -5,6 +5,7 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use std::time::Duration;
 use voxel_block::{BlockId, Face};
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+use voxel_core::{DayTime, WeatherCell, WeatherGrid, WeatherKey};
 use voxel_game::net::NetSession;
 use voxel_net::{
     ConnectionId, LocalServer, NetServer, ServerEvent, local_pair,
@@ -14,8 +15,7 @@ use voxel_player::{
     LocalIdentity, LocalPlayer, RemoteBlockAction, VisualOffset,
 };
 use voxel_protocol::*;
-use voxel_state::DayTime;
-use voxel_world::{ChunkData, ChunkMap};
+use voxel_world::{ChunkData, ChunkMap, Forecast};
 
 struct Replica {
     client: Client,
@@ -194,6 +194,53 @@ fn partial_spawn_can_be_cancelled_after_welcome() {
     assert!(!world.contains_resource::<voxel_world::RemoteWorld>());
     assert!(!world.contains_resource::<voxel_ui::ConnectionStatus>());
     assert!(!world.contains_resource::<NetSession>());
+}
+
+/// Replication keeps the newest issued forecast even when the sky clock is
+/// paused. Joining another server must not inherit the previous window.
+#[test]
+fn weather_follows_the_session_and_rejects_bad_windows() {
+    let mut client = Client::new();
+    client
+        .app
+        .insert_resource(voxel_ui::ConnectionStatus::Server(
+            ([127, 0, 0, 1], 25565).into(),
+        ));
+    let mut replica = Replica::join(client);
+    assert!(!replica.client.app.world().contains_resource::<Forecast>());
+    let key = WeatherKey::at(IVec2::new(-513, 760), 600);
+    for (issued, window) in [
+        (36, key),
+        (35, WeatherKey::at(IVec2::ZERO, 450)),
+        (36, WeatherKey::at(IVec2::ZERO, 600)),
+        (37, WeatherKey { start: 601, ..key }),
+        (
+            38,
+            WeatherKey {
+                center: [i32::MAX, 0],
+                ..key
+            },
+        ),
+    ] {
+        replica
+            .server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::WeatherSync {
+                    server_tick: Tick(issued),
+                    grid: Box::new(WeatherGrid::gather(window, |_| {
+                        WeatherCell::default()
+                    })),
+                },
+            )
+            .expect("forecast");
+    }
+    replica.client.app.update();
+    let current = replica.client.app.world().resource::<Forecast>();
+    assert_eq!(current.issued, 36);
+    assert_eq!(current.grid.key, key);
+    replica.client.press("title.cancel");
+    assert!(!replica.client.app.world().contains_resource::<Forecast>());
 }
 
 /// A small offset survives deterministic replay, and a distant correction clears it.
@@ -594,9 +641,7 @@ fn invalid_model_transfers_never_publish() {
 /// Ordered public frames equip both remote hands and start only that body's presentation clocks.
 #[test]
 fn public_frames_drive_remote_player_components() {
-    use voxel_player::{
-        ArmsOverride, HandSwing, Inventory, KnapArms, PlayerIdentity,
-    };
+    use voxel_player::{HandSwing, Inventory, PlayerIdentity};
     let mut replica = Replica::new();
     let item = replica
         .client
@@ -633,7 +678,6 @@ fn public_frames_drive_remote_player_components() {
                 .off_hand(Some(stack.into()))
                 .swing_tick(Some(Tick(0)))
                 .extra_anim(Some(("wave".into(), Tick(0), true)))
-                .knapping(true)
                 .build(),
         },
     ] {
@@ -654,10 +698,6 @@ fn public_frames_drive_remote_player_components() {
     assert_eq!(
         (inventory.stack(0), inventory.stack(Inventory::OFFHAND)),
         (Some(stack), Some(stack))
-    );
-    assert_eq!(
-        world.get::<ArmsOverride>(entity).expect("arms").0,
-        Some(KnapArms::Ready)
     );
     assert_eq!(
         world
@@ -767,7 +807,7 @@ fn reopened_column_rejects_old_streams_and_accepts_early_new_frames() {
     assert_eq!(replica.block(), BlockId::AIR);
 }
 
-/// A 128 Hz client should render steady flight between the server's 20 Hz snapshots,
+/// A 128 Hz client should render steady flight between the server's 30 Hz snapshots,
 /// even when one datagram is lost and the stack count changes during the flight.
 #[test]
 fn drop_playback_keeps_authority_and_renders_between_packets() {
@@ -809,12 +849,12 @@ fn drop_playback_keeps_authority_and_renders_between_packets() {
     let mut server_x = 4.;
     let mut frames = Vec::new();
     for frame in 1..=96 {
-        // A 50 ms timer sampled by a 64 Hz server alternates between three and four ticks.
-        if frame % 2 == 0
-            && frame * 20 / 128 != (frame - 2) * 20 / 128
-            && frame != 52
+        // Deliver each 30 Hz boundary on its first available render frame, except one lost packet.
+        let tick = frame * u64::from(voxel_core::DayTime::TPS) / 128;
+        if tick != (frame - 1) * u64::from(voxel_core::DayTime::TPS) / 128
+            && tick != 12
         {
-            server_x = 4. + frame as f32 / 32.;
+            server_x = 4. + 4. * tick as f32 / voxel_core::DayTime::TPS as f32;
             let pose = DropPose::builder()
                 .id(id)
                 .position([server_x, 8., 4.])
@@ -825,7 +865,7 @@ fn drop_playback_keeps_authority_and_renders_between_packets() {
                 .send_datagram(
                     conn,
                     DatagramS2C::DropsSnapshot {
-                        server_tick: Tick(frame / 2),
+                        server_tick: Tick(tick),
                         drops: vec![pose],
                     },
                 )
@@ -862,7 +902,8 @@ fn drop_playback_keeps_authority_and_renders_between_packets() {
     assert!(
         steps.iter().all(|&dx| (0.015..0.05).contains(&dx)) &&
         // Once primed, the steady 4 blocks/s stream should advance exactly 1/32 per frame.
-        steps[15..].iter().all(|&dx| (dx - 1. / 32.).abs() < 1e-5),
+        // The half-speed launch builds a two-tick delay in four server ticks.
+        steps[(4 * 128usize).div_ceil(voxel_core::DayTime::TPS as usize)..].iter().all(|&dx| (dx - 1. / 32.).abs() < 1e-5),
         "{frozen}/{} stationary frames, largest step {largest} blocks",
         steps.len()
     );

@@ -13,7 +13,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent};
 use voxel_assets::Recipes;
-use voxel_state::GameState;
+use voxel_core::GameState;
 use voxel_ui::CloseScreen;
 
 /// Ordered input and the primary window to which its events belong.

@@ -26,9 +26,11 @@ use crate::{
 use crate::{EyeAdaptation, RenderSet};
 use post::{ActiveCameras, PostView};
 
-pub use atmosphere::{AtmosphereOptions, ShaftQuality};
+pub use atmosphere::{
+    AtmosphereOptions, CloudQuality, HorizonDistance, ShaftQuality,
+};
 pub use catalog::{Choices, OptionDomain, OptionValue, ShaderOption};
-pub use lighting::{ColoredLight, LightingOptions, Occlusion};
+pub use lighting::{ColoredLight, LightingOptions, Occlusion, TerrainLighting};
 pub use post::{AntiAliasing, PostOptions, ToneMapper};
 pub use profile::{AutoProfile, ShaderProfile, UnknownProfile};
 pub use shadows::{ShadowCascades, ShadowMapSize, ShadowOptions, SoftShadows};
@@ -173,12 +175,15 @@ impl ShaderOptions {
         lighting.emission = false;
         lighting.ambient = false;
         lighting.held_light = false;
+        lighting.local_shadows = false;
         lighting.occlusion = Occlusion::Off;
         lighting.colored_light = ColoredLight::Off;
         let atmosphere = &mut options.atmosphere;
         atmosphere.cave_fog = false;
         atmosphere.morning_mist = false;
         atmosphere.sun_glow = false;
+        atmosphere.clouds = CloudQuality::Flat;
+        atmosphere.horizon = HorizonDistance::Off;
         atmosphere.light_shafts = ShaftQuality::Off;
         let post = &mut options.post;
         post.anti_aliasing = AntiAliasing::Off;
@@ -231,6 +236,7 @@ impl ShaderOptions {
             .colored_light(self.lighting.colored_light != ColoredLight::Off)
             .held_light(self.lighting.held_light)
             .ambient(self.lighting.ambient)
+            .terrain(self.lighting.terrain)
             .exposure(
                 self.post.eye_adaptation
                     || self.post.exposure_compensation.abs() > f32::EPSILON,
