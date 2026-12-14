@@ -11,5 +11,15 @@
         "weight": 1
       }
     ]
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 309,
+        "count": 4,
+        "wind": 1
+      },
+      "tint": "grass"
+    }
   }
 }

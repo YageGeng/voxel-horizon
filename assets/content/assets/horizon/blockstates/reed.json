@@ -3,5 +3,14 @@
     "": {
       "model": "horizon:block/reed"
     }
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 253,
+        "count": 10,
+        "wind": 3
+      }
+    }
   }
 }

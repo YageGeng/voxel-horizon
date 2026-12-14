@@ -14,8 +14,8 @@ use voxel_mesh::{
     CellLights, ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch,
 };
 use voxel_render::{
-    FaceDirections, MeshBuffersExt, SortableMesh, TerrainFaces, VoxelMaterials,
-    WaterRegion,
+    FaceDirections, IntoPlantMesh, MeshBuffersExt, SortableMesh, TerrainFaces,
+    VoxelMaterials, WaterRegion,
 };
 
 use crate::eye::RenderAnchor;
@@ -54,6 +54,9 @@ pub struct BuiltMeshes {
     /// Alpha-tested mesh (leaves, plants); `None` when the chunk shows none.
     #[builder(default)]
     pub cutout: Option<Mesh>,
+    /// Shared volumetric vegetation, separate from directionally culled leaf faces.
+    #[builder(default)]
+    pub plants: Option<Mesh>,
     /// Directional metadata for the exposed solid mesh, carried intact to its terrain slice.
     #[builder(default, setter(skip))]
     solid_faces: DirectionalFaces,
@@ -90,6 +93,7 @@ impl BuiltMeshes {
         let ChunkMeshData {
             solid,
             cutout,
+            plants,
             translucent,
             water,
         } = data;
@@ -113,6 +117,7 @@ impl BuiltMeshes {
             .translucent(translucent)
             .solid(solid)
             .cutout(cutout)
+            .plants(plants.into_plant_mesh())
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
             .build();
@@ -144,6 +149,7 @@ impl BuiltMeshes {
 enum LayerMesh {
     Opaque(Mesh, DirectionalFaces),
     Cutout(Mesh, DirectionalFaces),
+    Plants(Mesh),
     Translucent(Mesh),
 }
 
@@ -152,13 +158,21 @@ enum LayerMesh {
 pub struct MeshSeq(pub u32);
 
 /// Child entities drawing a chunk; present once it was meshed.
-#[derive(Clone, Copy, Component, Debug, Default)]
+#[derive(
+    Clone, Copy, Component, Debug, Default, typed_builder::TypedBuilder,
+)]
 pub struct ChunkMeshes {
     /// Opaque draw.
+    #[builder(default)]
     pub solid: Option<Entity>,
     /// Alpha-tested draw.
+    #[builder(default)]
     pub cutout: Option<Entity>,
+    /// Batched plant volumes.
+    #[builder(default)]
+    pub plants: Option<Entity>,
     /// Blended mesh.
+    #[builder(default)]
     pub translucent: Option<Entity>,
 }
 
@@ -334,9 +348,11 @@ impl MeshAssets<'_, '_> {
         // Empty and optical-only results still publish chunk state, but swap no render mesh.
         let swaps_mesh = old.solid.is_some()
             || old.cutout.is_some()
+            || old.plants.is_some()
             || old.translucent.is_some()
             || data.solid.is_some()
             || data.cutout.is_some()
+            || data.plants.is_some()
             || data.translucent.is_some();
         self.install(entity, pos, old, data);
         swaps_mesh
@@ -371,6 +387,20 @@ impl MeshAssets<'_, '_> {
                 .map(|mesh| LayerMesh::Cutout(mesh, built.cutout_faces)),
             tracked,
         );
+        let plants = self.swap(
+            entity,
+            old.plants,
+            built.plants.map(LayerMesh::Plants),
+            tracked,
+        );
+        if old.plants.is_none()
+            && let Some(child) = plants
+        {
+            self.commands.entity(child).insert(
+                crate::vegetation::PlantPatch::from(pos)
+                    .bundle(self.anchor.eye(), &self.config),
+            );
+        }
         let translucent = self.swap(
             entity,
             old.translucent,
@@ -390,11 +420,12 @@ impl MeshAssets<'_, '_> {
         // dropping them cancels the tasks so they cannot overwrite it.
         chunk
             .insert((
-                ChunkMeshes {
-                    solid,
-                    cutout,
-                    translucent,
-                },
+                ChunkMeshes::builder()
+                    .solid(solid)
+                    .cutout(cutout)
+                    .plants(plants)
+                    .translucent(translucent)
+                    .build(),
                 ChunkMeshes::visibility(
                     self.anchor.chunk(),
                     pos,
@@ -436,6 +467,7 @@ impl MeshAssets<'_, '_> {
             LayerMesh::Cutout(mesh, faces) => {
                 (mesh, Some(faces), &self.materials.cutout)
             },
+            LayerMesh::Plants(mesh) => (mesh, None, &self.materials.plants),
             LayerMesh::Translucent(mesh) => {
                 (mesh, None, &self.materials.translucent)
             },
@@ -682,11 +714,7 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<StreamingConfig>()
             .init_resource::<StreamingStats>()
-            .insert_resource(VoxelMaterials {
-                solid: default(),
-                cutout: default(),
-                translucent: default(),
-            });
+            .insert_resource(VoxelMaterials::default());
         let world = app.world_mut();
         let pos = ChunkPos::default();
         let chunk = world.spawn((ChunkCoord(pos), MeshSeq(1))).id();

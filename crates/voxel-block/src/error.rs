@@ -92,6 +92,23 @@ pub enum RegistryError {
         /// Offending value.
         value: String,
     },
+    /// Plant ranges are only valid on cutout sprites with a representable final row.
+    #[error(
+        "block `{block}`: invalid plant model or wind response for `{sprite}`"
+    )]
+    BadPlant { block: String, sprite: String },
+    /// The headless selection catalog and the model ranges must agree.
+    #[error(
+        "plant {state} references rows {rows:?}, but only {available} shapes exist"
+    )]
+    MissingPlantRows {
+        state: String,
+        rows: std::ops::Range<usize>,
+        available: usize,
+    },
+    /// Invalid half-open model coordinates would escape the picking neighborhood.
+    #[error("invalid plant bounds {cells:?} at atlas row {row}")]
+    BadPlantBounds { row: usize, cells: [u8; 6] },
     /// A rotation is not a multiple of 90 degrees.
     #[error("block `{block}`: rotation {value} is not a multiple of 90")]
     BadRotation {

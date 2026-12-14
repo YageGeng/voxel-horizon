@@ -56,6 +56,24 @@ pub(crate) struct Surface {
     pub(super) profile: &'static BiomeProfile,
     pub(super) moisture: f32,
     pub(super) temperature: f32,
+    /// Proximity to a channel, shared with climate classification.
+    pub(super) bank: f32,
+}
+
+impl Surface {
+    /// The same woodland field drives root placement and the understory.
+    pub(super) fn tree_density(
+        self,
+        config: &WorldgenConfig,
+        point: I64Vec2,
+    ) -> f32 {
+        let stand = noise(config.seed, point.as_dvec2() / 82., 82);
+        ((1.03 + stand * 1.28)
+            * self.profile.trees
+            * (0.76 + 0.4 * self.moisture)
+            * (config.tree_chance * 50.))
+            .clamp(0., 1.)
+    }
 }
 
 struct Channel {
@@ -443,6 +461,7 @@ impl Region {
             .profile(profile)
             .moisture(climate.moisture)
             .temperature(climate.temperature)
+            .bank(climate.bank)
             .build()
     }
 }

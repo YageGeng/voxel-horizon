@@ -4,6 +4,7 @@ mod column;
 mod ecology;
 mod erosion;
 mod field;
+mod groundcover;
 pub(crate) mod horizon;
 mod landform;
 mod palette;

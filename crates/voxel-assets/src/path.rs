@@ -19,6 +19,8 @@ pub(crate) enum ContentKind {
     CompositeTexture,
     /// `data/<ns>/block/<block>.json`.
     BlockData,
+    /// Shared half-open voxel bounds, in atlas order.
+    PlantShapes,
     /// `data/<ns>/tags/block/<tag>.json`.
     Tag,
     /// `data/<ns>/tags/item/<tag>.json`.
@@ -139,6 +141,12 @@ impl ContentKind {
     /// Kind and id path of a file under `data/<ns>/`.
     fn data(rest: &str) -> Option<(ContentKind, String)> {
         match rest {
+            "plant_shapes.json" => {
+                return Some((
+                    ContentKind::PlantShapes,
+                    "plant_shapes".to_owned(),
+                ));
+            },
             "worldgen/settings.json" => {
                 return Some((
                     ContentKind::Worldgen,

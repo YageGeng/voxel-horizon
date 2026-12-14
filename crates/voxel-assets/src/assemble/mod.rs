@@ -2,6 +2,8 @@
 
 #[cfg(feature = "client")]
 mod client;
+#[cfg(feature = "client")]
+mod plants;
 
 #[cfg(feature = "client")]
 pub(crate) use client::{ContentAssets, LoadStatus};
@@ -35,6 +37,9 @@ struct RuleFiles {
     states: BTreeMap<ResourceLocation, BlockStateFile>,
     #[builder(default)]
     data: BTreeMap<ResourceLocation, BlockDataFile>,
+    /// Raw model bounds are shared with the server; colors and LODs stay client-side.
+    #[builder(default)]
+    plant_shapes: Vec<[u8; 6]>,
     /// Items that are not blocks, by id.
     #[builder(default)]
     items: BTreeMap<ResourceLocation, ItemDataFile>,
@@ -59,7 +64,7 @@ struct RuleFiles {
 impl RuleFiles {
     /// Parses one JSON file of `kind` into its table.
     ///
-    /// Worldgen and hotbar files count only in the default namespace.
+    /// Only the default namespace supplies worldgen, hotbar and plant shapes.
     fn parse(
         &mut self,
         kind: ContentKind,
@@ -117,6 +122,9 @@ impl RuleFiles {
             ContentKind::Fuels => {
                 self.fuels.insert(id, serde_json::from_str(text)?);
             },
+            ContentKind::PlantShapes if default_ns => {
+                self.plant_shapes = serde_json::from_str(text)?;
+            },
             ContentKind::Worldgen if default_ns => {
                 // Validate JSON here. The world compiles the settings against its block registry.
                 serde_json::from_str::<serde::de::IgnoredAny>(text)?;
@@ -126,6 +134,7 @@ impl RuleFiles {
                 self.hotbar = Some(serde_json::from_str(text)?);
             },
             ContentKind::Worldgen
+            | ContentKind::PlantShapes
             | ContentKind::Hotbar
             | ContentKind::McMeta
             | ContentKind::CompositeTexture
@@ -137,6 +146,44 @@ impl RuleFiles {
         Ok(())
     }
 
+    /// Hash the same gameplay and picking data on clients and headless servers.
+    fn gameplay_hash(
+        &self,
+        registry: &voxel_block::BlockRegistry,
+    ) -> GameplayHash {
+        let mut hash =
+            blake3::Hasher::new_derive_key("Voxel Horizon gameplay files v1");
+        for ((domain, id), digest) in &self.hashes {
+            // Length prefixes separate both names even for nested namespaces.
+            for field in [*domain, &id.to_string()] {
+                hash.update(&(field.len() as u64).to_le_bytes());
+                hash.update(field.as_bytes());
+            }
+            hash.update(digest.as_bytes());
+        }
+        // Bind only pose-affecting data. Colors, animation strength and
+        // display models can differ, but both peers must pick the same root.
+        if !self.plant_shapes.is_empty() {
+            hash.update(b"plant picking");
+            hash.update(&(self.plant_shapes.len() as u64).to_le_bytes());
+            hash.update(self.plant_shapes.as_flattened());
+            for index in 0..registry.state_count() {
+                let state = registry.state(voxel_block::BlockId(index as u16));
+                hash.update(&[u8::from(state.snow_cover)]);
+                let ranges = state.plant.map_or([None; 2], |plant| {
+                    [Some(plant.normal), plant.snow]
+                });
+                for set in ranges {
+                    hash.update(&[set.map_or(0, |s| s.count.get())]);
+                    if let Some(s) = set {
+                        hash.update(&s.first.to_le_bytes());
+                    }
+                }
+            }
+        }
+        GameplayHash(hash.finalize())
+    }
+
     /// Resolves the gameplay tables in the same order for both content loading paths.
     fn assemble_rules(
         &mut self,
@@ -146,6 +193,7 @@ impl RuleFiles {
     ) -> Result<ContentRules, ContentError> {
         let registry = RegistryBuilder::builder()
             .states(&self.states)
+            .plant_shapes(&self.plant_shapes)
             .data(&self.data)
             .models(&self.models)
             .textures(textures)
@@ -185,18 +233,8 @@ impl RuleFiles {
         let resolver = RecipeResolver::new(&items, &self.item_tags)?;
         let recipes = resolver.book(&self.recipes, &self.fuels)?;
 
-        let mut hash =
-            blake3::Hasher::new_derive_key("Voxel Horizon gameplay files v1");
-        for ((domain, id), digest) in &self.hashes {
-            // Length prefixes separate both names even for nested namespaces.
-            for field in [*domain, &id.to_string()] {
-                hash.update(&(field.len() as u64).to_le_bytes());
-                hash.update(field.as_bytes());
-            }
-            hash.update(digest.as_bytes());
-        }
         Ok(ContentRules::builder()
-            .gameplay(GameplayHash(hash.finalize()))
+            .gameplay(self.gameplay_hash(&registry))
             .blocks(Blocks(Arc::new(registry)))
             .items(Items(Arc::new(items)))
             .recipes(Recipes(recipes))
@@ -306,5 +344,70 @@ impl ContentRules {
             ),
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mutate the decoded pack in memory so presentation and gameplay changes
+    /// can be checked independently, without modifying a shipped asset.
+    #[test]
+    fn plant_picking_binds_geometry_but_not_cosmetics() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        let hash = |change: fn(&mut RuleFiles)| {
+            let mut files = RuleFiles::builder().build();
+            let mut textures = TextureTable::default();
+            let mut fluids = TextureTable::default();
+            files
+                .collect_rules(&root, Path::new(""), &mut textures, &mut fluids)
+                .unwrap();
+            change(&mut files);
+            files
+                .assemble_rules(&textures, &fluids, None)
+                .unwrap()
+                .gameplay
+        };
+        let reference = hash(|_| {});
+        assert_eq!(
+            reference,
+            hash(|files| {
+                let state = files
+                    .states
+                    .get_mut(&"horizon:veloren_flora".parse().unwrap())
+                    .unwrap();
+                let model = state.plants.get_mut("ShortGrass").unwrap();
+                model.tint = None;
+                model.normal.wind += 1;
+            })
+        );
+        assert_ne!(
+            reference,
+            hash(|files| {
+                files.plant_shapes.first_mut().unwrap()[4] += 1;
+            })
+        );
+        assert_ne!(
+            reference,
+            hash(|files| {
+                let state = files
+                    .states
+                    .get_mut(&"horizon:short_grass".parse().unwrap())
+                    .unwrap();
+                state.plants.get_mut("").unwrap().normal.first += 1;
+            })
+        );
+        assert_ne!(
+            reference,
+            hash(|files| {
+                let state = files
+                    .states
+                    .get_mut(&"horizon:snow".parse().unwrap())
+                    .unwrap();
+                state.snow_cover = !state.snow_cover;
+            })
+        );
     }
 }

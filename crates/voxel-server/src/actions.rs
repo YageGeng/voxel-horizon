@@ -5,7 +5,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_block::{Aabb, BlockId, Face, TagId};
-use voxel_physics::{Ray, VoxelCollider};
+use voxel_physics::{Ray, SolidQuery, VoxelCollider};
 use voxel_protocol::{ControlC2S, ControlS2C};
 use voxel_world::{DroppedItem, ReadVoxels, VoxelWorld};
 
@@ -32,6 +32,27 @@ pub(crate) struct BlockActions<'w, 's> {
     replaceable: Local<'s, Option<Option<TagId>>>,
 }
 
+impl ServerPlayer {
+    /// A tall flower can be reached at its tip before its root cell center
+    /// is in range. Keep the usual center check for ordinary blocks.
+    fn reaches_for_mining(
+        &self,
+        world: &VoxelWorld<'_, '_>,
+        cell: IVec3,
+        state: BlockId,
+    ) -> bool {
+        let block = world.registry().state(state);
+        if block.plant.is_none() {
+            return self.reaches(cell);
+        }
+        let eye = self.eye() - cell.as_vec3();
+        world.view().selection_boxes(cell).iter().any(|bounds| {
+            eye.distance_squared(eye.clamp(bounds.min, bounds.max))
+                <= Self::REACH * Self::REACH
+        })
+    }
+}
+
 impl BlockActions<'_, '_> {
     /// Shares terrain access with container actions in reliable delivery order.
     pub(crate) fn world(&mut self) -> VoxelWorld<'_, '_> {
@@ -46,9 +67,9 @@ impl BlockActions<'_, '_> {
         state: BlockId,
     ) -> Option<MiningSession> {
         let world = self.terrain.p0();
-        if !player.reaches(cell)
-            || state == BlockId::AIR
+        if state == BlockId::AIR
             || world.block(cell) != Some(state)
+            || !player.reaches_for_mining(&world, cell, state)
         {
             return None;
         }
@@ -90,13 +111,13 @@ impl BlockActions<'_, '_> {
         let Some(attempt) = &player.mining else {
             return false;
         };
-        if attempt.cell != cell
-            || attempt.expected_state != state
-            || !player.reaches(cell)
-        {
+        if attempt.cell != cell || attempt.expected_state != state {
             return false;
         }
         let mut world = self.terrain.p0();
+        if !player.reaches_for_mining(&world, cell, state) {
+            return false;
+        }
         // Pickup can fill an empty selected slot during a mining attempt.
         let tool = player
             .inventory
@@ -158,7 +179,7 @@ impl BlockActions<'_, '_> {
     ) -> Option<IVec3> {
         let (face, look) = clicked;
         let face = Face::ALL.get(usize::from(face))?;
-        if !player.reaches(target) || state == BlockId::AIR {
+        if state == BlockId::AIR {
             return None;
         }
         let world = self.terrain.p0();
@@ -181,14 +202,19 @@ impl BlockActions<'_, '_> {
             id == BlockId::AIR
                 || tag.is_some_and(|tag| registry.has_tag(id, tag))
         };
-        let replace_target = replaceable(world.block(target)?);
+        let target_id = world.block(target)?;
+        let plant = registry.state(target_id).plant.is_some();
+        if !plant && !player.reaches(target) {
+            return None;
+        }
+        let replace_target = replaceable(target_id);
         let eye = player.eye();
-        let toward = target.as_vec3() + Vec3::splat(0.5) - eye;
-        // An air/plant placement needs a clear segment. A solid attachment additionally
-        // needs the claimed face to be the first selectable face on the client's aim ray.
+        // Air and fluids have no selectable face. For a plant the visible
+        // tip, not a ray toward the root center, determines reach and facing.
         let view = world.view();
         let collider = VoxelCollider::new(&view);
-        if replace_target {
+        if replace_target && !plant {
+            let toward = target.as_vec3() + Vec3::splat(0.5) - eye;
             if collider
                 .raycast(
                     Ray {
@@ -220,7 +246,9 @@ impl BlockActions<'_, '_> {
             target.checked_add(face.normal())?
         };
         let previous = world.block(cell)?;
-        if previous == state || !replaceable(previous) || !player.reaches(cell)
+        if previous == state
+            || !replaceable(previous)
+            || (cell != target && !player.reaches(cell))
         {
             return None;
         }

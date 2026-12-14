@@ -79,10 +79,7 @@ fn crossing_cells_reuses_buffers_and_only_publishes_the_latest_order() {
             .spawn((
                 ChunkCoord(ChunkPos::default()),
                 MeshSeq(1),
-                ChunkMeshes {
-                    translucent: Some(child),
-                    ..default()
-                },
+                ChunkMeshes::builder().translucent(Some(child)).build(),
                 TranslucentQuads(buffers),
             ))
             .id();
@@ -208,10 +205,7 @@ fn movement_does_not_invalidate_a_pending_water_mesh() {
         .spawn((
             ChunkCoord(ChunkPos::default()),
             MeshSeq(1),
-            ChunkMeshes {
-                translucent: Some(child),
-                ..default()
-            },
+            ChunkMeshes::builder().translucent(Some(child)).build(),
         ))
         .id();
     app.update();

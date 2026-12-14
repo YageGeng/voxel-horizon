@@ -68,7 +68,7 @@ impl Tile {
                 let surface =
                     region.surface_with(config, p, |anchor| sites.slot(anchor));
                 biomes.cells[index] = surface.biome;
-                let feature = surface.scatter(config.seed, p, ids);
+                let feature = surface.scatter(config, p, ids);
                 let caves = surface.caves(config, p, ids);
                 let ground = surface.terrain.ground;
                 let water = surface.terrain.water.map_or(ground, |(_, y)| y);

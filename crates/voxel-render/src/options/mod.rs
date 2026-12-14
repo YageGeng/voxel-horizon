@@ -850,11 +850,14 @@ mod tests {
             .world_mut()
             .resource_mut::<Assets<VoxelMaterial>>()
             .add(material(ext()));
-        app.insert_resource(VoxelMaterials {
-            solid: solid.clone(),
-            cutout: solid.clone(),
-            translucent: solid.clone(),
-        });
+        app.insert_resource(
+            VoxelMaterials::builder()
+                .solid(solid.clone())
+                .cutout(solid.clone())
+                .plants(solid.clone())
+                .translucent(solid.clone())
+                .build(),
+        );
         let features = |app: &App| {
             app.world()
                 .resource::<Assets<VoxelMaterial>>()

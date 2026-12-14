@@ -11,6 +11,7 @@ mod hardness;
 mod id;
 mod item;
 mod paint;
+pub mod plant;
 mod registry;
 mod resolve;
 mod schema;
@@ -37,8 +38,9 @@ pub use schema::{
     CompositeLayer, CompositeTextureFile, DisplayFile, ElementFile,
     EmissionMeta, FaceFile, FluidFile, FromJson, FuelFile, FuelMapFile,
     IngredientFile, ItemDataFile, Layer, LightEmission, McMeta, ModelFile,
-    RecipeFile, RecipeResultFile, RotationFile, SmeltingResultFile, TagEntry,
-    TagFile, ToolFile, TransformFile, VariantModel, VariantValue, ViewMedium,
+    PlantModel, PlantVariants, RecipeFile, RecipeResultFile, RotationFile,
+    SmeltingResultFile, TagEntry, TagFile, ToolFile, TransformFile,
+    VariantModel, VariantValue, ViewMedium,
 };
 pub use state::{BakedFace, BlockState, SupportType, TileKey};
 pub use tags::{TagExpander, TagId};

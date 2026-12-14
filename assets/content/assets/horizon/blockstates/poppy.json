@@ -3,5 +3,20 @@
     "": {
       "model": "horizon:block/poppy"
     }
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 203,
+        "count": 7,
+        "wind": 1
+      },
+      "snow": {
+        "first": 210,
+        "count": 12,
+        "wind": 1
+      },
+      "tint": "grass"
+    }
   }
 }

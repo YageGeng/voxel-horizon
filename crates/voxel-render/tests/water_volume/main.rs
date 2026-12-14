@@ -13,6 +13,7 @@ mod mining;
 mod motion;
 mod occlusion;
 mod optics;
+mod plants;
 mod sampling;
 mod scale;
 mod shafts;

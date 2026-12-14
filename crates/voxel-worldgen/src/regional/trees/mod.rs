@@ -146,12 +146,7 @@ impl Woodland<'_> {
         {
             return None;
         }
-        let stand = noise(config.seed, root.as_dvec2() / 82., 82);
-        let density = ((1.03 + stand * 1.28)
-            * surface.profile.trees
-            * (0.76 + 0.4 * surface.moisture)
-            * (config.tree_chance * 50.))
-            .clamp(0., 1.);
+        let density = surface.tree_density(config, root);
         if roll >= density {
             return None;
         }

@@ -1,8 +1,12 @@
 // Shared vertex entry for forward rendering, depth prepasses and shadows.
 
 import super::voxel_io::VoxelOutput;
+@if(VOXEL_PLANT)
+import super::plant::{PlantInput, PlantVertex, plant_vertex};
 @if(VOXEL_WIND)
 import voxel_render::water_optics::sky_light;
+@if(VOXEL_WIND)
+import super::foliage_wind::gust;
 import super::voxel_packed::{VoxelInput, unpack};
 import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
 
@@ -18,15 +22,19 @@ fn bend(world: vec4<f32>, stem: f32, velocity: vec2<f32>, phase: f32) -> vec4<f3
     if stem <= 0.0 {
         return world;
     }
-    let wind = velocity / (1.0 + 0.065 * length(velocity));
-    let wave = dot(world.xz, vec2(0.41, 0.32)) + 3.0 * phase;
-    let ripple = dot(world.xz, vec2(-1.49, 0.88)) - 7.0 * phase;
-    let offset = (wind * (0.013 + 0.009 * sin(wave))
-        + vec2(-wind.y, wind.x) * (0.005 * sin(ripple))) * (stem * stem);
+    let offset = gust(world.xz, velocity, phase, 0.013) * (stem * stem);
     return world + vec4(offset.x, -0.5 * dot(offset, offset), offset.y, 0.0);
 }
 
+// Plant volumes need grid coordinates in every pass, including shadow views.
+@if(VOXEL_PLANT)
+@vertex
+fn vertex(input: PlantInput) -> PlantVertex {
+    return plant_vertex(input);
+}
+
 // Both packed and editable meshes use the same clip positions and texture coordinates.
+@else
 @vertex
 fn vertex(vertex: VoxelInput) -> VoxelOutput {
     var out: VoxelOutput;

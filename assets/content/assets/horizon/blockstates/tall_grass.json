@@ -11,5 +11,20 @@
         "y": 180
       }
     ]
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 22,
+        "count": 7,
+        "wind": 8
+      },
+      "snow": {
+        "first": 29,
+        "count": 11,
+        "wind": 2
+      },
+      "tint": "grass"
+    }
   }
 }

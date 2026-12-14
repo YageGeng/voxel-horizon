@@ -10,9 +10,11 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
-use voxel_block::{CompositeTextureFile, McMeta, ResourceLocation};
+use voxel_block::{
+    BlockRegistry, CompositeTextureFile, McMeta, ResourceLocation,
+};
 
-use super::RuleFiles;
+use super::{RuleFiles, plants::PlantAtlas};
 use crate::content::{Content, ContentStats};
 use crate::handles::LoadingHandles;
 use crate::path::ContentKind;
@@ -59,6 +61,34 @@ struct ContentFiles {
 }
 
 impl ContentFiles {
+    /// Only packs declaring plant geometry need a volume atlas. Use the pack
+    /// classifier so the lookup and its diagnostic always name the same file.
+    fn plant_atlas(
+        &self,
+        registry: &BlockRegistry,
+        images: &mut Assets<Image>,
+    ) -> Result<Option<Handle<Image>>, ContentError> {
+        if registry.plant_shapes().len() == 0 {
+            return Ok(None);
+        }
+        let path = BlockTextures::PLANT_ATLAS;
+        let (_, id) = ContentKind::classify(path.as_ref())
+            .expect("valid plant atlas id")
+            .expect("the plant atlas belongs to the content pack");
+        let missing = || ContentError::Load {
+            path: path.to_owned(),
+            reason: "plant shapes declared without a loaded atlas".to_owned(),
+        };
+        let handle = self.textures.get(&id).ok_or_else(missing)?;
+        let mut image = images.get_mut(handle).ok_or_else(missing)?;
+        PlantAtlas {
+            registry,
+            image: &mut image,
+        }
+        .prepare()?;
+        Ok(Some(handle.clone()))
+    }
+
     /// Parses one JSON file of `kind` into its table.
     fn parse(
         &mut self,
@@ -264,6 +294,7 @@ impl ContentAssets<'_> {
             Some(&opaque),
         )?;
         let registry = &rules.blocks.0;
+        let plants = files.plant_atlas(registry, &mut self.images)?;
         let mut translations = Translations::default();
         for (file, entries) in std::mem::take(&mut files.lang) {
             translations.merge(&file, entries);
@@ -299,6 +330,7 @@ impl ContentAssets<'_> {
             .rules(rules)
             .textures(
                 BlockTextures::builder()
+                    .plants(plants)
                     .array(self.images.add(built.image))
                     .layer_animations(built.animations.clone())
                     .animations(self.shader_buffers.add(ShaderBuffer::new(
@@ -334,6 +366,21 @@ impl ContentAssets<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing image must fail at load time, with the expected asset path.
+    #[test]
+    fn declared_plants_require_their_atlas_on_clients() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let rules =
+            crate::ContentRules::load_dir(&root.join("../../assets/content"))
+                .unwrap();
+        let error = ContentFiles::builder()
+            .build()
+            .plant_atlas(&rules.blocks.0, &mut Assets::default())
+            .unwrap_err();
+        assert!(matches!(error, ContentError::Load { path, .. }
+            if path == BlockTextures::PLANT_ATLAS));
+    }
 
     /// Language files hold only strings; anything else fails the pack like other content.
     #[test]

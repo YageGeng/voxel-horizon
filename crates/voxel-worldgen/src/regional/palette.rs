@@ -1,5 +1,5 @@
 //! Bind the project's installed material and sprite states once, outside generation loops.
-use super::trees::Species;
+use super::{groundcover::Groundcover, trees::Species};
 use crate::{WorldgenConfig, WorldgenError};
 use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
@@ -36,18 +36,11 @@ pub(super) struct Palette {
     trees: [Timber; Species::ALL.len()],
     pub(super) logs: [BlockId; Species::ALL.len()],
     pub ores: Vec<Deposit>,
-    pub grasses: [BlockId; 4],
-    pub flowers: [BlockId; 5],
-    pub shrubs: [BlockId; 3],
-    pub aquatic: [BlockId; 4],
+    pub plants: Groundcover,
     pub cactus: BlockId,
     pub dead_bush: BlockId,
-    pub reed: BlockId,
     pub mushroom: BlockId,
-    pub jungle: [BlockId; 3],
-    pub dry: [BlockId; 3],
-    pub boreal: [BlockId; 3],
-    pub wet: [BlockId; 3],
+    pub wet: [BlockId; 2],
     pub beach: [BlockId; 2],
     pub reef: [BlockId; 4],
 }
@@ -121,20 +114,26 @@ impl<'a> Materials<'a> {
             .ok_or_else(|| Self::missing(&name.to_string()))
     }
 
-    /// Preserve pack order and the sprite offsets used for harvesting.
+    /// Resolve the same sprite offset used by the harvesting rules.
+    fn plant(&self, name: &str) -> Result<BlockId, WorldgenError> {
+        let Some((base, variants)) = self.sprites else {
+            return Ok(BlockId::AIR);
+        };
+        let index = variants
+            .iter()
+            .position(|s| s == name)
+            .ok_or_else(|| Self::missing(name))?;
+        Ok(BlockId(base.0 + index as u16))
+    }
+
+    /// Preserve pack order for fixed groups outside the habitat trials.
     fn plants<const N: usize>(
         &self,
         names: [&str; N],
     ) -> Result<[BlockId; N], WorldgenError> {
         let mut states = [BlockId::AIR; N];
-        if let Some((base, variants)) = self.sprites {
-            for (name, state) in names.into_iter().zip(&mut states) {
-                let index = variants
-                    .iter()
-                    .position(|s| s == name)
-                    .ok_or_else(|| Self::missing(name))?;
-                *state = BlockId(base.0 + index as u16);
-            }
+        for (name, state) in names.into_iter().zip(&mut states) {
+            *state = self.plant(name)?;
         }
         Ok(states)
     }
@@ -267,8 +266,9 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
         let trees = bind.woodland()?;
         let mut logs = trees.map(|tree| tree.log);
         logs.sort_unstable();
-        let [reed, dead_bush, cactus, mushroom] =
-            bind.plants(["Reed", "DeadBush", "ShortCactus", "GlowMushroom"])?;
+        let plants = Groundcover::bind(config.seed, |name| bind.plant(name))?;
+        let [dead_bush, cactus, mushroom] =
+            bind.plants(["DeadBush", "ShortCactus", "GlowMushroom"])?;
         Ok(Self::builder()
             .rock(bind.role(&roles.stone)?)
             .strata(strata)
@@ -281,38 +281,8 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
             .trees(trees)
             .logs(logs)
             .ores(bind.ores()?)
-            .grasses(bind.plants([
-                "ShortGrass",
-                "MediumGrass",
-                "LongGrass",
-                "TallSavannaGrass",
-            ])?)
-            .flowers(bind.plants([
-                "BlueFlower",
-                "PinkFlower",
-                "PurpleFlower",
-                "RedFlower",
-                "WhiteFlower",
-            ])?)
-            .shrubs(bind.plants(["Fern", "LeafyPlant", "SavannaBush"])?)
-            .aquatic(bind.plants([
-                "Seagrass",
-                "SeaweedTemperate",
-                "SeaweedTropical",
-                "BullKelp",
-            ])?)
-            .jungle(bind.plants([
-                "JungleFern",
-                "JungleLeafyPlant",
-                "Bamboo",
-            ])?)
-            .dry(bind.plants([
-                "SavannaGrass",
-                "RedSavannaGrass",
-                "DeadBush",
-            ])?)
-            .boreal(bind.plants(["TaigaGrass", "LingonBerry", "Blueberry"])?)
-            .wet(bind.plants(["Reed", "SporeReed", "LushMushroom"])?)
+            .plants(plants)
+            .wet(bind.plants(["SporeReed", "LushMushroom"])?)
             .beach(bind.plants(["Seashells", "Coconut"])?)
             .reef(bind.plants([
                 "StonyCoral",
@@ -321,7 +291,6 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
                 "SeaAnemone",
             ])?)
             .cactus(cactus)
-            .reed(reed)
             .dead_bush(dead_bush)
             .mushroom(mushroom)
             .build())
@@ -346,14 +315,10 @@ impl Palette {
         .chain(self.trees.iter().flat_map(|b| [b.log, b.leaves, b.frost]))
         .chain(self.ores.iter().map(|ore| ore.state))
         .chain(self.strata.iter().copied())
-        .chain(self.flowers)
-        .chain(self.grasses)
-        .chain(self.shrubs)
+        .chain(self.plants.land_states())
         .chain(self.beach)
         .chain(self.wet)
-        .chain(self.boreal)
-        .chain(self.dry)
-        .chain(self.jungle)
+        .chain([self.dead_bush])
         .filter(|&id| registry.has_connections(id))
         .collect::<Vec<_>>();
         connecting.sort_unstable_by_key(|id| id.0);

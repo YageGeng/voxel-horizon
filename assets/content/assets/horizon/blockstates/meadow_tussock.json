@@ -3,5 +3,15 @@
     "": {
       "model": "horizon:block/meadow_tussock"
     }
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 316,
+        "count": 5,
+        "wind": 4
+      },
+      "tint": "grass"
+    }
   }
 }

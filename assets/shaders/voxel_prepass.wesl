@@ -3,6 +3,8 @@
 // also write their motion vectors.
 
 import super::voxel_io::VoxelOutput;
+@if(VOXEL_PLANT)
+import super::plant::{PlantVertex, trace_plant};
 import bevy_pbr::prepass::io::FragmentOutput;
 @if(MOTION_VECTOR_PREPASS)
 import bevy_pbr::prepass::bindings::previous_view_uniforms;
@@ -31,7 +33,37 @@ fn discard_transparent(in: VoxelOutput) {
     }
 }
 
-@if(PREPASS_FRAGMENT)
+// Even depth-only cascades must write the hit depth instead of the exit shell.
+@if(VOXEL_PLANT)
+struct PlantPrepass {
+    @builtin(frag_depth) depth: f32,
+    @if(NORMAL_PREPASS)
+    @location(0) normal: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS)
+    @location(1) motion_vector: vec2<f32>,
+}
+
+// Reproject the same filled cell at its old displacement, with a fixed root.
+@if(VOXEL_PLANT)
+@fragment
+fn fragment(v: PlantVertex) -> PlantPrepass {
+    let hit = trace_plant(v);
+    var out: PlantPrepass;
+    out.depth = hit.depth;
+    @if(NORMAL_PREPASS)
+    out.normal = vec4(hit.normal * 0.5 + 0.5, 1.0);
+    @if(MOTION_VECTOR_PREPASS) {
+        let local = hit.position - v.root;
+        let offset = (v.previous_shear - v.axes.zw) * local.y;
+        let last = v.previous_root + local + vec3(offset.x, 0.0, offset.y);
+        let current = view.unjittered_clip_from_world * vec4(hit.position, 1.0);
+        let previous = previous_view_uniforms.unjittered_clip_from_world * vec4(last, 1.0);
+        out.motion_vector = screen_motion(current, previous);
+    }
+    return out;
+}
+
+@if(PREPASS_FRAGMENT && !VOXEL_PLANT)
 @fragment
 fn fragment(in: VoxelOutput) -> FragmentOutput {
     discard_transparent(in);
@@ -47,7 +79,7 @@ fn fragment(in: VoxelOutput) -> FragmentOutput {
     }
     return out;
 }
-@else
+@if(!PREPASS_FRAGMENT && !VOXEL_PLANT)
 @fragment
 fn fragment(in: VoxelOutput) {
     discard_transparent(in);

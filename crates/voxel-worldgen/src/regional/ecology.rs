@@ -29,29 +29,30 @@ impl Surface {
     /// Use smooth patches for habitat density and full-coordinate hashes for individual plants.
     pub(super) fn scatter(
         self,
-        seed: i32,
+        config: &WorldgenConfig,
         p: I64Vec2,
         ids: &Palette,
     ) -> BlockId {
-        let bits = hash(seed, p, 60);
+        let bits = hash(config.seed, p, 60);
         let chance = bits % 1000;
         let distribution = self.profile.scatter;
         // Water always remains fluid. Only underwater decoration roles can occupy it.
-        if let Some((_, level)) = self.terrain.water {
+        if self.terrain.water.is_some() {
+            if distribution == Scatter::Bare {
+                return BlockId::AIR;
+            }
+            if let Some(plant) = ids.plants.sample(config, p, self) {
+                return plant;
+            }
             return match distribution {
                 Scatter::Reef if chance < 250 => choose(&ids.reef, bits >> 16),
-                Scatter::Bare => BlockId::AIR,
-                _ if level - self.terrain.ground <= 28 && chance < 45 => {
-                    choose(&ids.aquatic, bits >> 16)
-                },
                 _ => BlockId::AIR,
             };
         }
-        // Reserve 1.8% bare ground across the dry-land plant distributions.
-        if distribution == Scatter::Bare || chance < 18 {
-            return BlockId::AIR;
-        }
+        // Preserve existing dry-land and shoreline roles without excluding
+        // the first 18 rolls of unrelated, independently seeded plants.
         match (distribution, chance) {
+            (Scatter::Bare, _) => return BlockId::AIR,
             (Scatter::Badlands, 18..=28) | (Scatter::Desert, 34..=44) => {
                 return ids.dead_bush;
             },
@@ -59,37 +60,17 @@ impl Surface {
             (Scatter::Beach, 18..=51) => return choose(&ids.beach, bits >> 16),
             _ => {},
         }
-        if !matches!(self.cover, Cover::Meadow | Cover::Mud) {
+        if !matches!(self.cover, Cover::Meadow | Cover::Mud | Cover::Snow) {
             return BlockId::AIR;
         }
-        match distribution {
-            Scatter::Boreal if chance < 135 => {
-                return choose(&ids.boreal, bits >> 16);
-            },
-            Scatter::Dry if chance < 285 => {
-                return choose(&ids.dry, bits >> 16);
-            },
-            Scatter::Jungle if chance < 415 => {
-                return choose(&ids.jungle, bits >> 16);
-            },
-            Scatter::Wet if chance < 285 => {
-                return choose(&ids.wet, bits >> 16);
-            },
-            Scatter::Reeds if chance < 120 => return ids.reed,
-            Scatter::Flowers if chance < 110 => {
-                return choose(&ids.flowers, bits >> 16);
-            },
-            _ => {},
+        if let Some(plant) = ids.plants.sample(config, p, self) {
+            return plant;
         }
-        let cover = noise(seed, p.as_dvec2() * 0.039, 62);
-        if chance < 35 && cover > 0.0 {
-            choose(&ids.flowers, bits >> 16)
-        } else if chance < 70 && self.moisture > 0.53 {
-            choose(&ids.shrubs, bits >> 16)
-        } else if (chance as f32) < 220. + cover * 210. {
-            choose(&ids.grasses, bits >> 16)
-        } else {
-            BlockId::AIR
+        match distribution {
+            Scatter::Wet if (18..196).contains(&chance) => {
+                choose(&ids.wet, bits >> 16)
+            },
+            _ => BlockId::AIR,
         }
     }
 
@@ -185,6 +166,223 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regional::profile::BiomeProfile;
+    use crate::{Biome, TerrainSurface};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use voxel_assets::ContentRules;
+
+    /// A uniform test slope isolates plant competition from changes to erosion or biome sites.
+    fn slope(
+        biome: Biome,
+        cover: Cover,
+        temperature: f32,
+        moisture: f32,
+    ) -> Surface {
+        Surface::builder()
+            .terrain(TerrainSurface {
+                ground: 96,
+                water: None,
+            })
+            .biome(biome)
+            .profile(BiomeProfile::get(biome))
+            .cover(cover)
+            .temperature(temperature)
+            .bank(0.)
+            .moisture(moisture)
+            .build()
+    }
+
+    /// Replacing the per-species habitat tests with a common grass lottery fails
+    /// in all three places, even when the overall vegetation count looks plausible.
+    #[test]
+    fn wild_plants_follow_snow_moisture_and_temperature() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        let registry = pack.blocks.0.as_ref();
+        let ids = Palette::try_from((&config, registry)).unwrap();
+        let sample = |site: Surface| {
+            let mut counts = BTreeMap::new();
+            for z in -256..256 {
+                for x in -256..256 {
+                    let id = site.scatter(&config, I64Vec2::new(x, z), &ids);
+                    if let Some(name) = registry.property(id, "source_sprite") {
+                        *counts.entry(name).or_insert(0usize) += 1;
+                    }
+                }
+            }
+            counts
+        };
+        let snow = sample(slope(Biome::Snowy, Cover::Snow, -0.91, 0.55));
+        assert!(
+            snow.contains_key("ShortGrass") && snow.contains_key("LongGrass"),
+            "{snow:?}"
+        );
+        assert!(snow.keys().all(|name| matches!(
+            *name,
+            "ShortGrass"
+                | "LongGrass"
+                | "YellowFlower"
+                | "RedFlower"
+                | "PurpleFlower"
+        )));
+        let dry = sample(slope(Biome::Savanna, Cover::Meadow, 1., 0.2));
+        for name in ["SavannaGrass", "TallSavannaGrass", "RedSavannaGrass"] {
+            assert!(dry.contains_key(name), "{dry:?}");
+        }
+        assert!(!dry.contains_key("MediumGrass"));
+        let wet = sample(slope(Biome::Forest, Cover::Meadow, 0.18, 0.75));
+        for name in [
+            "ShortGrass",
+            "MediumGrass",
+            "LongGrass",
+            "PinkFlower",
+            "WhiteFlower",
+            "YellowFlower",
+            "Sunflower",
+        ] {
+            assert!(wet.contains_key(name), "{wet:?}");
+        }
+        assert!(!wet.contains_key("TallSavannaGrass"));
+        assert!(wet["ShortGrass"] > wet["LongGrass"]);
+    }
+
+    /// Flowers form contiguous patches of one species, including across chunk seams.
+    #[test]
+    fn meadow_flowers_cluster_across_negative_chunk_boundaries() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        let registry = pack.blocks.0.as_ref();
+        let ids = Palette::try_from((&config, registry)).unwrap();
+        let site = slope(Biome::Forest, Cover::Meadow, 0., 0.75);
+        let mut positions = Vec::new();
+        for z in -512..512 {
+            for x in -512..512 {
+                let p = I64Vec2::new(x, z);
+                let id = site.scatter(&config, p, &ids);
+                if registry.property(id, "source_sprite") == Some("PinkFlower")
+                {
+                    positions.push(p);
+                }
+            }
+        }
+        assert!(
+            positions.len() > 40,
+            "only {} pink flowers",
+            positions.len()
+        );
+        let mut neighbors = 0;
+        let mut across = 0;
+        for &p in positions.iter().rev() {
+            for dx in -6..=6 {
+                for dz in -6..=6 {
+                    let q = p + I64Vec2::new(dx, dz);
+                    let id = site.scatter(&config, q, &ids);
+                    if q == p {
+                        assert_eq!(
+                            registry.property(id, "source_sprite"),
+                            Some("PinkFlower")
+                        );
+                    } else if registry.property(id, "source_sprite")
+                        == Some("PinkFlower")
+                    {
+                        neighbors += 1;
+                        across += usize::from(
+                            p.x.div_euclid(32) != q.x.div_euclid(32),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            neighbors > positions.len(),
+            "{neighbors} near {} flowers",
+            positions.len()
+        );
+        assert!(across > 0);
+    }
+
+    /// This generator uses sand for submerged banks and grass for dry banks.
+    /// A submerged reed should reach the air above the first cell of water.
+    #[test]
+    fn reeds_straddle_the_river_edge_and_avoid_deep_water() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        let registry = pack.blocks.0.as_ref();
+        let ids = Palette::try_from((&config, registry)).unwrap();
+        let reeds = |cover, depth, bank| {
+            let mut site = slope(Biome::RiverValley, cover, 0.2, 0.75);
+            site.bank = bank;
+            let level = config.sea_level.unwrap() + 70;
+            site.terrain.ground = level - depth;
+            site.terrain.water =
+                (depth > 0).then_some((crate::WaterBody::River, level));
+            (-32..32).any(|x| {
+                (-32..32).any(|z| {
+                    let id = site.scatter(&config, I64Vec2::new(x, z), &ids);
+                    registry.property(id, "source_sprite") == Some("Reed")
+                })
+            })
+        };
+        assert!(reeds(Cover::Meadow, 0, 1.));
+        assert!(reeds(Cover::Sand, 1, 1.));
+        assert!(!reeds(Cover::Sand, 3, 1.));
+        assert!(!reeds(Cover::Cliff, 1, 1.));
+        assert!(!reeds(Cover::Meadow, 0, 0.));
+    }
+
+    /// Deep blue grass and coastal seagrass are separate trials, not two equally
+    /// likely choices in the same pool. Neither grows on a rocky bottom.
+    #[test]
+    fn sea_grasses_follow_the_water_column_and_substrate() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        let registry = pack.blocks.0.as_ref();
+        let ids = Palette::try_from((&config, registry)).unwrap();
+        let sample = |cover, depth| {
+            let mut site = slope(Biome::ShallowOcean, cover, 0.7, 0.8);
+            let level = config.sea_level.unwrap();
+            site.terrain.water = Some((crate::WaterBody::Ocean, level));
+            site.terrain.ground = level - depth;
+            let mut counts = [0; 3];
+            for z in -256..256 {
+                for x in -256..256 {
+                    let id = site.scatter(&config, I64Vec2::new(x, z), &ids);
+                    match registry.property(id, "source_sprite") {
+                        Some("GrassBlue") => counts[0] += 1,
+                        Some("Seagrass") => counts[1] += 1,
+                        Some("SeaweedTropical") => counts[2] += 1,
+                        Some("SeaweedTemperate") => panic!("warm reef"),
+                        _ => {},
+                    }
+                }
+            }
+            counts
+        };
+        assert!(matches!(sample(Cover::Sand, 2), [0, n, 0] if n > 0));
+        assert_eq!(sample(Cover::Sand, 3), [0; 3]);
+        assert_eq!(sample(Cover::Sand, 4), [0; 3]);
+        assert!(matches!(sample(Cover::Sand, 5), [0, 0, n] if n > 0));
+        let [deep, coast, tropical] = sample(Cover::Sand, 16);
+        assert!(deep > 0 && coast == 0 && tropical > 0);
+        assert_eq!(sample(Cover::Cliff, 2), [0; 3]);
+    }
 
     /// The high bits must influence selection for groups whose length is not a power of two.
     #[test]

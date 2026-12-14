@@ -3,10 +3,11 @@ import json
 import math
 from pathlib import Path
 
+import flora
 from canvas import Image, line
 
 # One species per block state preserves identity through streaming and save/load.
-# Geometry is shared by habit. The swatch comes from the state, not the biome at spawn.
+# The swatch applies to flat decorative cutouts. Terrestrial plants have colored volumes.
 HABITS = {
     "tuft": {
         "64983e": "ShortGrass MediumGrass LongGrass LargeGrass",
@@ -65,8 +66,8 @@ def silhouette(habit):
             color = (min(255, light - i * 11),) * 3 + (255,)
             line(img, x + i, y, end_x + i, end_y, lambda _, color=color: color, put=True)
 
-    if habit in ("tuft", "stalk", "frond", "leaf"):
-        size = {"tuft": 12, "stalk": 26, "frond": 22, "leaf": 17}[habit]
+    if habit in ("tuft", "frond", "leaf"):
+        size = {"tuft": 12, "frond": 22, "leaf": 17}[habit]
         for i, lean in enumerate((-7, 8, -1, -4, 4, 0, 6)):
             x = 7 + i * 3
             y = 31 - round(size * (.73 + .25 * math.cos(i * 2.3)))
@@ -77,10 +78,15 @@ def silhouette(habit):
         for x, y in [(6, 12), (22, 16)]:
             stroke(x, 22, x, y, 217, 4)
             stroke(x, 22, 14, 22, 179, 3)
-    elif habit in ("bloom", "cap"):
+    elif habit == "bloom":
+        # Only loose fruit uses this icon. Flowers have their own voxel shapes.
+        for y, width in enumerate((4, 8, 10, 10, 10, 8, 4)):
+            stroke(16 - width // 2, 25 + y, 16 - width // 2, 25 + y, 247 - 12 * y, width)
+        stroke(16, 25, 18, 21, 154)
+    elif habit == "cap":
         for x, h in ((9, 9), (17, 16), (22, 7)):
             stroke(x, 31, x, 31 - h, 151)
-            for j, width in enumerate((4, 8, 10, 6) if habit == "cap" else (4, 6, 6, 4)):
+            for j, width in enumerate((4, 8, 10, 6)):
                 stroke(x - width // 2, 29 - h + j, x - width // 2, 29 - h + j, 255 - j * 18, width)
     elif habit == "vine":
         for x in (9, 15, 22):
@@ -112,20 +118,45 @@ def write(assets):
     root = Path(assets) / "content"
     art = root / "assets/horizon"
     sprites, colors, variants = [], [], {}
+    atlas = flora.Atlas()
+    drawn = set()
     for habit, ramps in HABITS.items():
-        name = "wild_" + habit
-        silhouette(habit).write(str(art / f"textures/block/{name}.png"))
-        model = {"parent": "horizon:block/cross", "textures": {"cross": f"horizon:block/{name}"}}
-        (art / f"models/block/{name}.json").write_text(json.dumps(model) + "\n")
         for color, species in ramps.items():
             for sprite in species.split():
                 sprites.append(sprite)
-                colors.append(list(bytes.fromhex(color)))
-                variants["source_sprite=" + sprite] = {"model": f"horizon:block/{name}"}
+                volume = sprite in flora.KINDS
+                icon = "plant_" + sprite.lower() if volume else "wild_" + habit
+                if icon not in drawn:
+                    # Inventory and held items use a projection of the volume.
+                    image = atlas.add(sprite) if volume else silhouette(habit)
+                    image.write(art / f"textures/block/{icon}.png")
+                    model = {"parent": "horizon:block/cross",
+                             "textures": {"cross": f"horizon:block/{icon}"}}
+                    (art / f"models/block/{icon}.json").write_text(json.dumps(model) + "\n")
+                    drawn.add(icon)
+                colors.append([255]*3 if volume else list(bytes.fromhex(color)))
+                variants["source_sprite=" + sprite] = {"model": f"horizon:block/{icon}"}
     # Vines are drawn from the top edge. Other sprites stand on the floor.
     hanging = [sprite for group in HABITS["vine"].values() for sprite in group.split()]
     block = {"hardness": 0, "solid": False, "render_layer": "cutout",
              "behaviors": {"needs_support": True, "ceiling_sprites": hanging},
              "properties": {"source_sprite": sprites}, "tints": colors}
     (root / "data/horizon/block/veloren_flora.json").write_text(json.dumps(block, indent=2) + "\n")
-    (art / "blockstates/veloren_flora.json").write_text(json.dumps({"variants": variants}, indent=2) + "\n")
+    # Serialize the family before adding the meadow-only standalone species.
+    states = {"variants": variants, "plants": atlas.models}
+    (art / "blockstates/veloren_flora.json").write_text(json.dumps(states, indent=2) + "\n")
+    # Standalone ground-cover blocks keep their own items and selection boxes.
+    # A shared species references the same volume rows, including snow variants.
+    for name, kind in {
+        "short_grass": "ShortGrass", "tall_grass": "LongGrass", "seed_grass": "WheatGreen",
+        "fern": "Fern", "reed": "Reed", "poppy": "RedFlower",
+        "meadow_clover": "MeadowClover", "meadow_yarrow": "MeadowYarrow",
+        "meadow_tussock": "MeadowTussock",
+    }.items():
+        if kind not in atlas.models:
+            atlas.add(kind)
+        path = art / f"blockstates/{name}.json"
+        spec = json.loads(path.read_text())
+        spec["plants"] = {"": atlas.models[kind]}
+        path.write_text(json.dumps(spec, indent=2) + "\n")
+    atlas.write(Path(assets).resolve())

@@ -29,11 +29,20 @@ impl Ray {
     /// `None` when the ray misses or the box lies behind the origin.
     #[must_use]
     pub fn enter(&self, b: &Aabb) -> Option<(f32, Face)> {
+        // A parallel axis rejects an outside origin and otherwise contributes
+        // no limit. In particular, an origin on a face gives 0 * inf below.
+        let parallel = self.dir.cmpeq(Vec3::ZERO);
+        if parallel.any() {
+            let outside = self.origin.cmplt(b.min) | self.origin.cmpgt(b.max);
+            if parallel.all() || (parallel & outside).any() {
+                return None;
+            }
+        }
         let inv = self.dir.recip();
         let t1 = (b.min - self.origin) * inv;
         let t2 = (b.max - self.origin) * inv;
-        let near = t1.min(t2);
-        let far = t1.max(t2);
+        let near = Vec3::select(parallel, Vec3::NEG_INFINITY, t1.min(t2));
+        let far = Vec3::select(parallel, Vec3::INFINITY, t1.max(t2));
         let t_near = near.max_element();
         let t_far = far.min_element();
         if t_near > t_far || t_far < 0.0 {
@@ -45,6 +54,31 @@ impl Ray {
         let mut normal = IVec3::ZERO;
         normal[axis] = if self.dir[axis] > 0.0 { -1 } else { 1 };
         Face::from_normal(normal).map(|face| (t_near.max(0.0), face))
+    }
+
+    /// Only visit owners that can protrude into this segment of the
+    /// current cell. Tall tips reach up, never down through their support.
+    fn owners(
+        self,
+        cell: IVec3,
+        enter: f32,
+        exit: f32,
+    ) -> impl Iterator<Item = IVec3> {
+        let local = self.origin - cell.as_vec3();
+        let a = local + self.dir * enter;
+        let b = local + self.dir * exit;
+        let overhang = voxel_block::plant::OVERHANG;
+        let lo = -IVec3::from(a.min(b).cmple(overhang));
+        let hi = IVec3::from(a.max(b).cmpge(Vec3::ONE - overhang));
+        // Prefer the cell itself on exact ties. A boundary cell may
+        // also be touched by a diagonally adjacent plant.
+        let neighbors = (lo.y..=0).flat_map(move |y| {
+            (lo.z..=hi.z).flat_map(move |z| {
+                (lo.x..=hi.x).map(move |x| IVec3::new(x, y, z))
+            })
+        });
+        std::iter::once(IVec3::ZERO)
+            .chain(neighbors.filter(|&d| d != IVec3::ZERO))
     }
 
     /// Walks grid cells front to back and intersects the caller's local shapes within reach.
@@ -72,21 +106,39 @@ impl Ray {
         let t_delta = inv;
         let mut t = 0.0;
         while t <= max_dist {
-            let hit = boxes(cell)
-                .iter()
-                .filter_map(|b| ray.enter(&b.translated(cell.as_vec3())))
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((t_hit, face)) = hit {
-                return (t_hit <= max_dist).then(|| RayHit {
-                    cell,
+            let axis = t_max.min_position();
+            let end = t_max[axis].min(max_dist);
+            let mut hit = None;
+            for offset in ray.owners(cell, t, end) {
+                let owner = cell.saturating_add(offset);
+                for bounds in boxes(owner) {
+                    // Exclude adjacent ordinary blocks touching only a plane.
+                    if offset != IVec3::ZERO
+                        && !bounds
+                            .translated(offset.as_vec3())
+                            .intersects(&Aabb::FULL)
+                    {
+                        continue;
+                    }
+                    if let Some((distance, face)) =
+                        ray.enter(&bounds.translated(owner.as_vec3()))
+                        && distance <= end
+                        && hit.is_none_or(|(best, _, _)| distance < best)
+                    {
+                        hit = Some((distance, owner, face));
+                    }
+                }
+            }
+            if let Some((distance, owner, face)) = hit {
+                return Some(RayHit {
+                    cell: owner,
                     face,
-                    point: origin + dir * t_hit,
+                    point: origin + dir * distance,
                 });
             }
-            // Advance to the neighbouring cell across the nearest boundary.
-            let axis = t_max.min_position();
+            // Advance only after all overhanging neighbors have competed.
             t = t_max[axis];
-            cell[axis] += step[axis];
+            cell[axis] = cell[axis].checked_add(step[axis])?;
             t_max[axis] += t_delta[axis];
         }
         None
@@ -98,5 +150,64 @@ impl<Q: SolidQuery> VoxelCollider<'_, Q> {
     #[must_use]
     pub fn raycast(&self, ray: Ray, max_dist: f32) -> Option<RayHit> {
         ray.cast_boxes(max_dist, |cell| self.query.selection_boxes(cell))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looking straight across a tall tip must work on either side of its
+    /// selection box, including when one coordinate lies exactly on a face.
+    #[test]
+    fn parallel_rays_keep_both_edges_of_a_cross_cell_tip() {
+        let bounds = [Aabb {
+            min: Vec3::new(0.25, 0., 0.25),
+            max: Vec3::new(0.75, 1.25, 0.75),
+        }];
+        for x in [0.24, 0.25, 0.75, 0.76] {
+            let ray = Ray {
+                origin: Vec3::new(x, 1.125, 2.),
+                dir: Vec3::NEG_Z,
+            };
+            let hit = ray.cast_boxes(2., |cell| {
+                if cell == IVec3::ZERO { &bounds } else { &[] }
+            });
+            assert_eq!(
+                hit.map(|hit| (hit.cell, hit.face)),
+                (0.25..=0.75)
+                    .contains(&x)
+                    .then_some((IVec3::ZERO, Face::South)),
+                "x = {x}",
+            );
+        }
+    }
+
+    /// Both axes overhang on a negative seam. Keep the original root for drops.
+    #[test]
+    fn neighbors_compete_for_the_first_hit_and_respect_reach() {
+        let tip = [Aabb {
+            min: Vec3::new(0.1, 0., 0.2),
+            max: Vec3::new(1.04, 1.24, 1.04),
+        }];
+        let root = IVec3::new(-1, 0, -1);
+        let ray = Ray {
+            origin: Vec3::new(0.02, 1.15, 2.),
+            dir: Vec3::NEG_Z,
+        };
+        let pick = |blocked: bool, reach: f32| {
+            ray.cast_boxes(reach, |cell| {
+                if cell == root {
+                    &tip
+                } else if blocked && cell == IVec3::Y {
+                    &[Aabb::FULL]
+                } else {
+                    &[]
+                }
+            })
+        };
+        assert_eq!(pick(false, 2.).unwrap().cell, root);
+        assert!(pick(false, 1.95).is_none());
+        assert_eq!(pick(true, 2.).unwrap().cell, IVec3::Y);
     }
 }

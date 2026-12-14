@@ -11,6 +11,7 @@ mod mesh;
 mod sky;
 mod stats;
 mod translucent;
+mod vegetation;
 mod visibility;
 mod weather;
 pub use weather::WeatherPreset;
@@ -79,6 +80,7 @@ impl Plugin for VoxelScenePlugin {
                     sky::SkyColumns::initialize,
                     ChunkMeshes::update_visibility,
                     MeshTask::apply,
+                    vegetation::PlantPatch::update,
                     MeshTask::dispatch,
                     StreamingQueues::report_initial_load,
                     SortTask::start,

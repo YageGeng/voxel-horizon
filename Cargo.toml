@@ -107,6 +107,7 @@ wgsl-parse = { version = "0.6.0", features = ["wesl"] }
 # Seeds the night sky's star layout; already in Bevy's dependency tree.
 fastrand = "2"
 glam = "=0.33"
+noise = "0.9"
 
 # Networking
 bytes = "1"

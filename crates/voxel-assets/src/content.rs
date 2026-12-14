@@ -74,6 +74,9 @@ pub struct Recipes(pub RecipeBook);
 #[derive(Clone, Debug, Resource, TypedBuilder)]
 #[cfg(feature = "client")]
 pub struct BlockTextures {
+    /// Validated linear atlas, only present in packs with volume plants.
+    #[builder(default)]
+    pub plants: Option<Handle<Image>>,
     /// Every block texture, one layer per texture or animation frame.
     pub array: Handle<Image>,
     /// `[frames, frame_ms]` per layer, read by the voxel shader.
@@ -99,6 +102,13 @@ pub struct BlockTextures {
     /// `[frames, frame_ms]` per fluid array layer.
     #[builder(default)]
     pub fluid_animations: Handle<ShaderBuffer>,
+}
+
+#[cfg(feature = "client")]
+impl BlockTextures {
+    /// Kept outside the block and item arrays, even in a headless content scan.
+    pub const PLANT_ATLAS: &'static str =
+        "content/assets/horizon/textures/plant_atlas.png";
 }
 
 /// Raw terrain settings from the loaded content pack.

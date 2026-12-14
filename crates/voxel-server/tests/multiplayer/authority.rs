@@ -1331,6 +1331,74 @@ fn public_actions_reach_observers_and_late_joiners() {
     sim.guest.take(|| sim.app.update(), |event| matches!(event, ClientEvent::Control(ControlS2C::PlayerActionUpdated {player_id, action}) if player_id.as_str()=="actor" && action.swing_tick.is_some() && action.extra_anim.is_none()));
 }
 
+/// A visible sunflower tip can be within client reach while its root
+/// center is outside the server's ordinary center-distance tolerance.
+#[test]
+fn sunflower_tip_is_reachable_from_above() {
+    let mut sim = Simulation::new();
+    let grass = sim.state("veloren_flora");
+    let floor = sim.state("veloren_grass");
+    let world = sim.app.world_mut();
+    let flower = world
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .with_property(grass, "source_sprite", "Sunflower")
+        .unwrap();
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain
+                .set_block(Simulation::CELL - IVec3::Y, floor)
+                .unwrap();
+            terrain.set_block(Simulation::CELL, flower).unwrap();
+        })
+        .unwrap();
+    sim.delta(Simulation::CELL, flower);
+    let cell = Simulation::CELL.to_array();
+    let start = || ControlC2S::StartMining {
+        cell,
+        expected_state: flower.0,
+        tool_slot: 0,
+    };
+    sim.locate("actor", [13.5, 240., 4.5]);
+    sim.action(start(), false);
+    // Eye to root center is 5.57 blocks. The tip is less than five away.
+    sim.locate("actor", [7.7, 244., 4.5]);
+    // Replacing the same flower must follow the visible cap, including its
+    // face. A ray passing through the empty space above cannot replace it.
+    let stone = sim.state("stone");
+    sim.equip(stone, 1);
+    let tip = Simulation::CELL.as_vec3()
+        + Vec3::new(0.5, voxel_block::plant::OVERHANG.y + 1., 0.5);
+    let aim = tip - Vec3::new(7.7, 245.62, 4.5);
+    let place = |look: Vec3| ControlC2S::PlaceBlock {
+        target_cell: cell,
+        face: Face::Up.index() as u8,
+        hit_point: tip.to_array(),
+        look_dir: look.to_array(),
+        block_state: stone.0,
+        sneaking: false,
+    };
+    sim.action(place(Vec3::NEG_X), false);
+    sim.action(place(aim), true);
+    sim.delta(Simulation::CELL, stone);
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain.set_block(Simulation::CELL, flower).unwrap();
+        })
+        .unwrap();
+    sim.delta(Simulation::CELL, flower);
+    sim.action(start(), true);
+    sim.action(
+        ControlC2S::FinishMining {
+            cell,
+            expected_state: flower.0,
+        },
+        true,
+    );
+    sim.delta(Simulation::CELL, BlockId::AIR);
+}
+
 /// A harvested plant retains its identity on both transports and cannot place a sibling sprite.
 #[test]
 fn harvested_flower_round_trips_with_authoritative_species() {

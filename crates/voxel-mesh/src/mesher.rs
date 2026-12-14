@@ -31,6 +31,7 @@ pub struct MeshScratch {
     last_solid_quads: usize,
     last_cutout_quads: usize,
     last_translucent_quads: usize,
+    last_plants: usize,
 }
 
 thread_local! {
@@ -184,6 +185,7 @@ impl ChunkMesher<'_> {
             .build();
         let mut water = WaterRuns::default();
         let mut data = ChunkMeshData::builder()
+            .plants(Vec::with_capacity(scratch.last_plants))
             .solid(MeshBuffers::with_quad_capacity(scratch.last_solid_quads))
             .cutout(MeshBuffers::with_quad_capacity(scratch.last_cutout_quads))
             .translucent(MeshBuffers::with_quad_capacity(
@@ -235,6 +237,7 @@ impl ChunkMesher<'_> {
         }
         data.water = water.finish(position.origin().as_vec3());
         scratch.mask.merge_into(&mut data.solid, &mut data.cutout);
+        scratch.last_plants = data.plants.len();
         scratch.last_solid_quads = data.solid.quad_count();
         scratch.last_cutout_quads = data.cutout.quad_count();
         scratch.last_translucent_quads = data.translucent.quad_count();
@@ -306,6 +309,22 @@ impl FaceEmitter<'_> {
         }
         let block = self.registry.block(state.block);
         let emission = self.registry.emissions().level(id);
+        if let Some(plant) = state.plant {
+            // The padded snapshot includes the top cell of the lower chunk.
+            let variants = plant.variants(|| {
+                let below = index
+                    .wrapping_add_signed(PaddedBlocks::offset(IVec3::NEG_Y));
+                self.registry.state(self.blocks.at(below)).snow_cover
+            });
+            data.plants.push(crate::PlantInstance::new(
+                cell,
+                self.chunk_origin + cell,
+                plant,
+                variants,
+                (self.light_bits(cell, None, emission) >> 2) as u8,
+            ));
+            return None;
+        }
         let translucent = state.layer == Layer::Translucent;
         // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
         let cutout = state.layer == Layer::Cutout;
@@ -599,6 +618,18 @@ mod tests {
             LOG,
             r#"{"properties":{"axis":["y","x","z"]},"solid":true,"render_layer":"opaque"}"#,
         );
+        f.block(
+            "flora",
+            r#"{"variants":{"":{"model":"block/log"}},
+                "plants":{"Iris":{"normal":{"first":2,"count":7,"wind":5},
+                    "snow":{"first":9,"count":2,"wind":2}}}}"#,
+            r#"{"solid":false,"render_layer":"cutout","properties":{"source_sprite":["Iris"]}}"#,
+        );
+        f.block(
+            "snow",
+            r#"{"snow_cover":true,"variants":{"":{"model":"block/stone"}}}"#,
+            r#"{"solid":true,"render_layer":"opaque"}"#,
+        );
         let still = |layer| TextureRef { base_layer: layer };
         let tex = |name: &str| name.parse::<ResourceLocation>().unwrap();
         let textures = TextureTable(HashMap::from([
@@ -613,6 +644,7 @@ mod tests {
             },
         )]));
         RegistryBuilder::builder()
+            .plant_shapes(&[[1, 0, 1, 10, 8, 10]; 11])
             .states(&f.states)
             .data(&f.data)
             .models(&f.models)
@@ -679,6 +711,50 @@ mod tests {
 
     fn mesh(r: &BlockRegistry, cells: &[([u32; 3], BlockId)]) -> ChunkMeshData {
         mesh_hood(r, &ChunkNeighborhood::new(Arc::new(chunk_with(cells))))
+    }
+
+    /// A volume must not be drawn twice as both its inventory planes and its field model.
+    #[test]
+    fn terrain_plants_replace_the_item_mesh() {
+        let registry = registry();
+        let data = mesh(&registry, &[([2, 3, 4], id(&registry, "flora"))]);
+        assert!(data.cutout.is_empty());
+        assert!(!data.is_empty());
+        assert_eq!(data.plants.len(), 1);
+        assert_eq!(data.plants[0].cell.as_ivec3(), IVec3::new(2, 3, 4));
+    }
+
+    /// A changed support block across a vertical seam selects the frost group.
+    /// Neighbor arrival must leave the pose and the in-world block identity alone.
+    #[test]
+    fn snow_variants_use_the_lower_chunk_and_world_position() {
+        let r = registry();
+        let iris = id(&r, "flora");
+        let mut hood =
+            ChunkNeighborhood::new(Arc::new(chunk_with(&[([0, 0, 7], iris)])));
+        let at = |neighborhood: &ChunkNeighborhood, x: i32| {
+            let mut scratch = MeshScratch::new();
+            ChunkMesher {
+                registry: &r,
+                neighborhood,
+                scratch: &mut scratch,
+            }
+            .build_at(ChunkPos(IVec3::new(x, 0, -9)))
+            .plants[0]
+        };
+        let normal = at(&hood, -3);
+        assert!((2..9).contains(&(normal.model & 65535)));
+        assert_eq!((normal.model >> 16) & 15, 5);
+        assert_eq!(normal, at(&hood, -3));
+        assert!((-5..=3).any(|x| at(&hood, x) != normal));
+        hood.insert(
+            IVec3::NEG_Y,
+            Arc::new(chunk_with(&[([0, 31, 7], id(&r, "snow"))])),
+        );
+        let frost = at(&hood, -3);
+        assert!((9..11).contains(&(frost.model & 65535)));
+        assert_eq!((frost.model >> 16) & 15, 2);
+        assert_eq!(frost.lighting, normal.lighting);
     }
 
     /// A stepped solid hill has no scatter entry and must not materialize a worker light volume.
@@ -1058,6 +1134,22 @@ mod tests {
             assert_eq!(mesh.translucent.quad_count(), 6);
             assert!(mesh.translucent.decoded().all(|v| v.water == water));
         }
+    }
+
+    /// Underwater blades use the volume batch while retaining water geometry.
+    #[test]
+    fn submerged_plant_keeps_the_water_surface_and_volume() {
+        let r = registry();
+        let p = LocalPos::new(6, 7, 8).unwrap();
+        let visual = [(p, id(&r, "flora"))].into_iter().collect();
+        let chunk = chunk_with(&[([6, 7, 8], water_level(&r, 0))])
+            .with_overlays(visual);
+        let output = mesh_hood(&r, &ChunkNeighborhood::new(Arc::new(chunk)));
+        assert_eq!(output.plants.len(), 1);
+        assert_eq!(output.plants[0].cell, p);
+        assert!(output.cutout.is_empty());
+        assert!(!output.water.is_empty());
+        assert!(!output.translucent.is_empty());
     }
 
     /// A submerged plant adds cutout faces while leaving the fluid surface and volume intact.

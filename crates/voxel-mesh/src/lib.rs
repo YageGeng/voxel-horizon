@@ -8,12 +8,14 @@ mod greedy;
 mod light;
 mod mesher;
 mod packed;
+mod plant;
 mod surface;
 mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
 pub use mesher::{ChunkMesher, MeshScratch};
 pub use packed::PackedVertex;
+pub use plant::PlantInstance;
 pub use surface::{CellSurface, FaceSpan, SurfaceQuad};
 
 pub use light::{CellLights, LightLevels};

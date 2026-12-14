@@ -6,8 +6,8 @@ use typed_builder::TypedBuilder;
 use super::{BlockBaker, FaceQuad, ModelGeometry, SurfaceRect};
 use crate::state::{ModelChoice, ModelPart, StateModel};
 use crate::{
-    Aabb, BakedFace, BlockDef, BlockState, RegistryError, ResourceLocation,
-    VariantValue,
+    Aabb, BakedFace, BlockDef, BlockState, PlantModel, PlantVariants,
+    RegistryError, ResourceLocation, VariantValue,
 };
 
 /// An implicit or explicit conjunction, a disjunction, or a property test.
@@ -76,12 +76,90 @@ impl LoweredPart {
 }
 
 impl BlockBaker<'_> {
+    /// Resolve the atlas once and reject a typo before it can silently select an item icon.
+    fn validate_plants(&self, def: &BlockDef) -> Result<(), RegistryError> {
+        for (name, spec) in &self.states.plants {
+            let known = match def.sprite_variants() {
+                Some(names) => names.contains(name),
+                None => name.is_empty() && def.state_values(0).next().is_none(),
+            };
+            if !known {
+                return Err(RegistryError::UnknownPropertyValue {
+                    block: self.id.to_string(),
+                    property: "source_sprite".into(),
+                    value: name.clone(),
+                });
+            }
+            if self.data.render_layer != crate::Layer::Cutout
+                || self.data.solid
+                || [Some(spec.normal), spec.snow].into_iter().flatten().any(
+                    |set| {
+                        set.wind > 10
+                            || set
+                                .first
+                                .checked_add(u16::from(set.count.get() - 1))
+                                .is_none()
+                    },
+                )
+            {
+                return Err(RegistryError::BadPlant {
+                    block: self.id.to_string(),
+                    sprite: name.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Choose the volume from the state, never from the inventory projection.
+    /// Unselectable decorations still need valid rows for the renderer.
+    fn bake_plant(
+        &self,
+        state: &mut BlockState,
+        values: &[(&str, &str)],
+    ) -> Result<(), RegistryError> {
+        let key = match values {
+            [] => "",
+            [("source_sprite", name)] => *name,
+            _ => return Ok(()),
+        };
+        let Some(&model) = self.states.plants.get(key) else {
+            return Ok(());
+        };
+        let resolve = |set: PlantVariants| {
+            set.envelope(self.plant_shapes).map_err(|rows| {
+                RegistryError::MissingPlantRows {
+                    state: if key.is_empty() {
+                        self.id.to_string()
+                    } else {
+                        format!("{}[source_sprite={key}]", self.id)
+                    },
+                    rows,
+                    available: self.plant_shapes.len(),
+                }
+            })
+        };
+        let mut bounds = resolve(model.normal)?;
+        if let Some(snow) = model.snow {
+            bounds = bounds.union(&resolve(snow)?);
+        }
+        if self.data.selectable {
+            state.selection.push(bounds);
+        }
+        state.plant = Some(PlantModel {
+            tint: self.data.biome_tint.or(model.tint),
+            ..model
+        });
+        Ok(())
+    }
+
     /// Combines every matching part, or just the first matching ordinary variant.
     pub(super) fn bake_states(
         &mut self,
         def: &BlockDef,
         light_shapes: &mut crate::coverage::LightShapePool,
     ) -> Result<Vec<BlockState>, RegistryError> {
+        self.validate_plants(def)?;
         let rules = self.rules()?;
         let multipart = self.states.multipart.is_some();
         let mut states = Vec::with_capacity(usize::from(def.state_count));
@@ -114,15 +192,20 @@ impl BlockBaker<'_> {
             });
             let mut state = BlockState::builder()
                 .block(self.block)
+                .snow_cover(self.states.snow_cover)
                 .solid(self.data.solid)
                 .layer(self.data.render_layer)
                 .fluid(fluid)
                 .build();
+            if !self.states.plants.is_empty() {
+                self.bake_plant(&mut state, &values)?;
+            }
             state.faces =
                 StateModel::from_parts(matching.iter().map(|rule| &rule.part));
             // A species swatch stays fixed on every copy of its shared cutout.
             // Biome-tinted materials use the separate renderer palette.
-            if let [("source_sprite", _)] = values.as_slice()
+            if state.plant.is_none()
+                && let [("source_sprite", _)] = values.as_slice()
                 && let Some(&tint) = self.data.tints.get(offset)
                 && let StateModel::Fixed(faces) = &mut state.faces
             {
@@ -146,7 +229,7 @@ impl BlockBaker<'_> {
                 if self.data.solid {
                     state.collision.extend_from_slice(&rule.geometry.boxes);
                 }
-                if self.data.selectable {
+                if self.data.selectable && state.plant.is_none() {
                     state
                         .selection
                         .extend_from_slice(rule.geometry.selection());

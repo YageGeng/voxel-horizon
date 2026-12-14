@@ -23,6 +23,10 @@ import voxel_render::classic::{classic_fog, classic_light, face_shade};
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
+@if(VOXEL_PLANT)
+import super::plant::{PlantVertex, trace_plant};
+@if(VOXEL_PLANT_DEPTH && DEPTH_PREPASS)
+import bevy_pbr::prepass::utils::prepass_depth;
 import voxel_render::voxel_biome::biome_color;
 import super::voxel_normal::surface_normal;
 import super::voxel_sun::{beyond_shadows, daylight, sun_visible};
@@ -89,12 +93,58 @@ fn classic_surface(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, sky
     return vec4(fogged, alpha);
 }
 
-// Adapt the centroid-interpolated inputs to Bevy's standard PBR interface locally.
+@if(VOXEL_PLANT)
+struct PlantColorDepth {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+// Shade the first occupied voxel just like any other lit terrain surface.
+@if(VOXEL_PLANT)
+@fragment
+fn fragment(v: PlantVertex) -> PlantColorDepth {
+    let hit = trace_plant(v);
+    // A custom fragment depth defers hardware rejection until after lighting.
+    // With a depth prepass, omit shading only if all samples are closer.
+    @if(VOXEL_PLANT_DEPTH && DEPTH_PREPASS) {
+        var depth = prepass_depth(v.position, 0u);
+        @if(MULTISAMPLED) {
+            let depths = vec4(depth, prepass_depth(v.position, 1u),
+                prepass_depth(v.position, 2u), prepass_depth(v.position, 3u));
+            depth = min(min(depths.x, depths.y), min(depths.z, depths.w));
+        }
+        if hit.depth < depth {
+            discard;
+        }
+    }
+    var surface: VoxelOutput;
+    surface.position = vec4(v.position.xy, hit.depth, hit.inverse_w);
+    surface.world_position = vec4(hit.position, 1.0);
+    surface.world_normal = hit.normal;
+    surface.uv_b = vec2(0.0, 2.0 * f32(v.data.y) + 1.0);
+    surface.color = vec4(1.0);
+    surface.instance_index = v.instance_index;
+    // Alpha 255 keeps petals, berries and frost in their original colors.
+    // A transparent swatch leaves the source pigment unchanged.
+    let tint = select(v.swatch.a, 0.0, hit.color.a == 1.0);
+    let pigment = mix(hit.color.rgb, hit.color.aaa * v.swatch.rgb, tint);
+    let lit = shade_surface(surface, true, vec4(pigment, 1.0));
+    return PlantColorDepth(lit.color, hit.depth);
+}
+@else
 @fragment
 fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    return shade_surface(in, is_front, vec4(1.0));
+}
+
+// Adapt the centroid-interpolated inputs to Bevy's standard PBR interface locally.
+fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> FragmentOutput {
     var vertex: VertexOutput;
     vertex.position = in.position;
     vertex.world_position = in.world_position;
+    @if(VOXEL_PLANT)
+    vertex.world_normal = in.world_normal;
+    @else
     vertex.world_normal = surface_normal(in.world_normal, in.world_position.xyz, is_front);
     vertex.uv = in.uv;
     vertex.uv_b = in.uv_b;
@@ -138,8 +188,12 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
             texel = textureSampleGrad(block_array, block_sampler, in.uv, layer, ddx, ddy);
         }
     } @else {
-        let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
-        texel = textureSample(block_array, block_sampler, in.uv, i32(base + animation_frame(animations[base])));
+        @if(VOXEL_PLANT) {
+            texel = plant_color;
+        } @else {
+            let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
+            texel = textureSample(block_array, block_sampler, in.uv, i32(base + animation_frame(animations[base])));
+        }
     }
 
     // Both light channels are constant on a quad. Only corner AO interpolates within a packed level.
@@ -154,7 +208,7 @@ fn fragment(in: VoxelOutput, @builtin(front_facing) is_front: bool) -> FragmentO
     let level = levels - 16.0 * sky_deficit;
     var modulation = vec3<f32>(packed_light - 2.0 * levels);
     var shaded = true;
-    @if(VERTEX_COLORS) {
+    @if(VERTEX_COLORS && !VOXEL_PLANT) {
         // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
         var pigment = in.color.rgb;
         // Recover the owning voxel before any shading. Normal-axis boundaries

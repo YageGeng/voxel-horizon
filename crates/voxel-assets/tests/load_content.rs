@@ -227,11 +227,50 @@ fn real_content_reaches_in_game() {
         .resource::<Assets<Image>>()
         .get(&textures.array)
         .unwrap();
-    // 46 still block PNGs including distinct terrain materials, 10 destroy stages, 2 composites, 32 water frames, the lit furnace
-    // front's two frames, 5 item sprites and 5 tool part textures; the entity chest atlas is
-    // only a composite source.
+    // Check the physical array against actual animation strips and composites.
+    // Adding a non-plant texture must not force a change to this test.
+    let expected_layers: u32 = textures
+        .table
+        .0
+        .values()
+        .map(|entry| {
+            textures.layer_animations[usize::from(entry.base_layer)][0]
+        })
+        .sum();
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    assert_eq!(layers, 107);
+    // Each volume species contributes a single inventory projection. Rotations,
+    // growth variants and snow all live in the independent terrain atlas.
+    let family = blocks
+        .0
+        .block(blocks.0.block_by_name("veloren_flora").unwrap());
+    let projections = (0..family.state_count)
+        .filter(|i| {
+            blocks
+                .0
+                .state(BlockId(family.first_state.0 + i))
+                .plant
+                .is_some()
+        })
+        .count();
+    let icons = textures
+        .table
+        .0
+        .keys()
+        .filter(|id| id.path().starts_with("block/plant_"))
+        .count();
+    assert_eq!(icons, projections);
+    assert_eq!(layers, expected_layers);
+    let atlas = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(textures.plants.as_ref().expect("independent plant atlas"))
+        .unwrap();
+    assert_eq!(atlas.height() as usize, blocks.0.plant_shapes().len());
+    assert_eq!(
+        atlas.texture_descriptor.format,
+        bevy::render::render_resource::TextureFormat::Rgba8Unorm
+    );
+    assert!(!textures.table.0.keys().any(|id| id.path() == "plant_atlas"));
     // One `[frames, frame_ms]` pair of u32 per layer.
     let animations = app
         .world()
@@ -256,22 +295,32 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
     let replaceable = registry
         .tag(&"horizon:replaceable".parse().unwrap())
         .unwrap();
-    for (name, height) in [
-        ("short_grass", 12_u8),
-        ("tall_grass", 16),
-        ("seed_grass", 16),
-        ("fern", 16),
-        ("reed", 16),
-        ("poppy", 12),
-        ("meadow_clover", 8),
-        ("meadow_yarrow", 12),
-        ("meadow_tussock", 16),
+    for name in [
+        "short_grass",
+        "tall_grass",
+        "seed_grass",
+        "fern",
+        "reed",
+        "poppy",
+        "meadow_clover",
+        "meadow_yarrow",
+        "meadow_tussock",
     ] {
         let kind = registry
             .block_by_name(name)
             .expect("registered meadow plant");
         let id = registry.default_state(kind);
         let state = registry.state(id);
+        let plant =
+            state.plant.unwrap_or_else(|| panic!("no plant for {name}"));
+        // The reed and wheat palettes are fixed. All other ground cover uses
+        // the same live leaf mask regardless of how it was placed.
+        let uses_grass = !matches!(name, "reed" | "seed_grass");
+        assert_eq!(
+            plant.tint,
+            uses_grass.then_some(BiomeTint::Grass),
+            "leaf pigment for {name}"
+        );
         assert!(
             registry.has_tag(id, cover) && registry.has_tag(id, replaceable),
             "{name}"
@@ -283,31 +332,54 @@ fn shipped_meadow_plants_are_selectable_replaceable_cutouts() {
             "{name}"
         );
         assert_eq!(registry.block(kind).hardness, voxel_block::Hardness::ZERO);
-        let top = state
-            .selection
-            .iter()
-            .map(|bounds| bounds.max.y)
-            .fold(0., f32::max);
-        assert!(
-            (top - f32::from(height) / 16.).abs() < 0.001,
-            "{name}: {top}"
-        );
-        // Weighted plants expose more than one baked silhouette on this fixed transect.
-        if matches!(name, "short_grass" | "tall_grass" | "meadow_clover") {
-            let mut textures = std::collections::BTreeSet::new();
-            for x in -16..16 {
-                state.for_each_face_group(IVec3::new(x, 50, -1), |faces| {
-                    textures.extend(
-                        faces.iter().map(|face| face.texture.base_layer),
-                    );
-                });
+        let [envelope] = state.selection.as_slice() else {
+            panic!("{name} selection")
+        };
+        // Query the live pose, including snowy and negative-coordinate cases.
+        let mut variations = std::collections::BTreeSet::new();
+        for snowy in [false, true] {
+            for x in -32..32 {
+                let cell = IVec3::new(x, 50, -1);
+                let [bounds] = registry.selection_at(state, cell, || snowy)
+                else {
+                    panic!("{name} missing specimen");
+                };
+                assert!(envelope.min.cmple(bounds.min).all());
+                assert!(envelope.max.cmpge(bounds.max).all());
+                let pose = plant.variants(|| snowy).pose(cell);
+                let shape =
+                    registry.plant_shapes().nth(usize::from(pose.row)).unwrap();
+                let height =
+                    f32::from(shape[4]) / voxel_block::plant::layout::UNITS;
+                assert!((bounds.max.y - height).abs() < 1e-5, "{name} {cell}");
+                variations.insert((pose.row, pose.turn));
             }
-            assert!(textures.len() >= 2, "{name} repeats the same silhouette");
+        }
+        assert!(variations.len() > 1, "{name} repeats the same pose");
+        match name {
+            "short_grass" | "meadow_clover" => assert!(envelope.max.y < 0.5),
+            "reed" => assert!(envelope.max.y > 1.0),
+            _ => {},
         }
     }
     let water =
         registry.default_state(registry.block_by_name("water").unwrap());
     assert!(!registry.has_tag(water, cover));
+}
+
+/// Both authored snow and the regional generator's own palette select frosted
+/// flowers and grasses. Warm soil must leave the normal model selected.
+#[test]
+fn ground_cover_recognizes_the_shipping_snow_blocks() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let registry = &app.world().resource::<Blocks>().0;
+    for name in ["veloren_snow", "veloren_art_snow", "snow", "snowy_grass"] {
+        let id = registry.default_state(registry.block_by_name(name).unwrap());
+        assert!(registry.state(id).snow_cover, "{name}");
+    }
+    let grass = registry.block_by_name("veloren_grass").unwrap();
+    assert!(!registry.state(registry.default_state(grass)).snow_cover);
 }
 
 /// Terrain and plants use biome swatches while tree leaves retain their own base color.
@@ -317,7 +389,7 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
     run_until_settled(&mut app);
     let registry = &app.world().resource::<Blocks>().0;
     for (name, biome) in [
-        // Only cubes with turf use the soil edge. Crossed plants still use plain grass.
+        // Only cubes with turf use the soil edge. Plant volumes use plain grass.
         ("grass", BiomeTint::Turf),
         ("veloren_grass", BiomeTint::Turf),
         ("short_grass", BiomeTint::Grass),
@@ -330,6 +402,9 @@ fn shipped_vegetation_and_water_follow_biome_colors() {
         let state = registry.state(
             registry.default_state(registry.block_by_name(name).unwrap()),
         );
+        if let Some(plant) = state.plant {
+            assert_eq!(plant.tint, Some(biome), "{name} terrain pigment");
+        }
         let mut biomes = std::collections::BTreeSet::new();
         state.for_each_face_group(IVec3::ZERO, |faces| {
             biomes.extend(
@@ -1248,10 +1323,9 @@ fn every_sprite_keeps_its_world_faces_and_placement() {
     }
 }
 
-/// Matching models reuse their image without merging the underlying species.
-/// A small flower fills its slot and keeps its own paint instead of the default grass tint.
+/// Inventory projections must retain the same botanical differences as the world models.
 #[test]
-fn identical_sprite_models_share_icons_without_losing_identity() {
+fn plant_icons_separate_leaf_stem_and_petals() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -1275,21 +1349,52 @@ fn identical_sprite_models_share_icons_without_losing_identity() {
         &items.get(b).unwrap().model
     ));
     assert_ne!(grass, medium);
-    assert_eq!(icons.get(grass), icons.get(medium));
+    assert_ne!(icons.get(grass), icons.get(medium));
     assert_ne!(icons.get(red), icons.get(blue));
     assert_ne!(icons.get(red), icons.get(grass));
     let icon = images.get(icons.get(red).unwrap()).unwrap();
     let edge = icon.width() as usize;
     let pixels = icon.data.as_ref().unwrap().as_chunks::<4>().0;
     // The longest visible axis should leave only the one-pixel gutter on each end.
-    let red_columns: std::collections::HashSet<_> = pixels
+    let covered: Vec<_> = pixels
         .iter()
         .enumerate()
-        .filter(|(_, [r, g, b, a])| *a > 0 && r > g && r > b)
-        .map(|(i, _)| i % edge)
+        .filter(|(_, p)| p[3] > 0)
+        .map(|(i, _)| i)
         .collect();
-    assert_eq!(red_columns.iter().min(), Some(&1));
-    assert_eq!(red_columns.iter().max(), Some(&(edge - 2)));
+    assert!([true, false].into_iter().any(|horizontal| {
+        let axis = covered
+            .iter()
+            .map(|i| if horizontal { i % edge } else { i / edge });
+        axis.clone().min() == Some(1) && axis.max() == Some(edge - 2)
+    }));
+    for (name, petals) in [
+        ("redflower", [true, false, false]),
+        ("blueflower", [false, false, true]),
+        ("pinkflower", [true, false, true]),
+        ("whiteflower", [true, true, true]),
+    ] {
+        let item = shipped(items, &format!("veloren_flora/{name}"));
+        let icon = images.get(icons.get(item).unwrap()).unwrap();
+        let pixels = icon.data.as_ref().unwrap().as_chunks::<4>().0;
+        let mut leaves = 0;
+        let mut bloom = 0;
+        for &[r, g, b, a] in pixels {
+            if a == 0 {
+                continue;
+            }
+            if g > r && g > b {
+                leaves += 1;
+            }
+            if [r > 155, g > 155, b > 155] == petals {
+                bloom += 1;
+            }
+        }
+        assert!(
+            leaves > 8 && bloom > 8,
+            "{name}: leaves={leaves} petals={bloom}"
+        );
+    }
 }
 
 /// Natural materials share the ordinary block's texture and stack. Orientation,

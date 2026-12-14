@@ -1,76 +1,76 @@
 {
   "variants": {
     "source_sprite=ShortGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_shortgrass"
     },
     "source_sprite=MediumGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_mediumgrass"
     },
     "source_sprite=LongGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_longgrass"
     },
     "source_sprite=LargeGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_largegrass"
     },
     "source_sprite=GrassBlue": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_grassblue"
     },
     "source_sprite=GrassBlueLong": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_grassbluelong"
     },
     "source_sprite=GrassBlueMedium": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_grassbluemedium"
     },
     "source_sprite=GrassBlueShort": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_grassblueshort"
     },
     "source_sprite=TaigaGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_taigagrass"
     },
     "source_sprite=SavannaGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_savannagrass"
     },
     "source_sprite=TallSavannaGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_tallsavannagrass"
     },
     "source_sprite=WheatYellow": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_wheatyellow"
     },
     "source_sprite=DeadPlant": {
       "model": "horizon:block/wild_tuft"
     },
     "source_sprite=RedSavannaGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_redsavannagrass"
     },
     "source_sprite=JungleRedGrass": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_jungleredgrass"
     },
     "source_sprite=WheatGreen": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_wheatgreen"
     },
     "source_sprite=WildFlax": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_wildflax"
     },
     "source_sprite=Flax": {
-      "model": "horizon:block/wild_tuft"
+      "model": "horizon:block/plant_flax"
     },
     "source_sprite=Fern": {
-      "model": "horizon:block/wild_leaf"
+      "model": "horizon:block/plant_fern"
     },
     "source_sprite=LeafyPlant": {
-      "model": "horizon:block/wild_leaf"
+      "model": "horizon:block/plant_leafyplant"
     },
     "source_sprite=JungleFern": {
-      "model": "horizon:block/wild_leaf"
+      "model": "horizon:block/plant_junglefern"
     },
     "source_sprite=JungleLeafyPlant": {
-      "model": "horizon:block/wild_leaf"
+      "model": "horizon:block/plant_jungleleafyplant"
     },
     "source_sprite=Lettuce": {
       "model": "horizon:block/wild_leaf"
     },
     "source_sprite=SavannaBush": {
-      "model": "horizon:block/wild_leaf"
+      "model": "horizon:block/plant_savannabush"
     },
     "source_sprite=Welwitch": {
       "model": "horizon:block/wild_leaf"
@@ -124,61 +124,61 @@
       "model": "horizon:block/wild_spike"
     },
     "source_sprite=BlueFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_blueflower"
     },
     "source_sprite=Blueberry": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_blueberry"
     },
     "source_sprite=PinkFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_pinkflower"
     },
     "source_sprite=PurpleFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_purpleflower"
     },
     "source_sprite=RedFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_redflower"
     },
     "source_sprite=LingonBerry": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_lingonberry"
     },
     "source_sprite=Apple": {
       "model": "horizon:block/wild_bloom"
     },
     "source_sprite=WhiteFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_whiteflower"
     },
     "source_sprite=Cotton": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_cotton"
     },
     "source_sprite=YellowFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_yellowflower"
     },
     "source_sprite=Sunflower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_sunflower"
     },
     "source_sprite=LanternFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_lanternflower"
     },
     "source_sprite=Pyrebloom": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_pyrebloom"
     },
     "source_sprite=Pumpkin": {
       "model": "horizon:block/wild_bloom"
     },
     "source_sprite=Moonbell": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_moonbell"
     },
     "source_sprite=LushFlower": {
-      "model": "horizon:block/wild_bloom"
+      "model": "horizon:block/plant_lushflower"
     },
     "source_sprite=Reed": {
-      "model": "horizon:block/wild_stalk"
+      "model": "horizon:block/plant_reed"
     },
     "source_sprite=Bamboo": {
-      "model": "horizon:block/wild_stalk"
+      "model": "horizon:block/plant_bamboo"
     },
     "source_sprite=SporeReed": {
-      "model": "horizon:block/wild_stalk"
+      "model": "horizon:block/plant_sporereed"
     },
     "source_sprite=Mushroom": {
       "model": "horizon:block/wild_cap"
@@ -217,7 +217,7 @@
       "model": "horizon:block/wild_vine"
     },
     "source_sprite=CeilingLanternFlower": {
-      "model": "horizon:block/wild_vine"
+      "model": "horizon:block/plant_ceilinglanternflower"
     },
     "source_sprite=CeilingMushroom": {
       "model": "horizon:block/wild_vine"
@@ -226,25 +226,25 @@
       "model": "horizon:block/wild_vine"
     },
     "source_sprite=SeaweedTemperate": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_seaweedtemperate"
     },
     "source_sprite=SeaweedTropical": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_seaweedtropical"
     },
     "source_sprite=GiantKelp": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_giantkelp"
     },
     "source_sprite=BullKelp": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_bullkelp"
     },
     "source_sprite=WavyAlgae": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_wavyalgae"
     },
     "source_sprite=SeaGrapes": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_seagrapes"
     },
     "source_sprite=Seagrass": {
-      "model": "horizon:block/wild_frond"
+      "model": "horizon:block/plant_seagrass"
     },
     "source_sprite=StonyCoral": {
       "model": "horizon:block/wild_frond"
@@ -320,6 +320,388 @@
     },
     "source_sprite=Seashells": {
       "model": "horizon:block/wild_cluster"
+    }
+  },
+  "plants": {
+    "ShortGrass": {
+      "normal": {
+        "first": 0,
+        "count": 5,
+        "wind": 1
+      },
+      "snow": {
+        "first": 5,
+        "count": 12,
+        "wind": 2
+      },
+      "tint": "grass"
+    },
+    "MediumGrass": {
+      "normal": {
+        "first": 17,
+        "count": 5,
+        "wind": 5
+      },
+      "tint": "grass"
+    },
+    "LongGrass": {
+      "normal": {
+        "first": 22,
+        "count": 7,
+        "wind": 8
+      },
+      "snow": {
+        "first": 29,
+        "count": 11,
+        "wind": 2
+      },
+      "tint": "grass"
+    },
+    "LargeGrass": {
+      "normal": {
+        "first": 40,
+        "count": 3,
+        "wind": 5
+      },
+      "tint": "grass"
+    },
+    "GrassBlue": {
+      "normal": {
+        "first": 43,
+        "count": 2,
+        "wind": 10
+      }
+    },
+    "GrassBlueLong": {
+      "normal": {
+        "first": 45,
+        "count": 8,
+        "wind": 0
+      }
+    },
+    "GrassBlueMedium": {
+      "normal": {
+        "first": 53,
+        "count": 4,
+        "wind": 0
+      }
+    },
+    "GrassBlueShort": {
+      "normal": {
+        "first": 57,
+        "count": 5,
+        "wind": 0
+      }
+    },
+    "TaigaGrass": {
+      "normal": {
+        "first": 62,
+        "count": 10,
+        "wind": 2
+      },
+      "tint": "grass"
+    },
+    "SavannaGrass": {
+      "normal": {
+        "first": 72,
+        "count": 7,
+        "wind": 5
+      }
+    },
+    "TallSavannaGrass": {
+      "normal": {
+        "first": 79,
+        "count": 7,
+        "wind": 8
+      }
+    },
+    "WheatYellow": {
+      "normal": {
+        "first": 86,
+        "count": 10,
+        "wind": 4
+      }
+    },
+    "RedSavannaGrass": {
+      "normal": {
+        "first": 96,
+        "count": 4,
+        "wind": 8
+      }
+    },
+    "JungleRedGrass": {
+      "normal": {
+        "first": 100,
+        "count": 6,
+        "wind": 1
+      }
+    },
+    "WheatGreen": {
+      "normal": {
+        "first": 106,
+        "count": 10,
+        "wind": 4
+      }
+    },
+    "WildFlax": {
+      "normal": {
+        "first": 116,
+        "count": 6,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "Flax": {
+      "normal": {
+        "first": 122,
+        "count": 6,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "Fern": {
+      "normal": {
+        "first": 128,
+        "count": 13,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "LeafyPlant": {
+      "normal": {
+        "first": 141,
+        "count": 10,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "JungleFern": {
+      "normal": {
+        "first": 151,
+        "count": 4,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "JungleLeafyPlant": {
+      "normal": {
+        "first": 155,
+        "count": 5,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "SavannaBush": {
+      "normal": {
+        "first": 160,
+        "count": 6,
+        "wind": 2
+      }
+    },
+    "BlueFlower": {
+      "normal": {
+        "first": 166,
+        "count": 10,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "Blueberry": {
+      "normal": {
+        "first": 176,
+        "count": 9,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "PinkFlower": {
+      "normal": {
+        "first": 185,
+        "count": 4,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "PurpleFlower": {
+      "normal": {
+        "first": 189,
+        "count": 8,
+        "wind": 1
+      },
+      "snow": {
+        "first": 197,
+        "count": 6,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "RedFlower": {
+      "normal": {
+        "first": 203,
+        "count": 7,
+        "wind": 1
+      },
+      "snow": {
+        "first": 210,
+        "count": 12,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "LingonBerry": {
+      "normal": {
+        "first": 222,
+        "count": 3,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "WhiteFlower": {
+      "normal": {
+        "first": 225,
+        "count": 5,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "Cotton": {
+      "normal": {
+        "first": 230,
+        "count": 1,
+        "wind": 4
+      },
+      "tint": "grass"
+    },
+    "YellowFlower": {
+      "normal": {
+        "first": 231,
+        "count": 2,
+        "wind": 1
+      },
+      "snow": {
+        "first": 233,
+        "count": 9,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "Sunflower": {
+      "normal": {
+        "first": 242,
+        "count": 2,
+        "wind": 1
+      },
+      "tint": "grass"
+    },
+    "LanternFlower": {
+      "normal": {
+        "first": 244,
+        "count": 3,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "Pyrebloom": {
+      "normal": {
+        "first": 247,
+        "count": 1,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "Moonbell": {
+      "normal": {
+        "first": 248,
+        "count": 1,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "LushFlower": {
+      "normal": {
+        "first": 249,
+        "count": 4,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "Reed": {
+      "normal": {
+        "first": 253,
+        "count": 10,
+        "wind": 3
+      }
+    },
+    "Bamboo": {
+      "normal": {
+        "first": 263,
+        "count": 1,
+        "wind": 0
+      },
+      "tint": "grass"
+    },
+    "SporeReed": {
+      "normal": {
+        "first": 264,
+        "count": 4,
+        "wind": 0
+      }
+    },
+    "CeilingLanternFlower": {
+      "normal": {
+        "first": 268,
+        "count": 3,
+        "wind": 0
+      }
+    },
+    "SeaweedTemperate": {
+      "normal": {
+        "first": 271,
+        "count": 4,
+        "wind": 5
+      }
+    },
+    "SeaweedTropical": {
+      "normal": {
+        "first": 275,
+        "count": 8,
+        "wind": 7
+      }
+    },
+    "GiantKelp": {
+      "normal": {
+        "first": 283,
+        "count": 4,
+        "wind": 2
+      }
+    },
+    "BullKelp": {
+      "normal": {
+        "first": 287,
+        "count": 9,
+        "wind": 5
+      }
+    },
+    "WavyAlgae": {
+      "normal": {
+        "first": 296,
+        "count": 4,
+        "wind": 7
+      }
+    },
+    "SeaGrapes": {
+      "normal": {
+        "first": 300,
+        "count": 4,
+        "wind": 7
+      }
+    },
+    "Seagrass": {
+      "normal": {
+        "first": 304,
+        "count": 5,
+        "wind": 7
+      }
     }
   }
 }

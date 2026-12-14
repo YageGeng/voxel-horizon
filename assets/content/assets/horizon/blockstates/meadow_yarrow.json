@@ -3,5 +3,15 @@
     "": {
       "model": "horizon:block/meadow_yarrow"
     }
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 313,
+        "count": 3,
+        "wind": 1
+      },
+      "tint": "grass"
+    }
   }
 }

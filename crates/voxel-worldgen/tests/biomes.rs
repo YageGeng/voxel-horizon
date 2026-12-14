@@ -57,6 +57,73 @@ fn all_classes_are_reachable_in_one_world() {
     assert!(water.len() >= 16);
 }
 
+/// These photographed sites exercise site selection, erosion, and the final
+/// tree pass as well as the plant trials. Frost follows the support block.
+#[test]
+fn wild_plants_survive_the_complete_terrain_pipeline() {
+    let (rules, config) = pack();
+    let registry = &rules.blocks.0;
+    let g = TerrainGenerator::new(config, registry).unwrap();
+    let block = |point| {
+        let (pos, local) = ChunkPos::from_world(point);
+        g.generate(pos).get(local)
+    };
+    for (x, z, species, snow) in [
+        (1757, -1078, "PinkFlower", false),
+        (-2371, -5116, "WhiteFlower", false),
+        (1735, -1117, "Sunflower", false),
+        (-2917, -952, "TallSavannaGrass", false),
+        (-5163, -4704, "RedFlower", true),
+        (-5173, -4624, "ShortGrass", true),
+    ] {
+        let ground = IVec3::new(x, g.surface_height(x, z), z);
+        let id = block(ground + IVec3::Y);
+        assert_eq!(registry.property(id, "source_sprite"), Some(species));
+        let plant = registry.state(id).plant.expect("volume model");
+        assert_eq!(registry.state(block(ground)).snow_cover, snow);
+        assert!(!snow || plant.snow.is_some());
+    }
+}
+
+/// The root lies on a vertical chunk seam. Water and the reed must both
+/// survive materialization even when the riverbed is in the lower chunk.
+#[test]
+fn river_reed_occupies_an_overlay_at_a_chunk_boundary() {
+    let (rules, config) = pack();
+    let registry = &rules.blocks.0;
+    let g = TerrainGenerator::new(config, registry).unwrap();
+    let root = IVec3::new(-901, 256, 586);
+    assert_eq!(g.surface_height(root.x, root.z), root.y - 1);
+    assert_eq!(
+        g.water_at(root.x, root.z),
+        Some((voxel_worldgen::WaterBody::River, root.y))
+    );
+    let (pos, local) = ChunkPos::from_world(root);
+    let chunk = g.generate(pos);
+    assert!(registry.state(chunk.get(local)).fluid.is_some());
+    let plants = chunk.visuals().expect("river plants");
+    // The other cells in the same freshwater reach must not draw ocean kelp.
+    for (index, plant) in plants.entries() {
+        let p = voxel_chunk::LocalPos::from_index(usize::from(index)).unwrap();
+        let pt = pos.origin() + p.as_ivec3();
+        if let Some((voxel_worldgen::WaterBody::River, _)) =
+            g.water_at(pt.x, pt.z)
+        {
+            assert_eq!(
+                registry.property(plant, "source_sprite"),
+                Some("Reed"),
+                "{pt}"
+            );
+        }
+    }
+    let (_, id) = plants
+        .entries()
+        .find(|(index, _)| usize::from(*index) == local.index())
+        .expect("rooted in the first layer of water");
+    assert_eq!(registry.property(id, "source_sprite"), Some("Reed"));
+    assert!(registry.state(id).plant.is_some());
+}
+
 /// The complete ID grid is precise even along negative chunk edges.
 #[test]
 fn tiles_match_point_queries_and_reuse_all_layers() {

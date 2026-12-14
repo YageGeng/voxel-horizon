@@ -152,6 +152,9 @@ impl PartialEq for EmissionTable {
 /// All blocks and baked states; state `0` is air.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct BlockRegistry {
+    /// Precomputed rotations shared by all states referencing a plant row.
+    #[builder(default)]
+    pub(crate) plant_shapes: Vec<crate::plant::Shape>,
     /// Emission for every baked state.
     pub(crate) emissions: EmissionTable,
     pub(crate) blocks: Vec<BlockDef>,
@@ -411,6 +414,8 @@ impl BlockRegistry {
 
 /// Fallback air state for an (impossible) empty registry.
 static AIR_STATE: BlockState = BlockState {
+    plant: None,
+    snow_cover: false,
     block: 0,
     faces: crate::state::StateModel::EMPTY,
     overlapping_tiles: 0,

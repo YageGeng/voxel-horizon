@@ -358,6 +358,9 @@ pub struct ChunkMeshData {
     /// Translucent faces (blended pass).
     #[builder(default)]
     pub translucent: MeshBuffers,
+    /// One placement per ground plant, irrespective of its voxel or LOD count.
+    #[builder(default)]
+    pub plants: Vec<crate::PlantInstance>,
     /// Disjoint world-space boxes occupied by water, including buried water.
     #[builder(default)]
     pub water: Vec<crate::WaterVolume>,
@@ -369,6 +372,7 @@ impl ChunkMeshData {
     pub fn is_empty(&self) -> bool {
         self.solid.is_empty()
             && self.cutout.is_empty()
+            && self.plants.is_empty()
             && self.translucent.is_empty()
     }
 }

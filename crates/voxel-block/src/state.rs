@@ -187,6 +187,12 @@ impl StateModel {
 pub struct BlockState {
     /// Index of the owning block in the registry.
     pub block: u16,
+    /// Terrain instances share one model atlas. Handheld items retain their own faces.
+    #[builder(default)]
+    pub plant: Option<crate::PlantModel>,
+    /// Select frost variants for the plant growing directly above this state.
+    #[builder(default)]
+    pub snow_cover: bool,
     /// The builder accepts fixed faces; traversal resolves this model at an absolute cell.
     #[builder(default = StateModel::EMPTY, setter(transform = |faces: Vec<BakedFace>| StateModel::Fixed(faces)))]
     pub(crate) faces: StateModel,

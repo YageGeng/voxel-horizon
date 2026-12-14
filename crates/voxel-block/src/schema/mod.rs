@@ -19,7 +19,10 @@ use serde::de::DeserializeOwned;
 pub use block_data::{
     BiomeTint, BlockDataFile, FluidFile, Layer, LightEmission, ViewMedium,
 };
-pub use blockstate::{BadVariant, BlockStateFile, VariantModel, VariantValue};
+pub use blockstate::{
+    BadVariant, BlockStateFile, PlantModel, PlantVariants, VariantModel,
+    VariantValue,
+};
 pub use composite::{CompositeLayer, CompositeTextureFile};
 pub use item_data::{ItemDataFile, ToolFile};
 pub use mcmeta::{AnimationMeta, EmissionMeta, McMeta};

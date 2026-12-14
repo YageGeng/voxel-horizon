@@ -333,3 +333,42 @@ fn motion_vectors_match_reprojection() {
     let read = at(&motion, 58);
     assert!(read.abs_diff_eq(sky, 2e-3), "sky {read}, expected {sky}");
 }
+
+/// When weather stops advancing, the last gust must not reproject forever.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn grass_motion_stops_after_one_frozen_frame() {
+    use voxel_render::WeatherFrame;
+    let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
+    scene.clear_fixture();
+    scene.plant("LongGrass");
+    scene
+        .app
+        .world_mut()
+        .insert_resource(State::new(GameState::InGame));
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<voxel_core::DayTime>()
+        .advance = false;
+    let camera = scene.views[0].1;
+    scene.app.world_mut().entity_mut(camera).insert((
+        Transform::from_xyz(0.5, 0.5, 2.1),
+        TemporalAntiAliasing::default(),
+        NoBackgroundMotionVectors,
+    ));
+    MotionReadback::install(&mut scene.app);
+    scene.readback("still grass", |_, _| {});
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<WeatherFrame>()
+        .air
+        .wind = Vec2::new(18., 0.);
+    let gust = MotionReadback::capture(&mut scene.app);
+    let frozen = MotionReadback::capture(&mut scene.app);
+    let moving =
+        |frame: &[Vec2]| frame.iter().filter(|v| v.length() > 0.002).count();
+    assert!(moving(&gust) > 50, "only {} moving pixels", moving(&gust));
+    assert_eq!(moving(&frozen), 0, "residual motion after freezing");
+}

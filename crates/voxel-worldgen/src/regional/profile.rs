@@ -39,7 +39,7 @@ pub(super) enum Cover {
     Mud,
 }
 
-/// Each habitat selects one mutually exclusive decoration distribution.
+/// Local exceptions to the shared climate-driven ground cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scatter {
     Ordinary,
@@ -48,12 +48,6 @@ pub(super) enum Scatter {
     Badlands,
     Beach,
     Wet,
-    Dry,
-    Flowers,
-    Jungle,
-    Boreal,
-    Reeds,
-    Aquatic,
     Reef,
 }
 
@@ -88,44 +82,19 @@ impl From<Biome> for BiomeProfile {
         match biome {
             // Keep building clearings open while retaining occasional timber.
             Plains => base.trees(0.016).crown(Crown::Round).soil(0).build(),
-            Meadow => base
-                .trees(0.065)
-                .crown(Crown::Round)
-                .soil(1)
-                .scatter(Scatter::Flowers)
-                .build(),
+            Meadow => base.trees(0.065).crown(Crown::Round).soil(1).build(),
             Forest => base.trees(0.69).crown(Crown::Round).soil(1).build(),
             MixedForest => base.trees(0.46).crown(Crown::Mixed).soil(1).build(),
-            Taiga => base
-                .trees(0.55)
-                .crown(Crown::Conifer)
-                .soil(0)
-                .scatter(Scatter::Boreal)
-                .build(),
-            Tundra => base
-                .trees(0.034)
-                .crown(Crown::Conifer)
-                .soil(-2)
-                .scatter(Scatter::Boreal)
-                .build(),
+            Taiga => base.trees(0.55).crown(Crown::Conifer).soil(0).build(),
+            Tundra => base.trees(0.034).crown(Crown::Conifer).soil(-2).build(),
             Snowy => base
                 .trees(0.16)
                 .crown(Crown::Conifer)
                 .soil(-1)
                 .ground(Ground::Snow)
                 .build(),
-            Rainforest => base
-                .trees(0.88)
-                .crown(Crown::Jungle)
-                .soil(2)
-                .scatter(Scatter::Jungle)
-                .build(),
-            Savanna => base
-                .trees(0.11)
-                .crown(Crown::Flat)
-                .soil(-1)
-                .scatter(Scatter::Dry)
-                .build(),
+            Rainforest => base.trees(0.88).crown(Crown::Jungle).soil(2).build(),
+            Savanna => base.trees(0.11).crown(Crown::Flat).soil(-1).build(),
             Swamp => base
                 .trees(0.38)
                 .crown(Crown::Willow)
@@ -144,14 +113,10 @@ impl From<Biome> for BiomeProfile {
                 .crown(Crown::Mixed)
                 .soil(2)
                 .ground(Ground::Bank)
-                .scatter(Scatter::Reeds)
                 .build(),
-            AlpineMeadow => base
-                .trees(0.046)
-                .crown(Crown::Conifer)
-                .soil(-2)
-                .scatter(Scatter::Flowers)
-                .build(),
+            AlpineMeadow => {
+                base.trees(0.046).crown(Crown::Conifer).soil(-2).build()
+            },
             Badlands => base
                 .trees(0.)
                 .crown(Crown::Flat)
@@ -186,14 +151,12 @@ impl From<Biome> for BiomeProfile {
                 .crown(Crown::Round)
                 .soil(1)
                 .ground(Ground::Sand)
-                .scatter(Scatter::Aquatic)
                 .build(),
             Lake => base
                 .trees(0.)
                 .crown(Crown::Round)
                 .soil(1)
                 .ground(Ground::Bank)
-                .scatter(Scatter::Aquatic)
                 .build(),
             CoralReef => base
                 .trees(0.)

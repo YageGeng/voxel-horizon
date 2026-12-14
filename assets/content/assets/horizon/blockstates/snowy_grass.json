@@ -1,4 +1,5 @@
 {
+  "snow_cover": true,
   "variants": {
     "": {
       "model": "horizon:block/snowy_grass"

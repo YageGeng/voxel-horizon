@@ -327,8 +327,8 @@ fn placement_replaces_the_targeted_plant() {
         .unwrap();
     let feet = Vec3::new(5.5, 0., 0.5);
     standing(&mut app, feet);
-    // Aim through the east face of even the lowest plant, one quarter block above its base.
-    let aim = cell.as_vec3() + Vec3::new(0.5, 0.25, 0.5)
+    // Aim low enough to enter even a three-voxel grass tuft through the east face.
+    let aim = cell.as_vec3() + Vec3::new(0.5, 0.08, 0.5)
         - (feet + Vec3::Y * Player::EYE_HEIGHT);
     let pitch = aim.y.atan2(-aim.x);
     for plant in common::GROUND_COVER {
@@ -341,7 +341,7 @@ fn placement_replaces_the_targeted_plant() {
             .unwrap();
         equip(&mut app, "oak_log");
         if plant == "meadow_clover" {
-            // The level ray passes above the real half-height model and reaches the backstop.
+            // The level ray passes above the clover and reaches the backstop.
             look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
             app.update();
             assert_eq!(
@@ -746,4 +746,52 @@ fn mirrored_interactions_wait_for_confirmation() {
     }
     assert_eq!(finished, 1);
     assert_eq!(block(&mut app, cell), Some(original));
+}
+
+/// Test the same selection query used by client targeting and server reach checks.
+/// A low plant must not steal a ray from the wall, and tall tips own the root.
+#[test]
+fn plant_selection_matches_the_visible_specimen() {
+    use voxel_physics::{Ray, VoxelCollider};
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    common::load_floor(&mut app);
+    app.world_mut()
+        .run_system_once(|mut world: VoxelWorld<'_, '_>| {
+            let id = |name| {
+                world.registry().default_state(
+                    world.registry().block_by_name(name).unwrap(),
+                )
+            };
+            let family = id("veloren_flora");
+            let stone = id("stone");
+            let grass = world
+                .registry()
+                .with_property(family, "source_sprite", "ShortGrass")
+                .unwrap();
+            let sun = world
+                .registry()
+                .with_property(family, "source_sprite", "Sunflower")
+                .unwrap();
+            let root = IVec3::ZERO;
+            let wall = IVec3::Z;
+            world.set_block(wall, stone).unwrap();
+            world.set_block(wall + IVec3::Y, stone).unwrap();
+            for (plant, height, target) in [
+                (grass, 0.8, wall),
+                (sun, 1.15, root),
+                (sun, 1.35, wall + IVec3::Y),
+            ] {
+                world.set_block(root, plant).unwrap();
+                let view = world.view();
+                let ray = Ray {
+                    origin: Vec3::new(0.5, height, -1.),
+                    dir: Vec3::Z,
+                };
+                let hit = VoxelCollider::new(&view)
+                    .raycast(ray, 4.)
+                    .expect("plant or wall");
+                assert_eq!(hit.cell, target, "height {height}");
+            }
+        })
+        .unwrap();
 }

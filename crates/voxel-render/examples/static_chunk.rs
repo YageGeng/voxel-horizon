@@ -15,8 +15,8 @@ use voxel_chunk::{Chunk, ChunkNeighborhood, LocalPos};
 use voxel_core::GameState;
 use voxel_mesh::{ChunkMesher, MeshScratch};
 use voxel_render::{
-    CameraEnvironment, MeshBuffersExt, RenderSet, VoxelMaterials,
-    VoxelRenderPlugin,
+    CameraEnvironment, IntoPlantMesh, MeshBuffersExt, RenderSet,
+    VoxelMaterials, VoxelRenderPlugin,
 };
 
 /// Workspace asset folder, resolved at compile time.
@@ -90,8 +90,18 @@ fn spawn_scene(
     put(7, 2, 8, state(r, "glass", &[]));
     put(9, 1, 8, state(r, "water", &[]));
     put(10, 1, 8, state(r, "water", &[]));
-    put(12, 1, 8, state(r, "tall_grass", &[]));
-    put(13, 1, 9, state(r, "tall_grass", &[]));
+    put(
+        12,
+        1,
+        8,
+        state(r, "veloren_flora", &[("source_sprite", "WhiteFlower")]),
+    );
+    put(
+        13,
+        1,
+        9,
+        state(r, "veloren_flora", &[("source_sprite", "LongGrass")]),
+    );
 
     // The front row shows the same fence line with a closed and an open gate.
     for (start, open) in [(2, "false"), (9, "true")] {
@@ -113,6 +123,12 @@ fn spawn_scene(
         scratch: &mut scratch,
     }
     .build();
+    if let Some(mesh) = data.plants.into_plant_mesh() {
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(materials.plants.clone()),
+        ));
+    }
     for (buffers, material) in [
         (data.solid, materials.solid.clone()),
         (data.cutout, materials.cutout.clone()),

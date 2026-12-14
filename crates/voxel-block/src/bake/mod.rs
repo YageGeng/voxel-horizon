@@ -33,6 +33,9 @@ pub struct RegistryBuilder<'a> {
     /// Block data files; their ids define the block set and, in order,
     /// the state ids.
     pub data: &'a BTreeMap<ResourceLocation, BlockDataFile>,
+    /// Full-detail plant bounds in atlas order. No images are needed on a server.
+    #[builder(default)]
+    pub plant_shapes: &'a [[u8; 6]],
     /// Model files.
     pub models: &'a HashMap<ResourceLocation, ModelFile>,
     /// Texture array locations by texture id.
@@ -77,6 +80,12 @@ impl RegistryBuilder<'_> {
             .first_state(BlockId::AIR)
             .state_count(1)
             .build();
+        let plant_shapes = self
+            .plant_shapes
+            .iter()
+            .enumerate()
+            .map(crate::plant::Shape::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut blocks = vec![air_def];
         let mut states = vec![BlockState::builder().block(0).build()];
         let mut by_name = HashMap::from([(air, 0)]);
@@ -98,6 +107,7 @@ impl RegistryBuilder<'_> {
                 .id(id)
                 .data(data)
                 .states(state_file)
+                .plant_shapes(&plant_shapes)
                 .block(block)
                 .builder(&self)
                 .paints(&mut paints)
@@ -177,6 +187,7 @@ impl RegistryBuilder<'_> {
             .emissions(emissions.into_iter().collect())
             .blocks(blocks)
             .states(states)
+            .plant_shapes(plant_shapes)
             .by_name(by_name)
             .tags(tags)
             .paints(paints.into())
@@ -231,6 +242,7 @@ struct BlockBaker<'a> {
     id: &'a ResourceLocation,
     data: &'a BlockDataFile,
     states: &'a BlockStateFile,
+    plant_shapes: &'a [crate::plant::Shape],
     block: u16,
     builder: &'a RegistryBuilder<'a>,
     /// Registry-wide paint palette filled while faces are baked.
@@ -947,6 +959,7 @@ mod tests {
         /// Builds the registry.
         fn build(&self) -> Result<BlockRegistry, RegistryError> {
             RegistryBuilder::builder()
+                .plant_shapes(&[[1, 0, 1, 10, 8, 10]; 15])
                 .states(&self.states)
                 .data(&self.data)
                 .models(&self.models)
@@ -954,6 +967,29 @@ mod tests {
                 .tags(&BTreeMap::new())
                 .build()
                 .build()
+        }
+    }
+
+    /// A misspelled plant ID must fail loading instead of silently drawing its icon in terrain.
+    #[test]
+    fn plant_ranges_are_validated_when_baking() {
+        let data = r#"{"solid":false,"render_layer":"cutout","properties":{"source_sprite":["Iris"]}}"#;
+        let states = r#"{"variants":{"":{"model":"block/log"}},
+            "plants":{"Iris":{"normal":{"first":12,"count":3,"wind":1}}}}"#;
+        Fixture::new()
+            .block("flora", states, data)
+            .build()
+            .expect("valid plant variant range");
+        for bad in [
+            states.replace("Iris", "Iirs"),
+            states.replace("12", "13"),
+            states.replace("12", "65535"),
+            states.replace("wind\":1", "wind\":21"),
+        ] {
+            assert!(
+                Fixture::new().block("flora", &bad, data).build().is_err(),
+                "{bad}"
+            );
         }
     }
 

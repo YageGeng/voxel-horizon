@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use voxel_assets::Items;
 use voxel_block::{BlockId, BlockState, TagId};
-use voxel_physics::{Ray, RayHit, VoxelCollider};
+use voxel_physics::{Ray, RayHit, SolidQuery, VoxelCollider};
 use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::hand::{Gesture, Gestures, Hand};
@@ -148,12 +148,14 @@ impl Target {
         let origin = hit.cell.as_vec3();
         let color = Color::srgb(0.05, 0.05, 0.05);
         const PADDING: f32 = 0.002;
-        if state.for_each_model_outline_edge(hit.cell, PADDING, |a, b| {
-            gizmos.line(origin + a, origin + b, color);
-        }) {
+        if state.plant.is_none()
+            && state.for_each_model_outline_edge(hit.cell, PADDING, |a, b| {
+                gizmos.line(origin + a, origin + b, color);
+            })
+        {
             return;
         }
-        for b in &state.selection {
+        for b in world.view().selection_boxes(hit.cell) {
             let b = b.translated(origin);
             let size = b.max - b.min + Vec3::splat(2. * PADDING);
             let center = (b.min + b.max) * 0.5;

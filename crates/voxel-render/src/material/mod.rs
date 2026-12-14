@@ -3,7 +3,7 @@
 
 mod item;
 
-use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey,
     MaterialExtensionPipeline, MeshPipelineKey,
@@ -22,6 +22,7 @@ use voxel_assets::BlockTextures;
 use voxel_block::Layer;
 
 use crate::lighting::{ColoredLightImage, HeldLightBuffer};
+use crate::mesh::PLANT_VERTEX;
 use crate::water::WaterNormals;
 use crate::water::scene::WaterScene;
 use crate::{BiomeMap, FogBuffer, HeightMap, PACKED_VERTEX, SkyLight};
@@ -263,6 +264,10 @@ pub struct VoxelExt {
     #[sampler(119)]
     #[builder(default, setter(strip_option))]
     pub heights: Option<Handle<Image>>,
+    /// Raw atlas rows hold both LOD descriptors and RGB voxels with local occlusion.
+    #[texture(120)]
+    #[builder(default)]
+    pub plants: Option<Handle<Image>>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -286,13 +291,11 @@ impl VoxelExt {
     fn use_packed_layout(
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
+        attribute: MeshVertexAttribute,
         prepass: bool,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.buffers = vec![
-            layout
-                .0
-                .get_layout(&[PACKED_VERTEX.at_shader_location(0)])?,
-        ];
+        descriptor.vertex.buffers =
+            vec![layout.0.get_layout(&[attribute.at_shader_location(0)])?];
         let mut defs = vec![
             "VERTEX_POSITIONS",
             "VERTEX_UVS",
@@ -393,8 +396,30 @@ impl MaterialExtension for VoxelExt {
             .vertex
             .shader_defs
             .contains(&"PREPASS_PIPELINE".into());
-        if layout.0.contains(PACKED_VERTEX) {
-            Self::use_packed_layout(descriptor, layout, prepass)?;
+        let plant = layout.0.contains(PLANT_VERTEX);
+        if plant {
+            Self::use_packed_layout(descriptor, layout, PLANT_VERTEX, prepass)?;
+            // Rasterize the exit shell only. The voxel traversal finds the visible
+            // surface, including when the near plane cuts into the volume.
+            descriptor.primitive.cull_mode = Some(Face::Front);
+            Self::define(descriptor, ["VOXEL_PLANT"]);
+            // The game uses one or four samples. Specialize the optional
+            // prepass lookup for those layouts. External views and X-ray
+            // debugging can always use the ordinary depth test alone.
+            if !prepass
+                && key.bind_group_data.debug == DebugView::Off
+                && matches!(key.mesh_key.msaa_samples(), 1 | 4)
+                && let Some(fragment) = &mut descriptor.fragment
+            {
+                fragment.shader_defs.push("VOXEL_PLANT_DEPTH".into());
+            }
+        } else if layout.0.contains(PACKED_VERTEX) {
+            Self::use_packed_layout(
+                descriptor,
+                layout,
+                PACKED_VERTEX,
+                prepass,
+            )?;
         } else {
             // The editable API exposes standard Bevy streams, including optional per-vertex paint.
             let mut attributes = vec![
@@ -412,16 +437,15 @@ impl MaterialExtension for VoxelExt {
         }
         // Depth, motion vectors and directional shadow maps must bend the
         // same cutout geometry as the visible pass.
-        if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
+        if !plant && key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
             descriptor.vertex.shader_defs.push("VOXEL_WIND".into());
         }
         if !prepass {
             Self::apply_debug_view(descriptor, key.bind_group_data.debug);
             Self::apply_features(descriptor, key.bind_group_data.features);
-            // The voxel prepass writes no normals, so a normal prepass holds none of them. The
-            // translucent material's transmission marker only routes it into the transmissive
-            // phase, where the scene color copy exists; Bevy's PBR must not spend an extra
-            // environment light and transmission samples on it.
+            // Terrain and plants supply their own surface normals. The
+            // transmission marker only requests a copy of the opaque scene,
+            // so skip the additional PBR transmission samples.
             if let Some(fragment) = &mut descriptor.fragment {
                 fragment.shader_defs.retain(|def| {
                     !matches!(
@@ -435,9 +459,7 @@ impl MaterialExtension for VoxelExt {
                     )
                 });
             }
-            // shortcut: every cutout block is a plant today, so the whole cutout layer lets
-            // sunlight through like leaves; give blocks their own flag once a cutout block
-            // that is not a plant arrives.
+            // Volumes and ordinary leaf cutouts share the same backlighting.
             if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && let Some(fragment) = &mut descriptor.fragment
             {
@@ -483,14 +505,16 @@ impl MaterialExtension for VoxelExt {
 /// textures.
 pub type VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelExt>;
 
-/// The shared voxel materials of terrain and items, one per block render layer. The default
+/// Shared terrain, plant and item materials. The default
 /// holds placeholder handles, for apps that build item models without rendering them.
-#[derive(Clone, Debug, Default, Resource)]
+#[derive(Clone, Debug, Default, Resource, TypedBuilder)]
 pub struct VoxelMaterials {
     /// Opaque faces. No alpha test, so the GPU keeps early depth rejection.
     pub solid: Handle<VoxelMaterial>,
     /// Cutout faces such as leaves (alpha-tested).
     pub cutout: Handle<VoxelMaterial>,
+    /// Plant proxies alone require the voxel atlas to be ready on the GPU.
+    pub plants: Handle<VoxelMaterial>,
     /// Water, glass and other blended faces.
     pub translucent: Handle<VoxelMaterial>,
 }
@@ -506,12 +530,12 @@ impl VoxelMaterials {
         }
     }
 
-    /// All three materials.
-    fn all(&self) -> [&Handle<VoxelMaterial>; 3] {
-        [&self.solid, &self.cutout, &self.translucent]
+    /// All materials sharing the terrain lighting and debug settings.
+    fn all(&self) -> [&Handle<VoxelMaterial>; 4] {
+        [&self.solid, &self.cutout, &self.plants, &self.translucent]
     }
 
-    /// Compiles all three materials with `features`, leaving unchanged ones alone so their
+    /// Compiles all materials with `features`, leaving unchanged ones alone so their
     /// pipelines are not re-specialized.
     pub fn set_features(
         &self,
@@ -528,7 +552,7 @@ impl VoxelMaterials {
         }
     }
 
-    /// Binds the colored light `image` to all three materials, or the fallback while none.
+    /// Binds the colored light `image` to all materials, or the fallback while none.
     pub(crate) fn set_light_volume(
         &self,
         assets: &mut Assets<VoxelMaterial>,
@@ -603,13 +627,16 @@ impl VoxelBindings<'_> {
         }
     }
 
-    /// The three layer materials.
+    /// Isolate the plant atlas from all conventional alpha-tested faces.
     fn layers(&self, assets: &mut Assets<VoxelMaterial>) -> VoxelMaterials {
-        VoxelMaterials {
-            solid: assets.add(self.material(AlphaMode::Opaque)),
-            cutout: assets.add(self.material(AlphaMode::Mask(0.5))),
-            translucent: assets.add(self.material(AlphaMode::Blend)),
-        }
+        let mut plants = self.material(AlphaMode::Mask(0.5));
+        plants.extension.plants = self.textures.plants.clone();
+        VoxelMaterials::builder()
+            .solid(assets.add(self.material(AlphaMode::Opaque)))
+            .cutout(assets.add(self.material(AlphaMode::Mask(0.5))))
+            .plants(assets.add(plants))
+            .translucent(assets.add(self.material(AlphaMode::Blend)))
+            .build()
     }
 }
 
@@ -653,7 +680,7 @@ impl VoxelMaterials {
         commands.insert_resource(light_volume);
     }
 
-    /// Advances all three voxel materials to the next [`DebugView`]; pipelines re-specialize on change.
+    /// Advances all voxel materials to the next [`DebugView`]; pipelines re-specialize on change.
     pub fn cycle_debug_view(
         materials: Res<'_, Self>,
         mut assets: ResMut<'_, Assets<VoxelMaterial>>,

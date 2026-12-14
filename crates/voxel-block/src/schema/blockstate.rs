@@ -1,6 +1,7 @@
 //! `assets/<ns>/blockstates/*.json`: state-to-model variants.
 
-use std::num::NonZeroU32;
+use std::collections::BTreeMap;
+use std::num::{NonZeroU8, NonZeroU32};
 
 use serde::{Deserialize, Deserializer};
 use typed_builder::TypedBuilder;
@@ -8,14 +9,51 @@ use typed_builder::TypedBuilder;
 use crate::ResourceLocation;
 
 /// A `blockstates/*.json` file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, TypedBuilder)]
 pub struct BlockStateFile {
     /// Variant key (`"axis=x,half=top"`) to model, in file order.
     #[serde(default, deserialize_with = "BlockStateFile::section")]
+    #[builder(default)]
     pub variants: Option<serde_json::Map<String, serde_json::Value>>,
     /// Multipart rules, retained as JSON for diagnostics with the part index.
     #[serde(default, deserialize_with = "BlockStateFile::section")]
+    #[builder(default)]
     pub multipart: Option<serde_json::Value>,
+    /// Terrain volumes by sprite name, or the empty key on a standalone block.
+    /// Inventory projections use the ordinary variants. Picking uses the shared shape catalog.
+    #[serde(default)]
+    #[builder(default)]
+    pub plants: BTreeMap<String, PlantModel>,
+    /// A plant on top of this surface uses its frost-covered model if available.
+    #[serde(default)]
+    #[builder(default)]
+    pub snow_cover: bool,
+}
+
+/// A contiguous range of original volumetric models with one wind response.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlantVariants {
+    /// First row of the world plant atlas.
+    pub first: u16,
+    /// Model variations, not including their levels of detail.
+    pub count: NonZeroU8,
+    /// Relative bending strength in tenths, from zero through ten.
+    pub wind: u8,
+}
+
+/// Seasonal variations never create additional items or serialized block states.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub struct PlantModel {
+    /// Optional swatch for marked foliage. A standalone block can supply its own.
+    #[builder(default)]
+    pub tint: Option<crate::BiomeTint>,
+    /// Ordinary foliage on unfrozen ground.
+    pub normal: PlantVariants,
+    /// Optional alternate silhouettes selected by the support block.
+    #[builder(default)]
+    pub snow: Option<PlantVariants>,
 }
 
 impl BlockStateFile {

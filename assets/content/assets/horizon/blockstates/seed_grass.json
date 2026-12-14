@@ -3,5 +3,14 @@
     "": {
       "model": "horizon:block/seed_grass"
     }
+  },
+  "plants": {
+    "": {
+      "normal": {
+        "first": 106,
+        "count": 10,
+        "wind": 4
+      }
+    }
   }
 }

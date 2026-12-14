@@ -33,11 +33,14 @@ fn scene() -> App {
     ))
     .insert_state(GameState::InGame);
     let materials = app.world().resource::<Assets<VoxelMaterial>>();
-    app.insert_resource(VoxelMaterials {
-        solid: materials.reserve_handle(),
-        cutout: materials.reserve_handle(),
-        translucent: materials.reserve_handle(),
-    });
+    app.insert_resource(
+        VoxelMaterials::builder()
+            .solid(materials.reserve_handle())
+            .cutout(materials.reserve_handle())
+            .plants(materials.reserve_handle())
+            .translucent(materials.reserve_handle())
+            .build(),
+    );
     let blocks = common::registry();
     let slab = blocks.default_state(
         blocks

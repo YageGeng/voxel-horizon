@@ -19,7 +19,7 @@ pub use regional::horizon::{Canopy, DistantPoint, DistantTile, DistantTree};
 pub use terrain::TerrainGenerator;
 
 /// Identifies the regional terrain and vegetation generated for unedited chunks.
-pub const TERRAIN_REVISION: u32 = 7;
+pub const TERRAIN_REVISION: u32 = 8;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

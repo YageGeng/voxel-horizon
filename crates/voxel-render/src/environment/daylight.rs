@@ -102,6 +102,7 @@ impl Daylight {
 pub(crate) struct SkyUpload {
     daylight: Daylight,
     wind: Option<Vec4>,
+    moving: bool,
 }
 
 /// The light every voxel shader reads at binding 111, in six `vec4`s: the sky's light, as
@@ -200,8 +201,8 @@ impl SkyLight {
         }
     }
 
-    /// Refresh lighting on clock, weather, options or binding changes. The
-    /// previous wind phase is needed even when the light itself is stable.
+    /// Settle the previous wind pose once after the last changing frame.
+    /// Otherwise a paused world keeps reprojecting the final gust under TAA.
     pub(crate) fn follow(
         time: Res<'_, SkyFrame>,
         weather: Res<'_, WeatherFrame>,
@@ -210,14 +211,20 @@ impl SkyLight {
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         mut history: Local<'_, SkyUpload>,
     ) {
+        let settings_changed = options.as_ref().is_some_and(|o| o.is_changed());
+        let changed = sky.is_changed()
+            || settings_changed
+            || time.is_changed()
+            || weather.is_changed();
+        if !changed && !history.moving {
+            return;
+        }
         let cave = options
             .as_ref()
             .map_or(1., |options| options.lighting.cave_brightness);
         // Preserve exact settings and new bindings. Normal wind animation
         // exceeds this tolerance and continues to upload at frame cadence.
-        let tolerance = if sky.is_added()
-            || options.as_ref().is_some_and(|o| o.is_changed())
-        {
+        let tolerance = if !changed || sky.is_changed() || settings_changed {
             0.
         } else {
             1. / 4096.
@@ -252,7 +259,12 @@ impl SkyLight {
             (parts[4].truncate() * weather.transmission()).extend(phase as f32);
         // The depth pass also needs the previous pose to reproject moving grass.
         let wind = Vec4::new(air.wind.x, air.wind.y, 0., phase as f32);
-        parts[5] = history.wind.replace(wind).unwrap_or(wind);
+        parts[5] = history
+            .wind
+            .replace(wind)
+            .filter(|_| !sky.is_changed())
+            .unwrap_or(wind);
+        history.moving = parts[5] != wind;
         sky.write(&mut buffers, parts, tolerance);
     }
 }

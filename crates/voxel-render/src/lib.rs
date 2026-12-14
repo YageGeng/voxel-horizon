@@ -31,8 +31,8 @@ pub use material::{
     VoxelMaterials, WaterFeatures,
 };
 pub use mesh::{
-    FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, MeshBuffersExt,
-    MissingPaint, PACKED_VERTEX, SortableMesh, TerrainFaces,
+    FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, IntoPlantMesh,
+    MeshBuffersExt, MissingPaint, PACKED_VERTEX, SortableMesh, TerrainFaces,
 };
 pub use mining::{CrackTarget, MiningCracks};
 pub use options::{
@@ -136,16 +136,7 @@ impl Plugin for VoxelRenderPlugin {
                         .or_eager(any_match_filter::<Added<DirectionalLight>>)
                         .or_eager(resource_exists_and_changed::<ShaderOptions>),
                 ),
-                SkyLight::follow.run_if(
-                    resource_exists::<SkyLight>.and_then(
-                        resource_changed::<SkyFrame>
-                            .or_eager(resource_changed::<WeatherFrame>)
-                            .or_eager(
-                                resource_exists_and_changed::<ShaderOptions>,
-                            )
-                            .or_eager(resource_added::<SkyLight>),
-                    ),
-                ),
+                SkyLight::follow.run_if(resource_exists::<SkyLight>),
                 environment::SkyDome::follow,
                 environment::CloudLayer::follow,
                 environment::VoidSkirt::follow

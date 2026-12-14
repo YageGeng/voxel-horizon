@@ -2,8 +2,11 @@
 
 mod editable;
 mod facing;
+mod plants;
 pub use editable::{IntoEditableMesh, MissingPaint};
 pub use facing::{FaceDirections, FaceRanges, IndexRuns, TerrainFaces};
+pub use plants::IntoPlantMesh;
+pub(crate) use plants::PLANT_VERTEX;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Vec3A;

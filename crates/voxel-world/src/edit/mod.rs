@@ -184,8 +184,14 @@ impl SolidQuery for WorldView<'_, '_> {
             .map_or(WorldView::UNLOADED, |s| s.collision.as_slice())
     }
 
+    /// Plants pick their root's static pose even when wind or detail changes.
     fn selection_boxes(&self, cell: IVec3) -> &[Aabb] {
-        self.state(cell).map_or(&[], |s| s.selection.as_slice())
+        let Some(state) = self.state(cell) else {
+            return &[];
+        };
+        self.registry.selection_at(state, cell, || {
+            self.state(cell - IVec3::Y).is_some_and(|s| s.snow_cover)
+        })
     }
 }
 
