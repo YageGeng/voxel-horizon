@@ -18,7 +18,7 @@
 - Initial load (5292 chunks, currently 2.1–2.5 s) no more than 20% slower.
 - Only faces with `on_boundary && full` merge; slabs, stairs, cross plants are emitted per face as today.
 - Merge only faces whose four AO levels are equal, and equal between the merged faces.
-- AGENTS.md: English doc comment on every new function, typed-builder for structs with > 3 fields, fully qualified `tracing::` macros, rule 13 (types + `impl`, no free helpers), tests only in `#[cfg(test)] mod tests` or `tests/`.
+- AGENTS.md: English doc comment on every new function, typed-builder for structs with > 3 fields, fully qualified `tracing::` macros, rule 12 (types + `impl`, no free helpers), tests only in `#[cfg(test)] mod tests` or `tests/`.
 - No `git commit` unless the user explicitly allows it (AGENTS.md rule 2); commit steps below are "ask, then commit".
 
 ## Review Focus

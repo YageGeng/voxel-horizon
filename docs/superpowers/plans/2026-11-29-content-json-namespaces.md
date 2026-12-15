@@ -20,7 +20,7 @@
 - Texture array stays (no atlas); layer count checked against `RenderDevice` `max_texture_array_layers` when the resource exists.
 - Old RON content, folders and loaders are deleted; no dual format.
 - `serde_json` declared in root `[workspace.dependencies]`; crates use `{ workspace = true }` (AGENTS.md rules 8–9). Remove `ron` from crates that no longer use it.
-- AGENTS.md: English doc comment on every new function (tests included), typed-builder for structs with > 3 fields, rule 13 (types + `impl`, extension traits for foreign types), fully qualified `tracing::` macros, tests only in `#[cfg(test)] mod tests` or `tests/`.
+- AGENTS.md: English doc comment on every new function (tests included), typed-builder for structs with > 3 fields, rule 12 (types + `impl`, extension traits for foreign types), fully qualified `tracing::` macros, tests only in `#[cfg(test)] mod tests` or `tests/`.
 - No `git commit` without the user's explicit permission (AGENTS.md rule 2).
 
 ## Review Focus

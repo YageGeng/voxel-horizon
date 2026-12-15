@@ -1,0 +1,268 @@
+# Voxel Horizon
+
+English | [简体中文](README.md)
+
+Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Bevy 0.20. Its world is generated on demand with no fixed map border: players can gather, craft, build, store and smelt, either solo, opened to a LAN, or on a dedicated server where everyone edits the same world.
+
+The current version is `0.1.0`; this document matches code snapshot `778b184` (2026-12-14). The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
+
+## In-game screenshots
+
+All screenshots below were captured by the repository's own examples with the fixed seed `20261128` and the High shader preset (rendered at 1920×1080, scaled to 1280×720), with no HUD. More images live in [`docs/images/`](docs/images).
+
+| The Divide on a clear day | Same camera: distant storm and rain curtain |
+|---|---|
+| ![Clear view of the Divide with rivers, snow line and forests](docs/images/divide.jpg) | ![A storm cloud behind the ridge and rain falling in the distance from the same camera](docs/images/rain-front.jpg) |
+| **Distant rainfall**: storm column and precipitation over a valley | **Distant LOD**: natural terrain, simplified crowns and a hazy horizon |
+| ![A storm cloud and rain column seen over a distant valley from high ground](docs/images/distant-rain.jpg) | ![Ridge terrain with contour-like LOD steps fading into distant haze and rain](docs/images/horizon-ridge.jpg) |
+| **Distant player landmark**: full chunks are unloaded, only the watchtower silhouette remains | **Landmark lights**: the same distant view at night |
+| ![The silhouette of a watchtower far away on a ridge](docs/images/landmark-day.jpg) | ![Lit windows and lantern points of the distant watchtower under a starry sky](docs/images/landmark-night.jpg) |
+| **Lake outlet waterfall and landing spray** | **Lakeshore, water reflections and vegetation** |
+| ![Lake water dropping over rock steps into a pool](docs/images/lake-outlet.jpg) | ![Lakeshore, tree reflections and distant mountains on a clear day](docs/images/woodland-clear.jpg) |
+
+- The first two images share the same camera and time and differ only in weather: the right image places a single storm cell in the distance with `storm_at`, leaving the foreground clear so the cloud base and rain curtain behind the ridge stay readable.
+- `distant-rain.jpg` looks down on a distant storm column. `horizon-ridge.jpg` shows the 256-block distant slices with simplified terrain/crowns, distant weather and the fog handoff.
+- When `landmark-day.jpg` and `landmark-night.jpg` were taken, the full chunk column containing the watchtower was unloaded (0 local slices): the tower comes from the sparse landmark summaries replicated by the server. Its night lights are display-only and do not create real light sources.
+- Other images: `acacia.jpg` (savanna), `sunflowers.jpg` (forest flowers), `decor.jpg` (decor shelf), `mesa.jpg` (red mesa), `river-bend.jpg` (river step), `moonrise.jpg` (moonlit night), `woodland-storm.jpg` (stormy lakeshore), `landmark-near.jpg` (watchtower close-up).
+
+## What you can play today
+
+- **An infinite, on-demand world**: terrain is cached in 512×512-block regions and rebuilt independently from the seed. Coarse and fine erosion, drainage, depression filling and river carving produce valleys, lakes, waterfalls and coasts. There are 24 biomes (plains, forest, desert, snowy, rainforest, savanna, wetland, ocean, coral reef, alpine, glacier and more); temperature, humidity, slope and lithology shape the surface, vegetation and ores.
+- **Readable ecosystems**: 17 tree species, each with logs, leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
+- **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 72 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
+- **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
+- **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
+- **Distant LOD and distant weather**: terrain beyond the editable chunk radius uses 256-block slices. Near full chunks it samples the surface every 2 blocks and gradually switches to every 4 blocks farther out. Distant crowns reuse the near trees' species, roots and heights but simplify to a few voxels, blending into full chunks through fog. The server sends clients an 11×11 window of weather cells with current values, next-step forecasts and lightning; distant clouds, cloud shadows, fog and rain curtains sample by world position and time, while nearby precipitation still checks each column's roof height.
+- **Player builds visible from afar**: new solid blocks and light emitters above the original surface or water in edited chunks are replicated as sparse landmark summaries (one occupancy/light mask per 2×2×2 cell). They update on edits, demolition, leaving range and reconnect, but are display-only: no collision, interaction or real light, and no underground structures, dug-out terrain or gaps from felled natural trees.
+- **Shared multiplayer building**: single-player launches an independent authoritative server in the same process, and the two sides communicate only through `voxel-protocol` messages. The same logic powers “Open to LAN” and the standalone `voxel-server`. Up to 16 players by default; movement, mining/placing, containers and furnaces, drops, day/night, weather, landmarks, player models and actions are synchronized.
+- **Player models**: a built-in YSM 2.6.5-format default voxel player model (`assets/ysm/default`) supports installing extra packs, switching textures, an extra-animation roulette, first-person arms and multiplayer appearance sync. Models are presentation-only and never affect physics.
+- **Saving**: region files are zlib-compressed; players, entities and chunks are published together through generation checkpoints and a writer lock, with autosave and a blocking save on key exits.
+
+This version has **no** health/hunger/damage/death loop, animals or NPCs, quests, trading, chat, parties, map/waypoints or land claims. See [Current limitations and known issues](#current-limitations-and-known-issues) for the full list.
+
+## Quick start
+
+### Requirements
+
+- A stable Rust toolchain (`rust-toolchain.toml` selects `stable` with `rustfmt` and `clippy`).
+- A Vulkan/wgpu-capable GPU and driver. Development and verification currently target Linux; Windows/macOS do not yet have automated builds.
+- The first build compiles Bevy and graphics dependencies. Prefer `--release` when running the game; dev builds enable Bevy dynamic linking by default through `voxel-game`'s `dev` feature.
+
+### Single-player
+
+```sh
+cargo run --release -p voxel-game
+```
+
+On the title screen choose **New World**, enter a name and seed (leave the seed blank for a random one; it accepts signed integers, unsigned 32-bit integers or arbitrary text). The in-process authoritative server owns the save once you enter.
+
+Optional launch flags:
+
+```sh
+cargo run --release -p voxel-game -- --seed 20261128 --name Alice
+```
+
+- `--seed <SEED>`: prefill the seed in the New World form.
+- `--name <NAME>`: prefill the multiplayer display name.
+- `--connect <ADDR>`: connect to a server after startup (default `127.0.0.1:25565`).
+- `--native-terrain` / `--face-culling`: choose terrain draw order and face culling (defaults to near-first with directional face culling).
+
+### LAN multiplayer
+
+1. While hosting a single-player world, press `Esc` to open settings and click **Open to LAN**. Other players on the same LAN join with **Multiplayer** on the title screen using the address and port shown there.
+2. Alternatively, connect directly from the command line:
+
+```sh
+cargo run --release -p voxel-game -- --connect 192.168.1.20:25565 --name Bob
+```
+
+The LAN listener is an ephemeral endpoint owned by the host's in-process server; it closes when the host leaves the world. It assumes a trusted LAN/friends environment and has no account authentication or anti-cheat.
+
+### Dedicated server
+
+```sh
+cargo run --release -p voxel-server -- \
+  --bind 0.0.0.0:25565 \
+  --world target/worlds/demo \
+  --seed 20261128 \
+  --name "Demo World"
+```
+
+Connect a client:
+
+```sh
+cargo run --release -p voxel-game -- --connect 127.0.0.1:25565 --name Bob
+```
+
+`voxel-server` flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--bind <ADDR>` | `127.0.0.1:25565` | QUIC listen address; use `0.0.0.0:25565` or a specific interface for LAN/public access |
+| `--seed <SEED>` | `0` | Seed for a new in-memory world or save; an existing save overrides it |
+| `--world <DIR>` | none | World save directory; created if absent, opened if present. **Without it the server runs in memory only and loses the world on exit** |
+| `--models <DIR>` | none | Operator-installed YSM model pack directory, served read-only to clients |
+| `--content <DIR>` | repository `assets/content` | Content pack directory; the server loads gameplay rules only, not textures or audio |
+| `--radius <N>` | `8` | Maximum horizontal chunk radius granted to each client; a client's larger request is clamped |
+| `--name <NAME>` | `Voxel Horizon` | World display name (new worlds only) |
+
+The dedicated server and clients must agree on the **same protocol version and gameplay content digest**; translations, textures and JSON key order do not affect the handshake.
+
+### Data locations
+
+- World saves: `$XDG_DATA_HOME/voxel-horizon/worlds` on Linux, or `~/.local/share/voxel-horizon/worlds` if unset. Other platforms use Bevy's per-user preferences directory followed by `voxel-horizon/worlds`.
+- Player models: `voxel-horizon/models` next to the saves; the built-in pack ships with the repository.
+- Settings: `voxel-horizon/settings.toml` in the user config directory (usually `~/.config/voxel-horizon/settings.toml` on Linux).
+- Multiplayer identity: `identity.json` in the save root stores this machine's `PlayerId` and last display name.
+
+## Controls
+
+| Action | Input |
+|---|---|
+| Move / jump / sprint | `W` `A` `S` `D` / `Space` / left `Ctrl` |
+| Look | Mouse |
+| Mine | Hold left mouse button (aim at a block; some blocks need a suitable tool or tool tier to drop) |
+| Place / interact | Right mouse button (place a block, or open a chest, furnace or crafting table) |
+| Select hotbar slot | `1`–`9` |
+| Inventory / close UI | `E` / `Esc` |
+| Open settings / close | `Esc` |
+| Drop one / whole stack | `Q` / `Ctrl+Q` |
+| Swap main hand and off hand | `F` (in gameplay swaps the selected hotbar slot with the off hand; in a menu swaps the hovered slot) |
+| Quick-transfer items | `Shift` + click in a menu |
+| Player model screen | `Y` |
+| Animation roulette / lock extra animation | `Z` / `Alt+L` |
+| Debug overlay | `F3` |
+| Toggle spectator/free camera | `F4` |
+| Toggle first-person / rear view | `F5` |
+| Cycle triangle debug view | `F6` |
+
+`Esc` opens settings for language, font, field of view, frame cap, VSync, render distance (4–16 chunks), shader presets/custom options, player model, and **Open to LAN** in an integrated single-player world.
+
+## Progression
+
+The default pack follows wood → stone → iron:
+
+1. Punch logs by hand.
+2. In the 2×2 crafting grid of the `E` inventory, turn logs into planks (1 log → 4 planks of the same wood), place four planks in a 2×2 square for a crafting table, and stack two planks vertically for 4 sticks.
+3. Craft a wooden pickaxe, axe and shovel from planks and sticks. A wooden pickaxe can mine stone for cobblestone. Logs, dirt and similar blocks drop by hand; stone, ores and other gated blocks need a suitable tool, while axes and shovels mainly speed up their matching blocks.
+4. Upgrade to stone pickaxe, axe and shovel with cobblestone. A stone pickaxe can mine iron ore for raw iron (iron ore and iron deposits require a stone-tier tool).
+5. Ring cobblestone into a furnace: smelt raw iron into iron ingots, sand into glass and cobblestone into stone. Coal or charcoal plus a stick makes torches; coal comes from smelting coal ore, or burn logs into charcoal.
+6. Upgrade to iron tools, build wood/stone structures, chests and furnaces, or turn each wood species' planks into its own fences and fence gates.
+
+The default pack **no longer includes** knapping, flint/fallen branches/loose stones, off-hand knapping materials or old tool recipes mentioned in historical design documents; those mechanisms and archives are reference-only.
+
+The world starts at 09:00; a day is 54,000 ticks (about 30 real minutes at 30 Hz). Pausing the sun does not pause physics or block simulation. `F3` shows coordinates, frame time, streaming queues, biome, time of day, weather, cloud/rain, wind, shelter state and horizon coverage.
+
+## Project layout
+
+The workspace contains 21 `voxel-*` crates grouped by responsibility:
+
+| Group | Crates | Responsibility |
+|---|---|---|
+| Data and algorithms | `voxel-core`, `voxel-block`, `voxel-chunk`, `voxel-physics`, `voxel-mesh`, `voxel-inventory`, `voxel-worldgen`, `voxel-ysm` | IDs/clock/weather, block and content formats, chunk storage, collision and ray casts, meshing/AO, items/containers/recipes, procedural terrain and vegetation, YSM model/animation runtime |
+| Content and network | `voxel-assets`, `voxel-protocol`, `voxel-net` | Content pack loading and rule assembly, versioned messages and chunk codecs, local transport and Quinn QUIC |
+| Authoritative simulation | `voxel-world`, `voxel-server` | Chunk streaming/editing, fluids, furnaces, drops, entities and checkpoints; sessions, interaction validation, containers and dedicated server |
+| Client presentation | `voxel-render`, `voxel-scene`, `voxel-player`, `voxel-avatar`, `voxel-audio`, `voxel-particles`, `voxel-ui` | Materials/lighting/water/post-processing, chunk meshes/sky/fog/weather/horizon/landmarks, input/physics/cameras/HUD/menus, player models, audio, particles and UI |
+| Assembly and entry | `voxel-game` | Assembles plugins, owns connection lifecycle, prediction/interpolation and the in-process server; also the client executable |
+
+Other directories:
+
+- `assets/content/`: namespaced content pack (`assets/` holds models, textures and languages; `data/` holds blocks, items, recipes, tags and worldgen rules).
+- `assets/shaders/`: all `.wesl` shaders and contract tests, compiled through Bevy's WESL pipeline.
+- `assets/ysm/default/`: the built-in YSM player model.
+- `tools/texgen/`: deterministic texture/model generator; rebuild textures and plant atlases with `python3 tools/texgen/texgen.py` instead of editing PNGs by hand.
+- `docs/images/`: screenshots used by the README.
+- `docs/superpowers/`: dated design specs and implementation plans; see [`docs/superpowers/README.md`](docs/superpowers/README.md) for each document's current, historical or superseded status.
+- `scripts/`: development helper scripts (`setup-wesl.py`).
+
+`voxel-server` does not depend on rendering, windowing, UI or audio crates; `voxel-world` can generate, edit, simulate fluids/containers and save without a GPU. The core rule is that client and server exchange the same messages at the same fixed step; the client predicts and presents, but never decides authoritative world state.
+
+## Documentation
+
+Current project facts live in this file, [README.md](README.md) (Chinese), the code, tests and default content pack:
+
+- [`docs/images/`](docs/images): in-game screenshots.
+- [`docs/superpowers/README.md`](docs/superpowers/README.md): status index marking every spec/plan as current, partially current, superseded, deprecated or historical.
+- [`docs/superpowers/specs/`](docs/superpowers/specs) and [`docs/superpowers/plans/`](docs/superpowers/plans): design specs and plans; use the index to decide whether a document still governs current behavior.
+
+## Development and verification
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Common focused checks and benchmarks:
+
+```sh
+# World generation (regions, seams, biomes, erosion conservation)
+cargo test -p voxel-worldgen
+
+# Multiplayer: two clients, authoritative actions, prediction replay, stress
+cargo test -p voxel-game --test multiplayer
+cargo test -p voxel-server --test multiplayer
+
+# Headless stress test with 16 anchors teleporting simultaneously
+cargo test --release -p voxel-world --test streaming_pressure -- --ignored --nocapture
+
+# Generation and meshing benchmarks
+cargo bench -p voxel-worldgen --bench worldgen
+cargo bench -p voxel-mesh --bench mesh
+```
+
+### Re-capturing screenshots
+
+```sh
+# Default landscape route
+cargo run --release -p voxel-game --example landscapes -- target/landscapes
+
+# Distant weather route (same-camera clear/storm, distant rainfall, natural horizon)
+cargo run --release -p voxel-game --example landscapes -- \
+  target/landscapes/distant-weather \
+  crates/voxel-game/examples/landscapes/distant-weather.json
+
+# Distant player landmark: build a tower, shoot day/night far views, extinguish and demolish
+cargo run --release -p voxel-game --example landmarks -- target/horizon/tower
+```
+
+Windowed examples/tests that need no user interaction must run in an isolated virtual Wayland session as described in `AGENTS.md`, never on the active desktop. Before changing the content pack or terrain rules, check `assets/content/data/horizon/worldgen/settings.json`, `crates/voxel-worldgen/src/regional/` and the version table above; bumping `TERRAIN_REVISION` requires a new world.
+
+## Versions and compatibility
+
+These version numbers are taken from the code constants and document this snapshot; when changing the related formats or constants, update both READMEs and the “当前基线” block in [`docs/superpowers/README.md`](docs/superpowers/README.md):
+
+| Item | Current value | Defined in | On mismatch |
+|---|---:|---|---|
+| Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
+| Terrain rules `TERRAIN_REVISION` | 10 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
+| Network protocol `PROTOCOL_VERSION` | 17 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+
+The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
+
+## Current limitations and known issues
+
+**Gameplay**
+- No health, hunger, damage, death, respawn or downed/rescue loop; `voxel-ysm` Molang queries such as `q.health`/`q.food_level` currently return full-value placeholders.
+- No animals, monsters, NPCs, quests, trading or combat; the only dynamic entities in the world are players and dropped items.
+- No chat, parties, friends, player trading, map, waypoints or shared markers; multiplayer coordination relies on external voice/text and coordinates.
+- No claims, permission roles or block protection; every connected player has full build/break access.
+- No recipe discovery, skill trees, farming, cooking or dedicated tool actions; tools mainly gate harvesting and affect speed and durability.
+
+**Multiplayer and operations**
+- `PlayerId` is generated locally by the client and declared directly in `Hello`; the server does not verify ownership. Treat `PlayerId` as the credential for saves and items, suitable only for trusted friends.
+- QUIC uses an ephemeral self-signed certificate and clients accept any server certificate: traffic is encrypted but the server is not authenticated.
+- The dedicated server has no config file, allowlist, bans, kick, admin commands, console or runtime metrics; `max_players` is currently the code default of 16 and is not exposed as a CLI flag.
+- The server accepts only identical protocol and gameplay digests: no compatibility window or save migration.
+- No HTTP health endpoint or Prometheus metrics; troubleshooting relies on logs and F3.
+
+**Delivery and platforms**
+- No license file, CI, automated test pipeline or release packaging scripts yet.
+- Default asset paths for the client and dedicated server point at the source tree's `assets/` at compile time; copying the binaries elsewhere will not find content. Distribution needs configurable/executable-relative paths.
+- UI and built-in content ship only Simplified Chinese and English, without translation coverage checks or plural/placeholder support.
+- Development and verification currently target Linux; other platforms may compile and run but have no support matrix or prebuilt packages.
+
+**Known behavior and trade-offs**
+- Distant terrain only generates natural surface and crowns from the seed and does not read player digging; player builds appear only as above-ground landmark silhouettes and lights, with no underground structures, dug-out areas or missing natural-tree gaps. Landmark lights do not feed local lighting or shadows.
+- World generation uses a bounded local solve: a region rebuilds independently, but upstream drainage covers only a limited distance, so rivers are not guaranteed to reach the sea.
+- Shadows, reflections, clouds and the horizon use real-time approximations; for example, terrain beyond 9 chunks leaves cascaded shadows and falls back to heightmap occlusion, and lower quality presets disable some effects.
