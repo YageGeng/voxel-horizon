@@ -7,6 +7,11 @@ use std::f32::consts::FRAC_PI_2;
 use voxel_core::DayTime;
 
 impl Daylight {
+    /// Roll of the shadow map around the beam. Voxel edges are axis aligned, so an
+    /// unrolled map lets a whole straight silhouette cross into the next texel column
+    /// at once; a shallow roll staggers those crossings along the edge.
+    const SHADOW_GRID_ROLL: f32 = 12_f32.to_radians();
+
     /// Rotate the main light and project shadows from the visible sun or moon.
     /// The physical sky lights terrain and water from that same direction.
     pub(crate) fn light(
@@ -29,6 +34,10 @@ impl Daylight {
         let shadows =
             (source.rotation * Vec3::Y).y > 0. && strength > 0.001 && !classic;
         let tint = energy / strength.max(0.00001);
+        // Roll around local Z so the beam still points at the sun or moon.
+        let rotation = source.rotation
+            * Quat::from_rotation_x(-FRAC_PI_2)
+            * Quat::from_rotation_z(Self::SHADOW_GRID_ROLL);
         for (mut transform, mut light, disk) in &mut suns {
             // A textured phase quad draws the moon. Retain a nonzero angular
             // diameter in the atmosphere's horizon integration even at night.
@@ -42,7 +51,6 @@ impl Daylight {
             if light.color != color {
                 light.color = color;
             }
-            let rotation = source.rotation * Quat::from_rotation_x(-FRAC_PI_2);
             if transform.rotation != rotation {
                 transform.rotation = rotation;
             }
