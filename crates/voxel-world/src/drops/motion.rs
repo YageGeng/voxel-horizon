@@ -82,7 +82,9 @@ impl DropMotion {
         let at_floor = self.position.y <= low;
         let at_ceiling = self.position.y >= high;
         self.position.y = self.position.y.clamp(low, high);
-        if velocity.y < 0. && (hit.blocked.y || at_floor) {
+        // A waterfall can press the stack against the bed for many steps. Sleeping on
+        // each contact erased all downstream momentum, so only dry landings settle.
+        if velocity.y < 0. && (at_floor || (hit.blocked.y && !self.floating)) {
             // Keep the final swept segment visible until the next fixed step.
             self.velocity = None;
         } else {

@@ -406,29 +406,36 @@ impl FaceEmitter<'_> {
         id: BlockId,
         data: &mut ChunkMeshData,
     ) -> f32 {
-        let state = self.registry.state(id);
-        let block = self.registry.block(state.block);
-        let emission = self.registry.emissions().level(id);
-        let surface = FluidSurface::new(self.registry, state, |delta| {
+        let sample = |delta| {
             self.blocks
                 .at(index.wrapping_add_signed(PaddedBlocks::offset(delta)))
-        });
+        };
+        // Share the enclosure samples with exposed faces. All sections use the same
+        // world-space phase, including across negative chunk boundaries.
+        let neighbors = Face::ALL.map(|side| sample(side.normal()));
+        if neighbors == [id; 6] {
+            return 1.0;
+        }
+        let at = self.chunk_origin + cell;
+        let surface =
+            FluidSurface::new(self.registry, id, at, neighbors, sample);
+        let state = surface.state;
+        let block = self.registry.block(state.block);
+        let emission = self.registry.emissions().level(id);
         let origin = cell.as_vec3();
-        state.for_each_face_group(self.chunk_origin + cell, |faces| {
+        state.for_each_face_group(at, |faces| {
             for face in faces {
-                let Some((quad, fluid_layer)) =
-                    surface.quad(face, block.flow_texture)
-                else {
+                let Some(quad) = surface.quad(face, block.flow_texture) else {
                     continue;
                 };
-                // Vanilla draws fluids without ambient occlusion.
-                let shade = self.light_bits(cell, face.boundary, emission) | 3;
+                // Water carries a current weight instead of corner ambient occlusion.
+                let light = self.light_bits(cell, face.boundary, emission);
                 data.translucent.push_fluid_face(
                     origin,
-                    quad,
+                    quad.surface,
                     face,
-                    fluid_layer,
-                    [shade; 4],
+                    quad.layer,
+                    quad.strength.map(|weight| light | weight),
                 );
             }
         });
@@ -1180,6 +1187,64 @@ mod tests {
         quads.to_vec()
     }
 
+    /// Culling, corner heights and the falling current must share one read per face.
+    #[test]
+    fn exposed_fluid_reads_each_face_neighbor_once() {
+        use std::cell::Cell;
+        let r = registry();
+        let falling = water_level(&r, 8);
+        let stream = water_level(&r, 1);
+        let wall = id(&r, "stone");
+        let reads = [const { Cell::new(0) }; 6];
+        let sample = |offset| {
+            if let Some(face) = Face::from_normal(offset) {
+                let count = &reads[face.index()];
+                count.set(count.get() + 1);
+            }
+            match offset {
+                IVec3::ZERO => falling,
+                IVec3::X => stream,
+                IVec3::NEG_X => wall,
+                _ => BlockId::AIR,
+            }
+        };
+        let state = r.state(falling);
+        let neighbors = Face::ALL.map(|side| sample(side.normal()));
+        let surface =
+            FluidSurface::new(&r, falling, IVec3::ZERO, neighbors, sample);
+        let texture = r.block(state.block).flow_texture;
+        let mut flowing_top = false;
+        state.for_each_face_group(IVec3::ZERO, |faces| {
+            for face in faces {
+                if let Some(quad) = surface.quad(face, texture) {
+                    flowing_top |=
+                        face.cull == Some(Face::Up) && quad.layer.is_some();
+                }
+            }
+        });
+        assert!(flowing_top);
+        assert_eq!(reads.map(Cell::into_inner), [1; 6]);
+    }
+
+    /// A floor hides the bottom, but a ceiling above a lowered surface leaves a gap.
+    #[test]
+    fn water_contacts_only_full_height_horizontal_boundaries() {
+        let r = registry();
+        let stone = id(&r, "stone");
+        let m = mesh(
+            &r,
+            &[
+                ([4, 1, 4], stone),
+                ([4, 2, 4], water_level(&r, 0)),
+                ([4, 3, 4], stone),
+            ],
+        );
+        let faces = quads(&m.translucent);
+        assert_eq!(faces.len(), 5);
+        assert!(faces.iter().all(|quad| quad[0].normal() != Vec3::NEG_Y));
+        assert!(faces.iter().any(|quad| quad[0].normal() == Vec3::Y));
+    }
+
     /// Corners average the four cells around them with vanilla weights, so neighboring
     /// surfaces meet without cracks and water hides every face it shares with water.
     #[test]
@@ -1240,8 +1305,7 @@ mod tests {
         );
     }
 
-    /// A top over flowing water turns the middle of the flow texture downstream, sides
-    /// sample its top-left quarter down to the surface, and still water keeps its texture.
+    /// Moving tops and sides keep 32 texels per block along the current and down the fall.
     #[test]
     fn flowing_surfaces_sample_the_flow_texture_downstream() {
         let r = registry();
@@ -1266,32 +1330,283 @@ mod tests {
             // Vanilla draws every side with the flow texture, even beside still water.
             if bottom || (still && top) {
                 assert!(quad.iter().all(|v| !v.flowing && v.layer == 3));
-            } else if top {
-                // Both cells flow east, so texture v runs along +x.
-                for v in &quad {
-                    assert!(v.flowing && v.layer == FLOW_LAYER);
-                    let dx = v.position.x - (x.floor() + 0.5);
-                    let dz = v.position.z - (z.floor() + 0.5);
-                    assert!((v.uv.x - (0.5 - 0.5 * dz)).abs() <= step, "{v:?}");
-                    assert!((v.uv.y - (0.5 + 0.5 * dx)).abs() <= step, "{v:?}");
-                }
             } else {
-                assert!(y > 1.0 && y < 2.0 && z > 0.0, "a side face");
+                // Absolute offsets now follow the stream. Measure the texel span and
+                // orientation from an endpoint instead of requiring a per-cell reset.
+                if !top {
+                    assert!(y > 1.0 && y < 2.0 && z > 0.0, "a side face");
+                }
                 for v in &quad {
                     assert!(v.flowing && v.layer == FLOW_LAYER);
+                    let delta = v.position - quad[0].position;
+                    let uv = v.uv - quad[0].uv;
+                    let run = if top {
+                        assert!((uv.x + delta.z * 0.5).abs() <= step);
+                        delta.x
+                    } else {
+                        let width = delta.x.abs() + delta.z.abs();
+                        assert!((uv.x.abs() - width * 0.5).abs() <= step);
+                        0.
+                    };
                     assert!(
-                        v.uv.x == 0.0 || (v.uv.x - 0.5).abs() <= step,
+                        (uv.y - (run - delta.y) * 0.5).abs() <= step,
                         "{v:?}"
                     );
-                    let surface = v.position.y - 1.0;
-                    let expected = if surface == 0.0 {
-                        0.5
-                    } else {
-                        (1.0 - surface) * 0.5
-                    };
-                    assert!((v.uv.y - expected).abs() <= step, "{v:?}");
                 }
             }
+        }
+    }
+
+    /// A straight stream has one continuous animated pattern across the lip, fall and landing.
+    #[test]
+    fn waterfall_uvs_meet_across_the_lip_column_and_runoff() {
+        let r = registry();
+        let cells = [
+            ([1, 4, 2], 0),
+            ([2, 4, 2], 1),
+            ([3, 4, 2], 2),
+            ([3, 3, 2], 8),
+            ([3, 2, 2], 8),
+            ([3, 1, 2], 8),
+            ([4, 1, 2], 1),
+        ]
+        .map(|(p, level)| (p, water_level(&r, level)));
+        let m = mesh(&r, &cells);
+        let mut stream = Vec::new();
+        for quad in quads(&m.translucent) {
+            let normal = quad[0].normal();
+            let top = normal == Vec3::Y || normal == Vec3::ZERO;
+            let front = normal == Vec3::X && near([quad[0].position.x], [4.]);
+            if top || front {
+                assert!(
+                    quad.iter().all(|v| v.flowing && v.layer == FLOW_LAYER)
+                );
+                stream.push(quad);
+            }
+            // There must be no horizontal cuts inside the column, even below the lip.
+            assert!(!quad.iter().all(|v| v.position.x >= 3.
+                && (2.0..=4.0).contains(&v.position.y)
+                && near([v.position.y], [quad[0].position.y.round()])));
+        }
+        assert_eq!(stream.len(), 7);
+        let mut joins = 0;
+        for (i, quad) in stream.iter().enumerate() {
+            for v in quad {
+                for other in stream.iter().skip(i + 1).flatten() {
+                    if v.position == other.position {
+                        // The full 64-texel strip repeats only at integer UV offsets.
+                        let delta = v.uv - other.uv;
+                        assert!(
+                            delta.abs_diff_eq(delta.round(), 1.0 / 256.0),
+                            "phase jump at {:?}: {:?} vs {:?}",
+                            v.position,
+                            v.uv,
+                            other.uv
+                        );
+                        joins += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(joins, 12, "six shared edges, including the landing");
+        assert_eq!(m.translucent.clamped(), 0);
+    }
+
+    /// Diagonal currents use a shared texture phase across independently meshed sections,
+    /// including a negative boundary and coordinates beyond single-precision block accuracy.
+    #[test]
+    fn diagonal_waterfall_runoff_keeps_its_phase_across_chunks() {
+        let r = registry();
+        let column = |x, level| ([x, 2, 5], water_level(&r, level));
+        let left = Arc::new(chunk_with(&[
+            column(30, 1),
+            column(31, 2),
+            ([31, 2, 4], water_level(&r, 1)),
+            ([31, 2, 6], water_level(&r, 3)),
+        ]));
+        let right = Arc::new(chunk_with(&[
+            column(0, 3),
+            column(1, 4),
+            ([0, 2, 4], water_level(&r, 2)),
+            ([0, 2, 6], water_level(&r, 4)),
+        ]));
+        let edge = |x, east: bool| {
+            let (center, neighbor, side, seam) = if east {
+                (&left, &right, IVec3::X, 32.)
+            } else {
+                (&right, &left, IVec3::NEG_X, 0.)
+            };
+            let mut hood = ChunkNeighborhood::new(Arc::clone(center));
+            hood.insert(side, Arc::clone(neighbor));
+            let b = ChunkMesher {
+                registry: &r,
+                neighborhood: &hood,
+                scratch: &mut MeshScratch::new(),
+            }
+            .build_at(ChunkPos(IVec3::new(x, 0, -19)))
+            .translucent;
+            assert_eq!(b.clamped(), 0);
+            let top = quads(&b)
+                .into_iter()
+                .find(|q| {
+                    q[0].normal() == Vec3::ZERO
+                        && q.iter().all(|v| (5.0..=6.0).contains(&v.position.z))
+                        && q.iter().any(|v| near([v.position.x], [seam]))
+                })
+                .unwrap();
+            assert!(top.iter().all(|v| v.flowing));
+            [5., 6.].map(|z| {
+                top.into_iter()
+                    .find(|v| near([v.position.x, v.position.z], [seam, z]))
+                    .unwrap()
+            })
+        };
+        for x in [-1, 1_000_003] {
+            let a = edge(x, true);
+            let b = edge(x + 1, false);
+            assert!(
+                a[1].uv.y > a[0].uv.y,
+                "the diagonal current travels south as well as east"
+            );
+            for (a, b) in a.into_iter().zip(b) {
+                assert!(near([a.position.y], [b.position.y]));
+                let delta = a.uv - b.uv;
+                assert!(
+                    delta.abs_diff_eq(delta.round(), 1.0 / 256.0),
+                    "{delta}"
+                );
+            }
+        }
+    }
+
+    /// The lips of a column and the pool underneath it must meet even across a chunk seam.
+    #[test]
+    fn waterfall_raises_pool_edge_and_steers_only_the_nearby_surface() {
+        let r = registry();
+        let pool = water_level(&r, 0);
+        let column = water_level(&r, 8);
+        let mut hood = ChunkNeighborhood::new(Arc::new(chunk_with(&[
+            ([0, 1, 2], pool),
+            ([1, 1, 2], pool),
+            ([2, 1, 2], pool),
+        ])));
+        hood.insert(
+            IVec3::NEG_X,
+            Arc::new(chunk_with(&[([31, 1, 2], pool), ([31, 2, 2], column)])),
+        );
+        let b = mesh_hood(&r, &hood).translucent;
+        let mut tops = 0;
+        for q in quads(&b) {
+            assert_ne!(q[0].normal(), Vec3::NEG_X, "no wall across the seam");
+            if q[0].normal() != Vec3::Y && q[0].normal() != Vec3::ZERO {
+                continue;
+            }
+            tops += 1;
+            if q.iter().any(|v| v.position.x == 0.) {
+                assert!(
+                    q.iter()
+                        .filter(|v| v.position.x == 0.)
+                        .all(|v| near([v.position.y], [2.]))
+                );
+                assert!(
+                    q.iter().all(|v| v.flowing),
+                    "the landing has no outward motion"
+                );
+                // A full-strength square around the column makes the impact look tiled.
+                for v in &q {
+                    let strength = v.light & 3;
+                    assert_eq!(
+                        strength,
+                        if v.position.x == 0. { 3 } else { 0 }
+                    );
+                }
+                let edge = |x| {
+                    q.iter().find(|v| near([v.position.x], [x])).unwrap().uv.y
+                };
+                assert!(
+                    edge(1.) > edge(0.),
+                    "the stream must leave the pillar"
+                );
+            } else {
+                assert!(
+                    q.iter().all(|v| !v.flowing),
+                    "the farther pool stays calm"
+                );
+            }
+        }
+        assert_eq!(tops, 3);
+    }
+
+    /// A low opaque slab hides a shallow side but must leave a taller or raised side visible.
+    #[test]
+    fn waterfall_side_culling_respects_the_height_of_both_ends() {
+        let r = registry();
+        for (level, wall, visible) in [
+            (7, "slab", false),
+            (0, "slab", true),
+            (7, "upper_slab", true),
+            (0, "stone", false),
+            (0, "glass", true),
+        ] {
+            let m = mesh(
+                &r,
+                &[
+                    ([2, 2, 2], water_level(&r, level)),
+                    ([3, 2, 2], id(&r, wall)),
+                ],
+            );
+            let east = m
+                .translucent
+                .decoded()
+                .any(|v| v.water && v.normal() == Vec3::X);
+            assert_eq!(east, visible, "level {level}, wall {wall}");
+        }
+        // A column feeding the south end lifts just that corner above the slab.
+        let m = mesh(
+            &r,
+            &[
+                ([2, 2, 2], water_level(&r, 7)),
+                ([3, 2, 2], id(&r, "slab")),
+                ([2, 2, 3], water_level(&r, 8)),
+                ([2, 3, 3], water_level(&r, 1)),
+            ],
+        );
+        assert!(
+            quads(&m.translucent).iter().any(|q| {
+                q[0].normal() == Vec3::X
+                    && q.iter().all(|v| v.position.z <= 3.)
+                    && q.iter().any(|v| near([v.position.y], [3.]))
+                    && q.iter().any(|v| (2.01..2.5).contains(&v.position.y))
+            }),
+            "the high end must stay visible"
+        );
+    }
+
+    /// A single raised diagonal still needs a geometric normal on the non-flat triangle.
+    #[test]
+    fn waterfall_tilts_the_pool_even_when_three_corners_are_level() {
+        let r = registry();
+        let pool = water_level(&r, 0);
+        for (x, z) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+            let mut cells: Vec<_> = (1..=3)
+                .flat_map(|x| (1..=3).map(move |z| ([x, 1, z], pool)))
+                .collect();
+            cells.push(([x, 2, z], water_level(&r, 8)));
+            let b = mesh(&r, &cells).translucent;
+            let q = quads(&b)
+                .into_iter()
+                .find(|q| {
+                    q.iter().all(|v| {
+                        v.position.y > 1.
+                            && (2.0..=3.0).contains(&v.position.x)
+                            && (2.0..=3.0).contains(&v.position.z)
+                    })
+                })
+                .unwrap();
+            assert!(
+                q.iter().all(|v| v.face == crate::PackedVertex::TILTED),
+                "diagonal ({x}, {z}) lost its slope"
+            );
         }
     }
 
@@ -1344,6 +1659,26 @@ mod tests {
                 max: Vec3::new(x + 2.0, 4.875, 3.0),
             })
         );
+    }
+
+    /// Skipping fully enclosed fluid geometry must preserve all submerged optical cells.
+    #[test]
+    fn water_keeps_the_volume_of_a_hidden_interior() {
+        let r = registry();
+        let pool = water_level(&r, 0);
+        let mut cells = Vec::new();
+        for x in 1..=3 {
+            for y in 1..=3 {
+                for z in 1..=3 {
+                    cells.push(([x, y, z], pool));
+                }
+            }
+        }
+        let m = mesh(&r, &cells);
+        assert_eq!(m.translucent.quad_count(), 6 * 9);
+        assert_eq!(m.water.len(), 1);
+        assert_eq!(m.water[0].bounds.min, Vec3::ONE);
+        assert_eq!(m.water[0].bounds.max, Vec3::new(4., 3.875, 4.));
     }
 
     /// A taller cell owns only the exposed band, even when the adjacent cap is in a diagonal chunk.

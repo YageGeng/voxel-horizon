@@ -4,14 +4,11 @@
 mod photo;
 
 use bevy::prelude::*;
-use photo::Photographer;
+use photo::{PhotoScene, Photographer};
 use std::{collections::VecDeque, path::PathBuf};
-use voxel_avatar::HidePlayerAvatar;
-use voxel_core::{DayTime, GameState, WorldSeed};
-use voxel_game::GamePlugin;
-use voxel_player::{PlayerSet, SpectatorCamera};
-use voxel_render::ShaderProfile;
-use voxel_scene::{HorizonCoverage, StreamingQueues, WeatherPreset};
+use voxel_core::DayTime;
+use voxel_player::SpectatorCamera;
+use voxel_scene::WeatherPreset;
 use voxel_world::{StreamingAnchor, StreamingConfig};
 
 /// Each entry describes a fixed camera position, target, and sun time for the reference seed.
@@ -65,15 +62,15 @@ impl Album {
         mut album: ResMut<'_, Self>,
         mut photographer: ResMut<'_, Photographer>,
         mut commands: Commands<'_, '_>,
-        queues: StreamingQueues<'_, '_>,
-        horizon: Res<'_, HorizonCoverage>,
+        scene: PhotoScene<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         let Some(shot) = album.shots.front() else {
             photographer.finish(&mut exit);
             return;
         };
-        if !photographer.settled(&queues, &horizon) {
+        // The itinerary moves between distant watersheds, so wait around the current eye.
+        if !photographer.settled(&scene) {
             return;
         }
         tracing::info!(
@@ -81,7 +78,7 @@ impl Album {
             shot.name,
             shot.view,
             shot.ticks,
-            queues.loaded()
+            scene.queues.loaded()
         );
         photographer.shoot(&mut commands, &shot.name);
         album.shots.pop_front();
@@ -110,36 +107,11 @@ fn main() -> AppExit {
         tracing::error!("invalid landscape file stem");
         return AppExit::error();
     }
-    std::fs::create_dir_all(&output).expect("create screenshot directory");
-    App::new()
-        .add_plugins(GamePlugin)
-        .insert_resource(ShaderProfile::High.options())
-        .insert_resource(
-            StreamingConfig::builder()
-                .radius(10)
-                .max_in_flight(348)
-                .mesh_swaps_per_frame(96)
-                .build(),
-        )
-        .insert_resource(WorldSeed(20_261_128))
-        .insert_resource(DayTime {
-            ticks: DayTime::TUNED,
-            advance: false,
-        })
-        .insert_resource(HidePlayerAvatar)
-        .insert_resource(Album { shots })
-        .insert_resource(Photographer::new(output))
-        .add_systems(Startup, Photographer::setup)
-        .add_systems(
-            Update,
-            Album::aim
-                .before(PlayerSet::Input)
-                .run_if(in_state(GameState::InGame)),
-        )
-        .add_systems(
-            PostUpdate,
-            (Photographer::hide_ui, Album::capture)
-                .run_if(in_state(GameState::InGame)),
-        )
-        .run()
+    Photographer::run(output, Album::aim, Album::capture, |app| {
+        app.insert_resource(Album { shots });
+        // A landscape needs more distant terrain than the elevated photo stages.
+        let mut streaming = app.world_mut().resource_mut::<StreamingConfig>();
+        streaming.radius = 10;
+        streaming.max_in_flight = 348;
+    })
 }

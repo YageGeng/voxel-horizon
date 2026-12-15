@@ -1,8 +1,9 @@
 //! Chunk-local block states and their packed cell indices.
 
-use voxel_block::BlockId;
+use voxel_block::{BlockId, Face};
 
 use super::Chunk;
+use crate::LocalPos;
 
 /// A first-occurrence palette and a compact mapping back to a borrowed chunk.
 /// The disk and wire encoders append cells directly after their distinct headers.
@@ -504,20 +505,62 @@ impl ChunkPalette {
             .any(|s| s.count != 0 && matches(s.id))
     }
 
-    /// Classifies each live state once, skipping the index buffer when none are requested.
-    pub(super) fn for_each_matching(
+    /// Share the live-slot classifier across full, early-exit and boundary scans.
+    fn matching_slots(
         &self,
         mut matches: impl FnMut(BlockId) -> bool,
-        mut visit: impl FnMut(usize, BlockId),
-    ) {
+    ) -> Option<[bool; 256]> {
         let slots = self.table.slots();
         let mut accepted = [false; 256];
         for (keep, slot) in accepted.iter_mut().zip(slots) {
             *keep = slot.count != 0 && matches(slot.id);
         }
-        if !accepted.contains(&true) {
-            return;
+        accepted.contains(&true).then_some(accepted)
+    }
+
+    /// Stop at the first accepted slot, testing the low nibble before the high one.
+    pub(super) fn first_matching(
+        &self,
+        matches: impl FnMut(BlockId) -> bool,
+    ) -> Option<usize> {
+        let accepted = self.matching_slots(matches)?;
+        match &self.table {
+            Table::Nibble { indices, .. } => {
+                indices.iter().enumerate().find_map(|(i, &pair)| {
+                    if accepted[usize::from(pair & 15)] {
+                        Some(2 * i)
+                    } else {
+                        accepted[usize::from(pair >> 4)].then_some(2 * i + 1)
+                    }
+                })
+            },
+            Table::Byte { indices, .. } => {
+                indices.iter().position(|&slot| accepted[usize::from(slot)])
+            },
         }
+    }
+
+    /// Reject a sealed face by slot index, without decoding a state per boundary cell.
+    pub(super) fn any_matching_on_face(
+        &self,
+        side: Face,
+        matches: impl FnMut(BlockId) -> bool,
+    ) -> bool {
+        self.matching_slots(matches).is_some_and(|accepted| {
+            LocalPos::face(side).any(|p| accepted[self.cell(p.index()).0])
+        })
+    }
+
+    /// Visit all matching positions, reusing one classification per live state.
+    pub(super) fn for_each_matching(
+        &self,
+        matches: impl FnMut(BlockId) -> bool,
+        mut visit: impl FnMut(usize, BlockId),
+    ) {
+        let Some(accepted) = self.matching_slots(matches) else {
+            return;
+        };
+        let slots = self.table.slots();
         let mut emit = |i, slot: u8| {
             if accepted[usize::from(slot)] {
                 visit(i, slots[usize::from(slot)].id);

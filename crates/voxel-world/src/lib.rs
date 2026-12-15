@@ -32,7 +32,8 @@ use voxel_block::BlockId;
 use voxel_chunk::Chunk;
 use voxel_core::GameState;
 
-use fluid::FluidTicks;
+// Expose pending work to capture tools without allowing them to advance simulation.
+pub use fluid::FluidTicks;
 
 pub use block_entity::{
     BlockEntities, BlockEntityId, CHEST_SLOTS, Chests, Furnaces,

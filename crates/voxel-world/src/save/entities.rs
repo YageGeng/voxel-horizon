@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 use typed_builder::TypedBuilder;
 use voxel_assets::Items;
+use voxel_chunk::ChunkPos;
 use voxel_inventory::{Furnace, FurnaceTimers};
 
 use super::{
@@ -253,8 +254,8 @@ impl WorldEntities<'_, '_> {
         }
     }
 
-    /// Puts the saved chests, furnaces, ground stacks and fluid ticks back when a saved world is
-    /// entered. Stacks wait parked until their chunks load, like stacks that unloaded.
+    /// Restore persistent entities and edited terrain's fluid ticks on world entry.
+    /// Stacks wait parked until their chunks load, like stacks that unloaded.
     pub(crate) fn restore(
         mut save: ResMut<'_, WorldSave>,
         mut entities: WorldEntities<'_, '_>,
@@ -263,7 +264,7 @@ impl WorldEntities<'_, '_> {
             return;
         };
         // Opening the world has already verified the complete entity snapshot.
-        let Some(file) = save.restored_entities.take() else {
+        let Some(mut file) = save.restored_entities.take() else {
             return;
         };
         let names = ItemNames(&items.0);
@@ -300,6 +301,11 @@ impl WorldEntities<'_, '_> {
             }
         }
         if let Some(ticks) = entities.ticks.as_deref_mut() {
+            // Older saves and still-loaded clean chunks can contain source ticks far
+            // from the new spawn. Regeneration will seed them when their owners load.
+            file.fluid_ticks.retain(|&[x, y, z, _]| {
+                save.has(ChunkPos::from_world(IVec3::new(x, y, z)).0)
+            });
             ticks.restore(
                 now,
                 file.fluid_ticks.iter().map(|&[x, y, z, millis]| {

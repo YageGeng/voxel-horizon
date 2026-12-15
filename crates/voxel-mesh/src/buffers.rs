@@ -201,8 +201,19 @@ impl MeshBuffers {
         fluid_layer: Option<u16>,
         shades: [u16; 4],
     ) {
-        let [c0, c1, _, c3] = quad.corners;
-        let normal = (c1 - c0).cross(c3 - c0).normalize_or(face.normal);
+        // A single high corner at a landing can leave the other triangle horizontal.
+        // Mark the whole top for per-triangle normals if any corner differs.
+        let [first, ..] = quad.corners;
+        let normal = if face.normal.y > 0.5
+            && quad
+                .corners
+                .iter()
+                .any(|p| (p.y - first.y).abs() > f32::EPSILON)
+        {
+            Vec3::ZERO
+        } else {
+            face.normal
+        };
         let layer = fluid_layer.unwrap_or(face.texture.base_layer);
         // Water is the only fluid; its faces keep the water medium's optics.
         let mut surface =

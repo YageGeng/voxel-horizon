@@ -212,6 +212,48 @@ impl Scene {
         }
     }
 
+    /// Bind the packed, animated water strip in place of the fixture's static glass layers.
+    fn load_water_flow(&mut self) {
+        use voxel_block::FromJson;
+
+        let image = Image::from_buffer(
+            include_bytes!(concat!(
+                "../../../../assets/content/assets/horizon/",
+                "textures/fluid/water_flow.png"
+            )),
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            ImageSampler::Default,
+            RenderAssetUsages::all(),
+        )
+        .expect("water_flow texture");
+        let meta = McMeta::from_json(include_str!(concat!(
+            "../../../../assets/content/assets/horizon/",
+            "textures/fluid/water_flow.png.mcmeta"
+        )))
+        .expect("water_flow animation");
+        let mut builder = TextureArrayBuilder::default();
+        let id = "fluid/water_flow".parse().expect("valid flow texture ID");
+        builder
+            .push(&id, &image, Some(&meta))
+            .expect("pack the shipped flow strip");
+        let strip = builder.finish();
+        let world = self.app.world_mut();
+        let texture = world.resource_mut::<Assets<Image>>().add(strip.image);
+        let frames = world.resource_mut::<Assets<ShaderBuffer>>().add(
+            ShaderBuffer::new(strip.animations, RenderAssetUsages::all()),
+        );
+        let material = world.resource::<VoxelMaterials>().translucent.clone();
+        let mut materials = world.resource_mut::<Assets<VoxelMaterial>>();
+        let ext = &mut materials
+            .get_mut(&material)
+            .expect("fixture's translucent material")
+            .extension;
+        ext.fluid = texture;
+        ext.fluid_animations = frames;
+    }
+
     /// Spawns `mesh` with the solid voxel material, or the translucent one when
     /// `translucent`.
     pub(super) fn spawn_voxels(
@@ -314,7 +356,7 @@ impl Scene {
 #[ignore = "requires a graphics adapter; run with --ignored"]
 fn refraction_sways_deep_beds_only() {
     let mut scene = Scene::optics();
-    // The only test that lets time run, a quarter second per frame.
+    // Advance a quarter second every frame to sample independent ripple phases.
     scene
         .app
         .insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -474,6 +516,92 @@ fn shallow_shores_foam_white() {
         assert!(
             shallow > deep + 0.15,
             "{view}: deep {deep}, shallow {shallow}"
+        );
+    }
+}
+
+/// A shallow stream keeps its animated pigment instead of turning into a solid white bank.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn waterfall_runoff_preserves_flow_under_shore_optics() {
+    let mut scene = Scene::optics();
+    scene.aim_sun(Vec3::new(1., -1., 0.), Vec3::Z);
+    scene.water_optics(true, WaterFeatures::default());
+    scene.spawn_voxels(square(-0.15, DIM, false, ABOVE), false);
+    // Both arrays have the same red fixture at layer zero. Only the flow bit changes.
+    let still = scene.spawn_voxels(square(0., 0, true, ABOVE), true);
+    let shore = scene.center_means("shallow still bank", 48);
+    scene.app.world_mut().despawn(still);
+    let mut flowing = face(0, true);
+    flowing.flowing = true;
+    let impact = scene.spawn_voxels(
+        horizontal(&[(Vec2::splat(-8.), Vec2::splat(8.), 0., flowing)], ABOVE),
+        true,
+    );
+    let runoff = scene.center_means("shallow waterfall runoff", 48);
+    for ((view, shore), (_, stream)) in shore.iter().zip(&runoff) {
+        assert!(
+            stream.x > stream.y + 0.1 && shore.y > stream.y + 0.1,
+            "{view}: shore {shore}, stream {stream}"
+        );
+    }
+    // At the outer edge of the landing, the fluid shares the pool's normal coverage
+    // and has no AO darkening, even though it still samples the flow array.
+    scene.app.world_mut().despawn(impact);
+    flowing.light &= !3;
+    scene.spawn_voxels(
+        horizontal(&[(Vec2::splat(-8.), Vec2::splat(8.), 0., flowing)], ABOVE),
+        true,
+    );
+    let quiet = scene.center_means("outer edge of the landing", 48);
+    for ((view, shore), (_, edge)) in shore.iter().zip(&quiet) {
+        assert!(
+            shore.abs_diff_eq(*edge, 0.02),
+            "{view}: shore {shore}, edge {edge}"
+        );
+    }
+}
+
+/// The real flow strip must travel downward, not freeze, reverse or scroll twice as fast.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn waterfall_animation_moves_down_the_wall() {
+    let mut scene = Scene::optics();
+    scene.place_views(Transform::from_xyz(0., 0., EYE));
+    scene.load_water_flow();
+    // A front-on wall makes screen Y and increasing V coincide. The camera sees
+    // two repeats over four blocks, exactly the density of the meshed column.
+    let mut flowing = face(0, true);
+    flowing.flowing = true;
+    scene.spawn_voxels(tiled_rectangle(8., 8., Vec2::splat(4.), flowing), true);
+    let before = scene.frames("flowing wall at rest time");
+    scene
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(150),
+        ));
+    scene.app.update();
+    scene
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    let after = scene.frames("flowing wall three animation frames later");
+    let shift =
+        scene.screen(Vec3::NEG_Y * (6. / 32.)).y - scene.screen(Vec3::ZERO).y;
+    for ((view, first), (_, second)) in before.iter().zip(&after) {
+        // Matching highlights have lower mean absolute error than the stationary
+        // sample or the same displacement upward. Stay clear of the screen edge.
+        let error = |row: u32| {
+            region(first, 48..208, 48..208)
+                .zip(region(second, 48..208, row..row + 160))
+                .map(|((_, a), (_, b))| (a - b).abs().element_sum())
+                .sum::<f32>()
+                / (3. * 160. * 160.)
+        };
+        let [up, still, down, double] =
+            [48 - shift, 48, 48 + shift, 48 + 2 * shift].map(error);
+        assert!(
+            down < 0.8 * up.min(still).min(double),
+            "{view}: shift {shift} px, errors up {up}, still {still}, down {down}, double {double}"
         );
     }
 }

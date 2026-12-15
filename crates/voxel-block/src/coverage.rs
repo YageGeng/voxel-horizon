@@ -201,4 +201,18 @@ impl PartialSides {
             && !b.is_empty()
             && SurfaceRect::FULL.covered_by(a.iter().chain(b.iter()))
     }
+
+    /// Check a floor-aligned strip against the same partial rectangles used for light.
+    pub(crate) fn covers_strip(&self, side: Face, reach: f32) -> bool {
+        // The vertical coordinate is the first projected axis on an east or west face.
+        let mut strip = SurfaceRect::FULL;
+        match side {
+            Face::East | Face::West => strip.max.x = reach,
+            Face::North | Face::South => strip.max.y = reach,
+            Face::Up | Face::Down => return false,
+        }
+        self.sides
+            .get(side.index())
+            .is_some_and(|parts| strip.covered_by(parts.iter()))
+    }
 }

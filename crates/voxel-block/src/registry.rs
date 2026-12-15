@@ -161,6 +161,9 @@ pub struct BlockRegistry {
     pub(crate) states: Vec<BlockState>,
     pub(crate) by_name: HashMap<ResourceLocation, u16>,
     pub(crate) tags: TagTable,
+    /// Optional ice exception to the downward pull of water beside a sturdy face.
+    #[builder(default)]
+    pub(crate) ice: Option<TagId>,
     /// Distinct face paints; entry `i` is the paint of [`FacePaint`] index `i`.
     pub(crate) paints: Vec<Paint>,
 }
@@ -295,6 +298,8 @@ impl BlockRegistry {
     /// `LiquidBlockRenderer.getHeight`: a full cell under the same fluid, `amount / 9`
     /// otherwise. `None` when `id` is not a fluid.
     #[must_use]
+    // Corner sampling asks for this on every neighboring water cell during meshing.
+    #[inline]
     pub fn fluid_height(&self, id: BlockId, above: BlockId) -> Option<f32> {
         let state = self.state(id);
         let level = state.fluid?;

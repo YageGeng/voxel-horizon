@@ -2,13 +2,14 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use voxel_chunk::ChunkPos;
 
 use crate::streaming::Streaming;
 use crate::{
     ChunkCoord, ChunkData, ChunkMap, ChunkPlanner, DroppedItem, Edited,
-    EditedChunks, GenTask, Unsaved, WorldSave,
+    EditedChunks, FluidTicks, GenTask, Unsaved, WorldSave,
 };
 
 /// Data to cache when an edited or unsaved chunk leaves the streaming area.
@@ -52,13 +53,14 @@ impl ChunkMap {
     }
 
     /// Evicts chunks beyond every anchor's data radius and unload margin when anchors move.
-    /// Edited or unsaved data is cached while needed, including during a pending save.
+    /// Cache edits and retire only fluid ticks that generation can reconstruct.
     pub(crate) fn unload(
         mut commands: Commands<'_, '_>,
         chunks: Query<'_, '_, LoadedChunk<'_>>,
         mut streaming: Streaming<'_>,
         generating: Query<'_, '_, &ChunkCoord, With<GenTask>>,
         mut evictions: Local<'_, Evictions>,
+        mut ticks: ResMut<'_, FluidTicks>,
     ) {
         if streaming.planner.is_added() {
             // A new world can start at the same coordinates as the previous one.
@@ -99,6 +101,8 @@ impl ChunkMap {
             );
         }
         let saving = streaming.save.is_some();
+        // Filter the queues once per batch, even if movement retires many whole columns.
+        let mut regenerated = HashSet::default();
         while unloaded < limit {
             let Some(&key) = evictions.columns.last() else {
                 break;
@@ -112,14 +116,21 @@ impl ChunkMap {
                 let Some(entity) = streaming.map.0.remove(&pos) else {
                     continue;
                 };
-                if let Ok((data, edited, unsaved)) = chunks.get(entity)
-                    && if saving { unsaved } else { edited }
-                {
-                    // Take the latest edit at eviction time. Cached snapshots stay live until written.
-                    streaming.edited.0.insert(pos, Arc::clone(&data.0));
-                    if !saving && budget != 0 && data.0.may_compact_for_cache()
-                    {
-                        evictions.compactions.push_back(pos);
+                if let Ok((data, edited, unsaved)) = chunks.get(entity) {
+                    // A saved edit still needs its ticks even after its dirty flag clears.
+                    let cache = if saving { unsaved } else { edited };
+                    if !edited && !cache {
+                        regenerated.insert(pos);
+                    }
+                    if cache {
+                        // Take the latest snapshot and keep it live until written.
+                        streaming.edited.0.insert(pos, Arc::clone(&data.0));
+                        if !saving
+                            && budget != 0
+                            && data.0.may_compact_for_cache()
+                        {
+                            evictions.compactions.push_back(pos);
+                        }
                     }
                 }
                 commands.entity(entity).despawn();
@@ -129,6 +140,7 @@ impl ChunkMap {
                 evictions.columns.pop();
             }
         }
+        ticks.discard_unedited(&regenerated);
         if unloaded > 0 {
             streaming.stats.unloaded += unloaded as u64;
             tracing::debug!("unloaded {} chunks", unloaded);
@@ -144,11 +156,12 @@ mod tests {
     use voxel_block::BlockId;
     use voxel_chunk::{Chunk, LocalPos};
 
-    /// A burst of unloads releases entities immediately and drains dense cache work across stationary frames.
+    /// A burst of unloads drains dense cache work across stationary frames even with idle water.
     #[test]
     fn bulk_unload_defers_compaction_and_skips_reloaded_chunks() {
         let mut app = App::new();
         app.init_resource::<ChunkMap>()
+            .init_resource::<FluidTicks>()
             .init_resource::<EditedChunks>()
             .init_resource::<StreamingConfig>()
             .init_resource::<StreamingStats>()

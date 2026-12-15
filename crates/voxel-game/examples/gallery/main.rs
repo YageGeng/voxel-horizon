@@ -14,18 +14,12 @@ use std::{
 };
 
 use bevy::prelude::*;
-use photo::Photographer;
+use photo::{PhotoScene, Photographer};
 use typed_builder::TypedBuilder;
-use voxel_avatar::HidePlayerAvatar;
 use voxel_block::{BlockId, BlockRegistry, Face};
-use voxel_core::{DayTime, GameState, WorldSeed};
-use voxel_game::GamePlugin;
-use voxel_player::{PlayerSet, SpectatorCamera};
-use voxel_render::ShaderProfile;
-use voxel_scene::{HorizonCoverage, StreamingQueues};
+use voxel_player::SpectatorCamera;
 use voxel_world::{
-    EditError, ReadVoxels, StreamingAnchor, StreamingConfig, StreamingStats,
-    VoxelWorld,
+    EditError, ReadVoxels, StreamingAnchor, StreamingStats, VoxelWorld,
 };
 
 /// One row of sprites, the edits that build it and the camera that frames it.
@@ -104,10 +98,6 @@ impl Gallery {
     const FOCUS: Vec3 = Vec3::new(0., 1.5, 0.);
     /// Camera position relative to that point: above and in front of the row.
     const EYE: Vec3 = Vec3::new(0., 1.9, 6.6);
-    /// Reference seed of every gallery run.
-    const SEED: i32 = 20_261_128;
-    /// Streaming radius in chunks; one row fits well within it.
-    const RADIUS: i32 = 4;
 
     /// Lays out every requested sprite of the families in rows, with the edits that build them.
     ///
@@ -282,8 +272,7 @@ impl Gallery {
         mut gallery: ResMut<'_, Self>,
         mut photographer: ResMut<'_, Photographer>,
         mut commands: Commands<'_, '_>,
-        queues: StreamingQueues<'_, '_>,
-        horizon: Res<'_, HorizonCoverage>,
+        scene: PhotoScene<'_, '_>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
         let placed = gallery.placed;
@@ -298,7 +287,8 @@ impl Gallery {
             photographer.hold();
             return;
         }
-        if !photographer.settled(&queues, &horizon) {
+        // Ignore fluid work far below the gallery's elevated platform.
+        if !photographer.settled(&scene) {
             return;
         }
         photographer.shoot(&mut commands, &row.name);
@@ -324,42 +314,15 @@ fn main() -> AppExit {
     let only = args
         .next()
         .map(|list| list.split(',').map(str::to_owned).collect());
-    if let Err(error) = std::fs::create_dir_all(&output) {
-        eprintln!("cannot create {}: {error}", output.display());
-        return AppExit::error();
-    }
-    App::new()
-        .add_plugins(GamePlugin)
-        .insert_resource(ShaderProfile::High.options())
-        .insert_resource(
-            StreamingConfig::builder()
-                .radius(Gallery::RADIUS)
-                .max_in_flight(128)
-                .mesh_swaps_per_frame(96)
-                .build(),
-        )
-        .insert_resource(WorldSeed(Gallery::SEED))
-        .insert_resource(DayTime {
-            ticks: DayTime::TUNED,
-            advance: false,
-        })
-        .insert_resource(HidePlayerAvatar)
-        .insert_resource(Photographer::new(output))
-        .insert_resource(
-            Gallery::builder().families(families).only(only).build(),
-        )
-        .add_systems(Startup, Photographer::setup)
-        .add_systems(
-            Update,
-            (Gallery::lay_out, Gallery::aim)
-                .chain()
-                .before(PlayerSet::Input)
-                .run_if(in_state(GameState::InGame)),
-        )
-        .add_systems(
-            PostUpdate,
-            (Photographer::hide_ui, Gallery::capture)
-                .run_if(in_state(GameState::InGame)),
-        )
-        .run()
+    // Share the stage lighting and streaming budget with the other photo fixtures.
+    Photographer::run(
+        output,
+        (Gallery::lay_out, Gallery::aim).chain(),
+        Gallery::capture,
+        |app| {
+            app.insert_resource(
+                Gallery::builder().families(families).only(only).build(),
+            );
+        },
+    )
 }

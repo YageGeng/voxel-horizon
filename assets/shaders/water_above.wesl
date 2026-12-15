@@ -15,7 +15,7 @@ import super::water_refraction::WaterBed;
 import voxel_render::water_optics::{sky_light, transmission, water_scatter, water_tint};
 @if(VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_sampler, view_transmission_texture};
-@if(VIEW_TRANSMISSION_TEXTURE)
+// Moving sheets also carry the ripple map in views without a scene copy.
 import voxel_render::water_optics::{water_normal, water_normal_sampler};
 @if(VIEW_TRANSMISSION_TEXTURE)
 import voxel_render::water_normals::water_ripples;
@@ -26,8 +26,11 @@ import super::water_caustics::caustic_light;
 
 // Reflectance of water seen head-on.
 const WATER_F0: f32 = 0.02;
-// GGX roughness that spreads the sun's mirror image on rippled water into a glint.
-const GLINT_ROUGHNESS: f32 = 0.02;
+// Both endpoints use perceptual roughness. Preserve the quiet-water GGX slope of 0.02.
+const GLINT_ROUGHNESS: f32 = sqrt(0.02);
+const FLOW_ROUGHNESS: f32 = 0.70;
+// Fraction of grazing reflection lost in a moving sheet, independent of glint width.
+const FLOW_MIRROR_LOSS: f32 = 0.70;
 // Crossing waves as (direction x, direction z, wavelength in blocks, peak slope). The longest
 // three, which outlast the rest in the distance, run three ways so they never line up into
 // stripes.
@@ -39,6 +42,15 @@ const WAVES = array<vec4<f32>, 6>(
     vec4(-0.940, 0.342, 2.1, 0.020),
     vec4(0.500, -0.866, 1.4, 0.015),
 );
+// Perturb a moving surface in its own tangent plane. The sprite already scrolls down V
+// over one animation cycle, so only the static normal map needs the matching translation.
+fn current_normal(uv: vec2<f32>, normal: vec3<f32>, downstream: vec3<f32>, footprint: f32) -> vec3<f32> {
+    let texels = footprint * f32(textureDimensions(water_normal).x);
+    let fade = 1.0 - smoothstep(0.75, 2.0, texels);
+    let slope = (textureSampleLevel(water_normal, water_normal_sampler, uv, 0.0).rg * 2.0 - 1.0) * (0.16 * fade);
+    return normalize(normal + cross(normal, downstream) * slope.x + downstream * slope.y);
+}
+
 // Normal of rippled water at `position` whose face has the flat normal `normal`, where one
 // pixel spans `footprint` blocks of the surface. Only upward faces ripple. Each wave travels
 // at the speed deep water carries waves of its length, taking blocks as metres, and fades out
@@ -61,7 +73,7 @@ fn wave_normal(position: vec3<f32>, normal: vec3<f32>, footprint: f32) -> vec3<f
 
 // Exposed sunlight the rippled surface with normal `rippled` mirrors toward the eye along
 // `eye`, unless something shades the water at `position`, whose face normal is `normal`.
-fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: vec3<f32>, flow: f32) -> vec3<f32> {
     if lights.n_directional_lights == 0u {
         return vec3(0.0);
     }
@@ -70,7 +82,10 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
     let half_way = normalize(to_light + eye);
     let n_dot_h = saturate(dot(rippled, half_way));
     let l_dot_h = saturate(dot(to_light, half_way));
-    let a2 = GLINT_ROUGHNESS * GLINT_ROUGHNESS;
+    // Interpolate like units across the landing before converting to GGX slope.
+    let roughness = mix(GLINT_ROUGHNESS, FLOW_ROUGHNESS, flow);
+    let slope = roughness * roughness;
+    let a2 = slope * slope;
     let lobe = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - l_dot_h, 5.0);
     // GGX distribution with Kelemen's visibility term.
@@ -100,6 +115,7 @@ struct WaterShade {
 // bed behind it. `sky_level` and `lamp` are the face's light levels (0..1),
 // `exposure_scale` the terrain's relative exposure, `foam` (0..1) how much shore foam
 // covers the face, which hides the reflection, and `below` the bed straight behind it.
+// `current` holds the moving normal and its weight, which falls to zero at a still pool.
 fn water_above(
     color: vec4<f32>,
     frag_coord: vec4<f32>,
@@ -110,6 +126,7 @@ fn water_above(
     exposure_scale: f32,
     foam: f32,
     below: WaterBed,
+    current: vec4<f32>,
 ) -> WaterShade {
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
@@ -117,7 +134,8 @@ fn water_above(
     // A pixel's angular size, stretched along the surface as the view grazes it.
     let pixel = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
     let footprint = distance * pixel / max(abs(dot(eye, normal)), 0.01);
-    var rippled: vec3<f32>;
+    // The current normal blends into the pool's wind waves across the landing.
+    var rippled = current.xyz;
     // Share of the bed's light that crosses the water to the surface.
     var through: f32;
     var bed = vec3(0.0);
@@ -125,7 +143,10 @@ fn water_above(
     @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS) {
         if normal.y > 0.5 {
             opaque = true;
-            rippled = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time, sky_light.air);
+            if current.w < 1.0 {
+                let still = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time, sky_light.air);
+                rippled = normalize(mix(still, rippled, current.w));
+            }
             let refracted = refracted_bed(frag_coord, position, rippled, normal, distance, below);
             through = transmission(refracted.bed.path);
             bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, refracted.uv, 0.0).rgb;
@@ -136,10 +157,14 @@ fn water_above(
         }
     }
     if !opaque {
-        rippled = wave_normal(position, normal, footprint);
+        if current.w < 1.0 {
+            rippled = normalize(mix(wave_normal(position, normal, footprint), rippled, current.w));
+        }
         through = transmission(below.path);
     }
-    let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - saturate(dot(rippled, eye)), 5.0);
+    // Rough flowing sheets keep less of the mirror term at grazing angles.
+    let grazing = 1.0 - current.w * FLOW_MIRROR_LOSS;
+    let fresnel = WATER_F0 + (grazing - WATER_F0) * pow(1.0 - saturate(dot(rippled, eye)), 5.0);
     let direction = mirror_direction(eye, rippled);
     // The sky, or on the optics path terrain on screen as well; foam hides it.
     var reflection = sky_reflection(direction, sky_level);
@@ -147,7 +172,7 @@ fn water_above(
         reflection = water_reflection(position, rippled, direction, frag_coord, distance, reflection);
     }
     let shine = reflection * (fresnel * (1.0 - foam))
-        + sun_glint(position, normal, rippled, eye);
+        + sun_glint(position, normal, rippled, eye, current.w);
     // Light entering the surface past the reflection and the texture.
     let entering = (1.0 - fresnel) * (1.0 - color.a);
     let alpha = 1.0 - entering * through;

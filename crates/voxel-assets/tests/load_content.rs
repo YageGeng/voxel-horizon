@@ -45,6 +45,14 @@ fn app_for(dir: &str) -> App {
     app
 }
 
+/// Load the same headless content pack for registry, drop and recipe assertions.
+fn shipped_rules() -> ContentRules {
+    ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .expect("load the shipped content rules")
+}
+
 /// The shipped item `horizon:<name>`.
 fn shipped(items: &ItemRegistry, name: &str) -> Item {
     items
@@ -77,11 +85,8 @@ fn rules_match_the_full_asset_load() {
     let client = client.world();
 
     let mut headless = World::new();
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
-    ContentRules::load_dir(&root)
-        .expect("load the same pack without assets")
-        .insert(&mut headless);
+    // Exercise insertion separately from the shared headless loader.
+    shipped_rules().insert(&mut headless);
     assert!(!headless.contains_resource::<AssetServer>());
     assert!(!headless.contains_resource::<Assets<Image>>());
     assert!(!headless.contains_resource::<Assets<ShaderBuffer>>());
@@ -1007,6 +1012,66 @@ fn meadow_flowers_keep_coverage_in_the_two_texel_mip() {
     }
 }
 
+/// A sturdy wall on either storey bends the current downward while preserving downstream drift.
+#[test]
+fn waterfall_push_uses_the_shipped_collision_shapes() {
+    let rules = shipped_rules();
+    let r = &rules.blocks.0;
+    let block = |name| r.default_state(r.block_by_name(name).unwrap());
+    let water = block("water");
+    let falling = r.with_property(water, "level", "8").unwrap();
+    let stream = r.with_property(water, "level", "1").unwrap();
+    for wall in [IVec3::NEG_X, IVec3::NEG_X + IVec3::Y] {
+        for (name, sturdy) in [
+            ("stone", true),
+            ("glass", true),
+            ("stone_slab", false),
+            ("veloren_ice", false),
+        ] {
+            // Resolve the wall once, independent of how many neighboring cells flow samples.
+            let material = block(name);
+            let flow = r.fluid_flow(|p| {
+                if p == IVec3::ZERO {
+                    falling
+                } else if p == IVec3::X {
+                    stream
+                } else if p == wall {
+                    material
+                } else {
+                    BlockId::AIR
+                }
+            });
+            // The wall should dominate the direction without encoding the solver's coefficient.
+            if sturdy {
+                assert!(
+                    flow.y < -0.9 && flow.x > 0.,
+                    "{name} at {wall}: {flow}"
+                );
+                assert!(flow.is_normalized() && flow.z.abs() < 1e-6);
+            } else {
+                assert!(
+                    flow.abs_diff_eq(Vec3::X, 1e-6),
+                    "{name} at {wall}: {flow}"
+                );
+            }
+        }
+    }
+    // A lower pool draws the current over open air, never through a solid ledge.
+    for (lip, wanted) in [(BlockId::AIR, Vec3::X), (block("glass"), Vec3::ZERO)]
+    {
+        let flow = r.fluid_flow(|p| {
+            if p == IVec3::ZERO || p == IVec3::X - IVec3::Y {
+                water
+            } else if p == IVec3::X {
+                lip
+            } else {
+                BlockId::AIR
+            }
+        });
+        assert_eq!(flow, wanted);
+    }
+}
+
 /// Each shipped water frame and its mips retain enough transparency to see the bed.
 #[test]
 fn animated_water_stays_translucent_at_every_mip_level() {
@@ -1544,10 +1609,7 @@ fn terracotta_bands_keep_distinct_pickaxe_drops_and_fixed_colors() {
 /// step. A name-only check would miss a changed terrain drop or incorrect tool tier.
 #[test]
 fn woodland_to_iron_uses_real_drops_and_recipe_results() {
-    let rules = ContentRules::load_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
-    )
-    .expect("shipping pack");
+    let rules = shipped_rules();
     let blocks = &rules.blocks.0;
     let items = &rules.items.0;
     let recipes = &rules.recipes.0;
@@ -1609,10 +1671,7 @@ fn woodland_to_iron_uses_real_drops_and_recipe_results() {
 /// share an ingredient tag without merging their actual inventory stacks.
 #[test]
 fn species_survive_mining_stacking_crafting_and_placement() {
-    let rules = ContentRules::load_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
-    )
-    .expect("shipping pack");
+    let rules = shipped_rules();
     let blocks = &rules.blocks.0;
     let items = &rules.items.0;
     let recipes = &rules.recipes.0;

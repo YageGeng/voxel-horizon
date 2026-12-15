@@ -1,12 +1,28 @@
 //! Chunk and in-chunk coordinates.
 
 use glam::{IVec3, UVec3};
+use voxel_block::Face;
 
 use crate::Chunk;
 
 /// Position of a chunk in chunk units.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct ChunkPos(pub IVec3);
+
+// IVec3 uses component-wise comparisons, while persisted chunk batches need a total order.
+impl Ord for ChunkPos {
+    /// Preserve the lexicographic x, y, z order of serialized chunk coordinates.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.to_array().cmp(&other.0.to_array())
+    }
+}
+
+impl PartialOrd for ChunkPos {
+    /// Use the same total ordering for relational operators and ordered collections.
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl ChunkPos {
     /// Lowest chunk y that holds terrain (block y -128).
@@ -92,6 +108,25 @@ impl LocalPos {
     pub fn new(x: u32, y: u32, z: u32) -> Option<LocalPos> {
         let p = UVec3::new(x, y, z);
         p.cmplt(UVec3::splat(32)).all().then_some(LocalPos(p))
+    }
+
+    /// Visit a boundary in storage order. Opposite faces use identical tangential
+    /// coordinates so zipping them wraps the fixed axis directly from 31 to 0 or back.
+    pub fn face(side: Face) -> impl Iterator<Item = Self> {
+        const LAST: u32 = (Chunk::SIZE - 1) as u32;
+        let fixed = match side {
+            Face::East | Face::Up | Face::South => LAST,
+            _ => 0,
+        };
+        (0..=LAST).flat_map(move |v| {
+            (0..=LAST).map(move |u| {
+                Self(match side {
+                    Face::East | Face::West => UVec3::new(fixed, v, u),
+                    Face::Up | Face::Down => UVec3::new(u, fixed, v),
+                    Face::North | Face::South => UVec3::new(u, v, fixed),
+                })
+            })
+        })
     }
 
     /// Visits the six outer faces in storage order, including each edge and corner exactly once.

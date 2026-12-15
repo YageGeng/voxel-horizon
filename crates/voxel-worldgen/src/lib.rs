@@ -18,8 +18,8 @@ pub use geography::{
 pub use regional::horizon::{Canopy, DistantPoint, DistantTile, DistantTree};
 pub use terrain::TerrainGenerator;
 
-/// Identifies the regional terrain and vegetation generated for unedited chunks.
-pub const TERRAIN_REVISION: u32 = 8;
+/// Identifies the seeded terrain layout used to check saved worlds for compatibility.
+pub const TERRAIN_REVISION: u32 = 9;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

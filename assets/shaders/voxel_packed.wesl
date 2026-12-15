@@ -5,6 +5,10 @@
 
 import bevy_render::color_operations::srgb_to_linear;
 
+// Flowing corners reuse the extreme AO codes to interpolate current strength.
+const AO_MIN: f32 = 0.45;
+const AO_MAX: f32 = 1.0;
+
 // Packed `Paint` entries: sRGB RGB in bytes 0-2, the shade switch in bit 24 and the
 // `BiomeTint` code (zero for none) in bits 25-26.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
@@ -97,7 +101,7 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
     out.normal = face_normal(bits(w, 100u, 3u));
 
     // |uv_b.y| = 2 * light levels + AO brightness; the sign marks water and zero selects per-instance light.
-    var ao_brightness = array<f32, 4>(0.45, 0.6, 0.8, 1.0);
+    var ao_brightness = array<f32, 4>(AO_MIN, 0.6, 0.8, AO_MAX);
     let level = bits(w, 105u, 10u);
     var light = 2.0 * f32(level >> 2u) + ao_brightness[level & 3u];
     if bits(w, 103u, 1u) == 1u {

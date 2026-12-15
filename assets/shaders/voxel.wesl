@@ -4,7 +4,7 @@
 @if(VOXEL_BLEND)
 import voxel_render::water_surface::surface_color;
 @if(VOXEL_BLEND)
-import super::water_above::water_above;
+import super::water_above::{current_normal, water_above};
 @if(VOXEL_BLEND)
 import super::water_foam::{FOAM, foam_cover};
 @if(VOXEL_BLEND)
@@ -29,6 +29,8 @@ import super::plant::{PlantVertex, trace_plant};
 import bevy_pbr::prepass::utils::prepass_depth;
 import voxel_render::voxel_biome::biome_color;
 import super::voxel_normal::surface_normal;
+@if(VOXEL_BLEND)
+import super::voxel_packed::{AO_MIN, AO_MAX};
 import super::voxel_sun::{beyond_shadows, daylight, sun_visible};
 import voxel_render::cell_light::{LAMP_COLOR, LightShares, illuminate_cell, lamp_dim, light_shares, relative_exposure};
 @if(VOXEL_HELD_LIGHT)
@@ -65,13 +67,16 @@ var<storage, read> fluid_animations: array<vec2<u32>>;
 // Opacity of water in classic rendering, as the classic game's water texture has.
 const CLASSIC_WATER_ALPHA: f32 = 0.7;
 
+// Bevy's clock is in seconds, while frame durations in both atlases are milliseconds.
+const MILLIS_PER_SECOND: f32 = 1000.0;
+
 // Brightest-channel range over which emissive texels fade in above their layer's threshold;
 // `EmissionMeta::threshold` documents it for texture authors.
 const EMISSION_FADE: f32 = 0.15;
 
 // Current frame of an animated layer from its [frames, frame_ms] entry.
 fn animation_frame(anim: vec2<u32>) -> u32 {
-    return (u32(globals.time * 1000.0) / max(anim.y, 1u)) % max(anim.x, 1u);
+    return (u32(globals.time * MILLIS_PER_SECOND) / max(anim.y, 1u)) % max(anim.x, 1u);
 }
 
 // A face's `color` in classic rendering: lit by its cell's `sky` and `block` light levels
@@ -142,10 +147,15 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     var vertex: VertexOutput;
     vertex.position = in.position;
     vertex.world_position = in.world_position;
+    // Share gradients between tilted normals and water tangents before divergent discard.
+    @if(!VOXEL_PLANT)
+    let dx = dpdx(in.world_position.xyz);
+    @if(!VOXEL_PLANT)
+    let dy = dpdy(in.world_position.xyz);
     @if(VOXEL_PLANT)
     vertex.world_normal = in.world_normal;
     @else
-    vertex.world_normal = surface_normal(in.world_normal, in.world_position.xyz, is_front);
+    vertex.world_normal = surface_normal(in.world_normal, dx, dy, is_front);
     vertex.uv = in.uv;
     vertex.uv_b = in.uv_b;
     vertex.instance_index = in.instance_index;
@@ -173,6 +183,10 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     // turn 3.0 into 2.9999, so round before truncating. Clamp so a bad
     // layer can never index past the animation table.
     var texel: vec4<f32>;
+    // Zero leaves the wave model to still water. A moving surface carries its own
+    // rippled normal so reflection and refraction follow the same path as the sprite.
+    @if(VOXEL_BLEND)
+    var current = vec4(0.0);
     @if(VOXEL_BLEND) {
         // Flowing water encodes its fluid array layer as -(layer + 1). Explicit gradients
         // keep both lookups valid inside a branch that varies per fragment.
@@ -180,8 +194,23 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         let ddy = dpdy(in.uv);
         if in.uv_b.x < 0.0 {
             let base = min(u32(-in.uv_b.x - 0.5), arrayLength(&fluid_animations) - 1u);
-            let layer = i32(base + animation_frame(fluid_animations[base]));
+            let animation = fluid_animations[base];
+            let layer = i32(base + animation_frame(animation));
             texel = textureSampleGrad(fluid_array, block_sampler, in.uv, layer, ddx, ddy);
+            @if(!VOXEL_CLASSIC) {
+                if is_front {
+                    // Recover the increasing-V tangent from the mesh, including the bend
+                    // from a downhill top onto a vertical face. No extra vertex channel.
+                    let tangent = dy * ddx.x - dx * ddy.x;
+                    let sign_v = sign(ddx.x * ddy.y - ddx.y * ddy.x);
+                    let downstream = tangent * (sign_v * inverseSqrt(max(dot(tangent, tangent), 1e-20)));
+                    // A single-frame replacement has no animation period to track.
+                    let period = max(1.0, f32(animation.x) * f32(animation.y));
+                    let phase = select(0.0, fract(globals.time * MILLIS_PER_SECOND / period), animation.x > 1u);
+                    current = vec4(current_normal(in.uv - vec2(0.0, phase), vertex.world_normal,
+                        downstream, max(length(ddx), length(ddy))), 1.0);
+                }
+            }
         } else {
             let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
             let layer = i32(base + animation_frame(animations[base]));
@@ -207,6 +236,21 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     let sky = 1.0 - sky_deficit / 15.0;
     let level = levels - 16.0 * sky_deficit;
     var modulation = vec3<f32>(packed_light - 2.0 * levels);
+    @if(VOXEL_BLEND) {
+        if in.uv_b.x < 0.0 {
+            // Decode the optical weight using the same endpoints as the vertex unpacker.
+            current.w = smoothstep(AO_MIN, AO_MAX, modulation.x);
+            modulation = vec3(1.0);
+            @if(!VOXEL_CLASSIC) {
+                if is_front {
+                    // The strip and its pack opacity multiply to 17%. Keep rock visible
+                    // through a moving sheet without washing out the animated pigment.
+                    let coverage = max(texel.a, min(CLASSIC_WATER_ALPHA, 4.0 * texel.a));
+                    texel.a = mix(texel.a, coverage, current.w);
+                }
+            }
+        }
+    }
     var shaded = true;
     @if(VERTEX_COLORS && !VOXEL_PLANT) {
         // RGB carries paint, linearized per vertex; the fourth channel controls lighting independently of opacity.
@@ -255,7 +299,11 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     @if(VOXEL_BLEND && !VOXEL_CLASSIC) {
         if is_front && water {
             below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
-            foam = foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
+            // Shallow runoff lies close to its entire bed. The shore-depth heuristic
+            // would otherwise replace a stream with a solid white strip.
+            if current.w < 1.0 {
+                foam = (1.0 - current.w) * foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
+            }
             surface = vec4(mix(surface.rgb, FOAM, foam), mix(surface.a, 1.0, foam));
         }
     }
@@ -405,7 +453,7 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         out.color = surface_color(view, in.world_position.xyz, out.color);
         // The front side of a water face faces the air.
         if is_front && water {
-            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky, block_light, exposure_scale, foam, below);
+            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky, block_light, exposure_scale, foam, below, current);
             out.color = shade.surface;
             water_bed = shade.bed;
             opaque_water = shade.opaque;

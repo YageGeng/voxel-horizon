@@ -1,7 +1,5 @@
-// A zero normal encodes a tilted face. Evaluate derivatives before any divergent discard.
-fn surface_normal(normal: vec3<f32>, position: vec3<f32>, front: bool) -> vec3<f32> {
-    let dx = dpdx(position);
-    let dy = dpdy(position);
+// Recover a tilted face's normal from the same world-space gradients used by water.
+fn surface_normal(normal: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, front: bool) -> vec3<f32> {
     if dot(normal, normal) >= 0.25 {
         return normal;
     }

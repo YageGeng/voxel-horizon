@@ -31,10 +31,10 @@ def main():
     # Menu art is UI-only and must not consume a world atlas layer.
     os.makedirs(os.path.join(ASSETS, 'ui'), exist_ok=True)
     highlands.panorama().write(os.path.join(ASSETS, 'ui/highlands.png'))
-    # Keep the model and UV contracts while replacing every old material family.
+    # Choose the water animation explicitly so its dimensions cannot select a different style.
     folders = {
-        "block": {**materials.blocks(), **woodland.textures(), **plants.textures(), **sky.cracks(), "water": sky.water(32)},
-        "fluid": {"water_flow": sky.water(64)},
+        "block": {**materials.blocks(), **woodland.textures(), **plants.textures(), **sky.cracks(), "water": sky.water()},
+        "fluid": {"water_flow": sky.water_flow()},
         "item": materials.items(),
         "environment": sky.lights(),
     }

@@ -2,7 +2,7 @@
 
 use glam::{IVec3, Vec3};
 
-use crate::Face;
+use crate::{BlockId, BlockRegistry, BlockState, Face, SupportType};
 
 /// The `level` property of a fluid state, as in vanilla `LiquidBlock.LEVEL`: 0 is a source,
 /// 1 to 7 hold less fluid the higher they are, and 8 or more is falling fluid.
@@ -60,57 +60,101 @@ impl FluidLevel {
     }
 }
 
-impl crate::BlockRegistry {
+impl BlockState {
+    /// Test the neighbor's boundary against the actual clipped fluid quad. An Up face
+    /// touches the whole bottom. A Down face touches a top only if every corner reaches
+    /// the ceiling. Vertical sides must cover the higher endpoint of the fluid edge.
+    #[must_use]
+    #[inline]
+    pub fn occludes_fluid(&self, side: Face, corners: &[Vec3; 4]) -> bool {
+        let full = self.occludes.get(side.index()).copied().unwrap_or(false);
+        match side {
+            Face::Up => full,
+            Face::Down => full && corners.iter().all(|p| p.y >= 1.0),
+            _ => {
+                full || self.partial_sides.as_ref().is_some_and(|partial| {
+                    let reach = corners.iter().map(|p| p.y).fold(0., f32::max);
+                    partial.covers_strip(side, reach)
+                })
+            },
+        }
+    }
+}
+
+impl BlockRegistry {
+    /// Recognize a source state consistently in both palette probes and individual cells.
+    #[must_use]
+    #[inline]
+    pub fn is_fluid_source(&self, id: BlockId) -> bool {
+        self.state(id).fluid == Some(FluidLevel::SOURCE)
+    }
+
     /// Vanilla `FlowingFluid.getFlow` for the fluid in the cell `sample` reads at the origin
     /// (other cells by offset): a unit vector downhill toward lower neighbors, bent down
     /// along walls while falling. Zero for still fluid or a cell holding none.
     #[must_use]
-    pub fn fluid_flow(&self, sample: impl Fn(IVec3) -> crate::BlockId) -> Vec3 {
-        let state = self.state(sample(IVec3::ZERO));
+    pub fn fluid_flow(&self, sample: impl Fn(IVec3) -> BlockId) -> Vec3 {
+        // Physics samples the world directly, while the mesher already knows each face.
+        self.fluid_flow_from(
+            self.state(sample(IVec3::ZERO)),
+            |side| sample(side.normal()),
+            &sample,
+        )
+    }
+
+    /// Compute the current from the center and its face neighbors. Only an open lip or
+    /// a falling column needs extra samples one level below or above the neighbor.
+    #[must_use]
+    pub fn fluid_flow_from(
+        &self,
+        state: &BlockState,
+        neighbor: impl Fn(Face) -> BlockId,
+        sample: impl Fn(IVec3) -> BlockId,
+    ) -> Vec3 {
         let Some(level) = state.fluid else {
             return Vec3::ZERO;
         };
-        // Vanilla own height: the same fluid's level, 0 for any other cell.
-        let own = |offset| {
-            let other = self.state(sample(offset));
-            (other.block == state.block)
-                .then_some(other.fluid)
-                .flatten()
-                .map_or(0.0, FluidLevel::height)
-        };
-        let here = level.height();
+        // All own heights have the same denominator. Use integer-valued amounts until
+        // normalization so equal currents cancel exactly, including at an open ledge.
+        let here = f32::from(level.amount());
         let mut flow = Vec3::ZERO;
+        let mut against_wall = false;
         for side in Face::HORIZONTAL {
             let offset = side.normal();
-            let height = own(offset);
-            let drop = if height > 0.0 {
-                here - height
-            } else {
-                // An open neighbor over lower fluid draws the flow toward the drop.
-                let below = own(offset - IVec3::Y);
-                if below > 0.0 && !self.state(sample(offset)).solid {
-                    here - (below - FluidLevel::SOURCE.height())
-                } else {
-                    0.0
-                }
+            let id = neighbor(side);
+            let adjacent = self.state(id);
+            if level.is_falling() && !against_wall {
+                // Glass is sturdy even when it transmits light. Ice is explicitly exempt.
+                let wall = |id, other: &BlockState| {
+                    other.solid
+                        && other
+                            .is_face_sturdy(side.opposite(), SupportType::Full)
+                        && !self.ice.is_some_and(|tag| self.has_tag(id, tag))
+                };
+                against_wall = wall(id, adjacent) || {
+                    let above = sample(offset + IVec3::Y);
+                    wall(above, self.state(above))
+                };
+            }
+            let drop = match adjacent.fluid {
+                Some(other) if adjacent.block == state.block => {
+                    here - f32::from(other.amount())
+                },
+                None if !adjacent.solid => {
+                    // Only an open neighbor above this fluid can draw a current over a lip.
+                    let below = self.state(sample(offset - IVec3::Y));
+                    let Some(other) =
+                        below.fluid.filter(|_| below.block == state.block)
+                    else {
+                        continue;
+                    };
+                    here + f32::from(FluidLevel::FULL - other.amount())
+                },
+                _ => continue,
             };
             flow += offset.as_vec3() * drop;
         }
-        let wall = |offset: IVec3, side: Face| {
-            let other = self.state(sample(offset));
-            other.block != state.block
-                && other
-                    .occludes
-                    .get(side.opposite().index())
-                    .copied()
-                    .unwrap_or(false)
-        };
-        if level.is_falling()
-            && Face::HORIZONTAL.into_iter().any(|side| {
-                wall(side.normal(), side)
-                    || wall(side.normal() + IVec3::Y, side)
-            })
-        {
+        if against_wall {
             flow = flow.normalize_or_zero() + Vec3::new(0.0, -6.0, 0.0);
         }
         flow.normalize_or_zero()

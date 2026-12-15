@@ -76,10 +76,40 @@ impl Surface {
     }
 }
 
+#[derive(TypedBuilder)]
 struct Channel {
     bank: f32,
     width: f32,
     level: f32,
+    grade: f32,
+}
+
+/// The coarse spill plane and its continuous footprint in the fine terrain.
+#[derive(Clone, Copy)]
+struct BasinLake {
+    level: f32,
+    support: f32,
+}
+
+impl BasinLake {
+    /// The same contour must delimit the source water and the soil retaining it.
+    const SHORE: f32 = 0.08;
+
+    /// Blend a low valley into the shore, leaving a shallow sill where a lower channel crosses.
+    fn retain(self, ground: f32, channel: Option<&Channel>) -> f32 {
+        let level = self.level.floor();
+        if level < 1. || ground >= level || self.support >= Self::SHORE * 2. {
+            return ground;
+        }
+        // Cut a narrower downhill ramp through the rim for the simulation to run down.
+        // The rest of the shore rises above the water, including on the dry side.
+        let outlet = channel.is_some_and(|c| c.bank <= 0. && c.level < level);
+        let crest = if outlet { level - 0.5 } else { level + 1. };
+        let foot = if outlet { Self::SHORE * 0.8 } else { 0. };
+        let weight = Band(foot, Self::SHORE).weight(self.support)
+            * (1. - Band(Self::SHORE, Self::SHORE * 2.).weight(self.support));
+        ground + (crest - ground).max(0.) * weight
+    }
 }
 
 impl Channel {
@@ -127,11 +157,19 @@ impl Channel {
                     && bank < (if trunk { 64. } else { Self::BANK })
                 {
                     distance = bank;
-                    best = Some(Self {
-                        bank,
-                        width,
-                        level: node.water - along * node.drop,
-                    });
+                    best = Some(
+                        Self::builder()
+                            .bank(bank)
+                            .width(width)
+                            .level(node.water - along * node.drop)
+                            // A dry bank can meet water one cell upstream on a steep bend.
+                            .grade(
+                                node.drop
+                                    / (SPACING as f32
+                                        * node.direction.length()),
+                            )
+                            .build(),
+                    );
                 }
             }
         }
@@ -139,12 +177,25 @@ impl Channel {
     }
 
     /// Fade excavation into the surrounding valley without letting fine noise dam the river.
-    fn carve(&self, altitude: f32) -> f32 {
+    fn carve(&self, altitude: f32, wet: bool) -> f32 {
         let t = (self.bank / self.width.max(Self::BANK)).clamp(0., 1.);
         let bed = self.level
             - (1. + 0.42 * self.width)
                 * (-self.bank / self.width).clamp(0., 1.);
-        bed + (altitude - bed) * t * t * (3. - 2. * t)
+        let terrain = bed + (altitude - bed) * t * t * (3. - 2. * t);
+        // A bend can expose the bank to a diagonal upstream cell. Protect that one
+        // cell (including its corners) only where the river drops at least a block
+        // across a bank width. Keep gentler floodplains and the channel bed unchanged.
+        if wet
+            && self.level > 0.
+            && self.grade * Self::BANK >= 1.
+            && self.bank > 0.
+            && self.bank <= std::f32::consts::SQRT_2
+        {
+            terrain.max((self.level + self.grade.min(1.)).floor())
+        } else {
+            terrain
+        }
     }
 }
 
@@ -170,7 +221,7 @@ impl Grid<BASIN_SIDE, BASIN_STEP> {
         point: I64Vec2,
         nodes: &[[Node; 4]; 4],
         p: Vec2,
-    ) -> (Option<Channel>, Option<(f32, f32)>) {
+    ) -> (Option<Channel>, Option<BasinLake>) {
         let filled = |n: &Node| n.altitude > 0. && n.water - n.altitude > 0.8;
         if !nodes
             .iter()
@@ -201,7 +252,11 @@ impl Grid<BASIN_SIDE, BASIN_STEP> {
                 }
             }
         }
-        let lake = (support > 0.).then(|| (spill / support, support));
+        // Keep the continuous weight outside the waterline for the retaining bank.
+        let lake = (support > 0.).then(|| BasinLake {
+            level: spill / support,
+            support,
+        });
         (reach, lake)
     }
 
@@ -219,14 +274,14 @@ impl Grid<BASIN_SIDE, BASIN_STEP> {
             p.y,
         );
         let (reach, lake) = Self::drainage(config, point, &nodes, p);
-        if let Some((_, support)) = lake {
+        if let Some(lake) = lake {
             // Retain the coarse depression through the local solve. Varying
             // residual detail leaves islands and coves above a flat spill plane.
             let bed = interpolate(
                 nodes.map(|row| interpolate(row.map(|n| n.altitude), p.x)),
                 p.y,
             );
-            let factor = 0.86 * Band(0., 0.42).weight(support);
+            let factor = 0.86 * Band(0., 0.42).weight(lake.support);
             rock.altitude += (bed - rock.altitude) * factor;
             rock.uplift *= 1. - factor;
         }
@@ -243,12 +298,11 @@ impl Grid<BASIN_SIDE, BASIN_STEP> {
         &self,
         config: &WorldgenConfig,
         point: I64Vec2,
-    ) -> (Option<Channel>, Option<f32>) {
+    ) -> (Option<Channel>, Option<BasinLake>) {
         let (nodes, p) = self.stencil(point);
         let (reach, pond) = Self::drainage(config, point, &nodes, p);
-        let lake =
-            pond.and_then(|(spill, support)| (support > 0.08).then_some(spill));
-        (reach.filter(|r| r.bank < r.width), lake)
+        // The surface pass needs the bank even just beyond the last lake column.
+        (reach.filter(|r| r.bank < r.width), pond)
     }
 }
 
@@ -257,8 +311,7 @@ impl TerrainSurface {
     fn resolve(
         sea_level: Option<i32>,
         terrain: f32,
-        height: f32,
-        lake: f32,
+        lake: Option<f32>,
         channel: Option<&Channel>,
     ) -> Self {
         let sea = sea_level.unwrap_or(0);
@@ -268,12 +321,18 @@ impl TerrainSurface {
             if terrain < 0. {
                 water = Some((WaterBody::Ocean, 0));
             }
-            if lake >= 1. && lake - height > 0.6 && terrain < lake.floor() {
+            // Use the final bed for containment, including notches carved after erosion.
+            if let Some(lake) = lake
+                && lake >= 1.
+                && terrain < lake.floor()
+            {
                 water = Some((WaterBody::Lake, lake.floor() as i32));
             }
             if let Some(river) = channel
                 && river.bank <= 0.
                 && river.level > 0.
+                // A raised spillway interrupts the source bed until the lower reach.
+                && terrain <= river.level
                 && water
                     .is_none_or(|(_, level)| level < river.level.floor() as i32)
             {
@@ -335,7 +394,7 @@ impl Region {
         climate.resolve(config, anchor, terrain)
     }
 
-    /// Preserve physical shoreline, channel and height detail at block resolution.
+    /// Resolve terrain and climate together so shore, channel and bank rules agree.
     pub(super) fn sample(
         &self,
         config: &WorldgenConfig,
@@ -346,7 +405,7 @@ impl Region {
             interpolate(nodes.map(|row| interpolate(row.map(field), p.x)), p.y)
         };
         let height = sample(|n| n.altitude);
-        let lake = sample(|n| n.water);
+        let local_water = sample(|n| n.water);
         let hard = sample(|n| n.hardness);
         let coord = world.as_dvec2();
         // Warp the sample, not the segment endpoints. Adjacent reaches retain
@@ -358,8 +417,12 @@ impl Region {
         .clamp(Vec2::NEG_ONE, Vec2::ONE)
             * (Channel::WARP / STEP as f32);
         let stream = Channel::nearest::<STEP>(&nodes, p + bend);
-        let (trunk, spill) = self.basin.surface_water(config, world);
-        let lake = spill.map_or(lake, |level| level.max(lake));
+        let (trunk, pond) = self.basin.surface_water(config, world);
+        // Keep the flat lake inside its catchment; the same contour shapes its bank below.
+        let basin = pond
+            .filter(|p| p.support > BasinLake::SHORE)
+            .map(|p| p.level);
+        let water = basin.map_or(local_water, |level| level.max(local_water));
         // Preserve the trunk at junctions. An incoming stream meets its bank
         // without replacing the wide bed with the tributary's narrower one.
         let channel = match (trunk, stream) {
@@ -379,14 +442,27 @@ impl Region {
             slope,
             hardness: hard,
         };
-        hillside.weather(config, coord, lake);
+        hillside.weather(config, coord, water);
+        // Packs without water still carve valleys, but have no wet banks or retaining rims.
+        let wet = config.sea_level.is_some();
         let terrain = channel
             .as_ref()
-            .map_or(hillside.height, |river| river.carve(hillside.height));
+            .map_or(hillside.height, |river| river.carve(hillside.height, wet));
+        // The lower channel can cut through the coarse lake after erosion. Restore
+        // its bank before deciding where the procedural sources actually fit.
+        let terrain = pond
+            .filter(|_| wet)
+            .map_or(terrain, |p| p.retain(terrain, channel.as_ref()));
+        // Only the local solve needs a depth threshold to distinguish a sink from
+        // ordinary runoff. A known basin still fills depressions in the weathered shore.
+        let lake = if local_water - height > 0.6 {
+            Some(water)
+        } else {
+            basin
+        };
         let surface = TerrainSurface::resolve(
             config.sea_level,
             terrain,
-            height,
             lake,
             channel.as_ref(),
         );
@@ -398,7 +474,7 @@ impl Region {
             + sample(|n| n.flux).min(14.) * 0.016
             - (temperature - 0.43).max(0.) * 0.62)
             .clamp(0., 1.);
-        let bank = if config.sea_level.is_some() {
+        let bank = if wet {
             channel.as_ref().map_or(0., |r| {
                 (1. - r.bank.max(0.) / Channel::BANK).clamp(0., 1.)
             })

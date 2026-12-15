@@ -504,7 +504,8 @@ fn flowing_water_and_daytime() {
             return false;
         };
         let registry = &g.server.world().resource::<Blocks>().0;
-        registry.state(flow).fluid.is_some()
+        // A generic wet cell could be a lost falling level on both mirrors.
+        registry.state(flow).fluid == Some(voxel_block::FluidLevel::FALLING)
             && g.a.observed(below, flow)
             && g.b.observed(below, flow)
     });

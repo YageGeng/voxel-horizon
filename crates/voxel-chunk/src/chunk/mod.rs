@@ -8,7 +8,7 @@ pub use visual::VisualStorage;
 use palette::ChunkPalette;
 use std::sync::{Arc, OnceLock};
 
-use voxel_block::{BlockId, EmissionTable};
+use voxel_block::{BlockId, EmissionTable, Face};
 
 use crate::{LightSources, LocalPos, light::SourceIndex};
 
@@ -288,6 +288,38 @@ impl Chunk {
         }
     }
 
+    /// Find the lowest matching cell without walking the remaining layers above it.
+    pub fn first_matching(
+        &self,
+        mut matches: impl FnMut(BlockId) -> bool,
+    ) -> Option<LocalPos> {
+        let index = match self {
+            Self::Uniform(id) => matches(*id).then_some(0),
+            Self::Paletted(storage) => storage.data.first_matching(matches),
+            Self::Dense(storage) => {
+                storage.data.iter().copied().position(matches)
+            },
+        };
+        index.and_then(LocalPos::from_index)
+    }
+
+    /// Test only the touching face. A solid face can seal a chunk with an open interior.
+    pub fn any_matching_on_face(
+        &self,
+        side: Face,
+        mut matches: impl FnMut(BlockId) -> bool,
+    ) -> bool {
+        match self {
+            Self::Uniform(id) => matches(*id),
+            Self::Paletted(storage) => {
+                storage.data.any_matching_on_face(side, matches)
+            },
+            Self::Dense(_) => {
+                LocalPos::face(side).any(|p| matches(self.get(p)))
+            },
+        }
+    }
+
     /// Visits matching cells in storage order, classifying paletted states once per call.
     pub fn for_each_matching(
         &self,
@@ -375,6 +407,70 @@ mod tests {
     use super::*;
     use crate::LocalPos;
     use voxel_block::BlockId;
+
+    /// The first hit is the lowest y, with z then x breaking ties in every storage width.
+    #[test]
+    fn first_match_stops_at_the_lowest_opening() {
+        let open = BlockId(500);
+        let first = LocalPos::new(31, 2, 1).unwrap();
+        let later = LocalPos::new(0, 2, 2).unwrap();
+        for states in [2, 17, 257] {
+            let chunk = Chunk::from_fn(|p| {
+                if p == first || p == later || p.as_ivec3().y > 2 {
+                    open
+                } else {
+                    BlockId((p.index() % states) as u16)
+                }
+            });
+            let mut probes = 0;
+            let hit = chunk.first_matching(|id| {
+                probes += 1;
+                id == open
+            });
+            assert_eq!(hit, Some(first));
+            // Packed cells classify live slots, dense cells must stop at the hit itself.
+            assert_eq!(
+                probes,
+                if states > 256 {
+                    first.index() + 1
+                } else {
+                    states + 1
+                }
+            );
+            assert_eq!(chunk.first_matching(|id| id == BlockId(501)), None);
+        }
+        let uniform = Chunk::Uniform(open);
+        assert_eq!(
+            uniform.first_matching(|id| id == open),
+            Some(LocalPos::default())
+        );
+        assert_eq!(uniform.first_matching(|id| id == BlockId::AIR), None);
+    }
+
+    /// A mixed chunk with a single opening exposes only the faces that opening touches.
+    #[test]
+    fn face_queries_ignore_openings_elsewhere_in_the_chunk() {
+        use voxel_block::Face;
+        let rock = BlockId(1);
+        let gap = LocalPos::new(31, 0, 19).unwrap();
+        for chunk in [
+            Chunk::from_fn(|p| if p == gap { BlockId::AIR } else { rock }),
+            Chunk::dense_from_fn(
+                |p| if p == gap { BlockId::AIR } else { rock },
+            ),
+        ] {
+            for side in Face::ALL {
+                assert_eq!(
+                    chunk.any_matching_on_face(side, |id| id == BlockId::AIR),
+                    matches!(side, Face::East | Face::Down)
+                );
+            }
+        }
+        assert!(
+            Chunk::Uniform(rock)
+                .any_matching_on_face(Face::North, |id| id == rock)
+        );
+    }
 
     /// Editing a uniform chunk allocates compact mixed storage.
     #[test]

@@ -18,8 +18,8 @@ pub use voxel_core::PlayerId;
 use serde::{Deserialize, Serialize};
 use voxel_block::{BlockId, BlockRegistry};
 
-/// Version fourteen synchronizes the 30 Hz clock, local weather and simplified hand actions.
-pub const PROTOCOL_VERSION: u32 = 14;
+/// Version fifteen keeps server flow scheduling and predicted waterfall pushes in sync.
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

@@ -6,6 +6,42 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
+/// TERRAIN_REVISION 9 fixture for the shipped seed. Recheck the lake and spillway
+/// coordinates when the terrain changes. The outlet must remain one block deep.
+#[test]
+fn lake_has_a_shallow_spillway_above_the_river() {
+    use voxel_worldgen::WaterBody;
+
+    let (rules, config) = pack();
+    let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
+    assert_eq!(g.water_at(-900, 406), Some((WaterBody::Lake, 266)));
+    let mut outlets = 0;
+    // Include the opposite bank, where weathering can lower a previously dry surface.
+    for z in 350..=500 {
+        for x in -1024..=-760 {
+            let s = g.surface_at(x, z);
+            let Some((WaterBody::Lake, level)) = s.water else {
+                continue;
+            };
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let neighbor = g.surface_at(x + dx, z + dz);
+                let top = neighbor.water.map_or(neighbor.ground, |(_, y)| y);
+                if top < level {
+                    if (-980..=-965).contains(&x) && (450..=470).contains(&z) {
+                        outlets += 1;
+                    }
+                    assert_eq!(
+                        level - s.ground.max(top),
+                        1,
+                        "wall at {x}, {z}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(outlets > 0, "the lake still drains into the valley");
+}
+
 /// This inland reservoir crosses a negative region boundary and two vertical slices.
 #[test]
 fn basin_spill_stays_level_across_independent_tiles() {

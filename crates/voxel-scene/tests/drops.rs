@@ -871,6 +871,43 @@ fn stacks_float_up_through_water() {
     assert!((floating.xz() - Vec2::splat(4.5)).length() < 1e-3);
 }
 
+/// The downward current presses the stack against the bed, but the outlet must
+/// keep accelerating it sideways through the foot of the waterfall.
+#[test]
+fn waterfall_carries_a_stack_across_the_bed_into_the_outlet() {
+    use bevy::ecs::system::RunSystemOnce;
+    use voxel_world::VoxelWorld;
+
+    let mut app = scene();
+    flood(&mut app, 0);
+    let r = Arc::clone(&app.world().resource::<Blocks>().0);
+    let water = r.default_state(r.block_by_name("water").unwrap());
+    let stone = r.default_state(r.block_by_name("stone").unwrap());
+    let falling = r.with_property(water, "level", "8").unwrap();
+    app.world_mut()
+        .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
+            for y in 1..=4 {
+                w.set_block(IVec3::new(1, y, 4), stone).unwrap();
+                w.set_block(IVec3::new(2, y, 4), falling).unwrap();
+            }
+            for x in 3..=7 {
+                let level = r
+                    .with_property(water, "level", &(x - 2).to_string())
+                    .unwrap();
+                w.set_block(IVec3::new(x, 1, 4), level).unwrap();
+            }
+        })
+        .unwrap();
+    let id = spawn(&mut app, "stone", 1, Vec3::new(2.5, 2.75, 4.5));
+    for _ in 0..112 {
+        app.update();
+    }
+    let item = app.world().get::<DroppedItem>(id).unwrap();
+    let pos = item.position();
+    assert!(pos.y < 2. && pos.x > 3.2, "stack stopped at {pos}");
+    assert!(item.velocity().x > 0.5, "lost horizontal momentum");
+}
+
 /// Stacks dropped into water never rest, yet still merge while they float.
 #[test]
 fn floating_stacks_merge() {

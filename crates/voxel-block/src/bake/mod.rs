@@ -49,6 +49,9 @@ pub struct RegistryBuilder<'a> {
 }
 
 impl RegistryBuilder<'_> {
+    /// Built-in block tag for walls that do not pull falling water downward.
+    const ICE_TAG: &str = "horizon:ice";
+
     /// Converts a count into a `u16`, reporting overflow as too many
     /// states.
     fn fit_u16(count: usize) -> Result<u16, RegistryError> {
@@ -189,6 +192,8 @@ impl RegistryBuilder<'_> {
             .states(states)
             .plant_shapes(plant_shapes)
             .by_name(by_name)
+            // Resolve once so waterfall contact queries only read the tag's state bitset.
+            .ice(tags.tag(&Self::ICE_TAG.parse().expect("valid built-in ice tag")))
             .tags(tags)
             .paints(paints.into())
             .build();

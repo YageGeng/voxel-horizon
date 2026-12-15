@@ -125,7 +125,8 @@ pub struct PackedVertex {
     /// Item model whose light comes from the per-instance mesh tag instead of [`Self::light`].
     #[builder(default)]
     pub item_light: bool,
-    /// Light word: sky deficit and block light nibbles above two AO bits.
+    /// Sky deficit and block light nibbles above two AO bits. Flowing water
+    /// repurposes the latter for current strength at a landing (0 quiet, 3 full).
     #[builder(default)]
     pub light: u16,
     /// Registry paint palette index.

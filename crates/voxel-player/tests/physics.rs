@@ -165,6 +165,34 @@ fn current_pushes_swimmers_downstream() {
     assert!(common::feet(&mut app).x > 4.0);
 }
 
+/// Compare a wall-bound fall with ordinary sinking in the same column and time interval.
+#[test]
+fn waterfall_push_accelerates_a_swimmer_down_the_wall() {
+    let measure = |level| {
+        let mut app = common::player_app(true);
+        build(
+            &mut app,
+            (0..=12).flat_map(|y| {
+                [
+                    (IVec3::new(7, y, 8), None),
+                    (IVec3::new(8, y, 8), Some(level)),
+                ]
+            }),
+        );
+        common::place_player(&mut app, Vec3::new(8.5, 8., 8.5));
+        run(&mut app, 48);
+        velocity(&mut app)
+    };
+    // Only the water state changes. A stronger downward push gives a more negative velocity.
+    let sinking = measure(0);
+    let drift = measure(8);
+    assert!(
+        drift.y < sinking.y && sinking.y < 0.,
+        "fall {drift}, still {sinking}"
+    );
+    assert!(drift.xz().length() < 1e-4);
+}
+
 /// Swimming into a one-block shore hops the player out onto it.
 #[test]
 fn swimmers_hop_onto_a_one_block_shore() {
