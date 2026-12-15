@@ -12,7 +12,7 @@ import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
 @if(ENVIRONMENT_MAP && !MULTIPLE_LIGHT_PROBES_IN_ARRAY)
 import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 import bevy_render::maths::quat_rotate;
-import voxel_render::weather_sky::rain_light;
+import voxel_render::weather_sky::{distant_rain, rain_light};
 import voxel_render::water_optics::sky_light;
 import voxel_render::fog_layers::{TerrainFog, border_fade, height_optical_depth};
 @if(VOXEL_CAVE_FOG)
@@ -124,7 +124,7 @@ fn apply_fog(
     // Rain reduces visibility even after the thin morning mist has dispersed.
     let wet = sky_light.air.w;
     depth += horizontal * wet * (0.011 + 0.006 * sky_light.drift.w);
-    let storm = mix(air.rgb, rain_light() * exposure_scale, min(0.98, 0.88 * wet + 0.14 * sky_light.air.z));
+    let storm = mix(air.rgb, rain_light(wet) * exposure_scale, min(0.98, 0.88 * wet + 0.14 * sky_light.air.z));
     var scattered = storm;
     @if(VOXEL_SUN_GLOW) {
         scattered += sun_glow(ray);
@@ -133,6 +133,11 @@ fn apply_fog(
     rgb = mix(rgb, scattered * sky_level * sky_level, 1.0 - exp(-depth));
     // The border fades into the same air: the sky above the horizon, and under it the void
     // skirt beyond the terrain, which this fade covers entirely.
-    rgb = mix(rgb, storm, border_fade(fog, horizontal));
+    let border = border_fade(fog, horizontal);
+    rgb = mix(rgb, storm, border);
+    // Only rain in front of this surface can obscure it. Fade to the sky's full
+    // curtain with the border, and keep sheltered surfaces from glowing in caves.
+    let rain = distant_rain(ray, horizontal, border);
+    rgb = mix(rgb, rain.rgb * exposure_scale * mix(sky_level * sky_level, 1.0, border), rain.a);
     return vec4(rgb, color.a);
 }

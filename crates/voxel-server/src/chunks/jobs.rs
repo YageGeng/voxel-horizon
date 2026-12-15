@@ -68,7 +68,7 @@ mod tests {
                 frames: ColumnFrames::Ready(VecDeque::new()),
             },
         );
-        for rev in 1..=(ChunkReplicator::DELTA_LIMIT * 2) {
+        for rev in 1..=(MAX_PENDING_DELTAS * 2) {
             peer.edited(&ChunkEdited {
                 pos: ChunkPos::default(),
                 rev: ChunkRevision(rev as u64),
@@ -76,7 +76,7 @@ mod tests {
             });
         }
         assert!(peer.jobs.contains_key(&key));
-        assert_eq!(peer.deltas.len(), ChunkReplicator::DELTA_LIMIT);
+        assert_eq!(peer.deltas.len(), MAX_PENDING_DELTAS);
         assert!(
             peer.deltas
                 .iter()

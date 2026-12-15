@@ -1,25 +1,195 @@
 # 从 Veloren 看 Voxel Horizon 的下一步
 
-> 本文记录重构前的对照结果。文中的打制流程、旧版地形、时钟和握手只描述 `95bda10`，已删除的路径可在该提交查阅。当前版本的玩法、光影、天气和兼容性见[区域地形与运行说明](../../regional-terrain.md)。
+> 第一至六节保留重构前的玩法对照。其中的打制流程、旧版地形、时钟和握手只描述 `95bda10`，已删除的路径可在该提交查阅。当前玩法和兼容性见[区域地形与运行说明](../../regional-terrain.md)。
+>
+> **画面对照**于 2026 年 12 月 14 日更新到 VH `af17dfaf`（地形修订 9），Veloren 仍为 `e9bd5eb5be`。
 
 **建议先做一处值得往返的遗址，让玩家把探索所得变成自己建造的设施。** Voxel Horizon 已经能让玩家改变并保存世界。Veloren 最值得学的是怎样给这些改变一个理由，让玩家知道去哪里、带什么、回来能做什么，以及下次为什么还想出发。
 
-本报告以 2026 年 12 月 13 日的两个本地快照为准。Voxel Horizon 为 `95bda10`，Veloren 为 `e9bd5eb5be`。下文将 Voxel Horizon 简称为 VH。下文建议假设 VH 继续主打可编辑世界、手工制作和多人共建。文中“已实现”指在该版本找到相应玩法入口和执行逻辑。单独的模型、翻译、设计稿和枚举不作为完成依据。
+玩法对照以 2026 年 12 月 13 日的两个本地快照为准。Voxel Horizon 为 `95bda10`，Veloren 为 `e9bd5eb5be`。下文将 Voxel Horizon 简称为 VH。下文建议假设 VH 继续主打可编辑世界、手工制作和多人共建。文中“已实现”指在该版本找到相应玩法入口和执行逻辑。单独的模型、翻译、设计稿和枚举不作为完成依据。
 
 - **已经有优势**　挖掘、放置、方块连接、打制、共享容器、熔炉、流体与存档可以一起工作。单人和联机复用权威服务端，已有条件开发多人生产玩法。
 - **最影响下一轮游玩的差距**　VH 有 [24 种群系][vh-biomes]，洞穴中也有煤和铁。玩家还需要能辨认的目的地、沿途提示和回家后仍有用的独特奖励。Veloren 把这些接到了角色、NPC、装备、地图和队伍上。
 - **影响后续开发的差距**　新增内容需要稳定的配方身份、可验证的取得途径、跨区块的地点记录，以及清楚区分永久状态与临时实体的办法。前两项已经可以在小规模内容上验证。
 
-## 补充对照 · 时钟、光影和天气
+## 画面对照 · 地形、水、光影与植被
 
-**Veloren 有 tick。** [专用服](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server-cli/src/main.rs)和[单人内置服](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/singleplayer/mod.rs)都以每秒 30 次为目标。每次调用服务器更新时传入 [Clock](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/clock.rs) 平滑后的游戏时间增量，单次最多 0.2 秒。渲染帧率可以不同。另有单独的[日长设置](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/settings/mod.rs)，[默认值](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/consts.rs)为现实 30 分钟一天。VH 为了让输入预测、回放和服务端的物理积分一致，在平滑时间之后仍按 1/30 秒的固定步长推进。
+**如果下一步只改画面，我会先改落水。** VH 的水帘已经从湖口连到下面的河。现在最抢眼的是一排三角亮斑和水下的台阶，水砸进潭里的地方反而不显眼。
+远景上，VH 已经能画出对岸的林线和山脊。更费工的一步，是让玩家在山脊上盖的房子也能从远处认出来。
 
-**Veloren 有光影系统。** [Voxygen 渲染设置](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/render/mod.rs)列有 Lambert、Blinn–Phong 和 Ashikhmin 三种受光模型，以及关闭、简易和阴影贴图三种阴影模式。[投影管线](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/render/pipelines/shadow.rs)覆盖角色、地形和点光源。近处的投影和远山遮光有不同成本，值得分开控制。VH 使用独立编写的 WESL 材质、Bevy 级联阴影、一个局部阴影立方体和分片高度图。
+**这些图能说明什么。** 下面内嵌的都是 VH 实机截图。九张来自 [`landscapes`][vh-landscapes] 的自然地形，最后一张是 [`gallery`][vh-gallery] 单独摆的样架。
+[临时世界的种子][vh-photo]为 `20261128`，选[高画质][vh-preset]，窗口输出 1920 × 1080，内部渲染比例 75%，这里缩至 1280 × 720。机位和复拍方法见本节末尾。
 
-- [Veloren 开发日志 248](https://veloren.net/blog/devblog-248/)收录了 [Limina 的冰湖](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/248/screenshots/2025-04-16_Limina_icy-waters-2.webp)和 [horblegorble 的松林](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/248/screenshots/2025-04-07_horblegorble_pinelands.webp)。
-- [开发日志 250](https://veloren.net/blog/devblog-250/)可对照 [Alley Oop 的山间灯火](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/250/screenshots/2025-05-19_Alley_Oop_the-hills-have-lights-2.webp)和 [horblegorble 的月夜山坡](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/250/screenshots/2025-05-01_horblegorble_moonlit-hillside.webp)。这些图片来自 Veloren 社区，保留在原站，未打包进 VH。
+Veloren 本地的[远景房屋模型][ve-house-lfs]等资源仍是 Git LFS 指针。这次只读固定提交的源码，未构建或运行 Veloren。
+外链是官方开发日志收录的社区画面，适合看山形、倒影和灯火。拍摄版本、机位和画质各异，不能据此比较帧率，或认定这次的代码会画出一模一样的图。风摆、水流和天气更新另查执行代码。
 
-**天气和地形对世界边界的假设不同。** Veloren 的[天气网格](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/weather.rs)每格横跨 16 × 16 根区块柱，[更新任务](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/weather/tick.rs)按[五秒周期](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/weather/mod.rs)调度，[模拟器](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/weather/sim.rs)还允许临时覆盖一片区域。VH 只发玩家附近的窗口和下个时刻的样本。对[全图水文与侵蚀](https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/sim/erosion.rs)，VH 改成了两层有限上游范围的求解，具体接缝条件见[生成设计](../../superpowers/specs/2026-12-13-infinite-landscape-design.md)。
+### 地形 · 隔着一条山谷能看见什么
+
+![VH 分水岭，前景树冠有细密枝叶，中景数条水道从雪线下穿过疏林](images/divide.jpg)
+
+*VH，分水岭。看画面下沿的树梢，再看水道两旁的树。近处能分出叶簇，坡上的树已经收成几种深浅不同的尖顶。雪线和山脊一直留到雾里。*
+
+![VH 红岩台地，赤红、赭黄和浅色岩层绕过突出的崖角](images/mesa.jpg)
+
+*VH，红岩台地。浅色细带绕过崖角仍然连贯。这里按[世界高度选岩层][vh-strata]，同一条色带能横穿几个起伏的坡面。*
+
+**Veloren 先算整张地图。** 生成新地貌时，按[水流侵蚀和泥沙输运][ve-erode]改变高程，再算[坡面扩散][ve-diffusion]。在有限地图上求出[洼地出口、汇水量与河网][ve-drainage]后，用[流量和坡度][ve-river-size]估算河道断面和流速。
+细化到一列方块时，先找[河道曲线上离它最近的点][ve-spline]，再看当地的河宽，决定这一列离岸边还有多远。
+
+远景分地形和物件两层。[地表色、高程和地平线数据][ve-lod-terrain]供低精度地形网格（LOD）取样，网格以视点为中心[向地平线逐渐拉开][ve-splay]，远山还能[遮住阳光][ve-ridge]。
+[树和建筑][ve-landmarks]则由世界生成结果提供位置和外形类别。客户端[按区域请求][ve-lod-zone]，把同类的房屋、树和飞艇码头[合批绘制][ve-lod]。远山前的屋顶可以比整座城先出现。
+
+**VH 从任意一片区域起算。** 每片 512 格见方，[粗、细两层][vh-erosion]分别隔 128 和 16 格取样。粗层约束大河与湖盆，细层再刻出支流，给[陡弯和湖口留岸][vh-banks]。
+[每边向外多算几圈][vh-halo]，让相邻区域算到接缝时有相同的上游样本。代价是汇水只看有限上游，不能由一处接得上的河口推断整条河一直通海。
+
+[远景切片][vh-distant]每边 256 格，隔 4 格取一次自然地表或水面。远树复用近树的根点和生长参数，把树冠归为[五种轮廓][vh-canopy]，在雾中[与完整区块交接][vh-overlap]。
+这次高画质的[远景上限][vh-distance]是 1,536 格，近景半径为 10 个区块。客户端按种子重算，远景[不读取玩家编辑过的区块][vh-natural]。
+
+**对照。** 两边的山脊和河谷都能用来辨向。VH 靠近时能看清岩层，拉远后同类树冠的轮廓容易重复。Veloren 的优势是同一幅远景还能回答“往哪走”。
+在 VH，远行回家时能认出那座山，却要等完整区块送到，才看得见自己建的塔。单把远景从 1,536 格调到 2,048 格，塔也不会提早出现。
+
+- [开发日志 243](https://veloren.net/blog/devblog-243/)里 [Hrom 的山谷落日](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/243/screenshots/2024-12-26_Hrom_valley-vista.webp)，近处树影、中间的河谷和远处雪峰分了三层。
+- [开发日志 245](https://veloren.net/blog/devblog-245/)里 [James 的峡谷](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/245/screenshots/2025-02-15_James_canyon-cut.webp)，可以沿崖壁下方的水面读出河道转向。再看[日志 249](https://veloren.net/blog/devblog-249/)里 [And_i 从雪峰俯看的远山](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/249/screenshots/2025-04-19_And_i_peak-views.webp)。
+
+### 水 · 从湖面到瀑布脚下
+
+![VH 天然湖口，水从草坡缺口越过三道岩坎，落进下方的水潭](images/lake-outlet.jpg)
+
+*VH，湖口正面。上缘有一排亮三角，往下能数出两道深色折线，水帘末端接到潭水。左边草坡上的花可以用来估计落差。*
+
+![VH 河弯的四格落差，浅水下能看见一阶一阶的浅色河床和植物](images/river-bend.jpg)
+
+*VH，河弯侧面。外岸仍是干地，水从内侧转下去。右半边透出的河床台阶比斜向水纹还清楚。*
+
+**Veloren 把河的走向带进波纹。** [瀑布的选址和水位][ve-fall]在生成时就参与计算。下游水位较低时，入湖的河段和按位置抽中的部分河段会把水位变化集中到一小段，并[给陡段加深河床][ve-fall-bed]。
+建水面网格时，从[四个相邻区块插值河速][ve-current]，把水平分量写到顶点。低档[让噪声色块随流速移动][ve-cheap-water]，中高档[混合四组移动的波高样本][ve-waves]，再从相邻波高算出反光方向。
+
+[反射质量和水面质量][ve-fluid-options]可以分开调。高档在[屏幕深度里追踪倒影][ve-ssr]，接近屏幕外时[过渡到天空和云][ve-reflection-sky]。
+这条路径也有近似。中高档水面先[假定基础法线朝上][ve-water-up]，透过水看河床用[屏幕采样偏移][ve-distortion]。不能从平湖的倒影推出竖直水帘也有同样准确的折射。
+
+**瀑布脚下有单独的水花。** Veloren 先找正上方是空气的水格，再[检查四邻][ve-landing]。只要旁边有一列液体连续高出至少两格，就记下位置和河速，在近处发出 [`WaterFoam` 粒子][ve-foam]。水帘可以很暗，落进潭水的一小段仍看得见。
+
+**VH 的水能随地形改变。** 新区块到达时，[检查内部开口和接合面][vh-outlet]，把露出的天然水源交给与玩家挖渠相同的[计划刻][vh-flow-tick]。
+湖口图里的水从 `(-972, 266, 459)` 到 `(-976, 249, 459)`，跨过三道岩坎和 `y=256` 的区块边界。[逐格测试][vh-cascade-test]核对了 17 格落差中每段流水与下落水，另有[落到一半存盘再继续][vh-resume-test]的测试。
+
+[邻格自身水高差][vh-current]决定流向，[共用角高][vh-corners]把顶面和侧壁接起来。[64 像素的流水贴图][vh-water-uv]沿斜面翻过边缘，到下潭时逐渐交回静水波纹。
+高画质有[风雨扰动][vh-waves]、[屏幕空间反射][vh-ssr]、[折射和水底焦散][vh-refraction]。现有[浅岸白沫][vh-foam]会随流动增强而减弱，避免整条浅溪发白。更多断面和复测见[水越过落差时的连接](../water-flow.md)。
+
+**对照。** 平水的倒影和波纹两边都有，见下节同一湖岸的晴雨两图。改动岸线后，VH 能让实际水格、流向和可见水面一起变，这是它在可编辑世界里的长处。
+Veloren 的河速能跨区块连续改变波纹，落点还有独立的白沫。VH 的水帘已接通，斜面反光仍逐格重复，落点又容易和浅滩混在一起。
+
+- 看[日志 243](https://veloren.net/blog/devblog-243/)里 [unii 的林间河桥](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/243/2025-01-14_unii_serene-crossing.webp)和[日志 250](https://veloren.net/blog/devblog-250/)里 [Gemu 的小湖](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/250/screenshots/2025-05-04_Gemu_lovely-little-lake.webp)，桥洞和树影能帮人分清水面与对岸。
+- [日志 248](https://veloren.net/blog/devblog-248/)里 [Limina 的冰湖](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/248/screenshots/2025-04-16_Limina_icy-waters-2.webp)，两岸雪坡的台阶很清楚，倒影却被细波打散了。
+- [日志 241 的河流粒子演示](https://veloren.net/blog/devblog-241/#water-splashes-and-river-particles-by-isse)里，isse 沿雪谷溪流飞过瀑布。看水柱下端的白点，再和角色入水溅起的水花区分开。
+
+### 光影、天空和天气 · 同一片林子换了天
+
+| VH · 晴 | VH · 风暴 |
+|---|---|
+| [![晴天湖岸，黄叶、白石坡和岸边树干在水面留下倒影](images/woodland-clear.jpg)](images/woodland-clear.jpg) | [![同一湖岸，斜雨穿过暗下来的坡地，后排树冠隐入灰雾](images/woodland-storm.jpg)](images/woodland-storm.jpg) |
+
+*同一机位、同为第 20,900 刻，只换天气预设。左侧黄树仍能定位，中央石坡与后排树冠已混成一片灰蓝色。点开大图还可以比较右侧树干的倒影。*
+
+![VH 月亮升到山脊左上方，星空下能辨出背光岩面和深绿树冠](images/moonrise.jpg)
+
+*VH，月出。近处树冠、山脊和星空仍分得开。这里是未建造的山坡，可以和下面 Veloren 月夜图中沿坡排列的灯火对看。*
+
+**先分清照亮和投影。** [Veloren][ve-brdf] 和 [VH][vh-brdf] 的地形受光模型都可选 Lambert、Blinn–Phong 或 Ashikhmin–Shirley。这组三张用的是 VH 高画质默认的 Blinn–Phong。
+
+- Veloren [可关阴影、画简易圆影或用阴影贴图][ve-shadows]。贴图模式下，[白天地形和角色投方向光阴影，地形另投点光阴影][ve-shadow-pass]。
+  场景[按距离排序][ve-lights]，最多保留 [20 盏灯][ve-light-cap]。计算[点光阴影][ve-point-shadow]时，只有第一盏会查立方体贴图。一排亮窗不需要一排实时投影灯。
+- VH 高画质用[四级方向光阴影][vh-preset]。水平距离超过 [9 个区块的地形退出投影队列][vh-casters]，远处另查[地形与树冠高度][vh-relief]。
+  [手持光源或附近一盏固定灯][vh-lamp-focus]使用一套局部阴影，周围的彩光另有[体素传播][vh-flood]。两边都把昂贵的局部投影留给近处。
+
+**月亮画在哪，月光从哪来。** Veloren 的[专用服][ve-time]和[单人内置服][ve-time-local]目标都是每秒 30 次更新，实际步长由 [Clock 平滑][ve-clock]。VH 按 [30 Hz 固定步长][vh-day]推进，渲染时[按帧平滑日照时间][vh-clock-sky]。VH 的 54,000 刻与 Veloren 的[默认日长][ve-day]都相当于现实 30 分钟。
+Veloren 用[视线与球面相交][ve-moon]画月相，地面受光却把[月光方向近似为太阳的反方向][ve-moonlight]。
+VH 用[月相贴图和旋转星空][vh-moon]配合 [Bevy 大气散射][vh-atmosphere]，日落后按[月球方向、高度和相位][vh-moonlight]接管同一套方向光阴影。月面和地面投影方向的对应关系是 VH 值得保留的细节。
+
+**两边都有风雨，差别在远近。**
+
+- Veloren 的[天气格][ve-weather-cell]横跨 16 × 16 根区块柱。[模拟器][ve-weather-sim]用气压和湿度求云量、雨量与风，按[五秒周期][ve-weather]调度。
+  客户端把[各格的云雨上传为纹理][ve-weather-map]，常规云层沿视线[逐段取样云雾和光照][ve-clouds]，地面[沿光线查云影][ve-cloud-shadow]。高反射档还会在露天朝上的表面[画出积水斑块][ve-puddles]，后处理负责[可选的泛光、曝光和伽马校正][ve-post]。
+- VH 同样每 5 秒取样，联机[只发玩家附近的窗口][vh-weather-send]。窗口内 [5 × 5 个天气格][vh-weather-grid]各带当前值、下次预报和闪电。渲染时取[相机所在地的风雨][vh-weather-eye]，寒冷群系改下雪。[雨丝和雪花][vh-precipitation]会被屋顶截住。
+  高画质每条视线最多取 [12 个云层样本][vh-distance]。[云、云影][vh-clouds]和[水里的倒影][vh-cloud-reflection]共享随风移动的云层，地面[遇雨变暗，掠射角泛冷光][vh-wet]。
+
+**闪电另看自然天气。** Veloren 从[具备条件的天气格][ve-strike]抽取落雷点，开启闪光效果时把[闪电照明][ve-flash]加到地表。VH 从[种子、格子和时间][vh-strike]算出落点，再用落点和时刻[固定电弧的分叉][vh-bolt]。
+这次还拍了[默认路线][vh-route]末尾的 `21-night-rain` 和 `22-lightning`。同一片湖岸相隔 10 刻，从只能辨出树影到能看见亮白的分叉和对岸草坡。
+
+**对照。** 两边都有日夜转换、近处遮挡和雨雾。VH 很容易让人看出“我这里正在下雨”，但云团形状即使各处不同，控制云量和雨幕的仍是相机处的读数。
+Veloren 的天气纹理允许沿途查不同的云量，更容易表现“这边还亮着，对岸已经下雨”。这是从取样方式得出的判断，固定天气的两张图没有测过雨区移动。
+
+- [日志 243](https://veloren.net/blog/devblog-243/)里 [horblegorble 的雨中聚落](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/243/screenshots/2025-01-13_horblegorble_rainy-town.webp)和[日志 250](https://veloren.net/blog/devblog-250/)里[同一作者的月夜山坡](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/250/screenshots/2025-05-01_horblegorble_moonlit-hillside.webp)，都能靠几处暖色找到路。另看 [Alley Oop 的山间灯火](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/250/screenshots/2025-05-19_Alley_Oop_the-hills-have-lights-2.webp)。
+- [2026 年 11 月的开发日志](https://veloren.net/blog/update/)里，[DaforLynx 拍的水边夜色](https://s3.eu-central-2.wasabisys.com/veloren-blog/misc/2026-11-07_DaforLynx_ponderance.webp)把暖色留给近处的猫头鹰，蓝黑色的远岸仍能看到零星亮点。
+
+### 植被与装饰 · 看树形，也看树底下
+
+![VH 稀树草原，近处粗大的树根和低矮平冠之间露出一条小溪，远处树冠转为橙绿相间](images/acacia.jpg)
+
+*VH，稀树草原。画面右侧的平顶树、近处隆起的树根和远处的尖冠不靠换颜色也能分辨。*
+
+![VH 林下向日葵特写，正面是棕色花盘，侧面能看出一层层黄色花瓣和茎叶](images/sunflowers.jpg)
+
+*VH，向日葵。左边两朵朝向镜头，右边一朵近乎侧立，能看清花盘厚度。*
+
+![VH 装饰样架，从左到右为盆栽、壶杯、织机、纺车和路灯](images/decor.jpg)
+
+*VH，装饰样架。盆栽、壶杯、织机、纺车和路灯由示例逐件摆放。这里只看造型，不能据此推断野外会生成工坊，或织机可以操作。*
+
+**Veloren 把树和树上挂的东西一起考虑。** [林型和落点][ve-forest]选定后，棕榈等可用预制结构，橡树等按参数[递归分枝][ve-branches]。沿树冠往下扫，遇到实心方块下的空位，还能按[树种配置][ve-hanging-spec]挂上[果实、蜂巢或藤蔓][ve-hanging]。
+地面、浮水和水下另走[散布规则][ve-scatter]，物种密度受温湿度、水深和噪声斑块影响。
+
+这里的 `sprite` 也有厚度。[模型清单][ve-grass]给出变体和风摆强度，Voxygen [按区块收集实例][ve-instances]，依距离[选五档细节][ve-sprite-lod]，片元沿视线[逐格找到第一个实心体素][ve-dda]。
+[顶点着色器][ve-sway]除风摆外，还查附近实体的阴影位置，让可摆动的草向旁边偏。
+
+**VH 的树形和花草已经能近看。** 默认包有 [17 种树][vh-species]。在世界坐标中[错开根点][vh-tree]，按树种和拥挤程度[长出树干、分枝、支柱根或下垂的棕榈叶][vh-growth]，各区块[只写自己那一段][vh-tree-draw]。
+[花草散布][vh-cover]按生境和斑块依次尝试，[先试花，再试常见的草][vh-cover-rules]。浅水植物[和水保留在同一格][vh-aquatic]。
+
+[野外素材][vh-flora]的 107 个 `source_sprite` 值都在 `plants` 中有对应的体素造型。查看 JSON 时还会看到 `cross`，那是给[图标和手持显示][vh-icons]用的投影，实景植株查[体素图集][vh-atlas]。
+每格方块按 [11 个模型体素][vh-grid]定标。[区块内成批绘制][vh-plant-batch]，[五档细节逐株错开切换][vh-plant-lod]，需要群系染色的植株在根部取色，茎叶[随风倾斜][vh-plant]。[颜色][vh-plant-color]、[深度、阴影与运动向量][vh-plant-depth]共用同一套体素求交。
+
+[装饰清单][vh-decor]中 263 个状态引用 186 个不同的模型路径。箱子等共用已有模型，其余许多器物由[细小盒子组合][vh-props]。
+这是对默认包的计数，和自然生成的种类数是两回事。
+
+**对照。** 从树种轮廓到花头厚度，两边做法接近。差距更多在摆放和反应。Veloren 会在树下挂藤蔓，草丛也能对经过的实体作出反应。
+VH 已有藤蔓、蜂巢的造型，当前树木生成和风摆路径里还没看到相应的树下挂点和人物拨草。把合适的东西放回合适的位置，比再添一排孤立模型更有效。
+
+- [日志 248](https://veloren.net/blog/devblog-248/)里 [horblegorble 的松林](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/248/screenshots/2025-04-07_horblegorble_pinelands.webp)，看树干之间漏出的天空。换到[日志 247](https://veloren.net/blog/devblog-247/)里[同一作者的密林](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/247/2025-04-21_horblegorble_jungle-jumble.webp)，垂藤和树根把视线引向林下。
+- [日志 249](https://veloren.net/blog/devblog-249/)里 [purpur 拍的花丛](https://s3.eu-central-2.wasabisys.com/veloren-blog/cdn/249/screenshots/2025-04-30_purpur_getting-a-bit-overexcited-about-flowers.webp)可以对照上面的向日葵，看人在花丛旁时，花头和叶片还剩多少辨识度。
+
+### 只改画面，按什么顺序做
+
+按画面收益和验证难度排序。工作量是粗估，S 为局部材质调整，M 要改一段生成或渲染流程，L 还涉及联机、存档和远景同步。性能风险是待验证项。
+沿用 VH 受 Vintage Story 启发的短色阶和手绘结构，方块每边 32 纹素，流水 64 纹素。只借做法，贴图和模型继续用自己的。
+
+| 顺序 | 先试什么，借鉴哪一点 | 工作量 | 性能与画风风险，怎样复核 |
+|---|---|:---:|---|
+| 1 | **压低浅急流下的河床反差。** 借 Veloren [按光程衰减水下直射光][ve-water-light]的思路，在 VH [已有透射率][vh-transmit]上只按流动强度补一点散射 | S | 复用已有水深，避免多读一遍屏幕。过量会把水染成乳蓝色。河弯的台阶应退到水纹后面，静水里的芦苇仍要看得清 |
+| 2 | **让亮点集中在落水处。** 借[河速插值][ve-current]的做法，只在相连的水面间平滑高光方向。再[找出落点][ve-landing]，撒少量白沫，保持真实流向和碰撞不变 | M | 透明粒子叠画、跨区块重复发射都有成本。按距离限量，断水就停。复拍湖口和河弯，平湖不能凭空冒泡 |
+| 3 | **让远处的雨先被看见。** 借[天气纹理][ve-weather-map]，先把已有 5 × 5 格预报用于山雾与云影，近处雨丝沿用现状 | M | 每步查纹理会放大云层开销。先在低分辨率取样，窗口边缘渐变。跨格移动时，远山不能整片变色 |
+| 4 | **给树冠下方留少量垂饰。** 借[树种挂点][ve-hanging]，优先在湿林试藤蔓，少数阔叶树下试蜂巢 | M | 只在生成时按根点和枝位取样，限制密度。检查跨界、砍树后的悬空物和旧档边界，别把每棵树都挂满 |
+| 5 | **让玩家建的地标进远景。** 借[按区域分类的远景物件][ve-landmarks]和[局部自发光标记][ve-glow]，先做一座塔的轮廓和几扇亮窗 | L | 修改、拆除和重连都要使旧轮廓失效。只画发光色块，避免远处开真灯、投真影。沿同一路线昼夜往返，塔不能突然长出或拆后重现 |
+
+### 怎样复拍和核对
+
+用[默认路线][vh-route]的 `11-mesa`、`02-woodland`、`05-storm`、`07-moonrise`、`20-acacia` 和[花草路线][vh-ground-route]的 `02-sunflowers`。
+河弯取自四处真实落差的五个机位，湖口另退到能看全三道岩坎的位置。下面是另外三张图的机位。将这组数据存成 JSON 文件，把文件路径作为 `landscapes` 的第二个参数传入。
+
+```json
+[
+  {"name":"divide","ticks":17500,"view":[[-980,465,642],[-1460,355,270]],"weather":"clear"},
+  {"name":"lake-full","ticks":21000,"view":[[-1000,266,463],[-975,258,459]],"weather":"clear"},
+  {"name":"b-river-step-4","ticks":21000,"view":[[1440,206,804],[1428,198,817]],"weather":"clear"}
+]
+```
+
+[摄影器][vh-settled]等附近水流、区块、网格和远景连续 32 帧就绪才拍。装饰图取下面这组样架的第二排 `decor-01`。
+
+```sh
+cargo run --release -p voxel-game --example gallery -- target/veloren-compare/gallery decor \
+  CarpenterTable,Anvil,Barrel,BasketWovenL,Cauldron,JugAndCupsCoastal,FlowerpotWoodWoodlandS,StreetLamp,SpinningWheel,Loom
+```
+
+本轮另跑了 6 项[天然溢流测试][vh-cascade-test]、1 项[植物图集测试][vh-atlas-test]和 1 项[装饰放置测试][vh-sprites-test]，均通过。这些检查只覆盖对应状态和素材，单张截图无法验证移动时是否闪烁，也不能用来推断帧耗时。
 
 ## 一、两条实际玩法路线
 
@@ -169,7 +339,7 @@ Veloren 的 [`client`][ve-client] 提供与图形界面分开的客户端逻辑�
 
 VH 已有类似的 [`ServerConfig::into_app`][vh-server]、[本地连接][vh-integrated]、独立 QUIC、[64 Hz 移动物理][vh-physics]、[20 Hz 输入上送][vh-clock]和[客户端预测回放][vh-predict]。现有[流式加载预算][vh-budget]会根据上一轮时间调整工作量，[诊断计数][vh-queues]能区分等待与执行中的生成、网格任务。建议保留 Bevy、WESL 和现有网络层。新增地点规划、导航与远景前，先分开记录各队列的等待、运行、取消和过期结果，保证玩家脚下区块优先。
 
-**远处能看见什么，决定了玩家能否自己找到目标。** Veloren 用[地表颜色、高程与地平线数据][ve-lod-terrain]生成远景，客户端[按区域请求远景物件][ve-lod-zone]，再把房屋和树木等[按类批量绘制][ve-lod]。VH 可以先在现有视距内验证轮廓与灯火。确实需要更远视距时，按区域返回低精度地形和地点轮廓，复用选址结果。玩家拆了塔楼以后，远景也要随编辑失效，避免远处看见一座近处不存在的楼。
+**远处能看见什么，决定了玩家能否自己找到目标。** Veloren 用[地表颜色、高程与地平线数据][ve-lod-terrain]生成远景，客户端[按区域请求远景物件][ve-lod-zone]，再把房屋和树木等[按类批量绘制][ve-lod]。VH 现在已有[低精度自然地表和树冠][vh-natural]，可以在此基础上复用选址结果，加上地点轮廓与灯火。玩家拆了塔楼以后，远景也要随编辑失效，避免远处看见一座近处不存在的楼。
 
 ## 五、建议先交付什么
 
@@ -374,6 +544,128 @@ Veloren 本地的 Git LFS 资源是指针。为运行上述无窗口测试，仅
 [vh-tick]: ../../../crates/voxel-world/src/tick.rs#L1
 [vh-tile]: ../../../crates/voxel-worldgen/src/regional/column.rs#L120
 [vh-torch]: ../../../assets/content/data/horizon/block/torch.json#L1
-[vh-tree]: ../../../crates/voxel-worldgen/src/regional/trees.rs#L31
+[vh-tree]: ../../../crates/voxel-worldgen/src/regional/trees/mod.rs#L94
 [vh-wire]: ../../../crates/voxel-protocol/src/messages.rs#L68
 [vh-ysm]: ../../../crates/voxel-ysm/src/molang/builtin.rs#L83
+
+[ve-branches]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/layer/tree.rs#L819
+[ve-brdf]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/srgb.glsl#L221
+[ve-cheap-water]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/fluid-frag/cheap.glsl#L42
+[ve-clock]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/clock.rs#L165
+[ve-cloud-shadow]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/sky.glsl#L90
+[ve-clouds]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/cloud/regular.glsl#L198
+[ve-current]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/mesh/terrain.rs#L402
+[ve-day]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/consts.rs#L42
+[ve-dda]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/sprite-frag.glsl#L90
+[ve-diffusion]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/sim/erosion.rs#L1716
+[ve-distortion]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/clouds-frag.glsl#L140
+[ve-drainage]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/sim/mod.rs#L1474
+[ve-erode]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/sim/erosion.rs#L1016
+[ve-fall]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/column.rs#L434
+[ve-fall-bed]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/column.rs#L746
+[ve-flash]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/sky.glsl#L395
+[ve-fluid-options]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/render/mod.rs#L159
+[ve-foam]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/particle.rs#L3696
+[ve-forest]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/layer/tree.rs#L89
+[ve-glow]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/lod-object-frag.glsl#L97
+[ve-grass]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/voxel/sprite_manifest.ron#L4201
+[ve-hanging]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/layer/tree.rs#L317
+[ve-hanging-spec]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/layer/tree.rs#L403
+[ve-house-lfs]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/lod/house.obj
+[ve-instances]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/terrain/mod.rs#L200
+[ve-landing]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/terrain/watcher.rs#L150
+[ve-landmarks]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/lib.rs#L617
+[ve-light-cap]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/mod.rs#L69
+[ve-lights]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/mod.rs#L883
+[ve-moon]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/sky.glsl#L495
+[ve-moonlight]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/sky.glsl#L269
+[ve-point-shadow]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/shadows.glsl#L40
+[ve-post]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/postprocess-frag.glsl#L200
+[ve-puddles]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/terrain-frag.glsl#L112
+[ve-reflection-sky]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/clouds-frag.glsl#L247
+[ve-ridge]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/lod-terrain-frag.glsl#L54
+[ve-river-size]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/sim/erosion.rs#L471
+[ve-scatter]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/layer/scatter.rs#L1165
+[ve-shadow-pass]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/mod.rs#L1498
+[ve-shadows]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/render/mod.rs#L239
+[ve-splay]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/lod.glsl#L149
+[ve-spline]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/world/src/column.rs#L182
+[ve-sprite-lod]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/terrain/mod.rs#L1691
+[ve-ssr]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/clouds-frag.glsl#L194
+[ve-strike]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/weather/tick.rs#L151
+[ve-sway]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/sprite-vert.glsl#L205
+[ve-time]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server-cli/src/main.rs#L49
+[ve-time-local]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/singleplayer/mod.rs#L25
+[ve-water-light]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/include/srgb.glsl#L320
+[ve-water-up]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/fluid-frag/shiny.glsl#L152
+[ve-waves]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/assets/voxygen/shaders/fluid-frag/shiny.glsl#L126
+[ve-weather-cell]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/common/src/weather.rs#L74
+[ve-weather-map]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/voxygen/src/scene/lod.rs#L249
+[ve-weather-sim]: https://gitlab.com/veloren/veloren/-/blob/e9bd5eb5bea26d836bc1be7107b2b14220e16b81/server/src/weather/sim.rs#L92
+
+[vh-aquatic]: ../../../crates/voxel-worldgen/src/regional/column.rs#L163
+[vh-atlas]: ../../../tools/texgen/plant_atlas.py#L137
+[vh-atlas-test]: ../../../crates/voxel-render/tests/plant_atlas.rs#L221
+[vh-atmosphere]: ../../../crates/voxel-render/src/environment/mod.rs#L108
+[vh-banks]: ../../../crates/voxel-worldgen/src/regional/surface.rs#L179
+[vh-bolt]: ../../../crates/voxel-scene/src/weather/precipitation.rs#L530
+[vh-brdf]: ../../../assets/shaders/terrain_light.wesl#L15
+[vh-canopy]: ../../../crates/voxel-scene/src/horizon/mesh.rs#L157
+[vh-cascade-test]: ../../../crates/voxel-world/tests/river_overflow.rs#L303
+[vh-casters]: ../../../crates/voxel-scene/src/mesh.rs#L524
+[vh-clock-sky]: ../../../crates/voxel-render/src/environment/daytime/clock.rs#L129
+[vh-cloud-reflection]: ../../../assets/shaders/water_reflection.wesl#L135
+[vh-clouds]: ../../../crates/voxel-render/src/weather_sky.wesl#L26
+[vh-corners]: ../../../crates/voxel-mesh/src/fluid.rs#L109
+[vh-cover]: ../../../crates/voxel-worldgen/src/regional/groundcover/mod.rs#L75
+[vh-cover-rules]: ../../../crates/voxel-worldgen/src/regional/groundcover/rules.rs#L39
+[vh-current]: ../../../crates/voxel-block/src/fluid.rs#L108
+[vh-day]: ../../../crates/voxel-core/src/lib.rs#L20
+[vh-decor]: ../../../assets/content/assets/horizon/blockstates/veloren_decor.json
+[vh-distance]: ../../../crates/voxel-render/src/options/atmosphere.rs#L36
+[vh-distant]: ../../../crates/voxel-worldgen/src/regional/horizon.rs#L72
+[vh-erosion]: ../../../crates/voxel-worldgen/src/regional/erosion.rs#L264
+[vh-flood]: ../../../crates/voxel-render/src/lighting/colored/flood.rs#L591
+[vh-flora]: ../../../assets/content/assets/horizon/blockstates/veloren_flora.json
+[vh-flow-tick]: ../../../crates/voxel-world/src/fluid.rs#L243
+[vh-foam]: ../../../assets/shaders/voxel.wesl#L293
+[vh-gallery]: ../../../crates/voxel-game/examples/gallery/main.rs#L106
+[vh-grid]: ../../../crates/voxel-block/src/plant/layout.rs#L4
+[vh-ground-route]: ../../../crates/voxel-game/examples/landscapes/groundcover.json
+[vh-growth]: ../../../crates/voxel-worldgen/src/regional/trees/growth.rs#L193
+[vh-halo]: ../../../crates/voxel-worldgen/src/regional/erosion.rs#L25
+[vh-icons]: ../../../tools/texgen/wild.py#L128
+[vh-lamp-focus]: ../../../crates/voxel-render/src/lighting/held.rs#L118
+[vh-landscapes]: ../../../crates/voxel-game/examples/landscapes/main.rs#L89
+[vh-moon]: ../../../crates/voxel-render/src/environment/sky.rs#L160
+[vh-moonlight]: ../../../crates/voxel-render/src/environment/daytime/mod.rs#L121
+[vh-natural]: ../../../crates/voxel-scene/src/horizon/mesh.rs#L73
+[vh-outlet]: ../../../crates/voxel-world/src/connections.rs#L96
+[vh-overlap]: ../../../assets/shaders/horizon.wesl#L20
+[vh-photo]: ../../../crates/voxel-game/examples/common/photo.rs#L45
+[vh-plant]: ../../../assets/shaders/plant.wesl#L45
+[vh-plant-batch]: ../../../crates/voxel-render/src/mesh/plants.rs#L29
+[vh-plant-color]: ../../../assets/shaders/voxel.wesl#L110
+[vh-plant-depth]: ../../../assets/shaders/voxel_prepass.wesl#L36
+[vh-plant-lod]: ../../../crates/voxel-scene/src/vegetation.rs#L41
+[vh-precipitation]: ../../../crates/voxel-scene/src/weather/precipitation.rs#L441
+[vh-preset]: ../../../crates/voxel-render/src/options/profile.rs#L57
+[vh-props]: ../../../tools/texgen/props.py#L1686
+[vh-refraction]: ../../../assets/shaders/water_above.wesl#L137
+[vh-relief]: ../../../assets/shaders/terrain_shadow.wesl#L14
+[vh-resume-test]: ../../../crates/voxel-world/tests/river_overflow.rs#L269
+[vh-route]: ../../../crates/voxel-game/examples/landscapes/route.json
+[vh-settled]: ../../../crates/voxel-game/examples/common/photo.rs#L134
+[vh-species]: ../../../crates/voxel-worldgen/src/regional/trees/species.rs#L26
+[vh-sprites-test]: ../../../crates/voxel-assets/tests/load_content.rs#L1328
+[vh-ssr]: ../../../assets/shaders/water_reflection.wesl#L66
+[vh-strata]: ../../../crates/voxel-worldgen/src/regional/column.rs#L210
+[vh-strike]: ../../../crates/voxel-worldgen/src/regional/weather.rs#L70
+[vh-transmit]: ../../../crates/voxel-render/src/water_optics.wesl#L70
+[vh-tree-draw]: ../../../crates/voxel-worldgen/src/regional/trees/voxel.rs#L16
+[vh-water-uv]: ../../../crates/voxel-mesh/src/fluid.rs#L139
+[vh-waves]: ../../../crates/voxel-render/src/water_normals.wesl#L49
+[vh-weather-eye]: ../../../crates/voxel-scene/src/weather/mod.rs#L81
+[vh-weather-grid]: ../../../crates/voxel-core/src/weather.rs#L127
+[vh-weather-send]: ../../../crates/voxel-server/src/sessions/controls.rs#L116
+[vh-wet]: ../../../assets/shaders/voxel.wesl#L399

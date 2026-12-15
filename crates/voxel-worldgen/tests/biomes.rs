@@ -2,9 +2,11 @@
 use glam::IVec3;
 use std::path::Path;
 use voxel_assets::ContentRules;
-use voxel_block::BlockId;
+use voxel_block::{BlockId, Face};
 use voxel_chunk::{Biome, ChunkPos};
-use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
+use voxel_worldgen::{DistantResolution, TerrainGenerator, WorldgenConfig};
+
+include!("fixtures/canopy.rs");
 
 /// Load the actual registry and keep all configured ecological roles enabled.
 fn pack() -> (ContentRules, WorldgenConfig) {
@@ -82,6 +84,116 @@ fn wild_plants_survive_the_complete_terrain_pipeline() {
         let plant = registry.state(id).plant.expect("volume model");
         assert_eq!(registry.state(block(ground)).snow_cover, snow);
         assert!(!snow || plant.snow.is_some());
+    }
+}
+
+/// Revision 10 fixtures cover a hanging support on a seam, a chain split across
+/// that seam, and branches reaching into a neighboring tile at negative Z.
+#[test]
+fn canopy_plants_are_supported_in_either_generation_order() {
+    let (rules, config) = pack();
+    let registry = &rules.blocks.0;
+    let ascending = TerrainGenerator::new(config.clone(), registry).unwrap();
+    let descending = TerrainGenerator::new(config, registry).unwrap();
+    for (top, holder, sprite, length, ground_plant) in [
+        (LIANA_TOP, "mangrove_leaves", "Liana", 4, true),
+        (
+            IVec3::new(1962, 161, -1383),
+            "mangrove_leaves",
+            "Liana",
+            4,
+            false,
+        ),
+        (
+            IVec3::new(3840, 170, -2720),
+            "mangrove_leaves",
+            "Liana",
+            3,
+            false,
+        ),
+        (
+            IVec3::new(3908, 164, -2793),
+            "mangrove_leaves",
+            "EnsnaringVines",
+            1,
+            false,
+        ),
+        (
+            IVec3::new(-2360, 192, -5166),
+            "birch_leaves",
+            "Liana",
+            3,
+            false,
+        ),
+        (
+            IVec3::new(3736, 196, -2828),
+            "kapok_leaves",
+            "Liana",
+            4,
+            false,
+        ),
+        (
+            IVec3::new(3712, 241, -2552),
+            "kapok_leaves",
+            "CeilingJungleLeafyPlant",
+            1,
+            false,
+        ),
+        (
+            IVec3::new(3773, 191, -2533),
+            "birch_leaves",
+            "Beehive",
+            1,
+            false,
+        ),
+        (
+            IVec3::new(1736, 204, -1140),
+            "oak_leaves",
+            "Beehive",
+            1,
+            false,
+        ),
+    ] {
+        let bottom = top - IVec3::Y * length;
+        let lo = ChunkPos::from_world(bottom).0;
+        let hi = ChunkPos::from_world(top + IVec3::Y).0;
+        let lower = ascending.generate(lo);
+        let upper = ascending.generate(hi);
+        assert_eq!(upper, descending.generate(hi));
+        assert_eq!(lower, descending.generate(lo));
+        let block = |cell| {
+            let (pos, local) = ChunkPos::from_world(cell);
+            if pos == lo {
+                lower.get(local)
+            } else {
+                upper.get(local)
+            }
+        };
+        assert_eq!(
+            registry.block_of(block(top + IVec3::Y)).name.path(),
+            holder
+        );
+        for depth in 0..length {
+            let cell = top - IVec3::Y * depth;
+            let id = block(cell);
+            assert_eq!(
+                registry.property(id, "source_sprite"),
+                Some(sprite),
+                "{cell}"
+            );
+            assert!(matches!(registry.support(id), Some((Face::Up, _))));
+            assert!(
+                registry
+                    .is_supported(id, |side| Some(block(cell + side.normal())))
+            );
+        }
+        // The first shoot ends immediately above a pre-existing ground plant.
+        if ground_plant {
+            assert!(registry.state(block(bottom)).plant.is_some());
+            assert_eq!(bottom.y, ascending.surface_height(top.x, top.z) + 1);
+        } else {
+            assert_eq!(block(bottom), BlockId::AIR);
+        }
     }
 }
 
@@ -333,9 +445,13 @@ fn horizon_matches_near_terrain_on_both_sides_of_a_negative_seam() {
     let (rules, config) = pack();
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
     let key = IVec2::new(-5, 2);
-    let left = g.distant_tile(key).unwrap();
-    let right = g.distant_tile(key + IVec2::X).unwrap();
-    let below = g.distant_tile(key + IVec2::Y).unwrap();
+    let left = g.sample_horizon(key, DistantResolution::Coarse).unwrap();
+    let right = g
+        .sample_horizon(key + IVec2::X, DistantResolution::Coarse)
+        .unwrap();
+    let below = g
+        .sample_horizon(key + IVec2::Y, DistantResolution::Coarse)
+        .unwrap();
     let side = DistantTile::SIDE;
     for (l, r) in left
         .points
@@ -355,22 +471,26 @@ fn horizon_matches_near_terrain_on_both_sides_of_a_negative_seam() {
                 * DistantTile::STEP;
         let (surface, biome) = g.habitat_at(p.x, p.y);
         assert_eq!(point.biome, biome);
-        assert_eq!(
-            point.height,
-            surface
-                .water
-                .map_or(surface.ground, |(_, h)| h.max(surface.ground))
-        );
+        assert_eq!(point.height, surface.top());
     }
     assert!(g.resident_tile((origin.x / 32, origin.y / 32)).is_none());
-    assert!(g.distant_tile(IVec2::splat(i32::MAX)).is_none());
     assert!(
-        g.distant_tile(IVec2::splat(i32::MIN / DistantTile::SIZE))
-            .is_some()
+        g.sample_horizon(IVec2::splat(i32::MAX), DistantResolution::Coarse)
+            .is_none()
     );
     assert!(
-        g.distant_tile(IVec2::splat(i32::MAX / DistantTile::SIZE))
-            .is_some()
+        g.sample_horizon(
+            IVec2::splat(i32::MIN / DistantTile::SIZE),
+            DistantResolution::Coarse
+        )
+        .is_some()
+    );
+    assert!(
+        g.sample_horizon(
+            IVec2::splat(i32::MAX / DistantTile::SIZE),
+            DistantResolution::Coarse
+        )
+        .is_some()
     );
 }
 
@@ -389,7 +509,7 @@ fn horizon_uses_the_same_root_species_as_voxel_woodland() {
     for (x, z) in [(-10, -7), (-15, -10), (8, -5), (-1, -18)] {
         let key = IVec2::new(x, z);
         let origin = key * DistantTile::SIZE;
-        let tile = g.distant_tile(key).unwrap();
+        let tile = g.sample_horizon(key, DistantResolution::Coarse).unwrap();
         for tree in tile.trees {
             assert!((0..DistantTile::SIZE).contains(&tree.base.x));
             assert!((0..DistantTile::SIZE).contains(&tree.base.z));
@@ -438,5 +558,57 @@ fn incomplete_or_aliased_species_cannot_fall_back_to_oak() {
             .err()
             .expect("reject ambiguous tree material");
         assert!(err.to_string().contains(reason), "{err}");
+    }
+}
+
+/// Refinement must preserve the sky occluders, colors, roots and both signed seams.
+#[test]
+fn nested_horizon_grids_share_their_lattice_and_tree_owners() {
+    use glam::IVec2;
+    use voxel_worldgen::DistantTile;
+    let (rules, config) = pack();
+    let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
+    let key = IVec2::new(-5, -1);
+    let coarse = g.sample_horizon(key, DistantResolution::Coarse).unwrap();
+    let fine = g.sample_horizon(key, DistantResolution::Fine).unwrap();
+    let side = fine.resolution.side();
+    assert_eq!(side, 2 * DistantTile::SIDE - 1);
+    assert_eq!(fine.trees, coarse.trees);
+    assert!(!fine.trees.is_empty());
+    let shared = fine
+        .points
+        .chunks_exact(side)
+        .step_by(2)
+        .flat_map(|row| row.iter().step_by(2));
+    assert!(shared.eq(&coarse.points));
+    for dir in [IVec2::X, IVec2::Y] {
+        let neighbor = g
+            .sample_horizon(key + dir, DistantResolution::Fine)
+            .unwrap();
+        let (step, offset) = if dir == IVec2::X {
+            (side, side - 1)
+        } else {
+            (1, side * (side - 1))
+        };
+        let edge = fine.points.iter().skip(offset).step_by(step).take(side);
+        let adjacent = neighbor.points.iter().step_by(step).take(side);
+        assert!(edge.eq(adjacent));
+    }
+    // Check inserted samples against the regular point queries on both cell diagonals.
+    for (i, point) in fine.points.iter().enumerate().step_by(47) {
+        let p = key * DistantTile::SIZE
+            + IVec2::new((i % side) as i32, (i / side) as i32)
+                * fine.resolution.step();
+        let (surface, biome) = g.habitat_at(p.x, p.y);
+        assert_eq!(point.biome, biome);
+        assert_eq!(point.height, surface.top());
+        if point.stratified {
+            assert_eq!(
+                Some(&point.state),
+                g.strata()
+                    .get(point.height.rem_euclid(g.strata().len() as i32)
+                        as usize)
+            );
+        }
     }
 }

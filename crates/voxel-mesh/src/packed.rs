@@ -90,6 +90,74 @@ const FLOWING: Field = Field {
     count: 1,
 };
 
+/// A streamed sheet uses integral X/Z corners. Tag its two unused 14-bit fractions
+/// with the otherwise unused face code, leaving custom meshes and model UVs intact.
+const CURRENT_FACE: u32 = 7;
+const FRACTION: u32 = (1 << 14) - 1;
+
+/// Shared current at a water vertex. Horizontal components steer the strip, and
+/// the downward component rolls its lighting normal from a slope onto a wall.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterCurrent {
+    /// Horizontal motion in [-1, 1] and vertical motion in [-1, 0].
+    pub velocity: Vec3,
+    /// Whether the corner touches the foot of a falling column.
+    pub impact: bool,
+    /// The quiet surface layer to blend back to as the current dies away.
+    pub still_layer: u16,
+}
+
+impl WaterCurrent {
+    /// Quantize current strength into the two spare AO bits without taking a square root.
+    pub(crate) fn strength(self) -> u16 {
+        const FAST: f32 = 0.84;
+        const MODERATE: f32 = 0.5;
+        let speed = self.velocity.length_squared();
+        if self.impact || speed > FAST * FAST {
+            3
+        } else if speed > MODERATE * MODERATE {
+            2
+        } else {
+            u16::from(speed > 0.)
+        }
+    }
+
+    /// Pack the original face, still layer, impact and three four-bit current
+    /// components into the X/Z fractions decoded by `voxel_packed.wesl`.
+    fn encode(self, face: u8) -> u32 {
+        let [x, y, z] = self.velocity.to_array();
+        // These codes are non-negative; biasing by half a step rounds
+        // before the integer conversion without a per-component math call.
+        let horizontal =
+            |v: f32| ((v * 7. + 7.5) as i32).clamp(0, 14).cast_unsigned();
+        let down = ((-y * 15. + 0.5) as i32).clamp(0, 15).cast_unsigned();
+        u32::from(self.still_layer).min(LAYER.max())
+            | u32::from(self.impact) << 12
+            | u32::from(face) << 13
+            | horizontal(x) << 16
+            | horizontal(z) << 20
+            | down << 24
+    }
+
+    /// Recover both the geometric face and its independently smoothed current.
+    fn decode(data: u32) -> (u8, Self) {
+        let horizontal = |shift: u32| (((data >> shift) & 15) as f32 - 7.) / 7.;
+        let velocity = Vec3::new(
+            horizontal(16),
+            -((data >> 24) as f32) / 15.,
+            horizontal(20),
+        );
+        (
+            (data >> 13 & 7) as u8,
+            Self {
+                velocity,
+                impact: data & (1 << 12) != 0,
+                still_layer: (data & LAYER.max()) as u16,
+            },
+        )
+    }
+}
+
 // Content loading caps layers and paints at what these fields can address.
 const _: () = assert!(U.max() == TextureRef::MAX_UV_STEP && V.max() == U.max());
 const _: () = assert!(LAYER.max() + 1 == TextureRef::MAX_LAYERS);
@@ -135,6 +203,9 @@ pub struct PackedVertex {
     /// Samples `layer` of the fluid texture array, vanilla flowing-water sprite.
     #[builder(default)]
     pub flowing: bool,
+    /// Only a streamed flowing face can use its integral X/Z lanes for a current.
+    #[builder(default)]
+    pub current: Option<WaterCurrent>,
 }
 
 impl PackedVertex {
@@ -217,13 +288,31 @@ impl PackedVertex {
         let mut bits = u128::from(position.x) << X.offset
             | u128::from(position.y) << Y.offset
             | u128::from(position.z) << Z.offset;
+        // Keep the grid used for bounds clean, even when the GPU words carry a current.
+        let mut face = u32::from(self.face);
+        if let Some(current) = self.current {
+            if self.water
+                && self.flowing
+                && face < CURRENT_FACE
+                && (position.x | position.z) & FRACTION == 0
+            {
+                let data = current.encode(self.face);
+                bits |= u128::from(data & FRACTION) << X.offset
+                    | u128::from(data >> 14) << Z.offset;
+                clamped |= u32::from(current.still_layer) > LAYER.max();
+                face = CURRENT_FACE;
+            } else {
+                // A non-grid mesh keeps its exact geometry and reports the unsupported field.
+                clamped = true;
+            }
+        }
         // Biome shading no longer borrows UV bits. Every material preserves its model UVs.
         for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
             clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
         }
         for (field, value) in [
             (LAYER, u32::from(self.layer)),
-            (FACE, u32::from(self.face)),
+            (FACE, face),
             (WATER, u32::from(self.water)),
             (ITEM_LIGHT, u32::from(self.item_light)),
             (LIGHT, u32::from(self.light)),
@@ -246,7 +335,17 @@ impl PackedVertex {
     #[must_use]
     pub fn decode_position(words: [u32; 4]) -> Vec3 {
         let bits = bits(words);
-        Self::grid_position(UVec3::new(X.get(bits), Y.get(bits), Z.get(bits)))
+        // A tagged sheet stores no horizontal sub-block displacement.
+        let mask = if FACE.get(bits) == CURRENT_FACE && FLOWING.get(bits) != 0 {
+            !FRACTION
+        } else {
+            u32::MAX
+        };
+        Self::grid_position(UVec3::new(
+            X.get(bits) & mask,
+            Y.get(bits),
+            Z.get(bits) & mask,
+        ))
     }
 }
 
@@ -256,18 +355,27 @@ impl From<[u32; 4]> for PackedVertex {
         let bits = bits(words);
         let uv =
             Vec2::new(U.get(bits) as f32, V.get(bits) as f32) / Self::UV_SCALE;
+        let flowing = FLOWING.get(bits) == 1 && WATER.get(bits) == 1;
+        let mut face = FACE.get(bits) as u8;
+        let current = (flowing && u32::from(face) == CURRENT_FACE).then(|| {
+            let data = X.get(bits) & FRACTION | (Z.get(bits) & FRACTION) << 14;
+            let (original, sample) = WaterCurrent::decode(data);
+            face = original;
+            sample
+        });
         // Every field below is at most 12 bits wide.
         // Bit 127 is exclusively a fluid flag, including on editable meshes.
         Self::builder()
             .position(Self::decode_position(words))
             .uv(uv)
             .layer(LAYER.get(bits) as u16)
-            .face(FACE.get(bits) as u8)
+            .face(face)
             .water(WATER.get(bits) == 1)
             .item_light(ITEM_LIGHT.get(bits) == 1)
             .light(LIGHT.get(bits) as u16)
             .paint(PAINT.get(bits) as u16)
-            .flowing(FLOWING.get(bits) == 1 && WATER.get(bits) == 1)
+            .flowing(flowing)
+            .current(current)
             .build()
     }
 }
@@ -333,6 +441,41 @@ mod tests {
             .flowing(true)
             .build();
         assert_eq!(round_trip(v), v);
+    }
+
+    /// A current must not shift geometry, corrupt the face code, or consume
+    /// light, tint or UV precision even at the negative chunk boundary.
+    #[test]
+    fn sheet_corners_preserve_model_fields_and_exact_bounds() {
+        for face in 0..=PackedVertex::TILTED {
+            let current = WaterCurrent {
+                velocity: Vec3::new(-1., -0.6, 3. / 7.),
+                impact: face % 2 == 0,
+                still_layer: 4095,
+            };
+            let vertex = PackedVertex::builder()
+                .position(Vec3::new(-1., 31.625, 32.))
+                .uv(Vec2::new(2.25, 3.125))
+                .layer(93)
+                .water(true)
+                .flowing(true)
+                .paint(112)
+                .light(0x1f3)
+                .face(face)
+                .current(Some(current))
+                .build();
+            assert_eq!(round_trip(vertex), vertex);
+            let mut buffer = crate::MeshBuffers::default();
+            buffer.push(vertex);
+            assert_eq!(
+                buffer.bounds(),
+                Some((vertex.position, vertex.position))
+            );
+            assert_eq!(
+                PackedVertex::decode_position(buffer.vertices()[0]),
+                vertex.position
+            );
+        }
     }
 
     /// Fields straddling 32-bit words keep their extremes without leaking into neighbours.

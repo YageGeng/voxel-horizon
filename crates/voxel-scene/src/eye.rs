@@ -11,8 +11,9 @@ use crate::lighting::LightReader;
 use voxel_world::{ReadVoxels, StreamingAnchor, VoxelReader};
 
 /// Selects the local view independently of any remote streaming anchors.
+/// Meshing and the waterfall spray budget must follow the same eye.
 #[derive(SystemParam)]
-pub(crate) struct RenderAnchor<'w, 's> {
+pub struct RenderAnchor<'w, 's> {
     anchors: Query<
         'w,
         's,
@@ -23,7 +24,7 @@ pub(crate) struct RenderAnchor<'w, 's> {
 
 impl RenderAnchor<'_, '_> {
     /// Uses the active camera when it owns an anchor, otherwise a standalone view anchor.
-    pub(crate) fn eye(&self) -> Option<Vec3> {
+    pub fn eye(&self) -> Option<Vec3> {
         self.anchors
             .iter()
             .find(|(_, camera)| camera.is_some_and(|camera| camera.is_active))

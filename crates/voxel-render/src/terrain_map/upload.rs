@@ -13,6 +13,77 @@ use bevy::render::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+/// One complete 2D layer, shared across camera weather and terrain arrays.
+/// Keep the handle alive until the render world has received the image.
+#[derive(Clone, Message)]
+pub struct ImageLayer {
+    image: Handle<Image>,
+    layer: u32,
+    pixels: Arc<[u8]>,
+}
+
+impl ImageLayer {
+    /// Preserve a matching CPU copy on device recreation, without notifying
+    /// Bevy to rebuild every layer or invalidate any material bind groups.
+    pub fn replace(
+        images: &mut Assets<Image>,
+        image: &Handle<Image>,
+        layer: u32,
+        pixels: &[u8],
+    ) -> Self {
+        let target =
+            images.get_mut_untracked(image).expect("allocated texture");
+        let bytes = target.data.as_mut().expect("texture backing");
+        let length = bytes.len()
+            / target.texture_descriptor.size.depth_or_array_layers as usize;
+        let start = length * layer as usize;
+        bytes
+            .get_mut(start..start + length)
+            .expect("allocated layer")
+            .copy_from_slice(pixels);
+        Self {
+            image: image.clone(),
+            layer,
+            pixels: Arc::from(pixels),
+        }
+    }
+
+    /// Upload only the dirty layer, retrying if Bevy is still preparing the GPU texture.
+    fn upload(
+        &self,
+        images: &RenderAssets<GpuImage>,
+        queue: &RenderQueue,
+    ) -> bool {
+        let Some(image) = images.get(&self.image) else {
+            return false;
+        };
+        let size = image.texture.size();
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &image.texture,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: self.layer,
+                },
+                aspect: TextureAspect::All,
+            },
+            &self.pixels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.pixels.len() as u32 / size.height),
+                rows_per_image: Some(size.height),
+            },
+            Extent3d {
+                depth_or_array_layers: 1,
+                ..size
+            },
+        );
+        true
+    }
+}
+
 /// Keep the newest content for each wrapped slot until its image has reached the GPU.
 #[derive(Default)]
 struct Patches<const BYTES: usize> {
@@ -24,6 +95,7 @@ struct Patches<const BYTES: usize> {
 struct PendingUploads {
     biomes: Patches<{ BiomeMap::PATCH_BYTES }>,
     heights: Patches<{ height::BYTES }>,
+    layers: HashMap<(AssetId<Image>, u32), ImageLayer>,
 }
 
 /// Prepare after Bevy's image upload and before the first pass samples the terrain.
@@ -43,7 +115,14 @@ impl PendingUploads {
         window: Extract<'_, '_, Option<Res<'_, BiomeWindow>>>,
         heights: Extract<'_, '_, Option<Res<'_, HeightMap>>>,
         mut pending: ResMut<'_, Self>,
+        mut layers: Extract<'_, '_, MessageReader<'_, '_, ImageLayer>>,
     ) {
+        // An in-flight replacement supersedes any previous unsent write to its slot.
+        for layer in layers.read() {
+            pending
+                .layers
+                .insert((layer.image.id(), layer.layer), layer.clone());
+        }
         if let Some(window) = window.as_ref().filter(|w| w.is_changed()) {
             pending
                 .biomes
@@ -60,6 +139,9 @@ impl PendingUploads {
         images: Res<'_, RenderAssets<GpuImage>>,
         queue: Res<'_, RenderQueue>,
     ) {
+        pending
+            .layers
+            .retain(|_, layer| !layer.upload(&images, &queue));
         pending
             .biomes
             .upload(&images, &queue, BiomeTile::SIDE as u32);

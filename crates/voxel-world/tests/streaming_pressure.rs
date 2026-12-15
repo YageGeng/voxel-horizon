@@ -1,16 +1,58 @@
 //! Release stress test for end-to-end streaming. Run separately from timing-sensitive suites.
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use std::{
+    collections::HashMap,
     path::Path,
     time::{Duration, Instant},
 };
-use voxel_assets::ContentRules;
-use voxel_chunk::{ChunkPos, SkyScan};
+use voxel_assets::{Blocks, ContentRules};
+use voxel_block::BlockId;
+use voxel_chunk::{CellEdit, ChunkPos, LocalPos, SkyScan};
 use voxel_core::{GameState, WorldSeed};
 use voxel_world::{
-    ChunkData, ChunkMap, ChunkPlanner, GenTask, Retries, StreamingAnchor,
+    ChunkCoord, ChunkData, ChunkEdited, ChunkMap, ChunkPlanner, ChunkRevision,
+    EditedChunks, GenTask, Generator, Retries, StreamingAnchor,
     StreamingConfig, StreamingStats, Unsaved, VoxelWorldPlugin,
 };
+
+/// The test has no players. Every committed revision must be explained by natural water.
+#[derive(Default)]
+struct Overflow {
+    revision: ChunkRevision,
+    edits: Vec<(LocalPos, CellEdit)>,
+}
+
+impl Overflow {
+    /// Each jump visits fresh terrain. Replay writes against the seed and check the
+    /// entire resulting chunk, including any decorations and its copy after eviction.
+    fn verify(self, world: &World, pos: ChunkPos) {
+        let registry = &world.resource::<Blocks>().0;
+        let mut expected = world.resource::<Generator>().generate(pos);
+        for (local, edit) in self.edits {
+            // Removing an overlay alone or writing the same water level is not flow.
+            let before = expected.apply_edit(local, edit);
+            let after = expected.get(local);
+            assert_ne!(before, after, "redundant write at {pos:?} {local:?}");
+            let old = registry.state(before);
+            assert!(
+                !old.solid
+                    && !registry.is_fluid_source(before)
+                    && (registry.state(after).fluid.is_some()
+                        || (after == BlockId::AIR && old.fluid.is_some())),
+                "unexpected change at {pos:?} {local:?}: {before:?} -> {after:?}"
+            );
+        }
+        let actual = world
+            .resource::<ChunkMap>()
+            .0
+            .get(&pos)
+            .and_then(|entity| world.get::<ChunkData>(*entity))
+            .map(|data| &data.0)
+            .or_else(|| world.resource::<EditedChunks>().0.get(&pos))
+            .expect("simulated chunks must survive unloading");
+        assert_eq!(actual.as_ref(), &expected, "unreported changes at {pos:?}");
+    }
+}
 
 /// Repeatedly relocate independent views, then check every layer after the final move.
 #[test]
@@ -52,8 +94,15 @@ fn simultaneous_relocation() {
         })
         .collect();
     let mut running = world.query_filtered::<(), With<GenTask>>();
-    let mut failures =
-        world.query_filtered::<(), Or<(With<Retries>, With<Unsaved>)>>();
+    // Overflow is a real edit. Record its history separately from generation failures
+    // so an unexplained dirty flag still fails even if that chunk is evicted next frame.
+    let mut failures = world.query_filtered::<&ChunkCoord, With<Retries>>();
+    let mut dirty =
+        world.query_filtered::<(&ChunkCoord, &ChunkRevision), With<Unsaved>>();
+    let mut cursor = world
+        .resource::<Messages<ChunkEdited>>()
+        .get_cursor_current();
+    let mut history = HashMap::<ChunkPos, Overflow>::new();
     let mut times = Vec::new();
     let start = Instant::now();
     let mut unloaded = 0;
@@ -81,7 +130,30 @@ fn simultaneous_relocation() {
         let stats = world.resource::<StreamingStats>();
         let pending = running.iter(world).len();
         assert!(pending <= CAP);
-        assert_eq!(failures.iter(world).len(), 0);
+        assert_eq!(
+            failures.iter(world).next().map(|coord| coord.0),
+            None,
+            "generation retry"
+        );
+        for edit in cursor.read(world.resource::<Messages<ChunkEdited>>()) {
+            let changes = history.entry(edit.pos).or_default();
+            changes.revision.0 += 1;
+            assert_eq!(
+                edit.rev, changes.revision,
+                "revision gap at {:?}",
+                edit.pos
+            );
+            assert!(!edit.edits.is_empty());
+            changes.edits.extend_from_slice(&edit.edits);
+        }
+        for (coord, revision) in dirty.iter(world) {
+            assert_eq!(
+                history.get(&coord.0).map(|changes| &changes.revision),
+                Some(revision),
+                "unpublished dirty chunk at {:?}",
+                coord.0
+            );
+        }
         assert!(
             stats.unloaded - unloaded
                 <= world.resource::<StreamingConfig>().unloads_per_frame as u64
@@ -119,6 +191,12 @@ fn simultaneous_relocation() {
         }
     }
     assert_eq!(chunks.len(), count);
+    // Regeneration must stay outside the timing window.
+    let cache = &world.resource::<EditedChunks>().0;
+    assert!(cache.keys().all(|pos| history.contains_key(pos)));
+    for (pos, changes) in history {
+        changes.verify(world, pos);
+    }
     times.sort_unstable();
     let p99 = times
         .get((times.len() * 99).div_ceil(100) - 1)

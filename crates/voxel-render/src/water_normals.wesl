@@ -81,6 +81,32 @@ fn water_ripples(
     return normalize(normal + vec3(tilt.x, 0.0, tilt.y));
 }
 
+// Advect one continuous field along the interpolated current. Folding Y into
+// both coordinates carries the same wave over a lip and down either side of a
+// sheet. The two short traces reset at zero weight, so a bend never stretches
+// the pattern by the age of the world, even when the water changes direction.
+fn stream_ripples(
+    normals: texture_2d<f32>,
+    normals_sampler: sampler,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    velocity: vec3<f32>,
+    footprint: f32,
+    cycles: f32,
+) -> vec3<f32> {
+    let fold = vec2(0.75, -1.0);
+    let uv = (position.xz + fold * position.y) * 0.125;
+    let travel = velocity.xz * (1.0 + velocity.y) + fold * velocity.y;
+    // A cycle moves two blocks. Four blocks span half a normal-map repeat.
+    let phase = fract(vec2(cycles * 0.5) + vec2(0.0, 0.5)) - 0.5;
+    let a = textureSampleLevel(normals, normals_sampler, uv - travel * (0.5 * phase.x), 0.0).rg;
+    let b = textureSampleLevel(normals, normals_sampler, uv - travel * (0.5 * phase.y), 0.0).rg;
+    let slope = mix(a, b, 2.0 * abs(phase.x)) * 2.0 - 1.0;
+    let texels = footprint * 0.125 * f32(textureDimensions(normals).x);
+    let tilt = vec3(slope.x, dot(slope, fold), slope.y);
+    return normalize(normal + tilt * (0.22 * (1.0 - smoothstep(0.8, 2.5, texels))));
+}
+
 // Height (0..1) of the foam pattern at block column `xz`.
 fn foam_height(normals: texture_2d<f32>, normals_sampler: sampler, xz: vec2<f32>) -> f32 {
     return textureSampleLevel(normals, normals_sampler, xz * FOAM_SCALE, 0.0).b;

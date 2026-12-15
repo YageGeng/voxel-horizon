@@ -17,7 +17,7 @@ impl ChunkReplicator {
         if self.repairs.contains(&key) {
             return;
         }
-        if self.deltas.len() >= Self::DELTA_LIMIT {
+        if self.deltas.len() >= MAX_PENDING_DELTAS {
             // Keep one repair per subscription, including the first in-flight delivery.
             self.repairs.insert(key);
             return;

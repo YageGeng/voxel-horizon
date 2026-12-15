@@ -1131,6 +1131,13 @@ mod tests {
             ("{}", true, r#"{"furnace":"lit"}"#, "lit"),
             ("{}", true, r#"{"collision":"gate"}"#, "Gate collision"),
             ("{}", true, r#"{"collision":"fence"}"#, "Fence collision"),
+            // Chaining must never silently grant a ground plant overhead support.
+            (
+                r#"{"source_sprite":["Grass","Vine"]}"#,
+                false,
+                r#"{"needs_support":true,"ceiling_sprites":["Vine"],"chain_sprites":["Grass"]}"#,
+                "chain sprite Grass",
+            ),
             (
                 r#"{"open":["true","false"],"facing":["east","south","north","west"]}"#,
                 false,

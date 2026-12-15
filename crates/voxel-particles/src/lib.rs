@@ -1,8 +1,9 @@
-//! World-space GPU debris effects for voxel mining.
+//! World-space GPU effects for voxel mining and waterfall landings.
 mod burst;
 mod effect;
 mod emitters;
 mod scene;
+mod spray;
 mod surface;
 mod terrain;
 
@@ -18,7 +19,9 @@ use bevy_hanabi::prelude::{
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BlockId, Face, Layer};
 use voxel_core::GameState;
-use voxel_render::{BiomeMap, RenderSet, ShaderOptions, SkyFrame};
+use voxel_render::{
+    BiomeMap, DayTimeVisuals, RenderSet, ShaderOptions, SkyFrame,
+};
 use voxel_world::StreamingSet;
 
 use self::burst::Burst;
@@ -111,6 +114,14 @@ impl Plugin for WorldParticlePlugin {
                         .run_if(resource_exists::<BlockTextures>)
                         .run_if(resource_exists::<BiomeMap>),
                     BurstPool::retire.before(FragmentEffects::emit),
+                    // Mesh swaps publish and retire the sparse landing lists
+                    // before this frame's distance budget selects emitters.
+                    spray::SprayBudget::update
+                        .after(StreamingSet::Apply)
+                        .run_if(
+                            any_with_component::<voxel_scene::WaterImpacts>
+                                .or_else(any_with_component::<spray::Spray>),
+                        ),
                 )
                     .run_if(in_state(GameState::InGame)),
             )
@@ -133,6 +144,21 @@ struct FragmentSun<'w, 's> {
 }
 
 impl FragmentSun<'_, '_> {
+    /// Spray uses diffuse sky light. Keep the non-HDR classic droplets in
+    /// the range of its light map instead of the brighter daytime PBR whites.
+    fn spray_light(&self) -> Vec3 {
+        const CLASSIC_SPRAY_EXPOSURE: f32 = 0.46;
+        if self.options.as_ref().is_some_and(|options| options.classic) {
+            return Vec3::splat(
+                CLASSIC_SPRAY_EXPOSURE
+                    * self.sky.as_deref().map_or(1., |sky| sky.sky_factor()),
+            );
+        }
+        self.sky.as_deref().map_or(Vec3::ONE, |sun| {
+            Vec3::ONE.lerp(SkyFrame::NIGHT_SKY, sun.night())
+        })
+    }
+
     /// Classic rendering needs only the sky factor, even without an atmosphere.
     fn value(&self) -> Vec4 {
         let sky = self.sky.as_deref();

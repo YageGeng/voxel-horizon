@@ -6,7 +6,7 @@ use glam::{UVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::{BakedFace, TileKey, ViewMedium};
 
-use crate::PackedVertex;
+use crate::{PackedVertex, WaterCurrent};
 
 /// One render layer's vertices; four vertices and six indices per quad.
 #[derive(Clone, Debug, Default, PartialEq, TypedBuilder)]
@@ -165,6 +165,7 @@ impl MeshBuffers {
                 false,
             ),
             shades,
+            None,
         );
     }
 
@@ -187,22 +188,22 @@ impl MeshBuffers {
                 medium == ViewMedium::Water,
             ),
             shades,
+            None,
         );
     }
 
-    /// Appends a fluid face the vanilla way: its corners may slope, so the normal comes from
-    /// the geometry. A `fluid_layer` of the fluid texture array replaces the face's own
-    /// texture on flowing surfaces.
+    /// Keep the geometric face for culling and editable meshes. Moving water
+    /// carries a second, continuous direction for its lighting and texture.
     pub(crate) fn push_fluid_face(
         &mut self,
         origin: Vec3,
-        quad: crate::SurfaceQuad,
+        fluid: crate::fluid::FluidQuad,
         face: &BakedFace,
-        fluid_layer: Option<u16>,
-        shades: [u16; 4],
+        light: u16,
     ) {
-        // A single high corner at a landing can leave the other triangle horizontal.
-        // Mark the whole top for per-triangle normals if any corner differs.
+        let quad = fluid.surface;
+        // Preserve the original tilted-face code for ordinary and editable
+        // water. Streamed sheets override only the lighting normal.
         let [first, ..] = quad.corners;
         let normal = if face.normal.y > 0.5
             && quad
@@ -214,21 +215,29 @@ impl MeshBuffers {
         } else {
             face.normal
         };
-        let layer = fluid_layer.unwrap_or(face.texture.base_layer);
+        let layer = fluid.layer.unwrap_or(face.texture.base_layer);
         // Water is the only fluid; its faces keep the water medium's optics.
         let mut surface =
             PackedVertex::surface(normal, layer, face.paint, true);
-        surface.flowing = fluid_layer.is_some();
-        self.push_blended(origin, quad, surface, shades);
+        surface.flowing = fluid.layer.is_some();
+        // Moving faces reuse the two AO bits for current strength. Keep the
+        // same shades for diagonal selection and for the packed vertices.
+        let shades = fluid.currents.map_or([light | 3; 4], |currents| {
+            currents.map(|current| light | current.strength())
+        });
+        self.push_blended(origin, quad, surface, shades, fluid.currents);
     }
 
     /// Appends one blended quad, keeping its center for back-to-front sorting.
+    // Keep the absence of currents visible to the translucent cube call site.
+    #[inline]
     fn push_blended(
         &mut self,
         origin: Vec3,
         quad: crate::SurfaceQuad,
         surface: PackedVertex,
         shades: [u16; 4],
+        currents: Option<[WaterCurrent; 4]>,
     ) {
         self.quad_centers
             .push(origin + quad.corners.iter().copied().sum::<Vec3>() / 4.0);
@@ -237,6 +246,7 @@ impl MeshBuffers {
             quad.uvs,
             surface,
             shades,
+            currents,
         );
     }
 
@@ -266,25 +276,36 @@ impl MeshBuffers {
                 false,
             ),
             [shade; 4],
+            None,
         );
     }
 
     /// Writes four vertices and six indices of one quad with chunk-local `corners`
     /// and packed per-corner light and AO; `surface` carries the fields shared by all corners.
+    // Inlining eliminates the current array and per-vertex test on the common dry path.
+    #[inline(always)]
     fn push_quad(
         &mut self,
         corners: [Vec3; 4],
         uvs: [Vec2; 4],
         mut surface: PackedVertex,
         shades: [u16; 4],
+        currents: Option<[WaterCurrent; 4]>,
     ) {
-        let base = u32::try_from(self.vertices.len()).unwrap_or(u32::MAX);
-        for ((corner, uv), light) in corners.into_iter().zip(uvs).zip(shades) {
+        // Keep one winding and emission path for all passes, including moving water.
+        for (index, ((corner, uv), light)) in
+            corners.into_iter().zip(uvs).zip(shades).enumerate()
+        {
             surface.position = corner;
             surface.uv = uv;
             surface.light = light;
+            surface.current = currents
+                .as_ref()
+                .and_then(|values| values.get(index))
+                .copied();
             self.push(surface);
         }
+        let base = u32::try_from(self.vertices.len() - 4).unwrap_or(u32::MAX);
         let [a0, a1, a2, a3] = shades;
         // Split along the brighter diagonal to avoid AO streaks.
         let quad = if a0 + a2 < a1 + a3 {
@@ -353,6 +374,7 @@ impl MeshBuffers {
             uvs,
             surface,
             [0; 4],
+            None,
         );
     }
 }
@@ -375,6 +397,9 @@ pub struct ChunkMeshData {
     /// Disjoint world-space boxes occupied by water, including buried water.
     #[builder(default)]
     pub water: Vec<crate::WaterVolume>,
+    /// Only active falling columns produce landing candidates for particle emission.
+    #[builder(default)]
+    pub impacts: Vec<crate::WaterImpact>,
 }
 
 impl ChunkMeshData {

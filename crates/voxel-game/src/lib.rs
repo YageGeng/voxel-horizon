@@ -14,8 +14,9 @@ use bevy::input::common_conditions::input_just_pressed;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
+use bevy::render::mesh::allocator::MeshAllocatorSettings;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::render::settings::{WgpuFeatures, WgpuSettings};
+use bevy::render::settings::{MemoryHints, WgpuFeatures, WgpuSettings};
 use bevy::state::state::StateTransitionEvent;
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_core::GameState;
@@ -98,6 +99,14 @@ impl Plugin for GamePlugin {
                 .run_if(resource_exists::<VoxelMaterials>)
                 .run_if(input_just_pressed(KeyCode::F6)),
         );
+        // Streaming can grow the vertex and index buffers together, briefly keeping
+        // both generations alive. Split them into 16 MiB slabs to bound each copy.
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render
+                .world_mut()
+                .resource_mut::<MeshAllocatorSettings>()
+                .max_slab_size = 16 * 1024 * 1024;
+        }
     }
 }
 
@@ -138,6 +147,10 @@ impl GamePlugin {
     fn wgpu_settings() -> WgpuSettings {
         WgpuSettings {
             disabled_features: Some(WgpuFeatures::TEXTURE_BINDING_ARRAY),
+            // Small, independently streamed horizon tiles can tip a growing mesh
+            // buffer into another 256 MiB Vulkan allocation. Prefer smaller blocks
+            // without changing mesh resolution, texture filtering or draw distance.
+            memory_hints: MemoryHints::MemoryUsage,
             ..default()
         }
     }

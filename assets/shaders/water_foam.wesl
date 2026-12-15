@@ -22,6 +22,27 @@ const FOAM_SPREAD: f32 = 1.68;
 // water is calmer and foams less.
 const SHELTERED_FOAM: f32 = 0.4;
 
+// A falling column seeds a moving fringe on the neighboring surface. Two
+// counter-moving scales of the existing wave height break the solid band into
+// rolling lobes and short-lived flecks, independently of the pool's depth.
+fn impact_foam(p: vec3<f32>, current: vec4<f32>, time: f32) -> f32 {
+    // The receiving surface meets the column at an integer height. Keep the
+    // froth around that joint, even between consecutive one-block steps.
+    let height = abs(fract(p.y + 0.5) - 0.5);
+    let band = 1.0 - smoothstep(0.06, 0.44, height);
+    let mask = current.w * band * (1.0 - smoothstep(0.40, 0.86, -current.y));
+    // Fold the pattern around the landing so a vertical face never stretches it.
+    let position = p.xz + vec2(0.5, -0.75) * p.y;
+    let drift = vec2(0.19, -0.32) * time;
+    let surge = foam_height(water_normal, water_normal_sampler, position * 0.75 + drift);
+    let bubbles = foam_height(water_normal, water_normal_sampler, position * 2.5 - drift.yx * 1.75);
+    // Leave dark gaps even near the jet, with a moving strand of bubbles
+    // carried beyond the denser patch where the column meets the surface.
+    let froth = mask * 0.90 + (surge - 0.5) * 1.45 + (bubbles - 0.5) * 1.35;
+    let lace = 1.0 - smoothstep(0.0, 0.09, abs(froth - 0.39));
+    return smoothstep(0.0, 0.40, mask) * (0.11 * mask + 0.56 * smoothstep(0.51, 1.06, froth) + 0.18 * lace);
+}
+
 // Share (0..1) of an upward water face at `position`, with face normal `normal`, that foam
 // covers, over `bed`, the bed straight behind it, under sky light `sky_light` (0..1). Only
 // views with a scene color copy foam; everything else gets 0.

@@ -123,6 +123,8 @@ impl NetSession {
         self.sync_avatars(world)?;
         self.possessions.apply_inventory(world);
         self.terrain.install_ready(world)?;
+        // Queued baselines and edits can cross even on the integrated transport.
+        self.replay_deltas(world)?;
         if world.resource::<State<GameState>>().get() == &GameState::Title {
             self.enter_when_ready(world);
         }
@@ -206,6 +208,20 @@ impl NetSession {
                     world.insert_resource(next);
                 }
             },
+            // Wire bounds alone cannot validate material and lamp IDs against the negotiated pack.
+            ControlS2C::Landmark { epoch, pos, cells }
+                if self.epoch == Some(epoch) =>
+            {
+                let key = voxel_chunk::ChunkPos(pos.into());
+                let blocks = &world.resource::<voxel_assets::Blocks>().0;
+                // Both local and QUIC controls passed wire validation before this point.
+                if !voxel_chunk::LandmarkCell::valid_for(blocks, &cells) {
+                    return Err("invalid landmark snapshot".into());
+                }
+                world
+                    .resource_mut::<voxel_world::Landmarks>()
+                    .replace(key, cells);
+            },
             ControlS2C::OpenColumn {
                 epoch,
                 key,
@@ -242,6 +258,8 @@ impl NetSession {
                 world.despawn(entity);
             }
         }
+        // ChunkMap::leave owns terrain and landmark teardown, including a
+        // cancelled or failed handshake that already received Welcome.
         world.remove_resource::<Forecast>();
         world.remove_resource::<RemoteWorld>();
         world.remove_resource::<RemoteSpawn>();

@@ -345,7 +345,8 @@ fn actions_wait_for_server_deltas_and_resync_gaps() {
     assert_eq!(replica.block(), BlockId::AIR);
     replica.delta(1, 2, 1);
     assert_eq!(replica.block(), state);
-    replica.delta(3, 4, 0);
+    // The missing predecessor can still arrive before the server's repair.
+    replica.delta(3, 4, 1);
     assert_eq!(replica.block(), state);
     assert_eq!(
         replica.events(),
@@ -358,7 +359,12 @@ fn actions_wait_for_server_deltas_and_resync_gaps() {
         }]
     );
     replica.delta(2, 3, 0);
+    assert_eq!(replica.block(), state);
+    replica.delta(4, 5, 0);
+    // A late duplicate is already covered and must not trigger another resync.
+    replica.delta(3, 4, 1);
     assert_eq!(replica.block(), BlockId::AIR);
+    assert!(replica.events().is_empty());
     replica
         .server
         .send_control(
@@ -373,6 +379,96 @@ fn actions_wait_for_server_deltas_and_resync_gaps() {
     let clock = replica.client.app.world().resource::<DayTime>();
     assert_eq!(clock.ticks, 999);
     assert!(clock.advance);
+}
+
+/// Natural overflow can advance twice while a shared or compressed column still awaits installation.
+#[test]
+fn water_deltas_overtaking_the_baseline_replay_in_revision_order() {
+    let mut replica = Replica::new();
+    let conn = ConnectionId(0);
+    let epoch = ChunkEpoch(1);
+    let registry = &replica
+        .client
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0;
+    let source =
+        registry.default_state(registry.block_by_name("water").unwrap());
+    let stream = registry.with_property(source, "level", "1").unwrap();
+    // Both layers use the live (0, 0) subscription but have no installed base yet.
+    for y in [1, 2] {
+        let pos = ChunkPos(IVec3::Y * y);
+        let column = ColumnData::builder()
+            .key([0, 0])
+            .start(y)
+            .layers(vec![(
+                5,
+                std::sync::Arc::new(Chunk::Uniform(BlockId::AIR)),
+            )])
+            .build();
+        let mut changes = [(5, stream), (6, source)];
+        if y == 1 {
+            // Even the ordered local transport defers installation until after the event loop.
+            replica
+                .server
+                .send_shared_column(conn, epoch, column.clone())
+                .unwrap();
+        } else {
+            // Independent streams need not preserve the server's edit order.
+            changes.reverse();
+        }
+        for (base, state) in changes {
+            let delta = ChunkDelta::builder()
+                .epoch(epoch)
+                .pos(pos.0.to_array())
+                .base_rev(base)
+                .new_rev(base + 1)
+                .edits(vec![(0, voxel_chunk::CellEdit::Set(state))])
+                .build();
+            replica
+                .server
+                .send_stream(conn, StreamS2C::ChunkDelta(delta))
+                .unwrap();
+        }
+        if y == 2 {
+            // A QUIC stream may beat even the first byte of its compressed baseline.
+            replica.client.app.update();
+            for packet in column.encode(epoch).unwrap() {
+                replica.server.send_stream(conn, packet).unwrap();
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            replica.client.app.update();
+            let world = replica.client.app.world();
+            if let Some(&entity) = world.resource::<ChunkMap>().0.get(&pos) {
+                // The first visible frame must already contain the source, without a repair response.
+                assert_eq!(
+                    world.get::<voxel_world::ChunkRevision>(entity).unwrap().0,
+                    7
+                );
+                assert_eq!(
+                    world
+                        .get::<ChunkData>(entity)
+                        .unwrap()
+                        .0
+                        .get(LocalPos::default()),
+                    source
+                );
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing {pos:?}");
+            std::thread::yield_now();
+        }
+    }
+    assert!(!replica.events().iter().any(|event| matches!(
+        event,
+        ServerEvent::Control {
+            message: ControlC2S::RequestChunkResync { .. },
+            ..
+        }
+    )));
 }
 
 /// The publisher repeats a bounded ordered suffix and retains wire precision for analog controls.
@@ -906,5 +1002,115 @@ fn drop_playback_keeps_authority_and_renders_between_packets() {
         steps[(4 * 128usize).div_ceil(voxel_core::DayTime::TPS as usize)..].iter().all(|&dx| (dx - 1. / 32.).abs() < 1e-5),
         "{frozen}/{} stationary frames, largest step {largest} blocks",
         steps.len()
+    );
+}
+
+/// Near-column unloads cannot erase a far silhouette, but its epoch and connection can.
+#[test]
+fn landmark_replacements_obey_session_epoch_and_reconnect_cleanup() {
+    use voxel_chunk::{LandmarkCell, LandmarkMask};
+    use voxel_world::Landmarks;
+    let mut client = Client::new();
+    client
+        .app
+        .insert_resource(voxel_ui::ConnectionStatus::Server(
+            ([127, 0, 0, 1], 25565).into(),
+        ));
+    let mut replica = Replica::join(client);
+    let registry = &replica
+        .client
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0;
+    let lamp = registry.default_state(registry.block_by_name("lamp").unwrap());
+    let mask = LandmarkMask {
+        bits: 1,
+        state: lamp,
+    };
+    let cell = LandmarkCell {
+        index: 0,
+        solids: mask,
+        lights: mask,
+    };
+    // These payloads all have valid wire shapes. The negotiated registry
+    // alone knows which states can form a wall and which can emit light.
+    let stone =
+        registry.default_state(registry.block_by_name("stone").unwrap());
+    let water =
+        registry.default_state(registry.block_by_name("water").unwrap());
+    assert!(LandmarkCell::valid_for(registry, &[cell]));
+    for (solid, light) in [
+        (water, lamp),
+        (stone, stone),
+        (stone, voxel_block::BlockId(u16::MAX)),
+    ] {
+        let bad = LandmarkCell {
+            index: 0,
+            solids: LandmarkMask {
+                state: solid,
+                ..mask
+            },
+            lights: LandmarkMask {
+                state: light,
+                ..mask
+            },
+        };
+        assert!(LandmarkCell::valid_slice(&[bad]));
+        assert!(!LandmarkCell::valid_for(registry, &[bad]));
+    }
+    let pos = ChunkPos(IVec3::new(-11, 7, 4));
+    let send = |replica: &mut Replica, epoch, cells| {
+        replica
+            .server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::Landmark {
+                    epoch: ChunkEpoch(epoch),
+                    pos: pos.0.to_array(),
+                    cells,
+                },
+            )
+            .unwrap();
+        replica.client.app.update();
+    };
+    send(&mut replica, 1, vec![cell]);
+    send(&mut replica, 0, Vec::new());
+    assert_eq!(
+        replica.client.app.world().resource::<Landmarks>().chunks()[&pos]
+            .cells
+            .as_ref(),
+        &[cell]
+    );
+    send(&mut replica, 1, Vec::new());
+    assert!(
+        replica
+            .client
+            .app
+            .world()
+            .resource::<Landmarks>()
+            .chunks()
+            .is_empty()
+    );
+    send(&mut replica, 1, vec![cell]);
+    replica.client.press("title.cancel");
+    assert!(
+        replica
+            .client
+            .app
+            .world()
+            .resource::<Landmarks>()
+            .chunks()
+            .is_empty()
+    );
+    let fresh = Replica::join(replica.client);
+    assert!(
+        fresh
+            .client
+            .app
+            .world()
+            .resource::<Landmarks>()
+            .chunks()
+            .is_empty()
     );
 }

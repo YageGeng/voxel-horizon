@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use bevy::time::TimeUpdateStrategy;
 use voxel_core::DayTime;
+use voxel_mesh::WaterCurrent;
 use voxel_render::{HeightLayer, WaterCaustics, WaterReflections};
 
 use super::fog::solid_environment;
@@ -167,6 +168,16 @@ fn reflecting(steps: u32) -> WaterFeatures {
 }
 
 impl Scene {
+    /// Advance one simulation frame and freeze its phase across subsequent GPU readbacks.
+    fn advance(&mut self, duration: Duration) {
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(duration));
+        self.app.update();
+        self.app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::ZERO,
+        ));
+    }
+
     /// A single-sample and a multisampled dry view looking straight down from `EYE` blocks
     /// above the water, without the fixture's meshes, water volumes or sunlight, and with
     /// time frozen so successive readbacks see the same ripples.
@@ -562,6 +573,170 @@ fn waterfall_runoff_preserves_flow_under_shore_optics() {
     }
 }
 
+/// Changing only depth isolates transmission from the coverage of the two
+/// sprites. The faster ray should lose more contrast while the pool stays clear.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn waterfall_extinction_uses_the_bed_path_and_current() {
+    let mut scene = Scene::optics();
+    scene.water_optics(true, WaterFeatures::default());
+    let contrast = |scene: &mut Scene, depth: f32, fast: bool| {
+        let bed =
+            scene.spawn_voxels(halves(-depth, -depth, [PLAIN, DIM]), false);
+        let mut water = face(CLEAR, true);
+        water.flowing = true;
+        water.current = Some(WaterCurrent {
+            velocity: if fast { Vec3::X } else { Vec3::ZERO },
+            impact: false,
+            still_layer: CLEAR,
+        });
+        let surface = scene.spawn_voxels(
+            horizontal(
+                &[(Vec2::splat(-8.), Vec2::splat(8.), 0., water)],
+                ABOVE,
+            ),
+            true,
+        );
+        let samples = scene
+            .frames("water over a split bed")
+            .into_iter()
+            .map(|(view, frame)| {
+                let bright = mean(&frame, 64..96, 112..144).x;
+                let dark = mean(&frame, 160..192, 112..144).x;
+                (view, bright - dark)
+            })
+            .collect::<Vec<_>>();
+        scene.app.world_mut().despawn(surface);
+        scene.app.world_mut().despawn(bed);
+        samples
+    };
+    for fast in [false, true] {
+        let shallow = contrast(&mut scene, 1., fast);
+        let deeper = contrast(&mut scene, 2.25, fast);
+        for ((view, near), (_, far)) in shallow.into_iter().zip(deeper) {
+            let ratio = far / near;
+            assert!(near > 0.08, "{view}: shallow bed lost all detail: {near}");
+            let range = if fast { 0.4..0.75 } else { 0.84..0.98 };
+            assert!(
+                range.contains(&ratio),
+                "{view}: fast={fast}, contrast {near} to {far}, ratio {ratio}"
+            );
+        }
+    }
+}
+
+/// A deep landing churns even where a bank cannot foam. With a static
+/// texture and no sunlight the animation comes from the impact mask alone.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn waterfall_foam_is_local_and_moves_over_a_deep_bed() {
+    let mut scene = Scene::optics();
+    scene.water_optics(true, WaterFeatures::default());
+    scene.spawn_voxels(square(-5., DIM, false, ABOVE), false);
+    let patch = |impact| {
+        let mut vertex = face(0, true);
+        vertex.flowing = true;
+        vertex.current = Some(WaterCurrent {
+            velocity: Vec3::X,
+            impact,
+            still_layer: CLEAR,
+        });
+        vertex
+    };
+    scene.spawn_voxels(
+        horizontal(
+            &[
+                (Vec2::splat(-8.), Vec2::new(0., 8.), 0., patch(false)),
+                (Vec2::new(0., -8.), Vec2::splat(8.), 0., patch(true)),
+            ],
+            ABOVE,
+        ),
+        true,
+    );
+    let first = scene.frames("deep pool and impact");
+    scene.advance(Duration::from_millis(150));
+    for ((view, at_rest), (_, later)) in
+        first.into_iter().zip(scene.frames("rolling foam"))
+    {
+        let pool = mean(&at_rest, 48..100, 96..160).y;
+        let churn = mean(&at_rest, 156..208, 96..160).y;
+        assert!(
+            churn > pool + 0.04,
+            "{view}: deep impact {churn}, stream {pool}"
+        );
+        let steady = max_change(&at_rest, &later, 48..100, 96..160);
+        let moving = max_change(&at_rest, &later, 156..208, 96..160);
+        assert!(
+            moving > steady + 0.025,
+            "{view}: foam changed {moving}, plain water {steady}"
+        );
+    }
+}
+
+/// The real animated strip and ripple field must be independent of where
+/// an inclined, turning current is split into independently placed chunks.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn waterfall_turn_is_continuous_through_a_negative_chunk_boundary() {
+    let mut scene = Scene::optics();
+    scene.load_water_flow();
+    scene.water_optics(true, WaterFeatures::default());
+    scene.spawn_voxels(halves(-3., -3., [PLAIN, DIM]), false);
+    let sheet = |lo: f32, hi: f32, origin: f32| {
+        let mut buffers = MeshBuffers::builder()
+            .indices(vec![0, 1, 2, 0, 2, 3])
+            .build();
+        for (x, z) in [(hi, -4.), (lo, -4.), (lo, 4.), (hi, 4.)] {
+            let mut v = face(0, true);
+            v.position = Vec3::new(x - origin, -x * 0.25, z);
+            v.face = PackedVertex::TILTED;
+            v.flowing = true;
+            let t = (x + 4.) / 8.;
+            v.current = Some(WaterCurrent {
+                velocity: Vec3::new(1. - t, 0., t) * (6. / 7.),
+                impact: false,
+                still_layer: CLEAR,
+            });
+            buffers.push(v);
+        }
+        buffers.into_mesh(RenderAssetUsages::all())
+    };
+    let single = scene.spawn_voxels(sheet(-4., 4., 0.), true);
+    // Sample a moving, nonzero phase. A frozen or uniform sample cannot
+    // establish that the texture continues through the shared edge.
+    let initial = scene.frames("bend before the current advances");
+    scene.advance(Duration::from_millis(150));
+    let whole = scene.frames("inclined bend");
+    for ((view, start), (_, later)) in initial.iter().zip(&whole) {
+        let motion = max_change(start, later, 112..144, 48..208);
+        assert!(
+            motion > 0.025,
+            "{view}: the bend is not moving, change {motion}"
+        );
+    }
+    scene.app.world_mut().despawn(single);
+    let left = scene.spawn_voxels(sheet(-4., 0., -32.), true);
+    scene
+        .app
+        .world_mut()
+        .entity_mut(left)
+        .insert(Transform::from_xyz(-32., 0., 0.));
+    scene.spawn_voxels(sheet(0., 4., 0.), true);
+    for ((view, first), (_, split)) in
+        whole.into_iter().zip(scene.frames("split bend"))
+    {
+        let change = region(&first, 112..144, 48..208)
+            .zip(region(&split, 112..144, 48..208))
+            .map(|((_, a), (_, b))| (a - b).abs().max_element())
+            .sum::<f32>()
+            / (32. * 160.);
+        assert!(
+            change < 0.005,
+            "{view}: a chunk seam changed the bend by {change}"
+        );
+    }
+}
+
 /// The real flow strip must travel downward, not freeze, reverse or scroll twice as fast.
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]
@@ -573,17 +748,16 @@ fn waterfall_animation_moves_down_the_wall() {
     // two repeats over four blocks, exactly the density of the meshed column.
     let mut flowing = face(0, true);
     flowing.flowing = true;
+    // Mesh the production current so this also checks the packed +Z
+    // projection on an actual vertically moving sheet.
+    flowing.current = Some(WaterCurrent {
+        velocity: Vec3::new(0., -1., 1.),
+        impact: false,
+        still_layer: CLEAR,
+    });
     scene.spawn_voxels(tiled_rectangle(8., 8., Vec2::splat(4.), flowing), true);
     let before = scene.frames("flowing wall at rest time");
-    scene
-        .app
-        .insert_resource(TimeUpdateStrategy::ManualDuration(
-            Duration::from_millis(150),
-        ));
-    scene.app.update();
-    scene
-        .app
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    scene.advance(Duration::from_millis(150));
     let after = scene.frames("flowing wall three animation frames later");
     let shift =
         scene.screen(Vec3::NEG_Y * (6. / 32.)).y - scene.screen(Vec3::ZERO).y;

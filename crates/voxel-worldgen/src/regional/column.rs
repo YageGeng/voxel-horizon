@@ -6,7 +6,7 @@ use super::{
     palette::Palette,
     profile::Cover,
     surface::{LandSites, Surface},
-    trees::Tree,
+    trees::{Hanging, Tree},
 };
 use crate::WorldgenConfig;
 use glam::I64Vec2;
@@ -31,6 +31,8 @@ pub(super) struct Tile {
     columns: Box<[Column]>,
     pub(super) biomes: Arc<BiomeTile>,
     trees: Vec<Tree>,
+    /// Resolve sparse canopy columns once, including supports above a slice boundary.
+    hangings: Vec<Hanging>,
     bottom: i32,
     cave_layers: u128,
     top: i32,
@@ -59,7 +61,7 @@ impl Tile {
         // classifications on the stack; no neighbor loads or global locks are needed.
         const SIDE: usize = Chunk::SIZE as usize / SITE_SPACING as usize + 1;
         let mut sites = LandSites::<SIDE>::new(origin);
-        let columns = (0..BiomeTile::CELLS)
+        let columns: Box<[Column]> = (0..BiomeTile::CELLS)
             .map(|index| {
                 let side = Chunk::SIZE as usize;
                 let x = index % side;
@@ -71,8 +73,8 @@ impl Tile {
                 let feature = surface.scatter(config, p, ids);
                 let caves = surface.caves(config, p, ids);
                 let ground = surface.terrain.ground;
-                let water = surface.terrain.water.map_or(ground, |(_, y)| y);
-                top = top.max(water.max(ground + 1));
+                // Dry columns reserve one extra cell for their ground cover.
+                top = top.max(surface.terrain.top().max(ground + 1));
                 // Do not fast-fill solid rock across a chunk containing canyon strata.
                 let depth = match surface.cover {
                     Cover::RedRock => ids.strata.len() as i32,
@@ -95,7 +97,11 @@ impl Tile {
                 }
             })
             .collect();
-        let trees = Tree::grove(config, region, origin);
+        let (trees, anchors) = Tree::grove(config, region, origin);
+        let hangings = anchors
+            .into_iter()
+            .filter_map(|anchor| anchor.resolve(&trees, &columns, ids))
+            .collect();
         for tree in &trees {
             top = top.max(tree.top());
         }
@@ -103,6 +109,7 @@ impl Tile {
             .columns(columns)
             .biomes(Arc::new(biomes))
             .trees(trees)
+            .hangings(hangings)
             .bottom(bottom)
             .cave_layers(cave_layers)
             .top(top)
@@ -137,8 +144,8 @@ impl Tile {
         let mut overlays = Vec::new();
         for (index, column) in self.columns.iter().enumerate() {
             let terrain = column.surface.terrain;
-            let end =
-                terrain.water.map_or(terrain.ground + 1, |(_, level)| level);
+            // Fill through the same cover or waterline used by the tile bounds.
+            let end = terrain.top().max(terrain.ground + 1);
             for h in y..=end.min(y + Chunk::SIZE - 1) {
                 let i =
                     index + BiomeTile::CELLS * (h - y).cast_unsigned() as usize;
@@ -174,6 +181,10 @@ impl Tile {
         }
         for tree in &self.trees {
             tree.draw(y, ids, &self.columns, &mut *cells);
+        }
+        // All overlapping crowns take precedence over a hanging decoration.
+        for hanging in &self.hangings {
+            hanging.draw(y, &mut *cells);
         }
         Chunk::from(cells).with_overlays(overlays.into_iter().collect())
     }

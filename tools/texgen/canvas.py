@@ -27,6 +27,11 @@ def clamp01(t):
     return max(0.0, min(1.0, t))
 
 
+def smoothstep(t):
+    """Ease a normalized distance with zero slope at both ends."""
+    return t * t * (3 - 2 * t)
+
+
 def stretch(t, lo=0.3, hi=0.7):
     """Widens the noise's mid range to the full [0, 1]."""
     return clamp01((t - lo) / (hi - lo))
@@ -67,7 +72,7 @@ class Field:
             fx, fy = (x % self.w) * cx / self.w, (y % self.h) * cy / self.h
             x0, y0 = int(fx), int(fy)
             tx, ty = fx - x0, fy - y0
-            tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+            tx, ty = smoothstep(tx), smoothstep(ty)
             row0, row1 = grid[y0 % cy], grid[(y0 + 1) % cy]
             top = row0[x0 % cx] + (row0[(x0 + 1) % cx] - row0[x0 % cx]) * tx
             bottom = row1[x0 % cx] + (row1[(x0 + 1) % cx] - row1[x0 % cx]) * tx

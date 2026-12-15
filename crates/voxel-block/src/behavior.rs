@@ -60,6 +60,10 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub ceiling_sprites: Vec<String>,
+    /// Ceiling sprites that may continue below an identical, non-solid segment.
+    #[serde(default)]
+    #[builder(default)]
+    pub chain_sprites: Vec<String>,
     /// Property (`up`, `north`, `east`, `south`, `west`) naming the way the block points
     /// away from what holds it, like vanilla torch and wall torch: `up` stands on the
     /// middle of the top below, a side hangs on the whole face behind it. Placement tries
@@ -153,7 +157,15 @@ pub(crate) struct BlockBehavior {
     crafting_table: bool,
     needs_support: bool,
     /// Indexed by state offset; ordinary plants and torches allocate no table.
-    ceiling: Box<[bool]>,
+    mounts: Box<[SpriteMount]>,
+}
+
+/// A chain can carry its own next segment without making its whole face sturdy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpriteMount {
+    Floor,
+    Ceiling,
+    Chain,
 }
 
 impl BlockBehavior {
@@ -187,24 +199,39 @@ impl BlockBehavior {
             .map(|name| Property::resolve(def, name, Self::ATTACH))
             .transpose()?;
         // Resolve per-species exceptions once, keeping support checks free of string lookups.
-        let mut ceiling = Vec::new();
+        // A typo must not silently turn a floor plant into a chain.
+        if let Some(name) = file
+            .chain_sprites
+            .iter()
+            .find(|name| !file.ceiling_sprites.contains(name))
+        {
+            return Err(RegistryError::BadBehavior {
+                block: def.name.to_string(),
+                reason: format!("chain sprite {name} must be a ceiling sprite"),
+            });
+        }
+        let mut mounts = Vec::new();
         if !file.ceiling_sprites.is_empty() {
             let sprites = def.sprite_variants().filter(|_| file.needs_support && attach.is_none())
                 .ok_or_else(|| RegistryError::BadBehavior {
                     block: def.name.to_string(),
                     reason: "ceiling_sprites requires a supported sprite block without attach".into(),
                 })?;
-            ceiling.resize(sprites.len(), false);
+            mounts.resize(sprites.len(), SpriteMount::Floor);
             for name in &file.ceiling_sprites {
-                let flag = sprites
+                let mount = sprites
                     .iter()
                     .position(|s| s == name)
-                    .and_then(|i| ceiling.get_mut(i))
+                    .and_then(|i| mounts.get_mut(i))
                     .ok_or_else(|| RegistryError::BadBehavior {
                         block: def.name.to_string(),
                         reason: format!("unknown ceiling sprite {name}"),
                     })?;
-                *flag = true;
+                *mount = if file.chain_sprites.contains(name) {
+                    SpriteMount::Chain
+                } else {
+                    SpriteMount::Ceiling
+                };
             }
         }
         let links = if let Some(tag) = &file.connects_to {
@@ -263,7 +290,7 @@ impl BlockBehavior {
             .chest(file.chest)
             .crafting_table(file.crafting_table)
             .needs_support(file.needs_support)
-            .ceiling(ceiling.into_boxed_slice())
+            .mounts(mounts.into_boxed_slice())
             .build())
     }
 
@@ -422,9 +449,23 @@ impl BlockRegistry {
     ) -> bool {
         self.support(id).is_none_or(|(side, support)| {
             neighbor(side).is_none_or(|holder| {
+                // Never grant other attachments a solid face on a hanging plant.
                 self.state(holder).is_face_sturdy(side.opposite(), support)
+                    || (holder == id
+                        && self.sprite_mount(id) == SpriteMount::Chain)
             })
         })
+    }
+
+    /// Look up the sprite's mount without parsing properties on each neighbor edit.
+    fn sprite_mount(&self, id: BlockId) -> SpriteMount {
+        let def = self.block_of(id);
+        let offset = usize::from(id.0 - def.first_state.0);
+        def.behavior
+            .as_ref()
+            .and_then(|behavior| behavior.mounts.get(offset))
+            .copied()
+            .unwrap_or(SpriteMount::Floor)
     }
 
     /// The side of the cell whose neighbor holds this state, and how much of that
@@ -436,11 +477,9 @@ impl BlockRegistry {
         let Some(p) = &behavior.attach else {
             // Stand on a sturdy top or hang from a sturdy underside, using the same
             // rule for placement and for later edits to the holder.
-            let offset = usize::from(id.0 - def.first_state.0);
-            let side = if behavior.ceiling.get(offset) == Some(&true) {
-                Face::Up
-            } else {
-                Face::Down
+            let side = match self.sprite_mount(id) {
+                SpriteMount::Floor => Face::Down,
+                SpriteMount::Ceiling | SpriteMount::Chain => Face::Up,
             };
             return behavior.needs_support.then_some((side, SupportType::Full));
         };

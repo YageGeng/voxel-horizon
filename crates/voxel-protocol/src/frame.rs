@@ -51,6 +51,13 @@ impl WireMessage for ControlS2C {
         {
             return Err(ProtocolError::InvalidChunk("invalid eviction count"));
         }
+        // Bound the number of coarse cubes before expanding them into mesh geometry.
+        if let Self::Landmark { pos, cells, .. } = self
+            && (!voxel_chunk::ChunkPos((*pos).into()).in_world()
+                || !voxel_chunk::LandmarkCell::valid_slice(cells))
+        {
+            return Err(ProtocolError::InvalidChunk("invalid landmark"));
+        }
         Ok(())
     }
 

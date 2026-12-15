@@ -12,7 +12,7 @@ import bevy_render::maths::PI;
 import super::voxel_sun::{sun_visible, sunlight};
 import super::water_reflection::{mirror_direction, sky_reflection, water_reflection};
 import super::water_refraction::WaterBed;
-import voxel_render::water_optics::{sky_light, transmission, water_scatter, water_tint};
+import voxel_render::water_optics::{sky_light, current_transmission, water_scatter, water_tint};
 @if(VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_sampler, view_transmission_texture};
 // Moving sheets also carry the ripple map in views without a scene copy.
@@ -28,7 +28,8 @@ import super::water_caustics::caustic_light;
 const WATER_F0: f32 = 0.02;
 // Both endpoints use perceptual roughness. Preserve the quiet-water GGX slope of 0.02.
 const GLINT_ROUGHNESS: f32 = sqrt(0.02);
-const FLOW_ROUGHNESS: f32 = 0.70;
+// A turbulent surface spreads the solar disk over a much wider range of slopes.
+const FLOW_ROUGHNESS: f32 = 0.84;
 // Fraction of grazing reflection lost in a moving sheet, independent of glint width.
 const FLOW_MIRROR_LOSS: f32 = 0.70;
 // Crossing waves as (direction x, direction z, wavelength in blocks, peak slope). The longest
@@ -42,6 +43,44 @@ const WAVES = array<vec4<f32>, 6>(
     vec4(-0.940, 0.342, 2.1, 0.020),
     vec4(0.500, -0.866, 1.4, 0.015),
 );
+
+// Fixed east/west and north/south projections, each including the vertical
+// fall. Blend their samples, never rotated world coordinates: a changing
+// direction would otherwise move the texture phase farther from the origin.
+fn strip_uv(p: vec3<f32>, axes: vec2<f32>) -> vec4<f32> {
+    return 0.5 * vec4(-axes.x * p.z, axes.x * p.x - p.y, axes.y * p.x, axes.y * p.z - p.y);
+}
+
+// Both projections use the existing strip's frame and world gradients. The
+// vanishing weight of a reversing axis hides its change of orientation.
+fn stream_color(
+    strip: texture_2d_array<f32>,
+    strip_sampler: sampler,
+    layer: i32,
+    position: vec3<f32>,
+    velocity: vec2<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+) -> vec4<f32> {
+    let axes = select(vec2(-1.0), vec2(1.0), velocity >= vec2(0.0));
+    let uv = strip_uv(position, axes);
+    let grad_x = strip_uv(dx, axes);
+    let grad_y = strip_uv(dy, axes);
+    let weights = velocity * velocity;
+    let along_z = weights.y / max(weights.x + weights.y, 1e-6);
+    // Axis-aligned sheets dominate most streams. Their weaker projection
+    // contributes less than two percent, including the zero-velocity fallback.
+    if along_z > 0.98 {
+        return textureSampleGrad(strip, strip_sampler, uv.zw, layer, grad_x.zw, grad_y.zw);
+    }
+    let x = textureSampleGrad(strip, strip_sampler, uv.xy, layer, grad_x.xy, grad_y.xy);
+    if along_z < 0.02 {
+        return x;
+    }
+    let z = textureSampleGrad(strip, strip_sampler, uv.zw, layer, grad_x.zw, grad_y.zw);
+    return mix(x, z, along_z);
+}
+
 // Perturb a moving surface in its own tangent plane. The sprite already scrolls down V
 // over one animation cycle, so only the static normal map needs the matching translation.
 fn current_normal(uv: vec2<f32>, normal: vec3<f32>, downstream: vec3<f32>, footprint: f32) -> vec3<f32> {
@@ -95,7 +134,9 @@ fn sun_glint(position: vec3<f32>, normal: vec3<f32>, rippled: vec3<f32>, eye: ve
     if glint > 1e-3 {
         glint *= sun_visible(position, normal);
     }
-    return sunlight(position) * glint * view.exposure;
+    // Bubbles break the mirror on a rapid. Leave a broad moving sheen
+    // without concentrating the full disk into the sharp bend at the crest.
+    return sunlight(position) * glint * (1.0 - 0.68 * flow) * view.exposure;
 }
 
 // What `water_above` hands back. `surface` is the reflected sky and sun over the lit texture
@@ -127,6 +168,7 @@ fn water_above(
     foam: f32,
     below: WaterBed,
     current: vec4<f32>,
+    wall: bool,
 ) -> WaterShade {
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
@@ -141,14 +183,16 @@ fn water_above(
     var bed = vec3(0.0);
     var opaque = false;
     @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS) {
-        if normal.y > 0.5 {
+        // Keep a sheet on a single composition path through its curved ends.
+        if !wall && (normal.y > 0.5 || current.w > 0.0) {
             opaque = true;
             if current.w < 1.0 {
                 let still = water_ripples(water_normal, water_normal_sampler, position, normal, footprint, globals.time, sky_light.air);
                 rippled = normalize(mix(still, rippled, current.w));
             }
             let refracted = refracted_bed(frag_coord, position, rippled, normal, distance, below);
-            through = transmission(refracted.bed.path);
+            // Use the refracted ray for both absorption and entrained-air scattering.
+            through = current_transmission(refracted.bed.path, current.w);
             bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, refracted.uv, 0.0).rgb;
             // Sunlight this surface focuses onto the bed below it.
             @if(VOXEL_WATER_CAUSTICS) {
@@ -160,7 +204,8 @@ fn water_above(
         if current.w < 1.0 {
             rippled = normalize(mix(wave_normal(position, normal, footprint), rippled, current.w));
         }
-        through = transmission(below.path);
+        // Vertical sheets and cameras without refraction share the same optical law.
+        through = current_transmission(below.path, current.w);
     }
     // Rough flowing sheets keep less of the mirror term at grazing angles.
     let grazing = 1.0 - current.w * FLOW_MIRROR_LOSS;
@@ -171,8 +216,10 @@ fn water_above(
     if opaque {
         reflection = water_reflection(position, rippled, direction, frag_coord, distance, reflection);
     }
-    let shine = reflection * (fresnel * (1.0 - foam))
-        + sun_glint(position, normal, rippled, eye, current.w);
+    // A breaker obscures the specular lobe as well as the reflected scene.
+    // Preserve the quiet shore's original solar glint.
+    let shine = reflection * fresnel * (1.0 - foam)
+        + sun_glint(position, normal, rippled, eye, current.w) * (1.0 - foam * current.w);
     // Light entering the surface past the reflection and the texture.
     let entering = (1.0 - fresnel) * (1.0 - color.a);
     let alpha = 1.0 - entering * through;

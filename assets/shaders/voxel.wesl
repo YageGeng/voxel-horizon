@@ -4,9 +4,13 @@
 @if(VOXEL_BLEND)
 import voxel_render::water_surface::surface_color;
 @if(VOXEL_BLEND)
-import super::water_above::{current_normal, water_above};
+import super::water_above::{current_normal, stream_color, water_above};
 @if(VOXEL_BLEND)
-import super::water_foam::{FOAM, foam_cover};
+import super::water_foam::{FOAM, foam_cover, impact_foam};
+@if(VOXEL_BLEND)
+import voxel_render::water_normals::stream_ripples;
+@if(VOXEL_BLEND)
+import voxel_render::water_optics::{water_normal, water_normal_sampler};
 @if(VOXEL_BLEND)
 import super::water_refraction::{WaterBed, bed_behind};
 import voxel_render::water_optics::{sky_light, water_light};
@@ -23,6 +27,8 @@ import voxel_render::classic::{classic_fog, classic_light, face_shade};
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
 import super::voxel_io::VoxelOutput;
+@if(MAY_DISCARD && !VOXEL_PLANT)
+import super::horizon_transition::distant_pixel;
 @if(VOXEL_PLANT)
 import super::plant::{PlantVertex, trace_plant};
 @if(VOXEL_PLANT_DEPTH && DEPTH_PREPASS)
@@ -169,6 +175,11 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         if !is_front && !water {
             discard;
         }
+        // Lighting, glints and refraction must all see the same interpolated
+        // slope instead of switching back to a triangle normal for the PBR pass.
+        if in.still_layer != 0 && dot(in.world_normal, in.world_normal) > 1e-6 {
+            vertex.world_normal = normalize(in.world_normal);
+        }
     }
     var pbr_input = pbr_input_from_standard_material(vertex, is_front);
     @if(VOXEL_BLEND) {
@@ -187,6 +198,9 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     // rippled normal so reflection and refraction follow the same path as the sprite.
     @if(VOXEL_BLEND)
     var current = vec4(0.0);
+    // Both the moving strip and its impact use the same chunk-continuous phase.
+    @if(VOXEL_BLEND)
+    let stream_position = vec3(in.uv.x, in.world_position.y, in.uv.y);
     @if(VOXEL_BLEND) {
         // Flowing water encodes its fluid array layer as -(layer + 1). Explicit gradients
         // keep both lookups valid inside a branch that varies per fragment.
@@ -196,19 +210,27 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
             let base = min(u32(-in.uv_b.x - 0.5), arrayLength(&fluid_animations) - 1u);
             let animation = fluid_animations[base];
             let layer = i32(base + animation_frame(animation));
-            texel = textureSampleGrad(fluid_array, block_sampler, in.uv, layer, ddx, ddy);
-            @if(!VOXEL_CLASSIC) {
-                if is_front {
-                    // Recover the increasing-V tangent from the mesh, including the bend
-                    // from a downhill top onto a vertical face. No extra vertex channel.
-                    let tangent = dy * ddx.x - dx * ddy.x;
-                    let sign_v = sign(ddx.x * ddy.y - ddx.y * ddy.x);
-                    let downstream = tangent * (sign_v * inverseSqrt(max(dot(tangent, tangent), 1e-20)));
-                    // A single-frame replacement has no animation period to track.
-                    let period = max(1.0, f32(animation.x) * f32(animation.y));
-                    let phase = select(0.0, fract(globals.time * MILLIS_PER_SECOND / period), animation.x > 1u);
-                    current = vec4(current_normal(in.uv - vec2(0.0, phase), vertex.world_normal,
-                        downstream, max(length(ddx), length(ddy))), 1.0);
+            let period = max(1.0, f32(animation.x) * f32(animation.y));
+            let cycles = select(0.0, globals.time * MILLIS_PER_SECOND / period, animation.x > 1u);
+            if in.still_layer != 0 {
+                texel = stream_color(fluid_array, block_sampler, layer, stream_position, in.current.xz, dx, dy);
+                @if(!VOXEL_CLASSIC) {
+                    if is_front {
+                        current = vec4(stream_ripples(water_normal, water_normal_sampler, stream_position, vertex.world_normal,
+                            in.current.xyz, max(length(dx), length(dy)), cycles), 1.0);
+                    }
+                }
+            } else {
+                // Explicitly authored or editable faces still use their own UV basis.
+                texel = textureSampleGrad(fluid_array, block_sampler, in.uv, layer, ddx, ddy);
+                @if(!VOXEL_CLASSIC) {
+                    if is_front {
+                        let tangent = dy * ddx.x - dx * ddy.x;
+                        let sign_v = sign(ddx.x * ddy.y - ddx.y * ddy.x);
+                        let downstream = tangent * (sign_v * inverseSqrt(max(dot(tangent, tangent), 1e-20)));
+                        current = vec4(current_normal(in.uv - vec2(0.0, fract(cycles)), vertex.world_normal,
+                            downstream, max(length(ddx), length(ddy))), 1.0);
+                    }
                 }
             }
         } else {
@@ -240,6 +262,17 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         if in.uv_b.x < 0.0 {
             // Decode the optical weight using the same endpoints as the vertex unpacker.
             current.w = smoothstep(AO_MIN, AO_MAX, modulation.x);
+            if in.still_layer != 0 {
+                // A shared corner can cancel opposing currents. Carry the quiet
+                // layer across this transition as well as its wind-driven normal.
+                current.w *= smoothstep(0.0, 0.45, length(in.current.xyz));
+                if current.w < 1.0 {
+                    let still = min(u32(abs(in.still_layer)) - 1u, arrayLength(&animations) - 1u);
+                    let layer = i32(still + animation_frame(animations[still]));
+                    let calm = textureSampleGrad(block_array, block_sampler, in.uv, layer, dx.xz, dy.xz);
+                    texel = mix(calm, texel, current.w);
+                }
+            }
             modulation = vec3(1.0);
             @if(!VOXEL_CLASSIC) {
                 if is_front {
@@ -257,7 +290,14 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         var pigment = in.color.rgb;
         // Recover the owning voxel before any shading. Normal-axis boundaries
         // stay exact even on steep slopes across independently meshed chunks.
-        let normal = in.world_normal;
+        var normal = in.world_normal;
+        @if(VOXEL_BLEND) {
+            // The lighting normal can lean across a diagonal waterfall.
+            // Keep biome ownership on the geometric side of the boundary.
+            if in.still_layer < 0 {
+                normal = surface_normal(vec3(0.0), dx, dy, is_front);
+            }
+        }
         let walls = round(in.world_position.xyz) - step(vec3(0.5), normal);
         let owner = select(floor(in.world_position.xyz), walls, abs(normal) > vec3(0.999));
         if in.biome != 0u {
@@ -292,19 +332,35 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     var surface = texel * vec4(modulation, 1.0);
     // The air side of water reads the bed behind it once, for its foam and its optics.
     // Shore foam is mixed in after the biome tint so it stays white, and lit with the texture.
-    // Classic water has neither.
+    // Impact foam also works in views without a scene copy, including classic.
     var foam = 0.0;
     @if(VOXEL_BLEND)
+    var churn = 0.0;
+    @if(VOXEL_BLEND)
     var below: WaterBed;
-    @if(VOXEL_BLEND && !VOXEL_CLASSIC) {
+    @if(VOXEL_BLEND) {
         if is_front && water {
-            below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
-            // Shallow runoff lies close to its entire bed. The shore-depth heuristic
-            // would otherwise replace a stream with a solid white strip.
-            if current.w < 1.0 {
-                foam = (1.0 - current.w) * foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
+            // Reuse the same phase origin as the current across chunk seams.
+            if in.current.w > 0.0 {
+                churn = impact_foam(stream_position, in.current, globals.time);
             }
-            surface = vec4(mix(surface.rgb, FOAM, foam), mix(surface.a, 1.0, foam));
+            @if(!VOXEL_CLASSIC) {
+                below = bed_behind(in.position, length(view.world_position - in.world_position.xyz));
+                // A shallow stream lies close to its entire bed. Only calm
+                // upper surfaces should take the ordinary shore-depth foam.
+                if current.w < 1.0 && in.still_layer >= 0 {
+                    foam = (1.0 - current.w) * foam_cover(in.world_position.xyz, vertex.world_normal, below, sky);
+                }
+                surface = vec4(mix(surface.rgb, FOAM, foam), mix(surface.a, 1.0, foam));
+            } @else {
+                surface = vec4(mix(surface.rgb, FOAM, churn), surface.a);
+            }
+        }
+    }
+    @if(MAY_DISCARD && !VOXEL_PLANT) {
+        // Only tagged terrain in the outer ring shares its samples with the horizon.
+        if distant_pixel(in.position.xy, in.world_position.xz, in.horizon.x) {
+            discard;
         }
     }
     pbr_input.material.base_color = alpha_discard(
@@ -360,7 +416,12 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         }
         lit = out.color.rgb;
         @if(VOXEL_FOLIAGE) {
-            lit += foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
+            // Solid outer-ring geometry uses alpha coverage but retains its original lighting.
+            var backlight = 1.0;
+            @if(MAY_DISCARD && !VOXEL_PLANT) {
+                backlight -= in.horizon.y;
+            }
+            lit += backlight * foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
         }
         if detailed {
             lit *= shares.direct;
@@ -396,8 +457,9 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         let beam = 0.27 + 0.54 * max(0.0, dot(vertex.world_normal, sun));
         lit *= 1.0 - (1.0 - visibility) * beam * sky;
     }
-    // Sunlight reaches outdoor surfaces through the same moving clouds the sky draws.
-    if lights.n_directional_lights > 0u && sky_light.air.z > 0.008 {
+    // An up-sun cloud can shade a clear valley. Fully sheltered fragments
+    // have zero direct contribution and can skip every projection sample.
+    if lights.n_directional_lights > 0u && sky > 0.0 {
         let sun = lights.directional_lights[0].direction_to_light;
         let cover = cloud_shadow(in.world_position.xyz, sun);
         let direct = 0.34 + 0.66 * max(0.0, dot(vertex.world_normal, sun));
@@ -410,6 +472,16 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     }
     if water {
         out.color = vec4(water_light(lit, albedo, sky, block_light, exposure_scale), out.color.a);
+        @if(VOXEL_BLEND) {
+            if churn > 0.0 {
+                // Bubbles scatter diffuse sky and lamp light from all directions.
+                // Composite their coverage once, independent of the slope's PBR lobe.
+                let white = water_light(FOAM * sky_light.light, FOAM, sky, block_light, 1.0) * exposure_scale;
+                let alpha = mix(out.color.a, 1.0, churn);
+                out.color = vec4(mix(out.color.rgb * out.color.a, white, churn) / alpha, alpha);
+                foam = max(foam, churn);
+            }
+        }
     } else {
         var lamp = vec3(0.0);
         var visibility = vec2(1.0);
@@ -453,7 +525,7 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         out.color = surface_color(view, in.world_position.xyz, out.color);
         // The front side of a water face faces the air.
         if is_front && water {
-            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky, block_light, exposure_scale, foam, below, current);
+            let shade = water_above(out.color, in.position, in.world_position.xyz, vertex.world_normal, sky, block_light, exposure_scale, foam, below, current, in.still_layer < 0);
             out.color = shade.surface;
             water_bed = shade.bed;
             opaque_water = shade.opaque;

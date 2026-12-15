@@ -478,20 +478,28 @@ fn integrated_and_quic_clients_request_distant_columns() {
         .unwrap()
         .port();
     guest.join(([127, 0, 0, 1], port).into());
-    let complete = |client: &Client| {
-        let world = client.app.world();
-        let Some(spawn) = world.get_resource::<voxel_world::RemoteSpawn>()
+    host.until(&mut guest, |host, guest| {
+        if !guest.playing() {
+            return false;
+        }
+        let local = host.app.world();
+        let remote = guest.app.world();
+        let Some(spawn) = local.get_resource::<voxel_world::RemoteSpawn>()
         else {
             return false;
         };
         let center =
             voxel_chunk::ChunkPos::from_world(spawn.0.floor().as_ivec3()).0;
-        let chunks = &world.resource::<ChunkMap>().0;
-        voxel_world::ChunkPlanner::area(center, 4.5)
-            .all(|pos| chunks.contains_key(&pos))
-    };
-    host.until(&mut guest, |host, guest| {
-        guest.playing() && complete(host) && complete(guest)
+        // Overflow keeps advancing after capture. Wait for matching revisions
+        // across both transports, then compare every cell and overlay below.
+        let revision = |world: &World, pos| {
+            let entity = *world.resource::<ChunkMap>().0.get(&pos)?;
+            world.get::<voxel_world::ChunkRevision>(entity).copied()
+        };
+        voxel_world::ChunkPlanner::area(center, 4.5).all(|pos| {
+            revision(local, pos)
+                .is_some_and(|rev| revision(remote, pos) == Some(rev))
+        })
     });
     // Only the authoritative server should run erosion. Shared and compressed
     // columns must decode to the same blocks and submerged sprites.

@@ -1,19 +1,56 @@
 //! Vanilla `LiquidBlockRenderer`: fluid surfaces sloped by per-corner averaged heights.
 
+use std::cell::Cell;
+
 use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    BakedFace, BlockId, BlockRegistry, BlockState, Face, TextureRef,
+    BakedFace, BlockId, BlockRegistry, BlockState, Face, FluidLevel, TextureRef,
 };
 
-use crate::SurfaceQuad;
+use crate::{LightLevels, SurfaceQuad, WaterCurrent};
 
-/// A clipped face, its optional flow layer and the current strength at each vertex.
+/// One receiving column, owned by the chunk containing the wet cell at its foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterImpact {
+    /// The receiving water cell, in world coordinates.
+    pub cell: IVec3,
+    /// Offset from the center of that cell to the exposed edge of the sheet.
+    pub offset: Vec3,
+    /// Incident light at the lip of the receiving pool.
+    pub light: LightLevels,
+}
+
+/// A clipped face, its optional flow layer and a shared current at each moving vertex.
 pub(crate) struct FluidQuad {
     pub surface: SurfaceQuad,
     pub layer: Option<u16>,
-    /// Water has no corner AO. Its two spare bits fade a landing into a still pool.
-    pub strength: [u16; 4],
+    pub currents: Option<[WaterCurrent; 4]>,
+}
+
+/// Water head and contact information in one column of a shared corner.
+#[derive(Clone, Copy)]
+enum Head {
+    Wall,
+    Air,
+    Outlet,
+    Surface { height: f32, lip: bool },
+    Column { falling: bool, impact: bool },
+}
+
+impl Head {
+    /// Project the same measure on both sides of a joint. At an integer-height
+    /// fold only the upper sheet matters, elsewhere use connected lower levels.
+    fn height(self, column: bool, lip: bool) -> Option<f32> {
+        match self {
+            Self::Wall => None,
+            Self::Column { .. } => Some(1.),
+            _ if column => Some(0.),
+            Self::Surface { height, .. } => Some(height),
+            Self::Air if !lip => None,
+            _ => Some(0.),
+        }
+    }
 }
 
 /// One fluid cell and the cells around it, sampled by offset from the cell.
@@ -30,13 +67,29 @@ pub(crate) struct FluidSurface<'a, F> {
     height: f32,
     /// Top corner heights, indexed by `x + 2 * z` of the corner.
     corners: [f32; 4],
+    /// A source wall only needs currents when a moving neighbor reaches it.
+    moving_walls: bool,
+    /// The same clipped corners are visited by the top and up to two walls.
+    #[builder(default = [const { Cell::new(None) }; 8], setter(skip))]
+    currents: [Cell<Option<WaterCurrent>>; 8],
 }
 
 impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
     /// Weight the vanilla game gives heights of at least 0.8 when averaging a corner.
     const FULL_WEIGHT: f32 = 10.0;
 
-    /// Average exposed corners using the six neighbors already read for culling.
+    // Landing offsets place spray just beyond the pool edge or just above a dry bed.
+    const POOL_REACH: f32 = 0.58;
+    const BED_REACH: f32 = 0.51;
+    const BED_DROP: f32 = 0.43;
+    // Water turns sharply over a lip but rolls only partway on a continuous slope.
+    const LIP_ROLL: f32 = 0.86;
+    const SLOPE_ROLL: f32 = 0.48;
+    const MAX_SLOPE_ROLL: f32 = 0.44;
+    const MIN_HEAD_DROP: f32 = 0.125;
+
+    /// Reuse the same six neighbors for culling, current eligibility and corner heights.
+    #[inline(always)]
     pub(crate) fn new(
         registry: &'a BlockRegistry,
         id: BlockId,
@@ -44,11 +97,27 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         neighbors: [BlockId; 6],
         sample: F,
     ) -> Self {
-        let [above, ..] = neighbors;
+        let [above, _, north, south, east, west] = neighbors;
         let height = registry.fluid_height(id, above).unwrap_or(1.0);
+        let state = registry.state(id);
+        // A source surrounded horizontally by identical water cannot emit a
+        // wall. Skip the registry scan in the interior of a lake or sea.
+        let source_patch = state.fluid == Some(FluidLevel::SOURCE)
+            && [north, south, east, west] == [id; 4];
+        let moving_walls = state.fluid != Some(FluidLevel::SOURCE)
+            || (!source_patch
+                && neighbors.iter().any(|&other| {
+                    other != id
+                        && other != BlockId::AIR
+                        && registry
+                            .state(other)
+                            .fluid
+                            .is_some_and(|level| !level.is_source())
+                }));
         let mut surface = Self::builder()
             .registry(registry)
-            .state(registry.state(id))
+            .state(state)
+            .moving_walls(moving_walls)
             .neighbors(neighbors)
             .world_cell(world_cell)
             .sample(sample)
@@ -57,6 +126,24 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
             .corners([1.0; 4])
             .build();
         if height < 1.0 {
+            // A level patch still needs its diagonals and caps, but a completely
+            // open source interior has the same head at every corner.
+            if source_patch
+                && Face::HORIZONTAL.iter().all(|side| {
+                    let at = side.normal();
+                    let diagonal = at + IVec3::new(-at.z, 0, at.x);
+                    (surface.sample)(diagonal) == id
+                        && (surface.sample)(at + IVec3::Y) == BlockId::AIR
+                        && (surface.sample)(diagonal + IVec3::Y) == BlockId::AIR
+                })
+            {
+                // Match corner()'s accumulation order. Using the raw source
+                // height here would differ by one ULP at a patch boundary.
+                let weighted = height * Self::FULL_WEIGHT;
+                let sum = weighted + weighted + weighted + weighted;
+                surface.corners = [sum / (4. * Self::FULL_WEIGHT); 4];
+                return surface;
+            }
             let side = |face: Face| {
                 surface.neighbor_height(surface.neighbor(face), face.normal())
             };
@@ -136,8 +223,239 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         self.corners.get(index).copied().unwrap_or(1.0)
     }
 
-    /// Return the horizontal current and fade only the landing's vertices into a still pool.
-    fn surface_flow(&self, quad: &mut FluidQuad) -> Vec2 {
+    /// Publish only this column's landing, never one discovered in the halo.
+    /// The bottom falling cell owns a ground hit, while the first non-falling
+    /// receiver owns a pool hit. Source stacks alone can never emit spray.
+    pub(crate) fn impact(&self) -> Option<(Vec3, Face)> {
+        let above = self.registry.state(self.neighbor(Face::Up));
+        if above.block != self.state.block {
+            return None;
+        }
+        let ground = self.state.fluid?.is_falling();
+        if ground {
+            if !self.registry.state(self.neighbor(Face::Down)).solid {
+                return None;
+            }
+        } else if !above.fluid?.is_falling() {
+            return None;
+        }
+        let mut exposed = None;
+        let mut direction = Vec3::ZERO;
+        let mut raised = None;
+        let mut dry = None;
+        for side in Face::HORIZONTAL {
+            let adjacent = self.registry.state(self.neighbor(side));
+            let cap =
+                self.registry.state((self.sample)(side.normal() + IVec3::Y));
+            if cap.block == self.state.block {
+                // A thin secondary outflow can cover the receiving pool.
+                // Its upper surface gets spray only if no lower edge is open.
+                // A fully buried ground hit has no free exit. In particular
+                // do not spray through the crest that feeds a short fall.
+                if !ground
+                    && cap
+                        .fluid
+                        .is_some_and(|l| !l.is_falling() && !l.is_source())
+                {
+                    raised = Some(side);
+                }
+                continue;
+            }
+            if cap.solid {
+                continue;
+            }
+            if adjacent.block == self.state.block {
+                exposed = Some(side);
+                direction += side.normal().as_vec3();
+            } else if !adjacent.solid {
+                dry = Some(side);
+            }
+        }
+        if let Some(side) = exposed {
+            // Symmetric pools still need a visible exit when opposite currents cancel.
+            let outward =
+                direction.try_normalize().unwrap_or(side.normal().as_vec3());
+            Some((Vec3::Y * 0.5 + outward * Self::POOL_REACH, side))
+        } else if let Some(side) = raised {
+            Some((
+                Vec3::Y * 1.5 + side.normal().as_vec3() * Self::POOL_REACH,
+                side,
+            ))
+        } else {
+            // Before the first runoff tick the foot itself may be the only wet cell.
+            dry.map(|side| {
+                (
+                    side.normal().as_vec3() * Self::BED_REACH
+                        - Vec3::Y * Self::BED_DROP,
+                    side,
+                )
+            })
+        }
+    }
+
+    /// Classify a column using the already known middle cell. Only off-axis
+    /// vertical samples require another read from the one-cell mesh halo.
+    // Constant axis offsets let the compiler remove the center/neighbor test.
+    #[inline(always)]
+    fn head(&self, offset: IVec3, middle: &BlockState, bottom: bool) -> Head {
+        let vertical = |side: Face| {
+            let id = if offset == IVec3::ZERO {
+                self.neighbor(side)
+            } else {
+                (self.sample)(offset + side.normal())
+            };
+            self.registry.state(id)
+        };
+        let cell = if bottom { vertical(Face::Down) } else { middle };
+        if cell.block != self.state.block {
+            return if cell.solid {
+                Head::Wall
+            } else if !bottom && vertical(Face::Down).block == self.state.block
+            {
+                Head::Outlet
+            } else {
+                Head::Air
+            };
+        }
+        let Some(level) = cell.fluid else {
+            return Head::Wall;
+        };
+        let cap = if bottom { middle } else { vertical(Face::Up) };
+        if cap.block != self.state.block {
+            // Even an edge over empty air rolls over when fed from this lip.
+            let lip = !bottom
+                && !level.is_source()
+                && vertical(Face::Down)
+                    .fluid
+                    .is_some_and(FluidLevel::is_falling);
+            return Head::Surface {
+                height: level.height(),
+                lip,
+            };
+        }
+        let falling = level.is_falling();
+        // Wet runoff can cover the cell that owns a pool impact. Carry
+        // the contact to its exposed edge, without creating another emitter.
+        let impact = if falling {
+            bottom || {
+                let below = vertical(Face::Down);
+                below.solid || below.fluid.is_some_and(|l| !l.is_falling())
+            }
+        } else {
+            cap.fluid.is_some_and(FluidLevel::is_falling)
+        };
+        Head::Column { falling, impact }
+    }
+
+    /// Cache the eight possible corner currents for this fluid cell. Face
+    /// materials may vary while the shared physical velocity stays identical.
+    #[inline]
+    fn current_at(&self, p: Vec3, still_layer: u16) -> WaterCurrent {
+        let bottom = p.y == 0.;
+        let east = p.x > 0.5;
+        let south = p.z > 0.5;
+        let index = usize::from(east)
+            + 2 * usize::from(south)
+            + 4 * usize::from(bottom);
+        let slot = self.currents.get(index).expect("three corner bits");
+        if let Some(current) = slot.get() {
+            // Custom packs can assign different still textures to adjacent faces.
+            return WaterCurrent {
+                still_layer,
+                ..current
+            };
+        }
+
+        let current = self.measure_current(p, still_layer);
+        slot.set(Some(current));
+        current
+    }
+
+    /// Measure each connected edge only on the first visit to a corner.
+    /// Either side of a chunk boundary samples the same four columns.
+    fn measure_current(&self, p: Vec3, still_layer: u16) -> WaterCurrent {
+        let bottom = p.y == 0.;
+        let east = p.x > 0.5;
+        let south = p.z > 0.5;
+        // Supply the known axis cells directly instead of classifying offsets
+        // during each stencil read. Only the diagonal is outside the face cache.
+        let x = if east { Face::East } else { Face::West };
+        let z = if south { Face::South } else { Face::North };
+        let diagonal = x.normal() + z.normal();
+        let mut heads = [
+            self.head(IVec3::ZERO, self.state, bottom),
+            self.head(
+                x.normal(),
+                self.registry.state(self.neighbor(x)),
+                bottom,
+            ),
+            self.head(
+                z.normal(),
+                self.registry.state(self.neighbor(z)),
+                bottom,
+            ),
+            self.head(
+                diagonal,
+                self.registry.state((self.sample)(diagonal)),
+                bottom,
+            ),
+        ];
+        // Only the two descending strands around a cliff corner share a
+        // vertical edge. Unrelated pools touching at a point stay independent.
+        let [a, b, c, d] = heads;
+        let wet = |h| matches!(h, Head::Surface { .. } | Head::Column { .. });
+        let curtain = matches!(b, Head::Wall) != matches!(c, Head::Wall)
+            && [a, d]
+                .iter()
+                .all(|h| matches!(h, Head::Column { falling: true, .. }));
+        if !wet(b) && !wet(c) && !curtain {
+            heads[3] = Head::Wall;
+        }
+        let column = heads.iter().any(|h| matches!(h, Head::Column { .. }));
+        let exposed = heads.iter().any(|h| matches!(h, Head::Surface { .. }));
+        // Before the runoff spreads, a falling cell may have no adjacent
+        // surface yet. Keep a little foam on the edge resting on the floor.
+        let floor_hit = bottom
+            && matches!(a, Head::Wall)
+            && self.height >= 1.
+            && self.state.fluid.is_some_and(FluidLevel::is_falling);
+        let impact = floor_hit
+            || (exposed
+                && heads
+                    .iter()
+                    .any(|h| matches!(h, Head::Column { impact: true, .. })));
+        let lip = !column
+            && heads
+                .iter()
+                .any(|h| matches!(h, Head::Surface { lip: true, .. }));
+        let [here, along_x, along_z, across] =
+            heads.map(|h| h.height(column, lip));
+        let drop = |a: Option<f32>, b| a.zip(b).map_or(0., |(a, b)| a - b);
+        let gradient = Vec2::new(
+            (drop(here, along_x) + drop(along_z, across)) * x.normal().x as f32,
+            (drop(here, along_z) + drop(along_x, across)) * z.normal().z as f32,
+        );
+        // Roll by physical drop from the crest, not progress within a
+        // triangle. A diagonal lip alternates between high and low corners.
+        let slope = gradient.length();
+        let vertical = if column && !exposed {
+            1.
+        } else if lip {
+            1. - Self::LIP_ROLL * p.y
+        } else {
+            (slope * Self::SLOPE_ROLL).min(Self::MAX_SLOPE_ROLL)
+        };
+        let velocity = gradient * (1. / slope.max(Self::MIN_HEAD_DROP));
+        WaterCurrent {
+            velocity: Vec3::new(velocity.x, -vertical, velocity.y),
+            impact,
+            still_layer,
+        }
+    }
+
+    /// Keep the original strip basis for editable meshes. The streamed shader
+    /// blends fixed world projections with the shared corner currents instead.
+    fn surface_flow(&self) -> Vec2 {
         let flow = self.registry.fluid_flow_from(
             self.state,
             |side| self.neighbor(side),
@@ -155,10 +473,6 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         // leave the ordinary still-water lighting unchanged.
         let [nw, ne, sw, se] = self.corners.map(|h| f32::from(h >= 1.0));
         let outward = Vec2::new(nw + sw - ne - se, nw + ne - sw - se);
-        if outward != Vec2::ZERO {
-            quad.strength =
-                quad.surface.corners.map(|p| if p.y >= 1.0 { 3 } else { 0 });
-        }
         outward.normalize_or_zero()
     }
 
@@ -216,19 +530,44 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
         let mut quad = FluidQuad {
             surface: SurfaceQuad { corners, uvs },
             layer: None,
-            strength: [3; 4],
+            currents: None,
         };
-        if let Some(texture) = flow_texture {
-            let direction = match side {
-                Face::Up => self.surface_flow(&mut quad),
-                Face::Down => Vec2::ZERO,
+        if let Some(texture) = flow_texture
+            && side != Face::Down
+        {
+            let mut direction = match side {
+                Face::Up => self.surface_flow(),
                 // On a wall the outward projection is constant, so V runs straight down.
                 _ => side.normal().as_vec3().xz(),
             };
-            if direction != Vec2::ZERO {
-                quad.surface.uvs = self.flow_uvs(corners, direction);
-                quad.layer = Some(texture.base_layer);
+            // Uniform patches, including equal levels in a shallow stream,
+            // have no head difference to resolve. An isolated still-water
+            // wall retains the pack's ordinary vertical animation.
+            if side == Face::Up
+                && direction == Vec2::ZERO
+                && self.corners.iter().all(|h| (h - self.height).abs() < 1e-5)
+            {
+                return Some(quad);
             }
+            if side == Face::Up || self.moving_walls {
+                // The top, wall and receiving surface carry the same foam
+                // value along their common edges, including a short cascade.
+                let still_layer = face.texture.base_layer;
+                let currents = corners.map(|p| self.current_at(p, still_layer));
+                if direction == Vec2::ZERO {
+                    let Some(moving) = currents
+                        .iter()
+                        .find(|c| c.velocity != Vec3::ZERO || c.impact)
+                    else {
+                        return Some(quad);
+                    };
+                    direction =
+                        moving.velocity.xz().try_normalize().unwrap_or(Vec2::X);
+                }
+                quad.currents = Some(currents);
+            }
+            quad.surface.uvs = self.flow_uvs(corners, direction);
+            quad.layer = Some(texture.base_layer);
         }
         Some(quad)
     }

@@ -19,7 +19,11 @@ pub struct DistantPoint {
     pub height: i32,
     pub state: BlockId,
     pub biome: Biome,
-    /// Height of the tallest overhanging canopy above the surface, in blocks.
+    /// Draw the actual world-height bands even if a steep edge crosses several layers.
+    #[builder(default)]
+    pub stratified: bool,
+    /// Height of the tallest overhanging canopy in blocks. Only the four-block
+    /// shadow lattice carries this value, even on the denser display grid.
     #[builder(default)]
     pub canopy_height: u8,
 }
@@ -62,15 +66,39 @@ pub struct DistantTree {
     pub biome: Biome,
 }
 
+/// Nested grids share all ridge and shadow samples with the finer slope mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistantResolution {
+    Coarse,
+    Fine,
+}
+
+impl DistantResolution {
+    /// Both grids divide the fixed tile extent exactly, including negative tiles.
+    pub const fn step(self) -> i32 {
+        match self {
+            Self::Coarse => DistantTile::STEP,
+            Self::Fine => DistantTile::STEP / 2,
+        }
+    }
+
+    /// Include the high edge so neighboring workers reproduce the same endpoints.
+    pub const fn side(self) -> usize {
+        (DistantTile::SIZE / self.step() + 1).cast_unsigned() as usize
+    }
+}
+
 /// Row-major, shared-edge terrain samples and a half-open set of tree roots.
 #[derive(Debug, PartialEq)]
 pub struct DistantTile {
+    pub resolution: DistantResolution,
     pub points: Vec<DistantPoint>,
     pub trees: Vec<DistantTree>,
 }
 
 impl DistantTile {
     pub const SIZE: i32 = 256;
+    /// Fixed shadow and survey spacing. A display tile uses its own resolution.
     pub const STEP: i32 = 4;
     pub const SIDE: usize = (Self::SIZE / Self::STEP + 1) as usize;
 }
@@ -82,9 +110,18 @@ const _: () = assert!(
 );
 
 impl Terrain {
+    /// Reuse the generation palette for the distant cliff texture.
+    pub(crate) fn strata(&self) -> &[BlockId] {
+        &self.palette.strata
+    }
+
     /// Each tile owns its low edges. The extra high samples are reproduced
     /// by the adjacent tile, including across negative region boundaries.
-    pub(crate) fn distant_tile(&self, key: IVec2) -> Option<DistantTile> {
+    pub(crate) fn distant_tile(
+        &self,
+        key: IVec2,
+        resolution: DistantResolution,
+    ) -> Option<DistantTile> {
         let origin = key.as_i64vec2() * i64::from(DistantTile::SIZE);
         let owner = Region::key(
             i32::try_from(origin.x).ok()?,
@@ -97,38 +134,44 @@ impl Terrain {
         const SITES: usize =
             DistantTile::SIZE as usize / SITE_SPACING as usize + 2;
         let mut sites = LandSites::<SITES>::new(origin);
-        let mut points = Vec::with_capacity(DistantTile::SIDE.pow(2));
-        for z in 0..DistantTile::SIDE {
-            for x in 0..DistantTile::SIDE {
+        // Refinement only inserts samples. The owner and climate lattice stay fixed.
+        let side = resolution.side();
+        let mut points = Vec::with_capacity(side.pow(2));
+        for z in 0..side {
+            for x in 0..side {
                 let p = origin
                     + I64Vec2::new(x as i64, z as i64)
-                        * i64::from(DistantTile::STEP);
+                        * i64::from(resolution.step());
                 let surface = region
                     .surface_with(&self.config, p, |anchor| sites.slot(anchor));
                 let terrain = surface.terrain;
-                let (height, state) = match terrain.water {
-                    Some((_, y)) if y > terrain.ground => {
-                        (y, self.palette.water)
-                    },
-                    _ => (
-                        terrain.ground,
-                        surface.substrate(
-                            terrain.ground,
-                            &self.palette,
-                            self.config.dirt_depth,
-                        ),
-                    ),
+                // Share the tree floor and landmark waterline at both resolutions.
+                let height = terrain.top();
+                let state = if height > terrain.ground {
+                    self.palette.water
+                } else {
+                    surface.substrate(
+                        height,
+                        &self.palette,
+                        self.config.dirt_depth,
+                    )
                 };
                 points.push(
                     DistantPoint::builder()
                         .height(height)
                         .state(state)
                         .biome(surface.biome)
+                        .stratified(
+                            height == terrain.ground
+                                && surface.cover == Cover::RedRock
+                                && !self.palette.strata.is_empty(),
+                        )
                         .build(),
                 );
             }
         }
         let mut tile = DistantTile {
+            resolution,
             points,
             trees: Vec::new(),
         };
@@ -162,7 +205,9 @@ impl DistantTile {
         let base = surface.terrain.ground + 1;
         let span = (dimensions.z * 0.83).max(2.5);
         let reach = (span + lean.length()).ceil() as i32;
+        // Shadow texels always use the coarse lattice, regardless of mesh density.
         const LAST: i32 = (DistantTile::SIDE - 1) as i32;
+        let stride = DistantTile::STEP / self.resolution.step();
         let lo = (root - reach)
             .div_euclid(IVec2::splat(DistantTile::STEP))
             .max(IVec2::ZERO);
@@ -178,8 +223,10 @@ impl DistantTile {
                 if r2 > 1. {
                     continue;
                 }
-                let index = usize::try_from(z * DistantTile::SIDE as i32 + x)
-                    .expect("nonnegative clipped canopy index");
+                let index = usize::try_from(
+                    (z * self.resolution.side() as i32 + x) * stride,
+                )
+                .expect("nonnegative clipped canopy index");
                 let point =
                     self.points.get_mut(index).expect("clipped canopy texel");
                 let top =

@@ -35,6 +35,8 @@ def main():
     folders = {
         "block": {**materials.blocks(), **woodland.textures(), **plants.textures(), **sky.cracks(), "water": sky.water()},
         "fluid": {"water_flow": sky.water_flow()},
+        # Hanabi samples the alpha directly instead of packing it into a block atlas.
+        "particle": {"water_spray": sky.water_spray()},
         "item": materials.items(),
         "environment": sky.lights(),
     }

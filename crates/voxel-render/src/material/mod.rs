@@ -25,7 +25,9 @@ use crate::lighting::{ColoredLightImage, HeldLightBuffer};
 use crate::mesh::PLANT_VERTEX;
 use crate::water::WaterNormals;
 use crate::water::scene::WaterScene;
-use crate::{BiomeMap, FogBuffer, HeightMap, PACKED_VERTEX, SkyLight};
+use crate::{
+    BiomeMap, FogBuffer, HeightMap, PACKED_VERTEX, SkyLight, WeatherMap,
+};
 
 pub use item::ItemSurface;
 
@@ -268,6 +270,23 @@ pub struct VoxelExt {
     #[texture(120)]
     #[builder(default)]
     pub plants: Option<Handle<Image>>,
+    /// Opaque, cutout and blended surfaces share the sky's projected weather.
+    #[texture(121, dimension = "3d")]
+    #[sampler(122)]
+    #[builder(default)]
+    pub weather: Handle<Image>,
+    #[storage(123, read_only)]
+    #[builder(default)]
+    pub weather_window: Handle<ShaderBuffer>,
+    /// The sky and its ground projection must filter the same periodic lattice.
+    #[texture(124)]
+    #[sampler(125)]
+    #[builder(default)]
+    pub cloud_noise: Handle<Image>,
+    /// Two preintegrated azimuth rows use the cloud noise's repeating sampler.
+    #[texture(130)]
+    #[builder(default)]
+    pub rain: Handle<Image>,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -472,6 +491,8 @@ impl MaterialExtension for VoxelExt {
             == MeshPipelineKey::BLEND_ALPHA
             && let Some(fragment) = &mut descriptor.fragment
         {
+            // Only blended meshes interpolate the water current and its foam mask.
+            descriptor.vertex.shader_defs.push("VOXEL_BLEND".into());
             fragment.shader_defs.push("VOXEL_BLEND".into());
             fragment
                 .shader_defs
@@ -575,6 +596,7 @@ struct VoxelBindings<'a> {
     heights: &'a HeightMap,
     fog: &'a FogBuffer,
     sky: &'a SkyLight,
+    weather: &'a WeatherMap,
     normals: &'a WaterNormals,
     held: &'a HeldLightBuffer,
     light_volume: &'a ColoredLightImage,
@@ -613,6 +635,10 @@ impl VoxelBindings<'_> {
                 .water(self.water.0.clone())
                 .fog(self.fog.0.clone())
                 .sky_light(self.sky.0.clone())
+                .weather(self.weather.image.clone())
+                .weather_window(self.weather.params.clone())
+                .cloud_noise(self.weather.noise.clone())
+                .rain(self.weather.rain.clone())
                 .held_light(self.held.0.clone())
                 .light_volume(self.light_volume.image.clone())
                 .light_volume_params(self.light_volume.params.clone())
@@ -644,7 +670,8 @@ impl VoxelMaterials {
     /// Creates [`VoxelMaterials`] once the texture array exists.
     pub(crate) fn create(
         mut commands: Commands<'_, '_>,
-        textures: Res<'_, BlockTextures>,
+        // Bind existing shared textures before allocating any world-specific buffers.
+        (textures, weather): (Res<'_, BlockTextures>, Res<'_, WeatherMap>),
         mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
         mut images: ResMut<'_, Assets<Image>>,
         mut materials: ResMut<'_, Assets<VoxelMaterial>>,
@@ -665,6 +692,7 @@ impl VoxelMaterials {
             .heights(&heights)
             .fog(&fog)
             .sky(&sky)
+            .weather(&weather)
             .normals(&normals)
             .held(&held)
             .light_volume(&light_volume)

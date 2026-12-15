@@ -207,6 +207,15 @@ mod tests {
             )
             .unwrap();
         NetSession::poll(world);
+        // Establish a real revision gap. A delta preceding an absent baseline
+        // now waits for its reliable snapshot instead of forcing a repair.
+        voxel_world::RemoteChunks(world).install_snapshot(
+            voxel_chunk::ChunkPos::default(),
+            voxel_world::ChunkRevision(0),
+            std::sync::Arc::new(voxel_chunk::Chunk::Uniform(
+                voxel_block::BlockId::AIR,
+            )),
+        );
         for slot in 0..=512_u16 {
             world.write_message(RemoteBlockAction::SelectHotbar {
                 slot: (slot % 9) as u8,

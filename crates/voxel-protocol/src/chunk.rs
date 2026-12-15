@@ -11,6 +11,10 @@ use voxel_chunk::{Chunk, PaletteSnapshot, VisualStorage};
 /// Two palette headers and an overlay count plus at most four bytes per overlay.
 pub const MAX_UNCOMPRESSED_CHUNK_BYTES: usize = 6 + 8 * Chunk::VOLUME;
 
+/// Maximum queued revision suffix on both sides of a baseline transfer.
+/// The next revision requests a full snapshot instead of unbounded buffering.
+pub const MAX_PENDING_DELTAS: usize = 128;
+
 /// Baseline for one chunk in a particular subscription.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TypedBuilder)]
 pub struct ChunkSnapshot {

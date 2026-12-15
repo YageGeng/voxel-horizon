@@ -225,9 +225,9 @@ MUSHROOMS = {
 }
 # Body, tip and side-growth color of each hanging strand.
 STRANDS = {
-    "Liana": ("#3f7a31", "#7fb34a", "#5f9b3c"),
     "Root": ("#6d4b2f", "#a3805a", None),
-    "EnsnaringVines": ("#2f5a33", "#4d7d3b", "#d9d2a8"),
+    # Keep briar thorns muted and woody so they read as part of the vine, not pale dots.
+    "EnsnaringVines": ("#2f5a33", "#4d7d3b", "#5c5944"),
     "MycelBlue": ("#3f7fd6", "#c4ecff", "#7ec8ff"),
 }
 # Body colors of the reef species, one per variant.
@@ -259,10 +259,13 @@ ORES = {
 }
 # Hanging growth is drawn upright from its anchor, then flipped under the ceiling. wild.py
 # reads this set for the block's ceiling sprites, so placement and drawing always agree.
+# A hive's attachment stub must touch the underside of its support.
 HANGING = {
     "CeilingLanternFlower", "Liana", "Root", "CeilingJungleLeafyPlant", "EnsnaringVines",
-    "MycelBlue", "CeilingLanternPlant", "CeilingMushroom", "Mold",
+    "MycelBlue", "CeilingLanternPlant", "CeilingMushroom", "Mold", "Beehive",
 }
+# A chain's matching end faces support another copy of the same sprite.
+CHAINS = {"Liana"}
 # These species keep their own pigments in every habitat; the rest take the biome's grass
 # tint on their green tissue. Crops, lianas and jungle leaves are tinted like the flowers.
 FIXED = FRONDS.keys() | GEMS.keys() | ORES.keys() | MUSHROOMS.keys() | SAGUAROS.keys() | {
@@ -1046,7 +1049,7 @@ class Plant:
             self.cap(x, z, h, r, top, stalk, speckle, base)
 
     def beehive(self, variant):
-        """A banded papery nest with a dark entrance, standing on a short stub."""
+        """Suspend a banded papery nest from a short woody attachment."""
         paper, band = hexc("#d9a54f"), hexc("#a66f2e")
         h = 3.2 + 0.4 * variant
 
@@ -1055,15 +1058,73 @@ class Plant:
             return band if y % 2 else paper
 
         self.blob((5.5, h + 0.6, 5.5), (2.6, h, 2.6), banded)
-        for y in (2, 3):
-            self.put(5, y, 2, hexc("#3a2414"))
+        # Recess the entrance into the lower bands after flipping the volume.
+        # A dark voxel outside the shell would read as a projecting peg.
+        for y in (4, 5):
+            self.cells.pop((5, y, 3))
+            self.put(5, y, 4, hexc("#3a2414"))
         self.column(5, 5, 0, 1, hexc("#6b4d32"))
 
     # Hanging growth, drawn upright from the ceiling anchor.
 
+    def liana(self, variant):
+        """Bend between matching endpoints so repeated segments share a continuous stem."""
+        # Vertical neighbors share the same pose. Each stem must span the full
+        # cell and return to its own XZ position before the next segment begins.
+        # Break vertical repetition with uneven gaps, mixed leaf sizes, and subtle buds.
+        patterns = (
+            (0, 2, 5, 7),
+            (1, 3, 6, 8),
+            (0, 4, 5, 8),
+            (1, 2, 6, 8),
+            (0, 3, 6, 8),
+        )
+        stem_dark, stem_light = hexc("#305528"), hexc("#4f7d3a")
+        for i, (x, z) in enumerate(self.scatter(1 + variant % 2, 3, SIDE - 4, 4)):
+            dx, dz = DIRECTIONS[(variant * 2 + 3 * i) % 8]
+            # Vary sway start/end heights per stem so stacked blocks avoid a rigid bracket rhythm.
+            sx0 = self.rng.randint(1, 3)
+            sx1 = self.rng.randint(max(sx0 + 3, 6), 9)
+            sz0 = self.rng.randint(2, 5)
+            sz1 = self.rng.randint(max(sz0 + 2, 7), 10)
+            stem = [
+                (x + dx * (sx0 <= y < sx1), y, z + dz * (sz0 <= y < sz1))
+                for y in range(UNITS)
+            ]
+            # Modulate stem tone along its length within the biome-tinted green ramp.
+            phase = self.rng.uniform(0.0, math.tau)
+            self.trail(
+                stem,
+                lambda idx, ph=phase: shade(
+                    mix(stem_dark, stem_light, 0.5 + 0.45 * math.sin(idx * 0.9 + ph)),
+                    self.rng.uniform(0.92, 1.08),
+                ),
+            )
+            nodes = self.rng.choice(patterns)
+            for j, y in enumerate(nodes):
+                # Turn 135 degrees between consecutive nodes so leaves fan out instead of stacking.
+                direction = (variant * 2 + 3 * j + 5 * i) % 8
+                sx, sy, sz = stem[y]
+                if y >= UNITS - 3 or j == len(nodes) - 1:
+                    # Small 1-2 voxel leaflet or bud adds irregular silhouette detail near ends.
+                    lx, lz = DIRECTIONS[direction]
+                    bud_tone = mix(ROOT, TIP, self.rng.uniform(0.32, 0.78))
+                    # Step along one axis first so every leaflet stays face-connected to the stem.
+                    if lx:
+                        self.put(sx + lx, sy, sz, shade(bud_tone, self.rng.uniform(0.84, 1.08)))
+                    if lz:
+                        self.put(sx + lx, sy, sz + lz, shade(bud_tone, self.rng.uniform(0.92, 1.15)))
+                else:
+                    # Arching leaf spray with varied length and occasional broad blade.
+                    max_len = 3 if y >= UNITS - 4 else 4
+                    length = self.rng.randint(2, max_len)
+                    self.leaf(sx, sy, sz, direction, length, broad=(j == 1))
+
     def strands(self, variant):
-        """Hanging vines, roots, thorny tangles or glowing threads."""
+        """Draw single-cell roots, thorny tangles and glowing threads."""
         kind = self.kind
+        thorny = kind == "EnsnaringVines"
+        bends = kind == "Root" or thorny
         body, tip, extra = STRANDS[kind]
         body, tip = hexc(body), hexc(tip)
         extra = extra and hexc(extra)
@@ -1072,7 +1133,7 @@ class Plant:
             dx, dz = DIRECTIONS[(i * 3 + variant) % 8]
             points = []
             for y in range(length):
-                if kind in ("Root", "EnsnaringVines") and y % 3 == 2:
+                if bends and y % 3 == 2:
                     x, z = x + dx, z + dz
                 elif kind == "MycelBlue" and y % 4 == 3:
                     x, z = x - dx, z + dz
@@ -1084,10 +1145,9 @@ class Plant:
                 if kind == "Root" and y < 2:
                     self.put(x + 1, y, z, shade(body, 0.9))
                 if extra and y % 2 == 1 and y < length - 1:
-                    # Leaf pairs on lianas, thorns on ensnaring vines, side threads on mycelium.
-                    self.put(x + side_x, y, z + side_z, extra)
-                    if kind == "Liana":
-                        self.put(x - side_x, y, z - side_z, shade(extra, 0.9))
+                    # Thorns on ensnaring vines and side threads on mycelium.
+                    thorn = shade(extra, self.rng.uniform(0.88, 1.06)) if thorny else extra
+                    self.put(x + side_x, y, z + side_z, thorn)
             if kind == "MycelBlue":
                 self.put(x, length, z, hexc("#e8fbff"))
 
@@ -1301,6 +1361,7 @@ HABITS = {
     "Apple": Plant.apples,
     "Pumpkin": Plant.pumpkin,
     "Beehive": Plant.beehive,
+    "Liana": Plant.liana,
     "CeilingJungleLeafyPlant": Plant.hanging_leaves,
     "Mold": Plant.mold,
     "StonyCoral": Plant.stony_coral,

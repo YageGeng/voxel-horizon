@@ -1,8 +1,11 @@
 // Forward, depth and shadow passes must sample the same side of a cutout edge.
 struct VoxelOutput {
     @builtin(position) position: vec4<f32>,
+    // The outer ring shares its radius and solid-face flag across both camera passes.
+    @if(MAY_DISCARD && !VOXEL_PLANT)
+    @location(10) @interpolate(flat) horizon: vec2<f32>,
     // Prepass motion vectors compare this frame's and last frame's world positions.
-    @if(!PREPASS_PIPELINE || MOTION_VECTOR_PREPASS)
+    @if(!PREPASS_PIPELINE || MOTION_VECTOR_PREPASS || MAY_DISCARD)
     @location(0) world_position: vec4<f32>,
     @if(!PREPASS_PIPELINE)
     @location(1) world_normal: vec3<f32>,
@@ -28,4 +31,9 @@ struct VoxelOutput {
     // that do not glow. Constant over a face.
     @if(!PREPASS_PIPELINE && VOXEL_EMISSION)
     @location(8) @interpolate(flat) emission: u32,
+    // Reserve independent water locations so a masked blend can also carry the horizon.
+    @if(!PREPASS_PIPELINE && VOXEL_BLEND)
+    @location(12) current: vec4<f32>,
+    @if(!PREPASS_PIPELINE && VOXEL_BLEND)
+    @location(13) @interpolate(flat) still_layer: i32,
 }

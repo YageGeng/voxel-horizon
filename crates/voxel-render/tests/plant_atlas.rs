@@ -149,6 +149,14 @@ impl Grid<'_> {
     }
 }
 
+/// Physical attachment rules resolved from the shipped block, independent of sprite names.
+#[derive(Clone, Copy)]
+enum Mount {
+    Floor,
+    Ceiling,
+    Chain,
+}
+
 /// Verify all levels of a model and return its physical height in model cells.
 fn check_model(
     name: &str,
@@ -156,7 +164,7 @@ fn check_model(
     pixels: &[[u8; 4]],
     shape: [u8; 6],
     snowy: bool,
-    hanging: bool,
+    mount: Mount,
 ) -> usize {
     let mut end = 2 * layout::SIDES.len();
     let mut near = 0.;
@@ -180,7 +188,22 @@ fn check_model(
         let cells = pixels.get(start..end).expect("grid fits a row");
         let grid = Grid { cells, side };
         assert!(cells.iter().any(|p| p[3] > 0));
-        assert!(rooted(cells, side, hanging), "{name} row {row} LOD {lod}");
+        assert!(
+            rooted(cells, side, !matches!(mount, Mount::Floor)),
+            "{name} row {row} LOD {lod}"
+        );
+        // Every species declared in chain_sprites must join its next copy at each LOD.
+        if matches!(mount, Mount::Chain) {
+            assert!((original as f32 - layout::UNITS).abs() < f32::EPSILON);
+            let top = cells
+                .chunks_exact(side * side)
+                .next_back()
+                .expect("top plane");
+            assert!(
+                top.iter().zip(cells).any(|(a, b)| a[3] != 0 && b[3] != 0),
+                "disconnected {name} row {row} LOD {lod}"
+            );
+        }
         let [low, high, scale, base] =
             *pixels.get(lod + layout::SIDES.len()).expect("bounds");
         let bounds = grid.bounds();
@@ -270,14 +293,20 @@ fn every_plant_has_a_bounded_colored_volume_at_every_distance() {
         }
         let Some(plant) = state.plant else { continue };
         // Ceiling species hang from the underside of their holder and root at the top.
-        let hanging = matches!(reg.support(id), Some((Face::Up, _)));
+        let mount = match reg.support(id) {
+            Some((Face::Up, _)) if reg.is_supported(id, |_| Some(id)) => {
+                Mount::Chain
+            },
+            Some((Face::Up, _)) => Mount::Ceiling,
+            _ => Mount::Floor,
+        };
         for (snowy, set) in [(false, Some(plant.normal)), (true, plant.snow)] {
             let Some(set) = set else { continue };
             for row in set.rows() {
                 assert!(rows.insert(row), "{name} reused atlas row {row}");
                 let pixels = &data[row * width..(row + 1) * width];
                 let original =
-                    check_model(name, row, pixels, shapes[row], snowy, hanging);
+                    check_model(name, row, pixels, shapes[row], snowy, mount);
                 if !snowy
                     && let Some(j) = ["ShortGrass", "MediumGrass", "LongGrass"]
                         .iter()

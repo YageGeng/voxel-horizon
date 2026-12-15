@@ -227,6 +227,12 @@ pub enum ControlS2C {
     ContainerClosed {
         generation: u64,
     },
+    /// Replace one chunk on the ordered control stream. An empty list removes its silhouette.
+    Landmark {
+        epoch: ChunkEpoch,
+        pos: [i32; 3],
+        cells: Vec<voxel_chunk::LandmarkCell>,
+    },
 }
 
 /// Reason a server declined the handshake.

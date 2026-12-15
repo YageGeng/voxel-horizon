@@ -19,8 +19,8 @@ use voxel_core::{DayTime, GameState};
 pub use classic::ClassicView;
 pub use environment::{
     BorderFog, CameraEnvironment, CameraPose, DayTimeVisuals, Daylight,
-    EyeAdaptation, FogBuffer, FogSettings, HeightLayer, SkyFrame, SkyLight,
-    TerrainFog, WeatherFrame,
+    EyeAdaptation, FogBuffer, FogSettings, ForecastCache, HeightLayer,
+    SkyFrame, SkyLight, TerrainFog, WeatherFrame, WeatherMap,
 };
 pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
@@ -44,6 +44,7 @@ pub use options::{
     WaterReflections,
 };
 pub use pipeline::{LightShafts, ScaledFrame};
+pub use terrain_map::upload::ImageLayer;
 pub use terrain_map::{BiomeMap, BiomeWindow, HeightMap, HeightPatch};
 pub use water::{
     WaterCaustics, WaterGpu, WaterPixelEstimates, WaterRegion,
@@ -110,7 +111,19 @@ impl Plugin for VoxelRenderPlugin {
         .init_resource::<DayTime>()
         .init_resource::<SkyFrame>()
         .init_resource::<WeatherFrame>()
+        // Stable GPU bindings survive world exit. Only scenes publish a ForecastCache.
+        .init_resource::<WeatherMap>()
+        .add_message::<ImageLayer>()
         .configure_sets(PostUpdate, RenderSet::Weather.after(RenderSet::Sky))
+        // Upload the texture and its origin in the same extraction frame, including
+        // standalone renderers that initialize materials without a gameplay state.
+        .add_systems(
+            PostUpdate,
+            environment::WeatherUpload::follow
+                .after(RenderSet::Weather)
+                .before(bevy::asset::AssetEventSystems)
+                .run_if(resource_exists::<ForecastCache>),
+        )
         .add_systems(
             OnEnter(GameState::InGame),
             (

@@ -24,9 +24,11 @@ pub use drops::{
     DropPlayback, DroppedItemPlugin, ItemModels, ItemPose, ItemRenderer,
     ItemVisual, LightFrom,
 };
+// World-space water effects follow the same active anchor as visible terrain.
+pub use eye::RenderAnchor;
 pub use horizon::HorizonCoverage;
 pub use lighting::{ChunkIllumination, LightDemand};
-pub use mesh::{ChunkMeshes, MeshSeq, MeshTask};
+pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, WaterImpacts};
 pub use stats::StreamingQueues;
 pub use translucent::{SortTask, TranslucentQuads};
 pub use visibility::{

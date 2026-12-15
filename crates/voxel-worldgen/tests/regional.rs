@@ -6,7 +6,7 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
-/// TERRAIN_REVISION 9 fixture for the shipped seed. Recheck the lake and spillway
+/// TERRAIN_REVISION 10 fixture for the shipped seed. Recheck the lake and spillway
 /// coordinates when the terrain changes. The outlet must remain one block deep.
 #[test]
 fn lake_has_a_shallow_spillway_above_the_river() {
@@ -25,7 +25,7 @@ fn lake_has_a_shallow_spillway_above_the_river() {
             };
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let neighbor = g.surface_at(x + dx, z + dz);
-                let top = neighbor.water.map_or(neighbor.ground, |(_, y)| y);
+                let top = neighbor.top();
                 if top < level {
                     if (-980..=-965).contains(&x) && (450..=470).contains(&z) {
                         outlets += 1;

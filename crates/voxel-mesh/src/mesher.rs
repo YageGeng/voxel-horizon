@@ -423,6 +423,20 @@ impl FaceEmitter<'_> {
         let block = self.registry.block(state.block);
         let emission = self.registry.emissions().level(id);
         let origin = cell.as_vec3();
+        // One candidate belongs to the receiving cell, irrespective of how
+        // many exposed faces or neighboring chunks also see its falling water.
+        if let Some((offset, side)) = surface.impact() {
+            data.impacts.push(crate::WaterImpact {
+                cell: at,
+                offset,
+                light: LightLevels::new(
+                    self.sky.level(cell + side.normal()),
+                    self.light.map_or(0, |light| {
+                        light.face_level(cell, Some(side), emission)
+                    }),
+                ),
+            });
+        }
         state.for_each_face_group(at, |faces| {
             for face in faces {
                 let Some(quad) = surface.quad(face, block.flow_texture) else {
@@ -430,13 +444,7 @@ impl FaceEmitter<'_> {
                 };
                 // Water carries a current weight instead of corner ambient occlusion.
                 let light = self.light_bits(cell, face.boundary, emission);
-                data.translucent.push_fluid_face(
-                    origin,
-                    quad.surface,
-                    face,
-                    quad.layer,
-                    quad.strength.map(|weight| light | weight),
-                );
+                data.translucent.push_fluid_face(origin, quad, face, light);
             }
         });
         surface.height()
@@ -1196,7 +1204,12 @@ mod tests {
         let stream = water_level(&r, 1);
         let wall = id(&r, "stone");
         let reads = [const { Cell::new(0) }; 6];
-        let sample = |offset| {
+        let diagonals = Cell::new(0);
+        let sample = |offset: IVec3| {
+            // Count only the middle plane, excluding flow-direction checks above or below.
+            if offset.x != 0 && offset.z != 0 && offset.y == 0 {
+                diagonals.set(diagonals.get() + 1);
+            }
             if let Some(face) = Face::from_normal(offset) {
                 let count = &reads[face.index()];
                 count.set(count.get() + 1);
@@ -1213,16 +1226,38 @@ mod tests {
         let surface =
             FluidSurface::new(&r, falling, IVec3::ZERO, neighbors, sample);
         let texture = r.block(state.block).flow_texture;
+        let initial = diagonals.get();
         let mut flowing_top = false;
         state.for_each_face_group(IVec3::ZERO, |faces| {
             for face in faces {
                 if let Some(quad) = surface.quad(face, texture) {
                     flowing_top |=
                         face.cull == Some(Face::Up) && quad.layer.is_some();
+                    if let Some(currents) = quad.currents {
+                        let prior = diagonals.get();
+                        let mut alternative = face.clone();
+                        alternative.texture.base_layer += 1;
+                        let repeated = surface
+                            .quad(&alternative, texture)
+                            .unwrap()
+                            .currents
+                            .unwrap();
+                        for (a, b) in currents.into_iter().zip(repeated) {
+                            assert_eq!(a.velocity, b.velocity);
+                            assert_eq!(a.impact, b.impact);
+                            assert_eq!(a.still_layer + 1, b.still_layer);
+                        }
+                        assert_eq!(
+                            diagonals.get(),
+                            prior,
+                            "reused corner stencil"
+                        );
+                    }
                 }
             }
         });
         assert!(flowing_top);
+        assert!((1..=8).contains(&(diagonals.get() - initial)));
         assert_eq!(reads.map(Cell::into_inner), [1; 6]);
     }
 
@@ -1535,6 +1570,208 @@ mod tests {
             }
         }
         assert_eq!(tops, 3);
+    }
+
+    /// A bend changes direction inside a quad but both sides of a negative
+    /// chunk seam must publish identical velocities and optical weights.
+    #[test]
+    fn turning_stream_shares_velocity_at_both_ends_of_a_chunk_edge() {
+        let r = registry();
+        let left = Arc::new(chunk_with(&[
+            ([30, 3, 4], water_level(&r, 0)),
+            ([31, 3, 4], water_level(&r, 1)),
+            ([31, 3, 5], water_level(&r, 2)),
+            ([31, 3, 6], water_level(&r, 3)),
+        ]));
+        let right = Arc::new(chunk_with(&[
+            ([0, 3, 4], water_level(&r, 2)),
+            ([0, 3, 5], water_level(&r, 3)),
+            ([0, 3, 6], water_level(&r, 3)),
+            ([1, 3, 5], water_level(&r, 4)),
+        ]));
+        let edge =
+            |x, center: &Arc<Chunk>, neighbor: &Arc<Chunk>, side: IVec3| {
+                let mut hood = ChunkNeighborhood::new(Arc::clone(center));
+                hood.insert(side, Arc::clone(neighbor));
+                let output = ChunkMesher {
+                    registry: &r,
+                    neighborhood: &hood,
+                    scratch: &mut MeshScratch::new(),
+                }
+                .build_at(ChunkPos(IVec3::new(x, 0, 0)));
+                let top = quads(&output.translucent)
+                    .into_iter()
+                    .find(|quad| {
+                        quad.iter().all(|v| {
+                            v.position.y > 3.
+                                && (5.0..=6.0).contains(&v.position.z)
+                        }) && quad.iter().any(|v| {
+                            near([v.position.x + (x * 32) as f32], [0.])
+                        })
+                    })
+                    .unwrap();
+                [5., 6.].map(|z| {
+                    let v = top
+                        .iter()
+                        .find(|v| {
+                            near(
+                                [v.position.x + (x * 32) as f32, v.position.z],
+                                [0., z],
+                            )
+                        })
+                        .unwrap();
+                    (v.current.unwrap(), v.light & 3)
+                })
+            };
+        let west = edge(-1, &left, &right, IVec3::X);
+        assert_eq!(west, edge(0, &right, &left, IVec3::NEG_X));
+        assert_ne!(west[0].0.velocity, west[1].0.velocity);
+        assert!(west.iter().all(|(c, _)| !c.impact));
+    }
+
+    /// Successive columns on the lake's diagonal cliff touch along one
+    /// vertical edge. Their lighting must face the air, never the rock.
+    #[test]
+    fn diagonal_curtain_has_one_outward_direction_across_the_fold() {
+        let r = registry();
+        let mut cells = Vec::new();
+        for y in 2..=5 {
+            let level = water_level(&r, if y == 5 { 1 } else { 8 });
+            cells.extend([([5, y, 5], level), ([6, y, 6], level)]);
+            let back = if y == 5 {
+                water_level(&r, 0)
+            } else {
+                id(&r, "stone")
+            };
+            cells.push(([6, y, 5], back));
+        }
+        let water = mesh(&r, &cells).translucent;
+        let crease: Vec<_> = water
+            .decoded()
+            .filter(|v| near(v.position.to_array(), [6., 3., 6.]))
+            .map(|v| v.current.unwrap())
+            .collect();
+        assert_eq!(crease.len(), 4);
+        assert!(crease.iter().all(|v| v == &crease[0]));
+        let flow = crease[0].velocity;
+        assert!(flow.x < -0.6 && flow.z > 0.6 && flow.y < -0.95, "{flow}");
+        // The low lip corner is shared by its top and both walls, with no
+        // false pocket of still water where the outlet hangs over open air.
+        let lip: Vec<_> = water
+            .decoded()
+            .filter(|v| {
+                v.position.y > 5.
+                    && near([v.position.x, v.position.z], [5., 6.])
+            })
+            .map(|v| v.current.unwrap())
+            .collect();
+        assert_eq!(lip.len(), 3);
+        assert!(
+            lip.iter()
+                .all(|v| v == &lip[0] && v.velocity.y < -0.6 && !v.impact)
+        );
+    }
+
+    /// The receiver owns the emitter even when the column and all visible
+    /// foam lie in other chunks. Removing the column restores a quiet pool.
+    #[test]
+    fn pool_owns_one_landing_across_both_vertical_and_horizontal_seams() {
+        let r = registry();
+        let pool = water_level(&r, 0);
+        let falling = water_level(&r, 8);
+        let receiver = Arc::new(chunk_with(&[([31, 31, 5], pool)]));
+        let surface =
+            Arc::new(chunk_with(&[([0, 31, 5], pool), ([1, 31, 5], pool)]));
+        let column = Arc::new(chunk_with(&[
+            ([31, 0, 5], falling),
+            ([31, 1, 5], falling),
+        ]));
+        let mut left = ChunkNeighborhood::new(Arc::clone(&receiver));
+        left.insert(IVec3::X, Arc::clone(&surface));
+        let mut right = ChunkNeighborhood::new(surface);
+        right.insert(IVec3::NEG_X, Arc::clone(&receiver));
+        let mut above = ChunkNeighborhood::new(Arc::clone(&column));
+        above.insert(IVec3::NEG_Y, receiver);
+        for running in [true, false] {
+            let upper = if running {
+                Arc::clone(&column)
+            } else {
+                Arc::new(Chunk::Uniform(BlockId::AIR))
+            };
+            left.insert(IVec3::Y, Arc::clone(&upper));
+            right.insert(IVec3::Y - IVec3::X, upper);
+            let wet = mesh_hood(&r, &left);
+            let edge = mesh_hood(&r, &right);
+            assert_eq!(wet.impacts.len(), usize::from(running));
+            assert!(edge.impacts.is_empty());
+            if running {
+                assert!(mesh_hood(&r, &above).impacts.is_empty());
+                assert_eq!(wet.impacts[0].cell, IVec3::new(31, 31, 5));
+                assert!(wet.impacts[0].offset.x > 0.5);
+            }
+            let foam: Vec<_> = edge
+                .translucent
+                .decoded()
+                .filter(|v| v.current.is_some_and(|c| c.impact))
+                .collect();
+            assert_eq!(!foam.is_empty(), running);
+            assert!(
+                foam.iter()
+                    .all(|v| near([v.position.x, v.position.y], [0., 32.]))
+            );
+        }
+    }
+
+    /// Only a supported falling stream splashes on dry ground. A dangling
+    /// column, ordinary vertical source stack and flat lake must stay quiet.
+    #[test]
+    fn ground_spray_requires_an_actual_landing() {
+        let r = registry();
+        let stone = id(&r, "stone");
+        let pool = water_level(&r, 0);
+        for (top, bottom, support, count) in
+            [(1, 8, stone, 1), (8, 8, BlockId::AIR, 0), (0, 0, stone, 0)]
+        {
+            let m = mesh(
+                &r,
+                &[
+                    ([4, 6, 4], water_level(&r, top)),
+                    ([4, 5, 4], water_level(&r, bottom)),
+                    ([4, 4, 4], support),
+                ],
+            );
+            assert_eq!(m.impacts.len(), count);
+            // An isolated first contact already churns at the floor, even
+            // before the next scheduled tick can spread water onto the bed.
+            let wet_edge = m.translucent.decoded().any(|v| {
+                near([v.position.y], [5.])
+                    && v.current.is_some_and(|c| c.impact)
+            });
+            assert_eq!(wet_edge, count == 1);
+        }
+        // A lip may cover a one-cell notch beside the real descending
+        // column. Its concealed solid contact must not spray above the lake.
+        let notch = mesh(
+            &r,
+            &[
+                ([4, 6, 4], water_level(&r, 1)),
+                ([4, 5, 4], water_level(&r, 8)),
+                ([4, 4, 4], stone),
+                ([3, 5, 4], stone),
+                ([4, 5, 3], stone),
+                ([4, 5, 5], stone),
+                ([5, 5, 4], water_level(&r, 8)),
+                ([5, 6, 4], water_level(&r, 1)),
+            ],
+        );
+        assert!(notch.impacts.is_empty());
+        let m = mesh(&r, &[([3, 1, 4], pool), ([4, 1, 4], pool)]);
+        assert!(m.impacts.is_empty());
+        assert!(
+            m.translucent
+                .decoded()
+                .all(|v| !v.current.is_some_and(|c| c.impact))
+        );
     }
 
     /// A low opaque slab hides a shallow side but must leave a taller or raised side visible.

@@ -86,11 +86,21 @@ impl TerrainGenerator {
         (sample.terrain, sample.biome)
     }
 
-    /// Sample the natural skyline in 256-block tile coordinates. Out-of-world
-    /// origins have no tile. This never fills the near-field chunk cache.
+    /// Sample a 256-block skyline tile at the requested resolution without
+    /// filling the near-field chunk cache. Out-of-world origins have no tile.
     #[must_use]
-    pub fn distant_tile(&self, key: glam::IVec2) -> Option<crate::DistantTile> {
-        self.0.distant_tile(key)
+    pub fn sample_horizon(
+        &self,
+        key: glam::IVec2,
+        resolution: crate::DistantResolution,
+    ) -> Option<crate::DistantTile> {
+        self.0.distant_tile(key, resolution)
+    }
+
+    /// Return the compiled, repeating band sequence indexed by signed world height.
+    #[must_use]
+    pub fn strata(&self) -> &[voxel_block::BlockId] {
+        self.0.strata()
     }
 
     /// Read an already sampled stack without starting work on a presentation or simulation thread.

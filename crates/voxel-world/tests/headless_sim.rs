@@ -17,6 +17,8 @@ use voxel_world::{
     VoxelWorldPlugin, WorldSave,
 };
 
+include!("../../voxel-worldgen/tests/fixtures/canopy.rs");
+
 /// Creates a world with no asset server, graphics resources or client systems.
 fn headless_app() -> App {
     let mut app = App::new();
@@ -98,6 +100,20 @@ fn streaming_keeps_the_union_of_active_anchors() {
 /// A private save directory, removed after the test.
 struct SaveFolder(PathBuf);
 
+impl SaveFolder {
+    /// Claim a fresh directory before opening the save so cleanup can only touch our fixture.
+    fn new() -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock after Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir()
+            .join(format!("voxel-headless-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&path).expect("unique test save");
+        Self(path)
+    }
+}
+
 impl Drop for SaveFolder {
     /// Removes files even when a test assertion fails.
     fn drop(&mut self) {
@@ -108,15 +124,7 @@ impl Drop for SaveFolder {
 /// A committed edit emits the exact new block and revision, and survives reopening the world.
 #[test]
 fn committed_delta_persists_in_a_fresh_app() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let pid = std::process::id();
-    let folder = SaveFolder(
-        std::env::temp_dir()
-            .join(format!("voxel-headless-save-{pid}-{unique}")),
-    );
+    let folder = SaveFolder::new();
     let cell = IVec3::new(322, 240, 2);
     let (pos, local) = ChunkPos::from_world(cell);
     let mut app = headless_app();
@@ -270,9 +278,7 @@ fn checkpoint_retains_only_referenced_files() {
     let app = headless_app();
     let blocks = Arc::clone(&app.world().resource::<Blocks>().0);
     let level = Level::builder().name("Generation".into()).seed(7).build();
-    let dir = SaveFolder(
-        std::env::temp_dir().join(format!("voxel-cow-{}", std::process::id())),
-    );
+    let dir = SaveFolder::new();
     let mut save =
         WorldSave::create(dir.0.clone(), &level, Arc::clone(&blocks))
             .expect("create");
@@ -356,10 +362,7 @@ fn teleport_reclaims_in_batches_and_rechecks_the_return_view() {
             old.push((pos, id));
         }
     }
-    app.world_mut()
-        .get_mut::<Transform>(anchor)
-        .unwrap()
-        .translation = Vec3::X * 32000.;
+    move_eye(&mut app, anchor, Vec3::X * 32000.);
     app.update();
     let chunks = &app.world().resource::<ChunkMap>().0;
     assert!(
@@ -376,10 +379,7 @@ fn teleport_reclaims_in_batches_and_rechecks_the_return_view() {
     );
     let &(returned, id) =
         old.iter().find(|(p, _)| chunks.contains_key(p)).unwrap();
-    app.world_mut()
-        .get_mut::<Transform>(anchor)
-        .unwrap()
-        .translation = returned.origin().as_vec3();
+    move_eye(&mut app, anchor, returned.origin().as_vec3());
     for _ in 0..16 {
         app.update();
     }
@@ -510,6 +510,25 @@ fn mixed_views_deduplicate_overlap_and_track_radius_changes() {
     }
 }
 
+/// Count drops by item across stacks, independent of how the drop simulation merged them.
+fn dropped(world: &mut World, item: voxel_inventory::Item) -> u32 {
+    world
+        .query::<&voxel_world::DroppedItem>()
+        .iter(world)
+        .map(|drop| drop.stack())
+        .filter(|stack| stack.item == item)
+        .map(|stack| u32::from(stack.count))
+        .sum()
+}
+
+/// Move the existing anchor without creating another streaming subscription.
+fn move_eye(app: &mut App, eye: Entity, position: Vec3) {
+    app.world_mut()
+        .get_mut::<Transform>(eye)
+        .expect("view anchor")
+        .translation = position;
+}
+
 /// Removing a grass block at a chunk seam must drop the actual flower exactly once.
 #[test]
 fn breaking_a_holder_drops_the_supported_species_across_chunks() {
@@ -563,13 +582,10 @@ fn breaking_a_holder_drops_the_supported_species_across_chunks() {
         .single(world)
         .unwrap();
     let away = holder + IVec3::X * 512;
-    world.get_mut::<Transform>(anchor).unwrap().translation = away.as_vec3();
+    move_eye(&mut app, anchor, away.as_vec3());
     await_chunks(&mut app, &[ChunkPos::from_world(away).0]);
     assert!(!app.world().resource::<ChunkMap>().0.contains_key(&above));
-    app.world_mut()
-        .get_mut::<Transform>(anchor)
-        .unwrap()
-        .translation = holder.as_vec3();
+    move_eye(&mut app, anchor, holder.as_vec3());
     await_chunks(&mut app, &[above, ChunkPos::from_world(holder).0]);
     let world = app.world_mut();
     world
@@ -578,14 +594,148 @@ fn breaking_a_holder_drops_the_supported_species_across_chunks() {
             terrain.set_block(plant + IVec3::X, grass).unwrap();
         })
         .unwrap();
-    assert_eq!(
-        world
-            .query::<&DroppedItem>()
-            .iter(world)
-            .map(|d| u32::from(d.stack().count))
-            .sum::<u32>(),
-        1
+    assert_eq!(dropped(world, expected), 1);
+    // A wrong species must still fail the original single-stack check.
+    assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 1);
+}
+
+/// Only lianas can extend a liana. Cutting a link or its leaf must detach exactly
+/// the remaining dependents, even when the lower half is in another chunk.
+#[test]
+fn canopy_attachments_break_downward_across_a_chunk_seam() {
+    use voxel_world::{EditError, ReadVoxels};
+    let mut app = headless_app();
+    let leaf = IVec3::new(4, 225, -3);
+    let hive = leaf + IVec3::X;
+    app.world_mut()
+        .spawn((StreamingAnchor, Transform::from_translation(leaf.as_vec3())));
+    await_chunks(
+        &mut app,
+        &[leaf, leaf - 3 * IVec3::Y].map(|p| ChunkPos::from_world(p).0),
     );
+    let world = app.world_mut();
+    let registry = &world.resource::<Blocks>().0;
+    let state =
+        |name| registry.default_state(registry.block_by_name(name).unwrap());
+    let leaves = state("oak_leaves");
+    let [liana, nest] = ["Liana", "Beehive"].map(|name| {
+        registry
+            .with_property(state("veloren_flora"), "source_sprite", name)
+            .unwrap()
+    });
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            for holder in [leaf, hive] {
+                terrain.set_block(holder, leaves).unwrap();
+            }
+            terrain.set_block(hive - IVec3::Y, nest).unwrap();
+            terrain.set_block(leaf - IVec3::Y, liana).unwrap();
+            // Neither another hive nor a vine can treat a non-solid hive as a ceiling.
+            for (at, sprite) in [(hive, nest), (hive, liana), (leaf, nest)] {
+                assert!(matches!(
+                    terrain.set_block(at - 2 * IVec3::Y, sprite),
+                    Err(EditError::Unsupported(_))
+                ));
+            }
+            for depth in [2, 3] {
+                terrain.set_block(leaf - depth * IVec3::Y, liana).unwrap();
+            }
+            terrain
+                .set_block(leaf - 2 * IVec3::Y, BlockId::AIR)
+                .unwrap();
+            assert_eq!(terrain.block(leaf - IVec3::Y), Some(liana));
+            assert_eq!(terrain.block(leaf - 3 * IVec3::Y), Some(BlockId::AIR));
+            terrain.set_block(leaf - 2 * IVec3::Y, liana).unwrap();
+            for holder in [leaf, hive] {
+                terrain.set_block(holder, BlockId::AIR).unwrap();
+                for depth in [1, 2] {
+                    assert_eq!(
+                        terrain.block(holder - depth * IVec3::Y),
+                        Some(BlockId::AIR)
+                    );
+                }
+            }
+        })
+        .unwrap();
+    for (id, count) in [(liana, 3), (nest, 1)] {
+        let item = world
+            .resource::<voxel_assets::Items>()
+            .0
+            .block_drop(id)
+            .unwrap();
+        assert_eq!(dropped(world, item), count);
+    }
+}
+
+/// TERRAIN_REVISION 10. An edited canopy can load before its untouched lower slice. Rejoining the
+/// two must detach the original four-link vine and preserve the ground plant.
+#[test]
+fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
+    use voxel_world::{ChunkCoord, ReadVoxels};
+    use voxel_worldgen::TerrainGenerator;
+    let mut app = headless_app();
+    app.update();
+    let registry = Arc::clone(&app.world().resource::<Blocks>().0);
+    // Use the shipped settings rather than the flat streaming fixture.
+    let rules = ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .unwrap();
+    let generator = TerrainGenerator::new(
+        serde_json::from_str(&rules.worldgen.0).unwrap(),
+        &registry,
+    )
+    .unwrap();
+    let leaf = LIANA_TOP + IVec3::Y;
+    let (upper, at) = ChunkPos::from_world(leaf);
+    let (lower, first) = ChunkPos::from_world(leaf - IVec3::Y);
+    assert_ne!(upper, lower);
+    let crown = generator.generate(upper);
+    let vine = generator.generate(lower);
+    let liana = vine.get(first);
+    assert_eq!(
+        registry.block_of(crown.get(at)).name.path(),
+        "mangrove_leaves"
+    );
+    assert_eq!(registry.property(liana, "source_sprite"), Some("Liana"));
+    let load = |app: &mut App, pos, chunk| {
+        let world = app.world_mut();
+        let entity = world
+            .spawn((ChunkCoord(pos), ChunkData(Arc::new(chunk))))
+            .id();
+        world.resource_mut::<ChunkMap>().0.insert(pos, entity);
+        app.update();
+    };
+    load(&mut app, upper, crown);
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(leaf, BlockId::AIR).unwrap();
+        })
+        .unwrap();
+    load(&mut app, lower, vine);
+    let world = app.world_mut();
+    world
+        .run_system_once(move |terrain: VoxelWorld<'_, '_>| {
+            for depth in 1..=4 {
+                assert_eq!(
+                    terrain.block(leaf - depth * IVec3::Y),
+                    Some(BlockId::AIR)
+                );
+            }
+            assert!(
+                registry
+                    .state(terrain.block(leaf - 5 * IVec3::Y).unwrap())
+                    .plant
+                    .is_some()
+            );
+        })
+        .unwrap();
+    let item = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(liana)
+        .unwrap();
+    assert_eq!(dropped(world, item), 4);
 }
 
 /// A single edit can break support on opposite sides. Only the aquatic sprite
@@ -747,4 +897,173 @@ fn saved_stacks_require_the_species_name() {
         let stack = names.load(&saved).unwrap();
         assert_eq!(names.save(stack), Some(saved));
     }
+}
+
+/// Pump asynchronous landmark surveys until the observed authoritative revision is installed.
+fn await_landmark(
+    app: &mut App,
+    pos: ChunkPos,
+    solid_count: u32,
+    lamp_count: u32,
+) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        app.update();
+        let landmarks = app.world().resource::<voxel_world::Landmarks>();
+        let cells = landmarks
+            .chunks()
+            .get(&pos)
+            .map_or(&[][..], |chunk| chunk.cells.as_ref());
+        let solids: u32 =
+            cells.iter().map(|cell| cell.solids.bits.count_ones()).sum();
+        let lamps: u32 =
+            cells.iter().map(|cell| cell.lights.bits.count_ones()).sum();
+        // An empty index can mean a survey has not finished yet.
+        if (solids, lamps) == (solid_count, lamp_count)
+            && app
+                .world()
+                .resource::<voxel_world::LandmarkJobs>()
+                .is_idle()
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "landmark at {pos:?} has {solids} blocks, {lamps} lights"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// A far-only restart must see the saved tower, then forget a demolition even
+/// when another survey completed between the two edits and the reload.
+#[test]
+fn landmarks_follow_live_edits_unload_and_distant_save_recovery() {
+    let folder = SaveFolder::new();
+    let cell = IVec3::new(-321, 240, 3);
+    let (pos, _) = ChunkPos::from_world(cell);
+    let mut app = headless_app();
+    let registry = Arc::clone(&app.world().resource::<Blocks>().0);
+    let stone =
+        registry.default_state(registry.block_by_name("stone").unwrap());
+    let lamp = registry.default_state(registry.block_by_name("lamp").unwrap());
+    let level = Level::builder().name("landmark".into()).seed(7).build();
+    app.insert_resource(
+        WorldSave::create(folder.0.clone(), &level, Arc::clone(&registry))
+            .unwrap(),
+    );
+    let eye = app
+        .world_mut()
+        .spawn((StreamingAnchor, Transform::from_translation(cell.as_vec3())))
+        .id();
+    await_chunks(&mut app, &[pos]);
+    let edit = |app: &mut App, first, second| {
+        app.world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, first).unwrap();
+                world.set_block(cell + IVec3::Y, second).unwrap();
+            })
+            .unwrap();
+    };
+    edit(&mut app, stone, lamp);
+    await_landmark(&mut app, pos, 2, 1);
+    // Invalidate an in-flight write before polling its result.
+    edit(&mut app, lamp, lamp);
+    app.update();
+    edit(&mut app, stone, stone);
+    await_landmark(&mut app, pos, 2, 0);
+    edit(&mut app, stone, lamp);
+    // Eviction and saving may happen before the live edit reader first observes the change.
+    move_eye(&mut app, eye, Vec3::ZERO);
+    await_landmark(&mut app, pos, 2, 1);
+    assert!(!app.world().resource::<ChunkMap>().0.contains_key(&pos));
+    app.world_mut().trigger(SaveWorld { wait: true });
+    app.world_mut().flush();
+    drop(app);
+
+    let reopen = || {
+        let mut app = headless_app();
+        app.insert_resource(
+            WorldSave::open(folder.0.clone(), Arc::clone(&registry)).unwrap(),
+        );
+        let anchor = app
+            .world_mut()
+            .spawn((StreamingAnchor, Transform::IDENTITY))
+            .id();
+        (app, anchor)
+    };
+    let (mut restored, eye) = reopen();
+    await_landmark(&mut restored, pos, 2, 1);
+    assert!(!restored.world().resource::<ChunkMap>().0.contains_key(&pos));
+    // A long trip releases the active summary, then restores it from disk
+    // before the camera can enter the full-resolution subscription again.
+    move_eye(&mut restored, eye, Vec3::X * 4096.);
+    await_landmark(&mut restored, pos, 0, 0);
+    move_eye(&mut restored, eye, Vec3::ZERO);
+    await_landmark(&mut restored, pos, 2, 1);
+    assert!(!restored.world().resource::<ChunkMap>().0.contains_key(&pos));
+    move_eye(&mut restored, eye, cell.as_vec3());
+    await_chunks(&mut restored, &[pos]);
+    edit(&mut restored, BlockId::AIR, BlockId::AIR);
+    await_landmark(&mut restored, pos, 0, 0);
+    // A second saved lamp proves that the reopened survey window is active.
+    let adjacent = cell + IVec3::X * 32;
+    let marker = ChunkPos::from_world(adjacent).0;
+    await_chunks(&mut restored, &[marker]);
+    restored
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(adjacent, lamp).unwrap();
+        })
+        .unwrap();
+    restored.world_mut().trigger(SaveWorld { wait: true });
+    restored.world_mut().flush();
+    drop(restored);
+    let (mut last, _) = reopen();
+    await_landmark(&mut last, marker, 1, 1);
+    // Wait for the demolished position as well as the positive marker.
+    await_landmark(&mut last, pos, 0, 0);
+    assert!(
+        !last
+            .world()
+            .resource::<voxel_world::Landmarks>()
+            .chunks()
+            .contains_key(&pos)
+    );
+}
+
+/// Mining or changing underground stone must not create a marker above the real surface.
+#[test]
+fn underground_landmark_candidates_stay_hidden() {
+    let mut app = headless_app();
+    let registry = Arc::clone(&app.world().resource::<Blocks>().0);
+    let lamp = registry.default_state(registry.block_by_name("lamp").unwrap());
+    let mut cell = IVec3::new(-19, 0, -7);
+    app.world_mut()
+        .spawn((StreamingAnchor, Transform::from_translation(cell.as_vec3())));
+    app.update();
+    cell.y = app
+        .world()
+        .resource::<voxel_world::Generator>()
+        .surface_at(cell.x, cell.z)
+        .ground;
+    let high = cell + IVec3::Y;
+    let (pos, _) = ChunkPos::from_world(high);
+    await_chunks(&mut app, &[pos, ChunkPos::from_world(cell).0]);
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(cell, lamp).unwrap();
+            world.set_block(high, lamp).unwrap();
+        })
+        .unwrap();
+    await_landmark(&mut app, pos, 1, 1);
+    let cells =
+        &app.world().resource::<voxel_world::Landmarks>().chunks()[&pos];
+    let lamps: Vec<_> = cells
+        .cells
+        .iter()
+        .flat_map(|c| c.light_positions())
+        .map(|p| p + pos.origin())
+        .collect();
+    assert_eq!(lamps, [high]);
 }

@@ -13,6 +13,7 @@ use voxel_assets::Blocks;
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, SkyNeighborhood};
 use voxel_mesh::{
     CellLights, ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch,
+    WaterImpact,
 };
 use voxel_render::{
     FaceDirections, IntoPlantMesh, MeshBuffersExt, SortableMesh, TerrainFaces,
@@ -39,6 +40,11 @@ pub struct MeshTask {
     /// The running task.
     pub task: Task<TaskOutcome<BuiltMeshes>>,
 }
+
+/// Sparse landing sites from the same accepted revision as the visible water.
+/// Flat lakes carry no component, so the spray budget never scans their cells.
+#[derive(Component, Debug)]
+pub struct WaterImpacts(pub Vec<WaterImpact>);
 
 /// A chunk's finished meshes, assembled and compressed on a worker.
 #[derive(Debug, typed_builder::TypedBuilder)]
@@ -74,6 +80,9 @@ pub struct BuiltMeshes {
     /// Optical volumes generated from the same snapshot as the visible faces.
     #[builder(default)]
     pub water: Option<WaterRegion>,
+    /// Active waterfalls, owned by their receiving chunk until the next swap.
+    #[builder(default)]
+    pub impacts: Option<WaterImpacts>,
 }
 
 impl BuiltMeshes {
@@ -97,6 +106,7 @@ impl BuiltMeshes {
             plants,
             translucent,
             water,
+            impacts,
         } = data;
         let (translucent, quads) = if translucent.is_empty() {
             (None, None)
@@ -121,6 +131,7 @@ impl BuiltMeshes {
             .plants(plants.into_plant_mesh())
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
+            .impacts((!impacts.is_empty()).then_some(WaterImpacts(impacts)))
             .build();
         built.solid_faces = solid_faces;
         built.cutout_faces = cutout_faces;
@@ -426,6 +437,12 @@ impl MeshAssets<'_, '_> {
             chunk.insert(water);
         } else {
             chunk.remove::<WaterRegion>();
+        }
+        // Removing the last column must retire its spray even if the pool remains.
+        if let Some(impacts) = built.impacts {
+            chunk.insert(impacts);
+        } else {
+            chunk.remove::<WaterImpacts>();
         }
         // Sorts started before this mesh carry its predecessor's quads;
         // dropping them cancels the tasks so they cannot overwrite it.

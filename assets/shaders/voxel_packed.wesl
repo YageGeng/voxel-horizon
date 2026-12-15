@@ -40,6 +40,9 @@ struct Unpacked {
     color: vec4<f32>,
     // `BiomeTint` code of the paint; zero keeps `color`.
     biome: u32,
+    // Velocity and landing mask. A positive layer identifies a streamed current.
+    current: vec4<f32>,
+    still_layer: u32,
 }
 
 // Reads `count` bits starting at bit `offset` of the 128-bit stream; fields may straddle two words.
@@ -82,7 +85,8 @@ fn unpack(vertex: VoxelInput) -> Unpacked {
             let shade = f32(mode & 1u);
             color = vec4<f32>(srgb_to_linear(vertex.color.rgb), face_mode(shade, kind == 5u, vertex.normal.y));
         }
-        return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color, biome);
+        // Editable meshes keep their original geometry and authored UV convention.
+        return Unpacked(vertex.position, vertex.normal, vertex.uv, vertex.uv_b, color, biome, vec4(0.0), 0u);
     }
     @else {
         return decode_words(vertex.packed);
@@ -98,7 +102,19 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
         f32(bits(w, 40u, 20u)),
     ) / 16384.0 - 8.0;
     out.uv = vec2<f32>(f32(bits(w, 60u, 14u)), f32(bits(w, 74u, 14u))) / 256.0;
-    out.normal = face_normal(bits(w, 100u, 3u));
+    var face = bits(w, 100u, 3u);
+    // Face 7 tags integral water corners. The two 14-bit X/Z fractions hold
+    // the still layer, impact flag, actual face, horizontal velocity and pitch.
+    if face == 7u && bits(w, 127u, 1u) != 0u {
+        let data = bits(w, 0u, 14u) | (bits(w, 40u, 14u) << 14u);
+        out.position.x = floor(out.position.x);
+        out.position.z = floor(out.position.z);
+        face = (data >> 13u) & 7u;
+        let xz = (vec2<f32>(vec2(data >> 16u, data >> 20u) & vec2(15u)) - 7.0) / 7.0;
+        out.current = vec4(xz.x, -f32(data >> 24u) / 15.0, xz.y, f32((data >> 12u) & 1u));
+        out.still_layer = (data & 4095u) + 1u;
+    }
+    out.normal = face_normal(face);
 
     // |uv_b.y| = 2 * light levels + AO brightness; the sign marks water and zero selects per-instance light.
     var ao_brightness = array<f32, 4>(AO_MIN, 0.6, 0.8, AO_MAX);

@@ -2,6 +2,7 @@
 mod edits;
 mod interest;
 mod jobs;
+mod landmarks;
 use jobs::ColumnJob;
 
 use crate::{ServerConfig, ServerTransport, sessions::ServerSessions};
@@ -17,12 +18,16 @@ use voxel_net::{ConnectionId, NetError, NetServer};
 use voxel_protocol::*;
 use voxel_world::{
     ChunkData, ChunkEdited, ChunkMap, ChunkPlanner, ChunkRevision,
+    LandmarkWindow, Landmarks,
 };
 
 #[derive(TypedBuilder)]
 pub(crate) struct ChunkReplicator {
     epoch: ChunkEpoch,
     radius: u8,
+    // Horizon interest is session-local and independent of gameplay subscriptions.
+    #[builder(default)]
+    landmarks: landmarks::LandmarkInterest,
     #[builder(default)]
     last_center: Option<IVec2>,
     #[builder(default)]
@@ -46,8 +51,6 @@ pub(crate) struct ChunkReplicator {
 }
 
 impl ChunkReplicator {
-    /// Prevent one slow connection from retaining arbitrarily many old edits.
-    const DELTA_LIMIT: usize = 128;
     /// Bootstrap area plus a bounded set of speculative requests.
     const PENDING_LIMIT: usize = 48;
     /// Limit concurrent compression and leave QUIC streams for actions and avatar data.
@@ -66,6 +69,8 @@ impl ChunkReplicator {
         self.recenter(&mut ctx)?;
         self.refill();
         self.send_edits(&mut ctx)?;
+        // Welcome and removals use the same reliable order as landmark snapshots.
+        self.landmarks.sync(self.epoch, &mut ctx)?;
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -141,6 +146,7 @@ struct ChunkDelivery<'a, 'w, 's> {
     host: &'a mut dyn NetServer,
     conn: ConnectionId,
     map: &'a ChunkMap,
+    landmarks: &'a Landmarks,
     chunks: &'a Loaded<'w, 's>,
 }
 
@@ -177,6 +183,7 @@ pub(crate) struct ChunkSyncContext<'w, 's> {
     config: Res<'w, ServerConfig>,
     edits: MessageReader<'w, 's, ChunkEdited>,
     map: Res<'w, ChunkMap>,
+    landmarks: Res<'w, Landmarks>,
     planner: ResMut<'w, ChunkPlanner>,
     chunks: Loaded<'w, 's>,
     players: Query<'w, 's, &'static crate::ServerPlayer>,
@@ -202,6 +209,8 @@ impl ChunkSyncContext<'_, '_> {
                     .0;
             if !peer.controls.is_empty()
                 || (chunks.last_center == Some(center.0.xz())
+                    // A stationary peer still sees edits made beyond its near radius.
+                    && ctx.landmarks.settled(&chunks.landmarks.0, LandmarkWindow::peer(center.0.xz()))
                     && chunks.pending.is_empty()
                     && chunks.repairs.is_empty()
                     && chunks.deltas.is_empty())
@@ -214,6 +223,7 @@ impl ChunkSyncContext<'_, '_> {
                 .host(ctx.transport.host())
                 .conn(conn)
                 .map(&ctx.map)
+                .landmarks(&ctx.landmarks)
                 .chunks(&ctx.chunks)
                 .build();
             match chunks.sync(delivery) {

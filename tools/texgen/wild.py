@@ -139,8 +139,11 @@ def write(assets):
                 variants["source_sprite=" + sprite] = {"model": f"horizon:block/{icon}"}
     # Hanging species hang from the block above; flora flips their volumes the same way.
     hanging = [sprite for sprite in sprites if sprite in flora.HANGING]
+    # Preserve pack order and only allow ceiling species with matching end faces.
+    chains = [sprite for sprite in hanging if sprite in flora.CHAINS]
     block = {"hardness": 0, "solid": False, "render_layer": "cutout",
-             "behaviors": {"needs_support": True, "ceiling_sprites": hanging},
+             "behaviors": {"needs_support": True, "ceiling_sprites": hanging,
+                           "chain_sprites": chains},
              "properties": {"source_sprite": sprites}, "tints": colors}
     (root / "data/horizon/block/veloren_flora.json").write_text(json.dumps(block, indent=2) + "\n")
     # Serialize the family before adding the meadow-only standalone species.

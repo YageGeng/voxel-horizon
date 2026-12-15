@@ -15,11 +15,14 @@ pub use error::WorldgenError;
 pub use geography::{
     Biome, BiomeColors, BiomePalette, TerrainSurface, WaterBody,
 };
-pub use regional::horizon::{Canopy, DistantPoint, DistantTile, DistantTree};
+pub use regional::horizon::{
+    Canopy, DistantPoint, DistantResolution, DistantTile, DistantTree,
+};
 pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.
-pub const TERRAIN_REVISION: u32 = 9;
+/// Bump when the same seed and rules can produce different natural cells.
+pub const TERRAIN_REVISION: u32 = 10;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

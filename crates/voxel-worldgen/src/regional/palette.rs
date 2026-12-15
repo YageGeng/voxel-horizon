@@ -2,7 +2,9 @@
 use super::{groundcover::Groundcover, trees::Species};
 use crate::{WorldgenConfig, WorldgenError};
 use typed_builder::TypedBuilder;
-use voxel_block::{BlockId, BlockRegistry, ResourceLocation};
+use voxel_block::{
+    BlockId, BlockRegistry, Face, ResourceLocation, SupportType,
+};
 
 /// Resolved states for one species. Frost and growth orientation are local states,
 /// whereas a different species always has its own block and inventory identity.
@@ -35,8 +37,15 @@ pub(super) struct Palette {
     pub water: BlockId,
     trees: [Timber; Species::ALL.len()],
     pub(super) logs: [BlockId; Species::ALL.len()],
+    /// Custom woodland models may lack a sturdy underside even on a natural log.
+    pub canopy_holders: Box<[BlockId]>,
     pub ores: Vec<Deposit>,
     pub plants: Groundcover,
+    /// Canopy decorations retain their individual support rules and item identities.
+    pub liana: BlockId,
+    pub ensnaring_vines: BlockId,
+    pub jungle_leaves: BlockId,
+    pub beehive: BlockId,
     pub cactus: BlockId,
     pub dead_bush: BlockId,
     pub mushroom: BlockId,
@@ -124,6 +133,18 @@ impl<'a> Materials<'a> {
             .position(|s| s == name)
             .ok_or_else(|| Self::missing(name))?;
         Ok(BlockId(base.0 + index as u16))
+    }
+
+    /// Older packs may omit a hanging model or still place its hive on the floor.
+    /// Skip that decoration unless its registry rules can sustain the generated run.
+    fn hanging(&self, name: &str, chain: bool) -> BlockId {
+        if let Ok(id) = self.plant(name)
+            && self.blocks.support(id) == Some((Face::Up, SupportType::Full))
+            && (!chain || self.blocks.is_supported(id, |_| Some(id)))
+        {
+            return id;
+        }
+        BlockId::AIR
     }
 
     /// Preserve pack order for fixed groups outside the habitat trials.
@@ -264,6 +285,16 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
             None => BlockId::AIR,
         };
         let trees = bind.woodland()?;
+        // Only unfrosted sites can carry the ceiling sprites below.
+        let canopy_holders = trees
+            .iter()
+            .flat_map(|tree| [tree.log, tree.leaves])
+            .filter(|&id| {
+                blocks
+                    .state(id)
+                    .is_face_sturdy(Face::Down, SupportType::Full)
+            })
+            .collect();
         let mut logs = trees.map(|tree| tree.log);
         logs.sort_unstable();
         let plants = Groundcover::bind(config.seed, |name| bind.plant(name))?;
@@ -280,8 +311,13 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
             .water(water)
             .trees(trees)
             .logs(logs)
+            .canopy_holders(canopy_holders)
             .ores(bind.ores()?)
             .plants(plants)
+            .liana(bind.hanging("Liana", true))
+            .ensnaring_vines(bind.hanging("EnsnaringVines", false))
+            .jungle_leaves(bind.hanging("CeilingJungleLeafyPlant", false))
+            .beehive(bind.hanging("Beehive", false))
             .wet(bind.plants(["SporeReed", "LushMushroom"])?)
             .beach(bind.plants(["Seashells", "Coconut"])?)
             .reef(bind.plants([
@@ -316,6 +352,12 @@ impl Palette {
         .chain(self.ores.iter().map(|ore| ore.state))
         .chain(self.strata.iter().copied())
         .chain(self.plants.land_states())
+        .chain([
+            self.liana,
+            self.ensnaring_vines,
+            self.jungle_leaves,
+            self.beehive,
+        ])
         .chain(self.beach)
         .chain(self.wet)
         .chain([self.dead_bush])

@@ -40,6 +40,10 @@ impl ChunkMap {
         }
         // No asynchronous metadata recovery may cross a world boundary.
         world.insert_resource(crate::biomes::BiomeJobs::default());
+        // This is the single world boundary for local play, remote disconnects
+        // and cancelled joins after Welcome. Reset surveys with their results.
+        world.insert_resource(crate::landmarks::LandmarkJobs::default());
+        world.insert_resource(crate::Landmarks::default());
         world.insert_resource(EditedChunks::default());
         world.insert_resource(ChunkPlanner::default());
         let save = world.remove_resource::<WorldSave>();

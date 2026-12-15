@@ -330,6 +330,8 @@ impl Scene {
         app.finish();
         app.cleanup();
         let world = app.world_mut();
+        // Standalone weather tests publish forecasts without the gameplay scene.
+        world.init_resource::<voxel_render::ForecastCache>();
         // The analytical reference illuminates the panes with voxel skylight and lamps alone.
         world.insert_resource(GlobalAmbientLight::NONE);
         let regions = [Self::water(1.0, -2.0), Self::water(-5.0, -12.0)]

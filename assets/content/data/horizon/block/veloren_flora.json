@@ -13,7 +13,11 @@
       "CeilingLanternPlant",
       "CeilingLanternFlower",
       "CeilingMushroom",
-      "Mold"
+      "Mold",
+      "Beehive"
+    ],
+    "chain_sprites": [
+      "Liana"
     ]
   },
   "properties": {

@@ -10,6 +10,7 @@ mod edit;
 mod fluid;
 mod furnace;
 mod generate;
+mod landmarks;
 mod map;
 mod planner;
 mod remote;
@@ -49,6 +50,10 @@ pub use edit::{
     EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
 };
 pub use generate::Generator;
+// Share the same bounded synchronization state with the renderer and each peer.
+pub use landmarks::{
+    Landmark, LandmarkCursor, LandmarkJobs, LandmarkWindow, Landmarks,
+};
 pub use map::{ChunkIndex, ChunkMap, EditedChunks, WorldFloor};
 pub use planner::ChunkPlanner;
 pub use remote::{RemoteChunks, RemoteSpawn, RemoteWorld};
@@ -61,7 +66,8 @@ pub use task::TaskOutcome;
 // Terrain is native. Cancellation only coordinates the integrated server and UI.
 pub use generate::WorldPreparation;
 pub use voxel_worldgen::{
-    Canopy, DistantTile, DistantTree, WaterBody, WorldgenConfig,
+    Canopy, DistantResolution, DistantTile, DistantTree, WaterBody,
+    WorldgenConfig,
 };
 
 /// Ordered phases of chunk streaming within `Update`.
@@ -99,6 +105,9 @@ impl Plugin for VoxelWorldPlugin {
             .init_resource::<Chests>()
             .init_resource::<Furnaces>()
             .init_resource::<EditedChunks>()
+            // Clients keep the same presentation index but never derive it from partial replicas.
+            .init_resource::<Landmarks>()
+            .init_resource::<landmarks::LandmarkJobs>()
             .init_resource::<FluidTicks>()
             .init_resource::<ChunkPlanner>()
             .init_resource::<StreamingStats>()
@@ -193,6 +202,12 @@ impl Plugin for VoxelWorldPlugin {
                         .chain()
                         .in_set(StreamingSet::Collect)
                         .run_if(not(resource_exists::<RemoteWorld>)),
+                    // Survey edits only after loaded connection changes have been published.
+                    landmarks::LandmarkJobs::update
+                        .in_set(StreamingSet::Collect)
+                        .after(connections::LoadedConnections::reconcile)
+                        .run_if(not(resource_exists::<RemoteWorld>))
+                        .run_if(resource_exists::<Blocks>),
                     // Record the cost after generation and neighbor commands have been applied.
                     ChunkPlanner::finish
                         .in_set(StreamingSet::Apply)

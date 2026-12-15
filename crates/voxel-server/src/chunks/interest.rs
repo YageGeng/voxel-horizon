@@ -7,8 +7,8 @@ impl ChunkReplicator {
         (2 * (u64::from(self.radius) + u64::from(margin)) + 3).pow(2) / 4
     }
 
-    /// Operate in widened coordinates so opposite world edges never wrap.
-    fn horizontal_sq(key: IVec2, center: IVec2) -> u64 {
+    /// Both terrain and landmark interest use widened coordinates so opposite world edges never wrap.
+    pub(super) fn horizontal_sq(key: IVec2, center: IVec2) -> u64 {
         u64::from(key.x.abs_diff(center.x)).pow(2)
             + u64::from(key.y.abs_diff(center.y)).pow(2)
     }

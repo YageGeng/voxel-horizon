@@ -3,6 +3,8 @@
 // also write their motion vectors.
 
 import super::voxel_io::VoxelOutput;
+@if(MAY_DISCARD && !VOXEL_PLANT)
+import super::horizon_transition::distant_pixel;
 @if(VOXEL_PLANT)
 import super::plant::{PlantVertex, trace_plant};
 import bevy_pbr::prepass::io::FragmentOutput;
@@ -20,6 +22,12 @@ var block_sampler: sampler;
 
 // Opaque draws may still need a fragment stage for emulated depth.
 fn discard_transparent(in: VoxelOutput) {
+    @if(MAY_DISCARD && !VOXEL_PLANT) {
+        // The main pass must see the identical holes in camera depth and motion vectors.
+        if distant_pixel(in.position.xy, in.world_position.xz, in.horizon.x) {
+            discard;
+        }
+    }
     @if(MAY_DISCARD && VERTEX_UVS_A && VERTEX_UVS_B) {
         // A negative layer is flowing water in the fluid array; like still water, whose
         // texels are under half opaque, it casts no shadow.

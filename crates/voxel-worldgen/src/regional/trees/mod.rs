@@ -1,6 +1,7 @@
 //! World-addressed woodland. A root owns its entire tree, including branches that
 //! enter other regions. Only the rasterizer knows about the requested chunk.
 mod growth;
+mod hangings;
 mod species;
 mod voxel;
 
@@ -14,6 +15,8 @@ use super::{
 use crate::WorldgenConfig;
 use glam::{I64Vec2, IVec2, IVec3, Vec2, Vec3};
 use growth::Growth;
+use hangings::Anchor;
+pub(super) use hangings::Hanging;
 pub(super) use species::Species;
 use typed_builder::TypedBuilder;
 use voxel_chunk::Chunk;
@@ -196,8 +199,9 @@ impl Tree {
         config: &WorldgenConfig,
         region: &Region,
         origin: I64Vec2,
-    ) -> Vec<Self> {
+    ) -> (Vec<Self>, Vec<Anchor>) {
         let mut trees = Vec::new();
+        let mut anchors = Vec::new();
         let woodland = Woodland {
             config,
             region,
@@ -222,6 +226,9 @@ impl Tree {
                 return;
             }
             let mut branches = growth.grow();
+            // Draw from the complete graph so the tile boundary never rerolls a twig.
+            // The resolved palette decides which ornaments are available.
+            site.anchors(&branches, &mut anchors);
             let mut bounds = (i32::MAX, i32::MIN);
             branches.retain(|branch| {
                 let (low, high) = branch.bounds();
@@ -249,7 +256,7 @@ impl Tree {
                 );
             }
         });
-        trees
+        (trees, anchors)
     }
 
     /// Highest possible leaf or leader in the cached column.
@@ -266,6 +273,8 @@ mod tests {
     use std::path::Path;
     use voxel_assets::ContentRules;
     use voxel_chunk::LocalPos;
+
+    include!("../../../tests/fixtures/canopy.rs");
 
     /// Bind each growth habit to the shipped log, leaves and frosted state.
     #[test]
@@ -400,6 +409,16 @@ mod tests {
     /// independently generated octants must reproduce every natural tree voxel.
     #[test]
     fn crowns_match_a_shifted_volume_across_horizontal_and_vertical_cuts() {
+        check_crown_seams(65, IVec3::new(128, 224, -480), 0);
+        // Center the shifted volume on the chunk boundary through the leaf support.
+        let corner = voxel_chunk::ChunkPos::from_world(LIANA_TOP + IVec3::Y)
+            .0
+            .origin();
+        check_crown_seams(20_261_128, corner, 4);
+    }
+
+    /// Check the whole volume, including the empty space around each crossing shoot.
+    fn check_crown_seams(seed: i32, corner: IVec3, min_lianas: usize) {
         let rules = ContentRules::load_dir(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
         )
@@ -407,15 +426,16 @@ mod tests {
         let registry = rules.blocks.0.as_ref();
         let mut config: WorldgenConfig =
             serde_json::from_str(&rules.worldgen.0).unwrap();
-        config.seed = 65;
+        config.seed = seed;
         let ids = Palette::try_from((&config, registry)).unwrap();
-        let region = Region::build(&config, (0, -1));
-        let origin = I64Vec2::new(96, -512);
+        let region = Region::build(&config, Region::key(corner.x, corner.z));
+        let origin = (corner.xz() - IVec2::splat(Chunk::SIZE)).as_i64vec2();
         let reference =
             Tile::build(&config, &region, &ids, origin + I64Vec2::splat(16))
-                .slice(208, &ids, config.dirt_depth);
+                .slice(corner.y - 16, &ids, config.dirt_depth);
         let mut wood = 0;
         let mut leaves = 0;
+        let mut lianas = 0;
         for dx in [0, 16] {
             for dz in [0, 16] {
                 let tile = Tile::build(
@@ -425,8 +445,11 @@ mod tests {
                     origin + I64Vec2::new(dx, dz) * 2,
                 );
                 for dy in [0, 16] {
-                    let chunk =
-                        tile.slice(192 + dy * 2, &ids, config.dirt_depth);
+                    let chunk = tile.slice(
+                        corner.y - Chunk::SIZE + dy * 2,
+                        &ids,
+                        config.dirt_depth,
+                    );
                     let offset = IVec3::new(dx as i32, dy, dz as i32);
                     for index in 0..4096 {
                         let p = IVec3::new(
@@ -449,6 +472,7 @@ mod tests {
                         let kind = registry.block_of(expected).name.path();
                         wood += usize::from(kind.ends_with("_log"));
                         leaves += usize::from(kind.ends_with("_leaves"));
+                        lianas += usize::from(expected == ids.liana);
                     }
                 }
             }
@@ -457,5 +481,6 @@ mod tests {
             wood > 100 && leaves > 500,
             "only {wood} wood and {leaves} leaves"
         );
+        assert!(lianas >= min_lianas, "only {lianas} liana segments");
     }
 }

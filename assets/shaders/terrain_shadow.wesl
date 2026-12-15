@@ -31,23 +31,48 @@ fn terrain_visibility(point: vec3<f32>, sun: vec3<f32>, distant: f32) -> f32 {
     let slope = sun.y / horizontal;
     var visibility = 1.0;
     var travel = mix(70.0, 5.5, distant);
-    for (var i = 0u; i < 15u; i++) {
-        let pos = point.xz + travel * direction;
-        let to_eye = pos - view.world_position.xz;
-        let ray_y = point.y + slope * travel;
-        if ray_y > 3670.0 || travel > 1250.0 || dot(to_eye, to_eye) >= fog.border_end * fog.border_end {
+    // Process adjacent distances together to let independent relief reads overlap.
+    // Keep the same geometric progression, including signed world coordinates.
+    const RAY_SAMPLES = 15u;
+    const GROWTH = 1.46;
+    const MAX_TRAVEL = 1250.0;
+    const MAX_ALTITUDE = 3670.0;
+    const CUTOFF = 0.02;
+    let radius_squared = fog.border_end * fog.border_end;
+    for (var i = 0u; i < RAY_SAMPLES; i += 3u) {
+        let second = travel * GROWTH;
+        let distances = vec3(travel, second, second * GROWTH);
+        let heights = point.y + slope * distances;
+        let p0 = point.xz + distances.x * direction;
+        let p1 = point.xz + distances.y * direction;
+        let p2 = point.xz + distances.z * direction;
+        let r0 = p0 - view.world_position.xz;
+        let r1 = p1 - view.world_position.xz;
+        let r2 = p2 - view.world_position.xz;
+        let range_sq = vec3(dot(r0, r0), dot(r1, r1), dot(r2, r2));
+        let outside = (distances > vec3(MAX_TRAVEL)) | (heights > vec3(MAX_ALTITUDE))
+            | (range_sq >= vec3(radius_squared));
+        if outside.x {
             break;
         }
-        let sample = relief(pos);
-        let softness = 1.8 + travel * 0.022;
-        let canopy = sample.y * (1.0 - smoothstep(60.0, 280.0, travel)) * distant;
-        let block = sample.x + canopy;
-        let occlusion = smoothstep(-softness, softness, block - ray_y - 2.25);
-        visibility = min(visibility, 1.0 - occlusion);
-        if visibility < 0.02 {
+        let a = relief(p0);
+        let b = relief(p1);
+        let c = relief(p2);
+        let softness = 1.8 + distances * 0.022;
+        let canopy = vec3(a.y, b.y, c.y)
+            * (1.0 - smoothstep(vec3(60.0), vec3(280.0), distances)) * distant;
+        let blocks = vec3(a.x, b.x, c.x) + canopy;
+        let clear = 1.0 - smoothstep(-softness, softness, blocks - heights - 2.25);
+        // Only include the valid prefix, stopping at the first opaque sample
+        // so later heights cannot leak through a near blocker or across the fog border.
+        let stop = outside | (clear < vec3(CUTOFF));
+        visibility = min(visibility, clear.x);
+        visibility = min(visibility, select(clear.y, 1.0, outside.y || stop.x));
+        visibility = min(visibility, select(clear.z, 1.0, outside.z || stop.x || stop.y));
+        if any(stop) {
             break;
         }
-        travel *= 1.46;
+        travel = distances.z * GROWTH;
     }
     return visibility;
 }

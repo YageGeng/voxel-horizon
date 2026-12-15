@@ -235,7 +235,9 @@ mod tests {
             Some(first.clone())
         );
         let _ = simulation.window(&a, at(-1));
-        assert_eq!(simulation.cache.cells.len(), 30);
+        // A one-cell move replaces a single column, regardless of the horizon budget.
+        let area = WeatherGrid::SIDE.pow(2);
+        assert_eq!(simulation.cache.cells.len(), area + WeatherGrid::SIDE);
         for i in 1..=170 {
             let _ = simulation.window(&a, at(i * 4096));
             assert!(simulation.cache.cells.len() <= 4096);
@@ -271,7 +273,7 @@ mod tests {
         let storm = simulation.window_since(&a, at(0), &mut observer).unwrap();
         assert_ne!(first, storm);
         assert_eq!(simulation.window_since(&a, at(0), &mut peer), Some(storm));
-        assert!(simulation.cache.cells.len() <= 50);
+        assert!(simulation.cache.cells.len() <= 2 * area);
         let second = simulation.window_since(&b, at(0), &mut observer).unwrap();
         assert!(simulation.window_since(&b, at(0), &mut observer).is_none());
         assert_eq!(
@@ -279,7 +281,7 @@ mod tests {
             Some(second.clone())
         );
         assert!(simulation.zones.is_empty());
-        assert_eq!(simulation.cache.cells.len(), 25);
+        assert_eq!(simulation.cache.cells.len(), area);
         assert_eq!(second, WeatherSimulation::default().window(&b, at(0)));
         assert_eq!(b.0.erosion_cache_stats().builds, 0);
     }

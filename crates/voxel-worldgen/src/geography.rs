@@ -24,6 +24,15 @@ pub struct TerrainSurface {
     pub water: Option<(WaterBody, i32)>,
 }
 
+impl TerrainSurface {
+    /// Highest occupied natural cell before trees and ground cover. A buried
+    /// water level must never lower the floor used for placement or culling.
+    #[must_use]
+    pub fn top(self) -> i32 {
+        self.water.map_or(self.ground, |(_, y)| self.ground.max(y))
+    }
+}
+
 /// Grass, foliage and water sRGB swatches shared throughout one biome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]

@@ -77,6 +77,16 @@ fn transmission(path: f32) -> f32 {
     return exp(-WATER_EXTINCTION * path);
 }
 
+// Moving water scatters over a limited depth, in blocks, at full current strength.
+const AERATED_DEPTH = 2.5;
+const CURRENT_SCATTER = 5.5;
+
+// A thin aerated layer scatters direct bed light in a fast sheet. Bound the
+// extra path so deep water keeps its usual color and a dry or still ray is unchanged.
+fn current_transmission(path: f32, strength: f32) -> f32 {
+    return transmission(path + min(path, AERATED_DEPTH) * (CURRENT_SCATTER * strength));
+}
+
 // Orthographic rays start on the camera plane at the fragment's lateral offset.
 fn ray_origin(camera: View, end: vec3<f32>) -> vec3<f32> {
     if camera.clip_from_view[3][3] == 1.0 {

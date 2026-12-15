@@ -121,9 +121,11 @@ fn spawn_wall(
 ) {
     let world = scene.app.world_mut();
     let material = world.resource::<VoxelMaterials>().solid.clone();
+    // Scale a unit instance so even a kilometer-wide test wall fits the
+    // chunk-local packed vertex format without clamping any corner.
     let quad = packed_rectangle(
-        width,
-        24.0,
+        1.,
+        1.,
         PackedVertex::builder()
             .layer(layer)
             .light(light(levels))
@@ -134,7 +136,7 @@ fn spawn_wall(
     world.spawn((
         Mesh3d(mesh),
         MeshMaterial3d(material),
-        Transform::from_xyz(x, 0., z),
+        Transform::from_xyz(x, 0., z).with_scale(Vec3::new(width, 24., 1.)),
     ));
 }
 
@@ -144,6 +146,154 @@ const ALL_LAYERS: FogLayers = FogLayers {
     mist: true,
     sun_glow: true,
 };
+
+/// Only the right ray enters a shower, and an equivalent neighboring window
+/// must not move it. The left ray and a foreground wall remain in clear air.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn distant_rain_respects_time_occlusion_and_recentered_windows() {
+    use voxel_core::{
+        DayTime, Weather, WeatherCell, WeatherGrid, WeatherKey, WeatherKind,
+    };
+    use voxel_render::ForecastCache;
+
+    let mut scene = fog_scene();
+    scene.write_fog(TerrainFog::builder().haze(HeightLayer::NONE).build());
+    spawn_wall(&mut scene, PLAIN, 0, 0., -895., 1200.);
+    let world = scene.app.world_mut();
+    let forecast = |center| {
+        Box::new(WeatherGrid::gather(
+            WeatherKey { center, start: 300 },
+            |cell| {
+                if cell == IVec2::new(0, -2) {
+                    WeatherCell {
+                        next: Weather::from(WeatherKind::Storm).into(),
+                        ..default()
+                    }
+                } else {
+                    WeatherCell::default()
+                }
+            },
+        ))
+    };
+    world
+        .resource_mut::<ForecastCache>()
+        .install(Some(forecast([0, 0])));
+    let sample = |scene: &mut Scene, ticks, label| {
+        scene.app.world_mut().insert_resource(DayTime {
+            ticks,
+            advance: false,
+        });
+        let mut colors = [Vec3::ZERO; 2];
+        scene.readback(label, |_, image| {
+            colors = [4, 60].map(|x| {
+                image
+                    .get_color_at(x, View::CENTER)
+                    .unwrap()
+                    .to_linear()
+                    .to_vec3()
+            });
+        });
+        colors
+    };
+    let clear = sample(&mut scene, 300, "dry valley");
+    let middle = sample(&mut scene, 375, "shower forming");
+    let wet = sample(&mut scene, 450, "rain on the right");
+    assert!(clear[0].x > 0.85 && clear[1].x > 0.85, "{clear:?}");
+    assert!(wet[0].x > wet[1].x + 0.25, "{wet:?}");
+    assert!(
+        clear[1].x > middle[1].x && middle[1].x > wet[1].x,
+        "{clear:?} {middle:?} {wet:?}"
+    );
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<ForecastCache>()
+        .install(Some(forecast([-1, -1])));
+    let shifted = sample(&mut scene, 450, "overlapping forecast");
+    for (a, b) in wet.into_iter().zip(shifted) {
+        assert!(a.abs_diff_eq(b, 0.01), "re-centered {a} to {b}");
+    }
+    spawn_wall(&mut scene, PLAIN, 0, 0., -9., 12.);
+    let near = sample(&mut scene, 450, "foreground");
+    assert!(near[1].abs_diff_eq(clear[1], 0.02), "{near:?} vs {clear:?}");
+}
+
+/// From above a bank the sky mesh must draw over distant terrain, while
+/// solid foreground peaks still occlude it even in completely clear local air.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn distant_bank_above_terrain_respects_foreground_depth() {
+    use voxel_core::{
+        DayTime, Weather, WeatherCell, WeatherGrid, WeatherKey, WeatherKind,
+    };
+    use voxel_render::ForecastCache;
+
+    let mut scene = Scene::new(&[View::Dry], UVec2::splat(View::SIZE));
+    let camera = scene.views[0].1;
+    let world = scene.app.world_mut();
+    world.insert_resource(State::new(GameState::InGame));
+    world.insert_resource(DayTime {
+        ticks: 27_000,
+        advance: false,
+    });
+    let eye = Vec3::new(256., 750., 256.);
+    let center = Vec3::new(256., 615., -256.);
+    world
+        .entity_mut(camera)
+        .insert(Transform::from_translation(eye).looking_at(center, Vec3::Y));
+    let black = world.resource_mut::<Assets<StandardMaterial>>().add(
+        StandardMaterial {
+            base_color: Color::BLACK,
+            unlit: true,
+            ..default()
+        },
+    );
+    let mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(180., 180., 1.));
+    let wall = world
+        .spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(black),
+            Transform::from_translation(eye.lerp(center, 1.6)),
+        ))
+        .id();
+    let clear = scene.pixel("valley below", View::CENTER, View::CENTER);
+    let key = WeatherKey::at(eye.xz().as_ivec2(), 27_000);
+    let storm = Weather::from(WeatherKind::Storm);
+    let grid = WeatherGrid::gather(key, |cell| {
+        if cell == IVec2::new(0, -1) {
+            WeatherCell {
+                now: storm.into(),
+                next: storm.into(),
+                strike: None,
+            }
+        } else {
+            WeatherCell::default()
+        }
+    });
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<ForecastCache>()
+        .install(Some(Box::new(grid)));
+    let covered = scene.pixel("bank over valley", View::CENTER, View::CENTER);
+    scene
+        .app
+        .world_mut()
+        .entity_mut(wall)
+        .insert(Transform::from_translation(eye.lerp(center, 0.15)));
+    let blocked = scene.pixel("peak above bank", View::CENTER, View::CENTER);
+    assert!(
+        clear.max_element() < 0.02 && blocked.abs_diff_eq(clear, 0.02),
+        "{clear} vs {blocked}"
+    );
+    assert!(
+        covered.min_element() > 0.07,
+        "missing cloud over valley: {covered}"
+    );
+}
 
 /// Mist hazes a level ray by its analytic optical depth, and vanishes when compiled out.
 #[test]

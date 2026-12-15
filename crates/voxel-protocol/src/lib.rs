@@ -18,8 +18,9 @@ pub use voxel_core::PlayerId;
 use serde::{Deserialize, Serialize};
 use voxel_block::{BlockId, BlockRegistry};
 
-/// Version fifteen keeps server flow scheduling and predicted waterfall pushes in sync.
-pub const PROTOCOL_VERSION: u32 = 15;
+/// Version sixteen adds ordered, server-owned landmark replacements outside column interest.
+/// Version seventeen expands the fixed WeatherSync payload from 5×5 to 11×11 cells.
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

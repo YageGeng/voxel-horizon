@@ -2,10 +2,49 @@
 import math
 import random
 
-from canvas import EDGE, Field, Image, Ramp, clamp01, line
+from canvas import EDGE, Field, Image, Ramp, clamp01, line, smoothstep
 
 # The flow strip spans two blocks and wraps after 32 advances of two texels.
 FLOW = 2 * EDGE
+
+
+def water_spray():
+    """Paint an asymmetric waterfall droplet core with faint outer mist lobes."""
+    noise = Field(random.Random(281), [(3, 3, .55), (6, 6, .30), (11, 11, .15)])
+    ramp = Ramp("#b6b6b6", "#cecece", "#e4e4e4", "#f4f4f4", "#ffffff")
+    # Three asymmetric peripheral mist lobes (cx, cy, radius, strength) soften larger puffs.
+    lobes = (
+        (.36, -.20, .44, .42),
+        (.26, .36, .48, .38),
+        (-.36, .28, .42, .34),
+    )
+    spray = Image()
+    for y in range(EDGE):
+        for x in range(EDGE):
+            u, v = (x + .5) / EDGE * 2 - 1, (y + .5) / EDGE * 2 - 1
+            n = noise.at(x, y) - .5
+            # Keep every border texel transparent so particles never show a square quad edge.
+            edge = smoothstep(clamp01((.95 - math.hypot(u, v)) / .28))
+            # Rotate and offset the main droplet slightly upper-left so drops avoid uniform dots.
+            du, dv = u + .10, v + .08
+            ru = du * .92 + dv * .39
+            rv = -du * .39 + dv * .92
+            body_r = math.hypot(ru * 1.24, rv * .96) + n * .32
+            body = smoothstep(clamp01((.66 - body_r) / .52))
+            # Accumulate faint irregular mist wisps around the perimeter for larger spray blobs.
+            mist = 0.0
+            for lx, ly, lr, strength in lobes:
+                ld = math.hypot(u - lx, v - ly) + n * .24
+                wisp = clamp01((lr - ld) / lr)
+                mist = max(mist, strength * smoothstep(wisp))
+            density = clamp01(body + mist * (1 - body * .72)) * edge
+            alpha = round(255 * density)
+            # Concentrate the brightest highlight in a slightly off-centre upper-left core.
+            core = smoothstep(clamp01((.42 - math.hypot(u + .20, v + .18)) / .42))
+            light = .36 + body * .24 + core * .40 - .14 * (u + v) + n * .12
+            grey = ramp.at(clamp01(light))
+            spray.put(x, y, (*grey[:3], alpha))
+    return spray
 
 
 class _Ribbon:

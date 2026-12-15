@@ -3,7 +3,9 @@ use bevy::prelude::*;
 use voxel_audio::{
     AudioPlayback, SoundBus, SoundPosition, SoundRequest, VoiceId, VoiceVolume,
 };
-use voxel_core::{DayTime, GameState, Lightning, ResourceLocation};
+use voxel_core::{
+    DayTime, GameState, Lightning, ResourceLocation, WeatherGrid,
+};
 use voxel_render::{CameraEnvironment, RenderSet, SkyFrame, WeatherFrame};
 
 pub(super) struct WeatherAudioPlugin;
@@ -38,6 +40,8 @@ struct Thunder {
 }
 
 impl Thunder {
+    const SPEED: f32 = 343.;
+
     /// Resolve propagation from the same absolute tick as the flash. The
     /// distributed rumble decays over hundreds of blocks, independently of HRTF.
     fn arrival(&mut self, now: f64, eye: Vec3) -> Option<(Vec3, f32)> {
@@ -48,7 +52,7 @@ impl Thunder {
         let offset = (point - eye.xz().as_dvec2()).as_vec2();
         let distance = offset.length();
         let age = (now - self.bolt.tick as f64) / f64::from(DayTime::TPS);
-        if age < f64::from(distance / 343.) {
+        if age < f64::from(distance / Self::SPEED) {
             return None;
         }
         self.heard = true;
@@ -174,9 +178,10 @@ impl WeatherAudio {
         {
             state.strikes.push(Thunder { bolt, heard: false });
         }
-        // The furthest corner of the 5 × 5 window is under seven sound seconds away.
+        // Round up the travel time from the observer's furthest visible stroke.
+        let lifetime = (WeatherGrid::STRIKE_RADIUS / Thunder::SPEED).ceil();
         state.strikes.retain(|strike| {
-            (0.0..7.0 * f64::from(DayTime::TPS))
+            (0.0..f64::from(lifetime) * f64::from(DayTime::TPS))
                 .contains(&(now - strike.bolt.tick as f64))
         });
         for strike in &mut state.strikes {

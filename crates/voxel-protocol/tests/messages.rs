@@ -332,6 +332,45 @@ fn messages_roundtrip() {
     });
 }
 
+/// Even a full window of storms with strikes fits one bounded control message.
+#[test]
+fn distant_weather_roundtrips_and_rejects_the_short_window_version() {
+    use voxel_core::{
+        Lightning, Weather, WeatherCell, WeatherGrid, WeatherKey, WeatherKind,
+    };
+
+    let key = WeatherKey {
+        center: [-4, 5],
+        start: WeatherKey::INTERVAL * 42,
+    };
+    let grid = WeatherGrid::gather(key, |p| WeatherCell {
+        now: Weather::from(WeatherKind::Storm).into(),
+        next: Weather::from(WeatherKind::Rain).into(),
+        strike: Some(Lightning {
+            tick: key.start + 5,
+            point: (p * WeatherKey::SIZE).to_array(),
+        }),
+    });
+    assert_eq!(grid.strikes().count(), 121);
+    let message = ControlS2C::WeatherSync {
+        server_tick: Tick(2345),
+        grid: Box::new(grid),
+    };
+    let mut frame = encode_frame(&message).expect("weather frame");
+    assert!(frame.len() <= MAX_CONTROL_FRAME_BYTES);
+    assert_eq!(
+        decode_frame::<ControlS2C>(&frame).expect("weather payload"),
+        message
+    );
+
+    // A v15 client expects only 25 cells. Reject its envelope before reading the payload.
+    *frame.get_mut(4).expect("one-byte protocol version") = 15;
+    assert!(matches!(
+        decode_frame::<ControlS2C>(&frame),
+        Err(ProtocolError::VersionMismatch(15))
+    ));
+}
+
 /// A future schema can be rejected before decoding the control payload.
 #[test]
 fn malformed_frames_fail_early() {
@@ -414,5 +453,36 @@ fn roster_budget_matches_wire_frames() {
             }
             assert_eq!(encode_frame(&packet).expect("frame").len(), bytes);
         }
+    }
+}
+
+/// Even a completely occupied, emissive layer must fit a single ordered message.
+#[test]
+fn landmark_updates_are_bounded_and_allow_explicit_deletion() {
+    use voxel_chunk::{LandmarkCell, LandmarkMask};
+    let mask = LandmarkMask {
+        bits: u8::MAX,
+        state: voxel_block::BlockId(u16::MAX),
+    };
+    let cell = |index| LandmarkCell {
+        index,
+        solids: mask,
+        lights: mask,
+    };
+    let message = |cells| ControlS2C::Landmark {
+        epoch: ChunkEpoch(u64::MAX),
+        pos: [-32, 9, 15],
+        cells,
+    };
+    roundtrip(message((0..LandmarkCell::COUNT as u16).map(cell).collect()));
+    roundtrip(message(Vec::new()));
+    for invalid in [
+        vec![cell(0), cell(0)],
+        vec![cell(5), cell(1)],
+        vec![cell(LandmarkCell::COUNT as u16)],
+        vec![LandmarkCell::default()],
+    ] {
+        encode_frame(&message(invalid))
+            .expect_err("invalid landmark mask or order");
     }
 }

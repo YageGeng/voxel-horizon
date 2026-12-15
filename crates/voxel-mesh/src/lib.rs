@@ -13,8 +13,9 @@ mod surface;
 mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
+pub use fluid::WaterImpact;
 pub use mesher::{ChunkMesher, MeshScratch};
-pub use packed::PackedVertex;
+pub use packed::{PackedVertex, WaterCurrent};
 pub use plant::PlantInstance;
 pub use surface::{CellSurface, FaceSpan, SurfaceQuad};
 

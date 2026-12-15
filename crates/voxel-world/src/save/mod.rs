@@ -353,6 +353,34 @@ impl WorldSave {
         self.saved.contains(&pos)
     }
 
+    /// Expose only the saved position index for lazy landmark discovery.
+    pub(crate) fn saved_positions(
+        &self,
+    ) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.saved.iter().copied()
+    }
+
+    /// Share snapshot decoding between regular streaming and out-of-view surveys.
+    pub(crate) fn chunk_reader(
+        &self,
+        pos: ChunkPos,
+    ) -> impl FnOnce() -> Result<Option<Chunk>, SaveError> + Send + 'static + use<>
+    {
+        let regions = Arc::clone(&self.regions);
+        let registry = Arc::clone(&self.registry);
+        move || {
+            regions
+                .read(pos)?
+                .map(|blob| {
+                    ChunkCodec {
+                        registry: &registry,
+                    }
+                    .decode(&blob)
+                })
+                .transpose()
+        }
+    }
+
     /// Starts reading saved chunk `pos`. A chunk whose data cannot be read is generated
     /// again, with an error in the log.
     pub(crate) fn restore(
@@ -360,32 +388,21 @@ impl WorldSave {
         generator: &Generator,
         pos: ChunkPos,
     ) -> GenTask {
-        let regions = Arc::clone(&self.regions);
-        let registry = Arc::clone(&self.registry);
+        // Resolve the same region and registry pair for both kinds of reader.
+        let read = self.chunk_reader(pos);
         let generator = Arc::clone(&generator.0);
         let span = tracing::debug_span!("restore", chunk = ?pos.0);
-        GenTask(TaskOutcome::spawn(span, move || {
-            let read = regions.read(pos).and_then(|blob| {
-                blob.map(|blob| {
-                    ChunkCodec {
-                        registry: &registry,
-                    }
-                    .decode(&blob)
-                })
-                .transpose()
-            });
-            match read {
-                Ok(Some(chunk)) => (chunk, Vec::new()),
-                Ok(None) => generator.generate_with_connections(pos),
-                Err(error) => {
-                    tracing::error!(
-                        "cannot read saved chunk {:?}, generating it again: {}",
-                        pos.0,
-                        error
-                    );
-                    generator.generate_with_connections(pos)
-                },
-            }
+        GenTask(TaskOutcome::spawn(span, move || match read() {
+            Ok(Some(chunk)) => (chunk, Vec::new()),
+            Ok(None) => generator.generate_with_connections(pos),
+            Err(error) => {
+                tracing::error!(
+                    "cannot read saved chunk {:?}, generating it again: {}",
+                    pos.0,
+                    error
+                );
+                generator.generate_with_connections(pos)
+            },
         }))
     }
 

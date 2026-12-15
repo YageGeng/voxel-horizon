@@ -44,6 +44,8 @@ impl NetSession {
                     advance: advance_time,
                 });
                 world.remove_resource::<Forecast>();
+                // The world plugin initializes an empty landmark index. ChunkMap::leave
+                // resets it with its workers before any later session can join.
                 world.insert_resource(RemoteWorld);
                 world.insert_resource(RemoteSpawn(Vec3::from_array(spawn)));
                 if self.integrated.is_some() {

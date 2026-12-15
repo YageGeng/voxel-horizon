@@ -6,7 +6,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -36,6 +36,12 @@ pub(super) struct TerrainInbox {
     retiring: HashSet<IVec2>,
     pending:
         HashMap<ChunkPos, (ChunkRevision, Task<Result<Chunk, ProtocolError>>)>,
+    // A shared column waits in the same installation queue as decoded QUIC fragments.
+    // Order its overtaking edits by base revision, not packet or worker completion order.
+    deferred: BTreeMap<(ChunkPos, u64), ChunkDelta>,
+    /// Count only retained operations so checking the payload budget stays constant time.
+    deferred_edits: usize,
+    repairs: HashSet<ChunkPos>,
 }
 
 impl NetSession {
@@ -99,30 +105,74 @@ impl NetSession {
             },
             StreamS2C::ChunkDelta(delta) if epoch == Some(delta.epoch) => {
                 // Validate the whole operation list before touching a replicated revision.
-                if delta.edits.iter().any(|&(index, edit)| {
+                let pos = ChunkPos(delta.pos.into());
+                let invalid = delta.edits.iter().any(|&(index, edit)| {
                     matches!(edit, voxel_chunk::CellEdit::Set(id) if id.0 > max_id)
-                        || usize::from(index) >= voxel_chunk::Chunk::VOLUME
-                }) {
+                        || usize::from(index) >= Chunk::VOLUME
+                });
+                if !pos.in_world() || delta.new_rev <= delta.base_rev || invalid
+                {
                     return Err("invalid terrain delta".into());
                 }
-                let pos = ChunkPos(delta.pos.into());
-                // A departed revision cannot serve as the base of a returning column.
-                if inbox.retiring.contains(&pos.0.xz())
-                    || !RemoteChunks(world).apply_delta(
-                        pos,
-                        ChunkRevision(delta.base_rev),
-                        ChunkRevision(delta.new_rev),
-                        &delta.edits,
-                    )
-                {
-                    // Independent bulk streams can deliver a delta before its base.
+                let epoch = delta.epoch;
+                if !inbox.accept_delta(world, pos, delta) {
+                    // A replacement snapshot covers any suffix that exceeded the queue budget.
                     self.enqueue_control(ControlC2S::RequestChunkResync {
-                        epoch: delta.epoch,
-                        pos: delta.pos,
+                        epoch,
+                        pos: pos.0.to_array(),
                     })?;
                 }
             },
             _ => {},
+        }
+        Ok(())
+    }
+
+    /// Replay each contiguous suffix before the first frame that can see its baseline.
+    pub(super) fn replay_deltas(
+        &mut self,
+        world: &mut World,
+    ) -> Result<(), String> {
+        let inbox = &mut self.terrain;
+        let mut requests = Vec::new();
+        inbox.deferred.retain(|&(pos, _), delta| {
+            // The reliable baseline may still be on another stream or behind the frame budget.
+            if inbox.retiring.contains(&pos.0.xz()) {
+                return true;
+            }
+            let Some(revision) = world
+                .resource::<ChunkMap>()
+                .0
+                .get(&pos)
+                .and_then(|&entity| world.get::<ChunkRevision>(entity))
+            else {
+                return true;
+            };
+            // A newer snapshot subsumes earlier deltas. A missing predecessor can
+            // still arrive independently, so retain the suffix while requesting repair.
+            if revision.0 >= delta.new_rev
+                || RemoteChunks(world).apply_delta(
+                    pos,
+                    ChunkRevision(delta.base_rev),
+                    ChunkRevision(delta.new_rev),
+                    &delta.edits,
+                )
+            {
+                // Replaying and superseding a delta both release its payload budget.
+                inbox.deferred_edits -= delta.edits.len();
+                inbox.repairs.remove(&pos);
+                return false;
+            }
+            if inbox.repairs.insert(pos) {
+                requests.push(ControlC2S::RequestChunkResync {
+                    epoch: delta.epoch,
+                    pos: delta.pos,
+                });
+            }
+            true
+        });
+        for request in requests {
+            self.enqueue_control(request)?;
         }
         Ok(())
     }
@@ -131,6 +181,40 @@ impl NetSession {
 impl TerrainInbox {
     /// Limit both retirement and installation across all packets in one client update.
     const COLUMNS_PER_FRAME: usize = 8;
+
+    /// Apply an edit immediately or hold it for its base, returning false if a replacement is needed.
+    fn accept_delta(
+        &mut self,
+        world: &mut World,
+        pos: ChunkPos,
+        delta: ChunkDelta,
+    ) -> bool {
+        // Never let a returning subscription edit an old entity awaiting retirement.
+        if !self.retiring.contains(&pos.0.xz())
+            && RemoteChunks(world).apply_delta(
+                pos,
+                ChunkRevision(delta.base_rev),
+                ChunkRevision(delta.new_rev),
+                &delta.edits,
+            )
+        {
+            return true;
+        }
+        let key = (pos, delta.base_rev);
+        if self.deferred.contains_key(&key) {
+            return true;
+        }
+        // Bound both the revision count and total edit payload, even before a
+        // server has delivered the first baseline for a subscription.
+        if self.deferred.len() >= MAX_PENDING_DELTAS
+            || self.deferred_edits + delta.edits.len() > Chunk::VOLUME
+        {
+            return false;
+        }
+        self.deferred_edits += delta.edits.len();
+        self.deferred.insert(key, delta);
+        true
+    }
 
     /// Share the same bounded installation path for local Arcs and decoded network data.
     pub(super) fn enqueue(&mut self, column: ColumnData) -> Result<(), String> {
@@ -225,6 +309,15 @@ impl TerrainInbox {
         }
 
         self.pending.retain(|pos, _| !keys.contains(&pos.0.xz()));
+        // Reopened columns can reuse revision numbers, never a previous subscription's edits.
+        self.deferred.retain(|(pos, _), delta| {
+            if keys.contains(&pos.0.xz()) {
+                self.deferred_edits -= delta.edits.len();
+                return false;
+            }
+            true
+        });
+        self.repairs.retain(|pos| !keys.contains(&pos.0.xz()));
     }
 
     /// Spend one retirement budget across every unload control received in this poll.
@@ -256,6 +349,45 @@ impl TerrainInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Early packets must stay bounded and never cross a subscription lifetime.
+    #[test]
+    fn deferred_edits_obey_both_budgets_and_expire_on_unload() {
+        use voxel_block::BlockId;
+        use voxel_chunk::CellEdit;
+        let mut inbox = TerrainInbox::default();
+        let mut world = World::new();
+        world.init_resource::<ChunkMap>();
+        let pos = ChunkPos::default();
+        let delta = |base, size| {
+            ChunkDelta::builder()
+                .epoch(ChunkEpoch(1))
+                .pos(pos.0.to_array())
+                .base_rev(base)
+                .new_rev(base + 1)
+                .edits(vec![(0, CellEdit::Set(BlockId(1))); size])
+                .build()
+        };
+        assert!(inbox.accept_delta(&mut world, pos, delta(0, Chunk::VOLUME)));
+        assert!(!inbox.accept_delta(&mut world, pos, delta(1, 1)));
+        inbox.unload(&mut world, vec![[0, 0]]);
+        assert_eq!(inbox.deferred_edits, 0);
+        for rev in 0..MAX_PENDING_DELTAS as u64 {
+            assert!(inbox.accept_delta(&mut world, pos, delta(rev, 1)));
+        }
+        assert!(!inbox.accept_delta(
+            &mut world,
+            pos,
+            delta(MAX_PENDING_DELTAS as u64, 1)
+        ));
+        // Duplicates need no new slot or repair even when the queue is full.
+        assert!(inbox.accept_delta(&mut world, pos, delta(0, 1)));
+        assert_eq!(inbox.deferred_edits, MAX_PENDING_DELTAS);
+        inbox.unload(&mut world, vec![[0, 0]]);
+        assert!(inbox.deferred.is_empty());
+        assert_eq!(inbox.deferred_edits, 0);
+    }
+
     /// Retire at most a batch across all controls, replacing a returning column before reuse.
     #[test]
     fn rapid_return_replaces_the_retired_baseline_even_at_a_lower_revision() {

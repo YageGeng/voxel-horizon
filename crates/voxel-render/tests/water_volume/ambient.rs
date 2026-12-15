@@ -354,6 +354,64 @@ fn old_model_dims_sunlight_by_sky_light() {
     }
 }
 
+/// A clear observer sees an up-sun storm shadow, but not one cast by the
+/// same cloud behind the receiver. No local precipitation or cascades are needed.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored"]
+fn distant_cloud_shadow_follows_the_projected_light_ray() {
+    use voxel_core::{
+        Weather, WeatherCell, WeatherGrid, WeatherKey, WeatherKind,
+    };
+    use voxel_render::ForecastCache;
+
+    let mut scene = Scene::ambient(2. * SUN);
+    scene.aim_sun(Vec3::new(-1.25, -1., 0.), Vec3::Y);
+    scene.spawn_ground(&[quadrant(SUN_BOTTOM, 15, 0, false)]);
+    let shadow = |scene: &mut Scene, center, x, label| {
+        let key = WeatherKey {
+            center: [center, 0],
+            start: 0,
+        };
+        let storm = Weather::from(WeatherKind::Storm);
+        let grid = WeatherGrid::gather(key, |cell| {
+            if cell.x == x {
+                WeatherCell {
+                    now: storm.into(),
+                    next: storm.into(),
+                    strike: None,
+                }
+            } else {
+                WeatherCell::default()
+            }
+        });
+        assert_eq!(grid.sample(default(), 0.), Weather::default());
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<ForecastCache>()
+            .install(Some(Box::new(grid)));
+        scene.ground(label, &[SUN_BOTTOM])
+    };
+    let west = shadow(&mut scene, 0, -2, "bank to the west");
+    let east = shadow(&mut scene, 0, 1, "bank blocking the sun");
+    // With a delayed window the projected point lands on its final texel.
+    // A clamped storm must fade out instead of repeating beyond that column.
+    let edge = shadow(&mut scene, -4, 1, "stale eastern edge");
+    for (((view, bright), (_, shaded)), (_, faded)) in
+        west.iter().zip(&east).zip(&edge)
+    {
+        let lit = brightness(bright[0]);
+        assert!(
+            lit > 0.1 && brightness(shaded[0]) < lit * 0.65,
+            "{view} {bright:?} vs {shaded:?}"
+        );
+        assert!(
+            bright[0].abs_diff_eq(faded[0], 0.018),
+            "{view} {bright:?} vs {faded:?}"
+        );
+    }
+}
+
 /// A remote mountain can occlude a sunlit surface even when it is outside the
 /// local shadow cascades. Eviction must restore both the GPU map and lighting.
 #[test]

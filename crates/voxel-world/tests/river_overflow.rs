@@ -1,5 +1,5 @@
 //! Natural water should flow through normal authoritative edits without a player interaction.
-//! These seed coordinates are acceptance fixtures for TERRAIN_REVISION 9. Recheck the
+//! These seed coordinates are acceptance fixtures for TERRAIN_REVISION 10. Recheck the
 //! sampled lips, banks and pools against generated terrain when the revision changes.
 use std::{
     path::{Path, PathBuf},

@@ -1921,3 +1921,72 @@ fn timber_handshake_covers_recipes_and_terrain_but_not_presentation() {
         }
     }
 }
+
+/// An out-of-column QUIC observer must see the same sparse revisions as the
+/// integrated builder, lose them outside interest and regain them on return.
+#[test]
+fn distant_landmark_replaces_lamps_and_retracts_demolished_walls() {
+    let mut sim = Simulation::new();
+    let cell = IVec3::new(3, 321, 6);
+    let (pos, local) = ChunkPos::from_world(cell);
+    let (index, bit) = local.landmark_address();
+    let stone = sim.state("stone");
+    let lamp = sim.state("lamp");
+    let move_guest = |sim: &mut Simulation, x: f32| {
+        let world = sim.app.world_mut();
+        let (mut player, mut transform) = world
+            .query::<(&mut voxel_server::ServerPlayer, &mut Transform)>()
+            .iter_mut(world)
+            .find(|(p, _)| p.id.as_str() == "observer")
+            .unwrap();
+        player.motion.position.x = x;
+        transform.translation = player.motion.position;
+    };
+    move_guest(&mut sim, 384.);
+    sim.guest.take(||sim.app.update(),|event|matches!(event,ClientEvent::Control(ControlS2C::UnloadColumns{keys,..}) if keys.contains(&[0,0])));
+    let edit = |sim: &mut Simulation, state| {
+        sim.app
+            .world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, state)
+            })
+            .unwrap()
+            .unwrap();
+    };
+    let sees = |event: &ClientEvent, state: BlockId| {
+        let ClientEvent::Control(ControlS2C::Landmark {
+            pos: coord,
+            cells,
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        *coord == pos.0.to_array()
+            && if state == BlockId::AIR {
+                cells.is_empty()
+            } else {
+                matches!(cells.as_slice(),[c] if c.index==index && c.solids.state==state && c.solids.bits==bit
+                && c.lights.bits==if state==lamp {bit} else {0})
+            }
+    };
+    edit(&mut sim, lamp);
+    sim.host
+        .take(|| sim.app.update(), |event| sees(event, lamp));
+    sim.guest
+        .take(|| sim.app.update(), |event| sees(event, lamp));
+    move_guest(&mut sim, 2496.);
+    sim.guest
+        .take(|| sim.app.update(), |event| sees(event, BlockId::AIR));
+    move_guest(&mut sim, 384.);
+    sim.guest
+        .take(|| sim.app.update(), |event| sees(event, lamp));
+    for state in [stone, BlockId::AIR] {
+        edit(&mut sim, state);
+        sim.host
+            .take(|| sim.app.update(), |event| sees(event, state));
+        sim.guest
+            .take(|| sim.app.update(), |event| sees(event, state));
+    }
+    assert!(!sim.guest.inbox.iter().any(|event|matches!(event,ClientEvent::Stream(StreamS2C::ChunkDelta(delta)) if delta.pos==pos.0.to_array())));
+}

@@ -1,0 +1,423 @@
+//! Draw an edited slice as a single unshadowed batch, independent of terrain jobs.
+use super::{
+    Horizon, HorizonCoverage, HorizonMaterial,
+    mesh::{Geometry, LAMP, Painter, TEXTURED_WALL},
+    transition::Transition,
+};
+use crate::{ChunkMeshes, eye::RenderAnchor};
+use bevy::{
+    ecs::system::SystemParam,
+    light::NotShadowCaster,
+    mesh::MeshTag,
+    prelude::*,
+    tasks::{Task, futures::check_ready},
+};
+use std::{collections::HashMap, sync::Arc};
+use typed_builder::TypedBuilder;
+use voxel_assets::Blocks;
+use voxel_block::Face;
+use voxel_chunk::{Biome, Chunk, ChunkPos, LandmarkCell};
+use voxel_core::GameState;
+use voxel_render::ShaderOptions;
+use voxel_world::{
+    ChunkMap, Generator, LandmarkCursor, LandmarkWindow, Landmarks, TaskOutcome,
+};
+
+struct Batch {
+    entity: Entity,
+    job: Option<Task<TaskOutcome<Mesh>>>,
+}
+
+#[derive(Default, Resource)]
+pub(super) struct LandmarkView {
+    batches: HashMap<ChunkPos, Batch>,
+    // The cursor retains only revisions and unscheduled keys across frames.
+    cursor: LandmarkCursor,
+    material: Option<AssetId<HorizonMaterial>>,
+}
+
+#[derive(SystemParam, TypedBuilder)]
+pub(super) struct Buildings<'w, 's> {
+    horizon: Res<'w, Horizon>,
+    anchor: RenderAnchor<'w, 's>,
+    settings: Res<'w, ShaderOptions>,
+    config: Res<'w, voxel_world::StreamingConfig>,
+    coverage: Res<'w, HorizonCoverage>,
+    landmarks: Res<'w, Landmarks>,
+    map: Res<'w, ChunkMap>,
+    near: Query<'w, 's, &'static Visibility, With<ChunkMeshes>>,
+    blocks: Res<'w, Blocks>,
+    generator: Res<'w, Generator>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+}
+
+impl Buildings<'_, '_> {
+    /// Build a single revised slice on a worker without retaining the entire view.
+    fn prepare(
+        &self,
+        pos: ChunkPos,
+        cells: &Arc<[LandmarkCell]>,
+    ) -> Task<TaskOutcome<Mesh>> {
+        let cells = Arc::clone(cells);
+        // Hold immutable face neighbors only for this worker. A seam edit
+        // requeues both sides without resending the unchanged chunk.
+        let adjacent = Face::ALL.map(|face| {
+            self.landmarks
+                .chunks()
+                .get(&ChunkPos(pos.0 + face.normal()))
+                .map(|chunk| Arc::clone(&chunk.cells))
+        });
+        let blocks = Arc::clone(&self.blocks.0);
+        let generator = Generator(Arc::clone(&self.generator.0));
+        TaskOutcome::spawn(tracing::debug_span!("landmark_mesh"), move || {
+            Painter {
+                blocks: &blocks,
+                generator: &generator,
+            }
+            .landmark(&cells, adjacent.each_ref().map(Option::as_deref))
+        })
+    }
+
+    /// Hand over only once an actual near mesh is installed, including after teleports.
+    fn visibility(
+        &self,
+        pos: ChunkPos,
+        transition: Option<Transition>,
+    ) -> (Visibility, MeshTag) {
+        let ready = self
+            .map
+            .0
+            .get(&pos)
+            .and_then(|&e| self.near.get(e).ok())
+            .is_some_and(|v| *v != Visibility::Hidden);
+        // Tag only the overlap with an installed layer. If a teleported viewer
+        // beats the new mesh, keep the full proxy visible instead of fading into a hole.
+        let crossing =
+            ready && transition.is_some_and(|edge| edge.contains(pos));
+        let visibility = if ready && !crossing {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        (
+            visibility,
+            MeshTag::with_type::<LandmarkView>(u32::from(crossing)),
+        )
+    }
+}
+
+impl LandmarkView {
+    const MAX_RUNNING: usize = 2;
+
+    /// Drop worker handles on exit. The entities themselves are scoped to the same game state.
+    pub(super) fn clear(mut view: ResMut<'_, Self>) {
+        *view = Self::default();
+    }
+
+    /// Replace only changed batches. Keep the installed mesh while its successor builds,
+    /// but retire empty chunks immediately so demolition cannot leave a ghost.
+    fn reconcile(
+        &mut self,
+        commands: &mut Commands<'_, '_>,
+        scene: &Buildings<'_, '_>,
+        eye: ChunkPos,
+        material: &Handle<HorizonMaterial>,
+    ) {
+        let reach = scene.settings.atmosphere.horizon.blocks();
+        let window = LandmarkWindow::horizon(eye.0.xz(), reach);
+        if scene.landmarks.settled(&self.cursor, window) {
+            return;
+        }
+        let batches = &mut self.batches;
+        let mut active = batches.values().filter(|b| b.job.is_some()).count();
+        scene
+            .landmarks
+            .diff(&mut self.cursor, window, |pos, cells| {
+                let Some(cells) = cells else {
+                    if let Some(batch) = batches.remove(&pos) {
+                        active -= usize::from(batch.job.is_some());
+                        commands.entity(batch.entity).try_despawn();
+                    }
+                    return true;
+                };
+                if active >= Self::MAX_RUNNING {
+                    return false;
+                }
+                let batch = batches.entry(pos).or_insert_with(|| Batch {
+                    entity: commands
+                        .spawn((
+                            Transform::from_translation(pos.origin().as_vec3()),
+                            MeshMaterial3d(material.clone()),
+                            NotShadowCaster,
+                            MeshTag::with_type::<LandmarkView>(0),
+                            Visibility::Hidden,
+                            DespawnOnExit(GameState::InGame),
+                        ))
+                        .id(),
+                    job: None,
+                });
+                active += usize::from(batch.job.is_none());
+                batch.job = Some(scene.prepare(pos, cells));
+                true
+            });
+    }
+
+    /// Reconcile revisions even when the terrain has settled under a stationary camera.
+    pub(super) fn sync(
+        mut commands: Commands<'_, '_>,
+        mut view: ResMut<'_, Self>,
+        mut scene: Buildings<'_, '_>,
+        mut visibility: Query<
+            '_,
+            '_,
+            (&mut Visibility, &mut MeshTag),
+            Without<ChunkMeshes>,
+        >,
+    ) {
+        let eye = scene.anchor.chunk();
+        let material = scene.horizon.material.as_ref();
+        let next = material.map(Handle::id);
+        if eye.is_none() || next != view.material {
+            // A disabled horizon or new pack invalidates old material handles as well as jobs.
+            for (_, batch) in view.batches.drain() {
+                commands.entity(batch.entity).try_despawn();
+            }
+            view.cursor = LandmarkCursor::default();
+            view.material = next;
+        }
+        let (Some(eye), Some(material)) = (eye, material) else {
+            return;
+        };
+        view.reconcile(&mut commands, &scene, eye, material);
+        let transition = Transition::new(eye, &scene.config, *scene.coverage);
+        let Self {
+            batches, cursor, ..
+        } = &mut *view;
+        for (&pos, batch) in batches {
+            // Never install a superseded result while its replacement awaits a slot.
+            if batch.job.is_some() && cursor.pending(pos) {
+                batch.job = None;
+            }
+            if let Some(job) = &mut batch.job
+                && let Some(done) = check_ready(job)
+            {
+                batch.job = None;
+                match done.value {
+                    Ok(mesh) => {
+                        // Edits can also grow the bounds of an already visible building.
+                        commands
+                            .entity(batch.entity)
+                            .remove::<bevy::camera::primitives::Aabb>()
+                            .insert(Mesh3d(scene.meshes.add(mesh)));
+                    },
+                    Err(error) => tracing::warn!(
+                        "landmark mesh failed for {:?}: {}",
+                        pos.0,
+                        error
+                    ),
+                }
+            }
+            if let Ok((mut v, mut tag)) = visibility.get_mut(batch.entity) {
+                let (next, mask) = scene.visibility(pos, transition);
+                v.set_if_neq(next);
+                tag.set_if_neq(mask);
+            }
+        }
+    }
+}
+
+impl Painter<'_> {
+    /// A one-cell halo covers all six seams. Each column fits the interior and
+    /// both vertical neighbors into one word, including the negative border.
+    fn landmark(
+        &self,
+        cells: &[LandmarkCell],
+        adjacent: [Option<&[LandmarkCell]>; 6],
+    ) -> Mesh {
+        const SIDE: i32 = Chunk::SIZE + 2;
+        const _: () = assert!(SIDE <= u64::BITS as i32);
+        let mut occupied = [0u64; (SIDE * SIDE) as usize];
+        let column =
+            |p: IVec3| (p.x + 1 + SIDE * (p.z + 1)).cast_unsigned() as usize;
+        let mut mark = |p: IVec3| {
+            *occupied.get_mut(column(p)).expect("padded landmark column") |=
+                1 << (p.y + 1);
+        };
+        for cell in cells {
+            cell.solid_positions().for_each(&mut mark);
+        }
+        for (face, neighbor) in Face::ALL.into_iter().zip(adjacent) {
+            let Some(neighbor) = neighbor else { continue };
+            let normal = face.normal();
+            let border = if normal.min_element() < 0 {
+                1 - Chunk::SIZE
+            } else {
+                0
+            };
+            for cell in neighbor {
+                for p in
+                    cell.solid_positions().filter(|p| p.dot(normal) == border)
+                {
+                    mark(p + normal * Chunk::SIZE);
+                }
+            }
+        }
+        let mut geometry = Geometry::default();
+        let mut colors = HashMap::new();
+        for &cell in cells {
+            // A solid light uses one emissive face instead of two coincident quads.
+            let mut wall = cell;
+            wall.solids.bits &= !cell.lights.bits;
+            let walls = wall
+                .solid_positions()
+                .map(|p| (p, cell.solids.state, false));
+            let lamps =
+                cell.light_positions().map(|p| (p, cell.lights.state, true));
+            for (p, state, glow) in walls.chain(lamps) {
+                let color = *colors.entry((state, glow)).or_insert_with(|| {
+                    if glow {
+                        let power =
+                            f32::from(self.blocks.emissions().level(state))
+                                / 15.;
+                        self.blocks.light_color(state).extend(LAMP + power)
+                    } else {
+                        // A two-block group shares one material, including on interior risers.
+                        let (paint, layer) =
+                            self.paint(state, Biome::Plains, false);
+                        paint
+                            .truncate()
+                            .extend(TEXTURED_WALL + f32::from(layer))
+                    }
+                });
+                for face in Face::ALL {
+                    let neighbor = p + face.normal();
+                    if occupied
+                        .get(column(neighbor))
+                        .is_some_and(|bits| bits & (1 << (neighbor.y + 1)) != 0)
+                    {
+                        continue;
+                    }
+                    geometry.landmark_face(p, face, color);
+                }
+            }
+        }
+        geometry.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+    use std::collections::BTreeMap;
+    use voxel_chunk::{LandmarkMask, LocalPos};
+
+    /// A sealed lamp has no visible faces. Opening a single window should
+    /// expose exactly one illuminated face without duplicating the lamp's wall.
+    #[test]
+    fn enclosed_lamps_are_occluded_until_a_window_opens() {
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let blocks = &rules.blocks.0;
+        let generator =
+            Generator::from_settings(&rules.worldgen, blocks, None).unwrap();
+        let painter = Painter {
+            blocks,
+            generator: &generator,
+        };
+        let stone =
+            blocks.default_state(blocks.block_by_name("stone").unwrap());
+        let lamp = blocks.default_state(blocks.block_by_name("lamp").unwrap());
+        for open in [false, true] {
+            let mut cells = BTreeMap::new();
+            for x in 0..3 {
+                for y in 0..3 {
+                    for z in 0..3 {
+                        if open && (x, y, z) == (1, 1, 2) {
+                            continue;
+                        }
+                        let (index, bit) =
+                            LocalPos::new(x, y, z).unwrap().landmark_address();
+                        let cube = cells.entry(index).or_insert_with(|| {
+                            LandmarkCell { index, ..default() }
+                        });
+                        cube.solids.bits |= bit;
+                        cube.solids.state = stone;
+                        if (x, y, z) == (1, 1, 1) {
+                            cube.lights = LandmarkMask {
+                                bits: bit,
+                                state: lamp,
+                            };
+                        }
+                    }
+                }
+            }
+            let mesh = painter
+                .landmark(&cells.into_values().collect::<Vec<_>>(), [None; 6]);
+            let Some(VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                unreachable!()
+            };
+            let light = colors
+                .iter()
+                .filter(|c| {
+                    (LAMP..=super::super::mesh::LAMP_MAX).contains(&c[3])
+                })
+                .count();
+            assert_eq!(light, if open { 4 } else { 0 });
+            assert_eq!(
+                mesh.count_vertices(),
+                if open { 58 * 4 } else { 54 * 4 }
+            );
+        }
+    }
+
+    /// Removing a neighbor must expose exactly one previously hidden seam face in any direction.
+    #[test]
+    fn seam_neighbors_hide_only_the_touching_face() {
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let blocks = &rules.blocks.0;
+        let generator =
+            Generator::from_settings(&rules.worldgen, blocks, None).unwrap();
+        let painter = Painter {
+            blocks,
+            generator: &generator,
+        };
+        let stone =
+            blocks.default_state(blocks.block_by_name("stone").unwrap());
+        let cell = |p: IVec3| {
+            let (index, bits) = ChunkPos::from_world(p).1.landmark_address();
+            LandmarkCell {
+                index,
+                solids: LandmarkMask { bits, state: stone },
+                lights: default(),
+            }
+        };
+        for side in Face::ALL {
+            let delta = side.normal();
+            let p = IVec3::splat(12) * (IVec3::ONE - delta.abs())
+                + delta.max(IVec3::ZERO) * (Chunk::SIZE - 1);
+            let center = [cell(p)];
+            let border = [cell(p + delta)];
+            let neighbors = Face::ALL
+                .map(|other| (other == side).then_some(border.as_slice()));
+            assert_eq!(
+                painter.landmark(&center, neighbors).count_vertices(),
+                5 * 4,
+                "{side:?}"
+            );
+            assert_eq!(
+                painter.landmark(&center, [None; 6]).count_vertices(),
+                6 * 4
+            );
+        }
+    }
+}

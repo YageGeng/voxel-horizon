@@ -4,7 +4,7 @@
 // and misses fall back to the sky, so terrain off screen or hidden from the eye mirrors as
 // sky.
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
-import voxel_render::weather_sky::cloud_ray;
+import voxel_render::weather_sky::cloud_layer;
 import voxel_render::cell_light::relative_exposure;
 import super::voxel_fog::sky_color;
 @if(VOXEL_WATER_SSR && VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS)
@@ -135,7 +135,8 @@ fn mirror_direction(eye: vec3<f32>, rippled: vec3<f32>) -> vec3<f32> {
 fn sky_reflection(direction: vec3<f32>, sky_light: f32) -> vec3<f32> {
     var sky = sky_color(direction).rgb;
     if lights.n_directional_lights > 0u {
-        let clouds = cloud_ray(view.world_position, normalize(direction), lights.directional_lights[0].direction_to_light, 2u, 0.0);
+        // The real view already integrates the foreground rain. Mirror only the cloud deck.
+        let clouds = cloud_layer(normalize(direction), lights.directional_lights[0].direction_to_light, 2u, 0.0, 0.0);
         sky = mix(sky, clouds.rgb * relative_exposure(view.exposure), clouds.a);
     }
     return sky * (sky_light * sky_light);
