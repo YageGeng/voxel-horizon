@@ -1,10 +1,7 @@
 //! Block convolution behind Rodio's interleaved stereo sample iterator.
 
 use std::num::{NonZeroU16, NonZeroU32};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use bevy::audio::Decodable;
@@ -15,7 +12,7 @@ use rodio::{
 use sofar::render::RealtimeRenderer;
 use typed_builder::TypedBuilder;
 
-use super::{BLOCK, SAMPLE_RATE, SpatialEmitter};
+use super::{Acoustics, BLOCK, SAMPLE_RATE, SpatialEmitter};
 use crate::source::DryCursor;
 
 pub(super) const RATE: NonZeroU32 =
@@ -29,7 +26,10 @@ pub(crate) struct BinauralStream {
     renderer: RealtimeRenderer,
     tail: usize,
     gain: f32,
-    target_gain: Arc<AtomicU32>,
+    controls: Arc<Acoustics>,
+    pole: f32,
+    #[builder(default)]
+    filtered: f32,
     #[builder(default = [0.; BLOCK])]
     left: [f32; BLOCK],
     #[builder(default = [0.; BLOCK])]
@@ -46,7 +46,7 @@ impl BinauralStream {
         emitter: &SpatialEmitter,
         renderer: RealtimeRenderer,
         tail: usize,
-        target_gain: Arc<AtomicU32>,
+        controls: Arc<Acoustics>,
     ) -> Self {
         let pitched = emitter.dry.decoder().speed(emitter.pitch);
         let channels = pitched.channels();
@@ -54,8 +54,9 @@ impl BinauralStream {
             .input(UniformSourceIterator::new(pitched, channels, RATE))
             .renderer(renderer)
             .tail(tail)
-            .gain(f32::from_bits(target_gain.load(Ordering::Relaxed)))
-            .target_gain(target_gain)
+            .gain(f32::from_bits(controls.gain.load(Ordering::Relaxed)))
+            .pole(f32::from_bits(controls.pole.load(Ordering::Relaxed)))
+            .controls(controls)
             .build()
     }
 
@@ -65,9 +66,12 @@ impl BinauralStream {
         let channels = self.input.channels().get();
         let channel_gain = f32::from(channels).recip();
         let mut frames = 0;
-        // Read the independent distance fader once and ramp across one block to avoid clicks.
-        let target = f32::from_bits(self.target_gain.load(Ordering::Relaxed));
+        // Ramp both controls across the block; never lock or compute filter
+        // coefficients in the callback when the listener crosses the surface.
+        let target = f32::from_bits(self.controls.gain.load(Ordering::Relaxed));
+        let pole = f32::from_bits(self.controls.pole.load(Ordering::Relaxed));
         let step = (target - self.gain) / BLOCK as f32;
+        let pole_step = (pole - self.pole) / BLOCK as f32;
         for frame in &mut mono {
             let Some(first) = self.input.next() else {
                 break;
@@ -77,10 +81,14 @@ impl BinauralStream {
                     .take(usize::from(channels - 1))
                     .sum::<f32>();
             self.gain += step;
-            *frame = sum * self.gain * channel_gain;
+            self.pole += pole_step;
+            // A zero pole passes the original dry sum through unchanged.
+            self.filtered = sum + self.pole * (self.filtered - sum);
+            *frame = self.filtered * self.gain * channel_gain;
             frames += 1;
         }
         self.gain = target;
+        self.pole = pole;
         let padding = self.tail.min(BLOCK - frames);
         self.tail -= padding;
         self.valid = (frames + padding) * 2;

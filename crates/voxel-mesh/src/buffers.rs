@@ -400,6 +400,9 @@ pub struct ChunkMeshData {
     /// Only active falling columns produce landing candidates for particle emission.
     #[builder(default)]
     pub impacts: Vec<crate::WaterImpact>,
+    /// Exposed flow samples from the same snapshot, without a second voxel pass.
+    #[builder(default)]
+    pub flows: Vec<crate::WaterFlow>,
 }
 
 impl ChunkMeshData {

@@ -40,6 +40,8 @@ voxel-avatar = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
+# The client sound survey reads the same water samples as the rendered surface.
+voxel-mesh = { workspace = true }
 voxel-net = { workspace = true }
 voxel-particles = { workspace = true }
 voxel-physics = { workspace = true }

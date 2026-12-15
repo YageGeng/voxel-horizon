@@ -1,6 +1,7 @@
 //! Photograph four real water pours from the same poses and animation phases on every run.
-//! `cargo run --locked -p voxel-game --example waterfall -- <out-dir> [high|classic]`
+//! `cargo run --locked -p voxel-game --example waterfall -- <out-dir> [high|ultra|classic] [bench]`
 //! Each pair is 150 ms apart. Only the sources and the stone beds are placed by the example.
+//! Append `bench` for uncapped real-time playback and frame timings instead of screenshots.
 #[path = "../common/photo.rs"]
 mod photo;
 
@@ -10,7 +11,7 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use photo::{PhotoScene, Photographer};
 use voxel_block::BlockId;
 use voxel_player::SpectatorCamera;
-use voxel_render::ShaderOptions;
+use voxel_render::{ShaderOptions, ShaderProfile};
 use voxel_world::{ReadVoxels, StreamingAnchor, StreamingStats, VoxelWorld};
 
 /// Four independent beds with runoff toward positive X.
@@ -179,6 +180,43 @@ impl Waterfalls {
         Ok(())
     }
 
+    /// Measure settled frames without GPU screenshot readbacks or a synthetic audio clock.
+    fn measure(
+        mut scene: ResMut<'_, Self>,
+        mut photographer: ResMut<'_, Photographer>,
+        photo: PhotoScene<'_, '_>,
+        time: Res<'_, Time<Real>>,
+        mut frames: Local<'_, Vec<Duration>>,
+        mut exit: MessageWriter<'_, AppExit>,
+    ) {
+        let Some(bed) = scene.bed() else {
+            exit.write(AppExit::Success);
+            return;
+        };
+        if !scene.poured || !photographer.settled(&photo) {
+            return;
+        }
+        frames.push(time.delta());
+        if let Ok(sample) =
+            <&mut [Duration; 720]>::try_from(frames.as_mut_slice())
+        {
+            let elapsed: Duration = sample.iter().sum();
+            sample.sort_unstable();
+            println!(
+                "{} at {:?}, {} frames: {:.1} FPS, median {:.2} ms, P95 {:.2} ms",
+                bed.name(),
+                bed.view().translation,
+                sample.len(),
+                sample.len() as f64 / elapsed.as_secs_f64(),
+                sample[359].as_secs_f64() * 1000.,
+                sample[683].as_secs_f64() * 1000.,
+            );
+            frames.clear();
+            scene.frame += Self::PHASES.len();
+            photographer.hold();
+        }
+    }
+
     /// Wait for nearby ticks and mesh swaps once, then keep the pair exactly three steps apart.
     fn capture(
         mut scene: ResMut<'_, Self>,
@@ -211,27 +249,54 @@ impl Waterfalls {
     }
 }
 
-/// Run the ordinary game at 20 rendered frames per simulated second with a fixed sun.
+/// Keep the fixed sun in both modes and fix animation time only for the photo pairs.
 fn main() -> AppExit {
     let mut args = std::env::args().skip(1);
     let output =
         PathBuf::from(args.next().unwrap_or_else(|| "target/waterfall".into()));
-    let classic = match args.next().as_deref() {
-        None | Some("high") => false,
-        Some("classic") => true,
+    let options = match args.next().as_deref() {
+        None | Some("high") => ShaderProfile::High.options(),
+        Some("ultra") => ShaderProfile::Ultra.options(),
+        Some("classic") => ShaderOptions::classic(),
         Some(_) => {
-            eprintln!("expected high or classic");
+            eprintln!("expected high, ultra or classic");
             return AppExit::error();
         },
     };
-    Photographer::run(output, Waterfalls::prepare, Waterfalls::capture, |app| {
-        // Only the animation comparison needs a fixed clock and a classic override.
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(
-            Waterfalls::STEP,
-        ))
-        .init_resource::<Waterfalls>();
-        if classic {
-            app.insert_resource(ShaderOptions::classic());
-        }
-    })
+    match args.next().as_deref() {
+        Some("bench") => Photographer::run(
+            output,
+            Waterfalls::prepare,
+            Waterfalls::measure,
+            |app| {
+                // Present immediately so the virtual display refresh cannot hide audio costs.
+                app.insert_resource(options)
+                    .init_resource::<Waterfalls>()
+                    .add_systems(
+                        Startup,
+                        |mut window: Single<'_, '_, &mut Window>| {
+                            window.present_mode =
+                                bevy::window::PresentMode::AutoNoVsync;
+                        },
+                    );
+            },
+        ),
+        None => Photographer::run(
+            output,
+            Waterfalls::prepare,
+            Waterfalls::capture,
+            |app| {
+                // Only the animation comparison needs a fixed clock.
+                app.insert_resource(options)
+                    .insert_resource(TimeUpdateStrategy::ManualDuration(
+                        Waterfalls::STEP,
+                    ))
+                    .init_resource::<Waterfalls>();
+            },
+        ),
+        Some(_) => {
+            eprintln!("expected bench or no additional arguments");
+            AppExit::error()
+        },
+    }
 }

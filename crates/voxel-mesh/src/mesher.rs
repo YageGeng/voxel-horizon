@@ -437,16 +437,31 @@ impl FaceEmitter<'_> {
                 ),
             });
         }
+        // Read the already resolved current once per top. A buried cell or a
+        // completely enclosed downpipe must not contribute surface noise.
+        let mut top = None;
+        let mut wall = false;
         state.for_each_face_group(at, |faces| {
             for face in faces {
                 let Some(quad) = surface.quad(face, block.flow_texture) else {
                     continue;
                 };
+                if face.cull == Some(Face::Up) {
+                    // Keep a visible still top distinct from a missing top.
+                    top = Some(quad.slope());
+                } else if face.cull != Some(Face::Down) {
+                    wall = true;
+                }
                 // Water carries a current weight instead of corner ambient occlusion.
                 let light = self.light_bits(cell, face.boundary, emission);
                 data.translucent.push_fluid_face(origin, quad, face, light);
             }
         });
+        if block.view_medium == ViewMedium::Water
+            && let Some(flow) = surface.flow(top, wall)
+        {
+            data.flows.push(flow);
+        }
         surface.height()
     }
 }
@@ -1720,6 +1735,51 @@ mod tests {
                     .all(|v| near([v.position.x, v.position.y], [0., 32.]))
             );
         }
+    }
+
+    /// The audio survey sees an open curtain before landing, but never counts
+    /// the same cell twice or hears an isolated source or buried pipe.
+    #[test]
+    fn water_activity_tracks_exposed_currents_and_sparse_source_tops() {
+        let r = registry();
+        let source = water_level(&r, 0);
+        let falling = water_level(&r, 8);
+        let stone = id(&r, "stone");
+        let running = mesh(
+            &r,
+            &[
+                ([3, 6, 4], source),
+                ([4, 6, 4], water_level(&r, 1)),
+                ([4, 5, 4], falling),
+                ([4, 4, 4], falling),
+                ([3, 4, 4], stone),
+                ([5, 4, 4], stone),
+                ([4, 4, 3], stone),
+                ([4, 4, 5], stone),
+            ],
+        );
+        assert!(running.impacts.is_empty());
+        assert_eq!(running.flows.len(), 2);
+        assert!(
+            running
+                .flows
+                .iter()
+                .any(|f| f.level.is_falling() && f.cell.y == 5)
+        );
+        assert!(
+            running
+                .flows
+                .iter()
+                .any(|f| f.level.level() == 1 && f.slope > 0.)
+        );
+        assert!(mesh(&r, &[([4, 4, 4], source)]).flows.is_empty());
+        let sheet: Vec<_> = (4..12)
+            .flat_map(|z| (4..12).map(move |x| ([x, 4, z], source)))
+            .collect();
+        let flat = mesh(&r, &sheet);
+        assert_eq!(flat.flows.len(), 16);
+        assert!(flat.flows.iter().all(|f| f.level.is_source()));
+        assert!(flat.impacts.is_empty());
     }
 
     /// Only a supported falling stream splashes on dry ground. A dangling

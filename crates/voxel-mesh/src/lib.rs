@@ -13,7 +13,8 @@ mod surface;
 mod water;
 
 pub use buffers::{ChunkMeshData, MeshBuffers};
-pub use fluid::WaterImpact;
+// Publish surface currents alongside the landings already consumed by spray.
+pub use fluid::{WaterFlow, WaterImpact};
 pub use mesher::{ChunkMesher, MeshScratch};
 pub use packed::{PackedVertex, WaterCurrent};
 pub use plant::PlantInstance;

@@ -13,7 +13,7 @@ use voxel_assets::Blocks;
 use voxel_chunk::{ChunkNeighborhood, ChunkPos, SkyNeighborhood};
 use voxel_mesh::{
     CellLights, ChunkMeshData, ChunkMesher, MeshBuffers, MeshScratch,
-    WaterImpact,
+    WaterFlow, WaterImpact,
 };
 use voxel_render::{
     FaceDirections, IntoPlantMesh, MeshBuffersExt, SortableMesh, TerrainFaces,
@@ -45,6 +45,72 @@ pub struct MeshTask {
 /// Flat lakes carry no component, so the spray budget never scans their cells.
 #[derive(Component, Debug)]
 pub struct WaterImpacts(pub Vec<WaterImpact>);
+
+/// A bounded representation of exposed water, replaced on each accepted mesh swap.
+#[derive(Component, Debug)]
+pub struct WaterFlows {
+    cells: Vec<WaterFlow>,
+    moving_weight: f32,
+    source_weight: f32,
+}
+
+impl From<Vec<WaterFlow>> for WaterFlows {
+    /// Thin dense sheets on the worker. A few real currents among many still
+    /// source candidates must survive even when the river biome is not yet known.
+    fn from(mut cells: Vec<WaterFlow>) -> Self {
+        const LIMIT: usize = 256;
+        let mut moving_weight = 1.;
+        let mut source_weight = 1.;
+        if cells.len() > LIMIT {
+            let moving = cells.iter().filter(|f| !f.level.is_source()).count();
+            let thin_sources = moving < LIMIT;
+            let (total, slots) = if thin_sources {
+                let remaining = LIMIT - moving;
+                let sources = cells.len() - moving;
+                source_weight = sources as f32 / remaining as f32;
+                (sources, remaining)
+            } else {
+                moving_weight = moving as f32 / LIMIT as f32;
+                (moving, LIMIT)
+            };
+            // Exactly one group needs subsampling. Spread its slots evenly
+            // over mesh order and preserve its total contribution to the mix.
+            let mut phase = 0;
+            cells.retain(|flow| {
+                if flow.level.is_source() != thin_sources {
+                    // Keep all moving cells if they fit; otherwise drop all sources.
+                    return thin_sources;
+                }
+                phase += slots;
+                if phase < total {
+                    return false;
+                }
+                phase -= total;
+                true
+            });
+            cells.shrink_to_fit();
+        }
+        Self {
+            cells,
+            moving_weight,
+            source_weight,
+        }
+    }
+}
+
+impl WaterFlows {
+    /// Yield each retained cell and how many samples of its kind it represents.
+    pub fn samples(&self) -> impl Iterator<Item = (WaterFlow, f32)> + '_ {
+        self.cells.iter().map(|&flow| {
+            let weight = if flow.level.is_source() {
+                self.source_weight
+            } else {
+                self.moving_weight
+            };
+            (flow, weight)
+        })
+    }
+}
 
 /// A chunk's finished meshes, assembled and compressed on a worker.
 #[derive(Debug, typed_builder::TypedBuilder)]
@@ -83,6 +149,9 @@ pub struct BuiltMeshes {
     /// Active waterfalls, owned by their receiving chunk until the next swap.
     #[builder(default)]
     pub impacts: Option<WaterImpacts>,
+    /// Keep flow sampling off the main thread and out of the authoritative world.
+    #[builder(default)]
+    pub flows: Option<WaterFlows>,
 }
 
 impl BuiltMeshes {
@@ -107,6 +176,7 @@ impl BuiltMeshes {
             translucent,
             water,
             impacts,
+            flows,
         } = data;
         let (translucent, quads) = if translucent.is_empty() {
             (None, None)
@@ -132,6 +202,7 @@ impl BuiltMeshes {
             .quads(quads)
             .water((!water.is_empty()).then(|| WaterRegion::from(water)))
             .impacts((!impacts.is_empty()).then_some(WaterImpacts(impacts)))
+            .flows((!flows.is_empty()).then(|| WaterFlows::from(flows)))
             .build();
         built.solid_faces = solid_faces;
         built.cutout_faces = cutout_faces;
@@ -444,6 +515,12 @@ impl MeshAssets<'_, '_> {
         } else {
             chunk.remove::<WaterImpacts>();
         }
+        // A filled or drained channel can retain its chunk and lose its current.
+        if let Some(flows) = built.flows {
+            chunk.insert(flows);
+        } else {
+            chunk.remove::<WaterFlows>();
+        }
         // Sorts started before this mesh carry its predecessor's quads;
         // dropping them cancels the tasks so they cannot overwrite it.
         let meshes = ChunkMeshes::builder()
@@ -715,6 +792,40 @@ mod tests {
         assert!(!ChunkMeshes::casts_shadow(eye, at(10, 0, 0)));
         assert!(!ChunkMeshes::casts_shadow(eye, at(7, 0, 7)));
         assert!(ChunkMeshes::casts_shadow(None, at(16, 0, 16)));
+    }
+
+    /// Active water gets first choice of the bounded survey. Subsampling
+    /// either group preserves its total weight without amplifying isolated runs.
+    #[test]
+    fn crowded_surfaces_preserve_the_weight_of_real_currents() {
+        use voxel_block::FluidLevel;
+        for moving in [0, 1, 175, 255, 256, 257, 1_024] {
+            let cells: Vec<_> = (0..1_024)
+                .map(|i| WaterFlow {
+                    cell: IVec3::new(i % 32, 0, i / 32),
+                    level: if i < moving {
+                        FluidLevel::FALLING
+                    } else {
+                        FluidLevel::SOURCE
+                    },
+                    slope: 0.,
+                })
+                .collect();
+            let flows = WaterFlows::from(cells);
+            assert_eq!(flows.samples().count(), 256);
+            let mut currents = 0.;
+            let mut sources = 0.;
+            for (flow, weight) in flows.samples() {
+                if flow.level.is_source() {
+                    sources += weight;
+                } else {
+                    currents += weight;
+                }
+            }
+            assert!((currents - moving as f32).abs() < 0.01);
+            let expected = if moving < 256 { 1_024 - moving } else { 0 };
+            assert!((sources - expected as f32).abs() < 0.01);
+        }
     }
 
     /// A leaf-only chunk must retain the same directional ranges as opaque geometry.

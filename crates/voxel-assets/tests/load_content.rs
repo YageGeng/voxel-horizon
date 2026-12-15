@@ -173,7 +173,11 @@ fn real_content_reaches_in_game() {
     for name in [
         "horizon:ui.chime",
         "horizon:ambient.rain",
+        // Every water layer must resolve in the same pack as the weather loops.
+        "horizon:ambient.river",
+        "horizon:ambient.stream",
         "horizon:ambient.thunder",
+        "horizon:ambient.waterfall",
         "horizon:ambient.wind",
         "horizon:music.dusk",
     ] {

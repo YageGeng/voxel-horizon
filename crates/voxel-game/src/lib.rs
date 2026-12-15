@@ -4,6 +4,7 @@ mod launch;
 pub mod net;
 pub use net::ClientNetPlugin;
 mod settings;
+mod water;
 mod weather;
 
 pub use launch::LaunchOptions;
@@ -64,6 +65,8 @@ impl Plugin for GamePlugin {
             VoxelRenderPlugin,
             VoxelScenePlugin,
             weather::WeatherAudioPlugin,
+            // Only clients turn the replicated surface and spray sites into sound.
+            water::WaterAudioPlugin,
             voxel_particles::WorldParticlePlugin,
             SectionCulling::Cull,
             VoxelUiPlugin,

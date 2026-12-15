@@ -10,6 +10,16 @@ use voxel_block::{
 
 use crate::{LightLevels, SurfaceQuad, WaterCurrent};
 
+/// One exposed water cell, irrespective of how many faces the model emits.
+/// Sparse source samples still need the column's biome to identify rivers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterFlow {
+    pub cell: IVec3,
+    pub level: FluidLevel,
+    /// Mean downward roll of the surface currents, from flat water to a lip.
+    pub slope: f32,
+}
+
 /// One receiving column, owned by the chunk containing the wet cell at its foot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterImpact {
@@ -26,6 +36,15 @@ pub(crate) struct FluidQuad {
     pub surface: SurfaceQuad,
     pub layer: Option<u16>,
     pub currents: Option<[WaterCurrent; 4]>,
+}
+
+impl FluidQuad {
+    /// Average the four downward currents in vertex order. A still top has zero slope.
+    pub(crate) fn slope(&self) -> f32 {
+        self.currents.as_ref().map_or(0., |corners| {
+            corners.iter().map(|c| -c.velocity.y).sum::<f32>() * 0.25
+        })
+    }
 }
 
 /// Water head and contact information in one column of a shared corner.
@@ -87,6 +106,10 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
     const SLOPE_ROLL: f32 = 0.48;
     const MAX_SLOPE_ROLL: f32 = 0.44;
     const MIN_HEAD_DROP: f32 = 0.125;
+
+    // Sample one staggered source in four and discard cells with too few connections.
+    const SOURCE_LATTICE_MASK: i32 = 3;
+    const MIN_SOURCE_NEIGHBORS: usize = 2;
 
     /// Reuse the same six neighbors for culling, current eligibility and corner heights.
     #[inline(always)]
@@ -172,6 +195,43 @@ impl<'a, F: Fn(IVec3) -> BlockId> FluidSurface<'a, F> {
     /// The cell's own surface height, which bounds its optical volume.
     pub(crate) fn height(&self) -> f32 {
         self.height
+    }
+
+    /// Keep exposed runs and curtains, plus one in four connected source tops.
+    /// A staggered lattice samples narrow riverbeds without indexing every lake cell.
+    pub(crate) fn flow(
+        &self,
+        top: Option<f32>,
+        wall: bool,
+    ) -> Option<WaterFlow> {
+        let level = self.state.fluid?;
+        let cell = self.world_cell;
+        let slope = if level.is_falling() {
+            if !wall {
+                return None;
+            }
+            1.
+        } else {
+            let slope = top?;
+            if level.is_source() {
+                let connected = || {
+                    Face::HORIZONTAL
+                        .into_iter()
+                        .filter(|&side| {
+                            self.registry.is_fluid_source(self.neighbor(side))
+                        })
+                        .count()
+                        >= Self::MIN_SOURCE_NEIGHBORS
+                };
+                if (cell.x ^ cell.z) & Self::SOURCE_LATTICE_MASK != 0
+                    || !connected()
+                {
+                    return None;
+                }
+            }
+            slope
+        };
+        Some(WaterFlow { cell, level, slope })
     }
 
     /// Only sample above a known fluid. Open cells contribute zero, solids are skipped.

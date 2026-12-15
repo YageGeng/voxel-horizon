@@ -28,7 +28,8 @@ pub use drops::{
 pub use eye::RenderAnchor;
 pub use horizon::HorizonCoverage;
 pub use lighting::{ChunkIllumination, LightDemand};
-pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, WaterImpacts};
+// Both water effects consume only worker results accepted by the scene.
+pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, WaterFlows, WaterImpacts};
 pub use stats::StreamingQueues;
 pub use translucent::{SortTask, TranslucentQuads};
 pub use visibility::{

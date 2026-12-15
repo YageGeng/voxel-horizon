@@ -84,6 +84,9 @@ pub enum SoundPosition {
     #[default]
     Listener,
     World(Vec3),
+    /// A distributed source at a real world position. The caller models its
+    /// extent and distance gain; HRTF still tracks both translation and rotation.
+    Area(Vec3),
     /// A far-field source has a bearing but negligible parallax. The caller
     /// supplies attenuation, while turning the listener still steers the HRTF.
     Direction(Vec3),
@@ -174,7 +177,7 @@ impl AudioPlayback<'_, '_> {
             || gain < 0.
             || !speed.is_finite()
             || speed <= 0.
-            || matches!(request.position, SoundPosition::World(p) if !p.is_finite())
+            || matches!(request.position, SoundPosition::World(p) | SoundPosition::Area(p) if !p.is_finite())
             || matches!(request.position, SoundPosition::Direction(v) if v.try_normalize().is_none())
         {
             tracing::warn!(
@@ -194,7 +197,10 @@ impl AudioPlayback<'_, '_> {
             gain,
         };
         let transform = match request.position {
-            SoundPosition::World(p) => Transform::from_translation(p),
+            // Area voices retain a world transform so a moving listener hears parallax.
+            SoundPosition::World(p) | SoundPosition::Area(p) => {
+                Transform::from_translation(p)
+            },
             _ => Transform::IDENTITY,
         };
         let level = VoiceVolume(request.volume);
@@ -221,13 +227,8 @@ impl AudioPlayback<'_, '_> {
                 SpatialEmitter {
                     dry,
                     pitch: speed,
-                    direction: if let SoundPosition::Direction(v) =
-                        request.position
-                    {
-                        v.try_normalize()
-                    } else {
-                        None
-                    },
+                    // Keep the attenuation policy while the transform moves.
+                    position: request.position,
                 },
                 PlaybackSettings::DESPAWN.with_volume(volume),
             ));

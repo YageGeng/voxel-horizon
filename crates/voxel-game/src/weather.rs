@@ -23,6 +23,31 @@ impl Plugin for WeatherAudioPlugin {
     }
 }
 
+/// A roof and the camera's eased cave depth can overlap. Keep both so water,
+/// wind and thunder can respond differently to the same listener position.
+pub(super) enum ListenerCover {
+    Underwater,
+    Sheltered { cave: f32 },
+    Cave(f32),
+    Exposed,
+}
+
+impl ListenerCover {
+    /// Submersion overrides cover, even while the cave transition is still settling.
+    pub(super) fn new(frame: &WeatherFrame, env: &CameraEnvironment) -> Self {
+        let cave = env.cave.clamp(0., 1.);
+        if env.underwater {
+            Self::Underwater
+        } else if !frame.exposed {
+            Self::Sheltered { cave }
+        } else if cave > 0. {
+            Self::Cave(cave)
+        } else {
+            Self::Exposed
+        }
+    }
+}
+
 /// A failed or unavailable output is attempted only once per world.
 #[derive(Default)]
 enum Loop {
@@ -41,6 +66,14 @@ struct Thunder {
 
 impl Thunder {
     const SPEED: f32 = 343.;
+    // Shelter affects the received volume, never the distance-based pitch or delay.
+    const UNDERWATER_GAIN: f32 = 0.08;
+    const SHELTERED_GAIN: f32 = 0.47;
+    const CHANNEL_HEIGHT: f32 = 60.;
+    const PEAK_GAIN: f32 = 0.83;
+    const HALF_GAIN_DISTANCE: f32 = 620.;
+    const BASE_PITCH: f32 = 0.88;
+    const PITCH_RANGE: f32 = 0.22;
 
     /// Resolve propagation from the same absolute tick as the flash. The
     /// distributed rumble decays over hundreds of blocks, independently of HRTF.
@@ -56,8 +89,9 @@ impl Thunder {
             return None;
         }
         self.heard = true;
-        let direction = Vec3::new(offset.x, 60., offset.y);
-        let gain = 0.83 / (1. + (distance / 620.).powi(2));
+        let direction = Vec3::new(offset.x, Self::CHANNEL_HEIGHT, offset.y);
+        let gain = Self::PEAK_GAIN
+            / (1. + (distance / Self::HALF_GAIN_DISTANCE).powi(2));
         Some((direction, gain))
     }
 }
@@ -87,22 +121,41 @@ struct Listener<'w, 's> {
 }
 
 impl WeatherAudio {
-    /// Damp the outdoor mix under cover and suppress rain hiss in a snowstorm.
-    fn levels(frame: &WeatherFrame, env: &CameraEnvironment) -> [f32; 2] {
-        let exterior = if env.underwater {
-            0.025
-        } else {
-            (1. - env.cave).clamp(0., 1.)
-                * if frame.exposed { 1. } else { 0.28 }
+    // Wind and rain share a response to shelter but have independent source levels.
+    const UNDERWATER_GAIN: f32 = 0.025;
+    const SHELTERED_GAIN: f32 = 0.28;
+    const FULL_GUST_SPEED: f32 = 26.;
+    const BASE_WIND_GAIN: f32 = 0.085;
+    const GUST_GAIN: f32 = 0.68;
+    const RAIN_GAIN: f32 = 0.35;
+    const FADE_RATE: f32 = 3.8;
+    const STOP_THRESHOLD: f32 = 0.0005;
+    const START_THRESHOLD: f32 = 0.002;
+
+    /// Return wind, rain and thunder gains for the same camera observation.
+    fn levels(frame: &WeatherFrame, env: &CameraEnvironment) -> [f32; 3] {
+        // Cave depth compounds roof loss for the loops. Thunder only responds
+        // to the roof and submersion, retaining its own distance falloff.
+        let (exterior, thunder) = match ListenerCover::new(frame, env) {
+            ListenerCover::Underwater => {
+                (Self::UNDERWATER_GAIN, Thunder::UNDERWATER_GAIN)
+            },
+            ListenerCover::Sheltered { cave } => {
+                ((1. - cave) * Self::SHELTERED_GAIN, Thunder::SHELTERED_GAIN)
+            },
+            ListenerCover::Cave(cave) => (1. - cave, 1.),
+            ListenerCover::Exposed => (1., 1.),
         };
-        let gust = (frame.air.wind.length() / 26.).clamp(0., 1.);
-        let wind = exterior * (0.085 + 0.68 * gust.sqrt());
+        let gust =
+            (frame.air.wind.length() / Self::FULL_GUST_SPEED).clamp(0., 1.);
+        let wind =
+            exterior * (Self::BASE_WIND_GAIN + Self::GUST_GAIN * gust.sqrt());
         let rain = if frame.snowy {
             0.
         } else {
-            exterior * frame.air.rain.sqrt() * 0.35
+            exterior * frame.air.rain.sqrt() * Self::RAIN_GAIN
         };
-        [wind, rain]
+        [wind, rain, thunder]
     }
 
     /// Interpolate live voice gains instead of retriggering a clip at each weather packet.
@@ -127,12 +180,14 @@ impl WeatherAudio {
         else {
             return;
         };
-        let fade = 1. - (-time.delta_secs() * 3.8).exp();
-        let levels = Self::levels(&frame, env);
-        let names = ["horizon:ambient.wind", "horizon:ambient.rain"];
-        for ((track, name), wanted) in
-            state.loops.iter_mut().zip(names).zip(levels)
-        {
+        let fade = 1. - (-time.delta_secs() * Self::FADE_RATE).exp();
+        let [wind, rain, thunder] = Self::levels(&frame, env);
+        // Only the two continuous tracks fade; strikes use the gain at arrival.
+        let loops = [
+            ("horizon:ambient.wind", wind),
+            ("horizon:ambient.rain", rain),
+        ];
+        for (track, (name, wanted)) in state.loops.iter_mut().zip(loops) {
             match *track {
                 Loop::Active(id) => {
                     // The mixer discards voices that have no audio device. Do
@@ -142,14 +197,16 @@ impl WeatherAudio {
                         continue;
                     };
                     let value = level.0 + (wanted - level.0) * fade;
-                    if value <= 0.0005 && wanted <= 0.0005 {
+                    if value <= Self::STOP_THRESHOLD
+                        && wanted <= Self::STOP_THRESHOLD
+                    {
                         audio.stop(id);
                         *track = Loop::Dormant;
                     } else {
                         level.set_if_neq(VoiceVolume(value));
                     }
                 },
-                Loop::Dormant if wanted > 0.002 => {
+                Loop::Dormant if wanted > Self::START_THRESHOLD => {
                     let request = SoundRequest::builder()
                         .source(
                             name.parse::<ResourceLocation>()
@@ -188,13 +245,6 @@ impl WeatherAudio {
             if let Some((direction, gain)) =
                 strike.arrival(now, camera.translation)
             {
-                let damping = if env.underwater {
-                    0.08
-                } else if frame.exposed {
-                    1.
-                } else {
-                    0.47
-                };
                 let request = SoundRequest::builder()
                     .source(
                         "horizon:ambient.thunder"
@@ -203,8 +253,8 @@ impl WeatherAudio {
                     )
                     .bus(SoundBus::Ambient)
                     .position(SoundPosition::Direction(direction))
-                    .volume(gain * damping)
-                    .pitch(0.88 + gain * 0.22)
+                    .volume(gain * thunder)
+                    .pitch(Thunder::BASE_PITCH + gain * Thunder::PITCH_RANGE)
                     .build();
                 if let Err(error) = audio.play(request) {
                     tracing::warn!(
@@ -242,6 +292,42 @@ mod tests {
         }
         frame.snowy = true;
         assert_eq!(WeatherAudio::levels(&frame, &env)[1], 0.);
+    }
+
+    /// Pin the original gains when cave depth, roof cover and submersion overlap.
+    #[test]
+    fn weather_gains_match_overlapping_cover() {
+        let mut frame = WeatherFrame::builder()
+            .air(voxel_core::WeatherKind::Storm.into())
+            .exposed(true)
+            .snowy(false)
+            .drift(Vec2::ZERO)
+            .flash(0.)
+            .build();
+        let gust = (frame.air.wind.length() / 26.).clamp(0., 1.);
+        for (exposed, underwater, cave, exterior, thunder) in [
+            (true, false, 0., 1., 1.),
+            (false, false, 0., 0.28, 0.47),
+            (true, false, 0.25, 0.75, 1.),
+            (false, false, 0.25, 0.75 * 0.28, 0.47),
+            (false, false, -0.25, 0.28, 0.47),
+            (true, false, 1.25, 0., 1.),
+            (false, false, 1., 0., 0.47),
+            (true, true, 0., 0.025, 0.08),
+            (false, true, 1., 0.025, 0.08),
+        ] {
+            frame.exposed = exposed;
+            let env = CameraEnvironment::builder()
+                .underwater(underwater)
+                .cave(cave)
+                .build();
+            let wind = exterior * (0.085 + 0.68 * gust.sqrt());
+            let rain = exterior * frame.air.rain.sqrt() * 0.35;
+            assert_eq!(
+                WeatherAudio::levels(&frame, &env),
+                [wind, rain, thunder]
+            );
+        }
     }
 
     /// Delays survive the end of a flash. A paused clock never retriggers thunder.

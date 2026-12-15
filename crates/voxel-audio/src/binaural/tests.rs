@@ -263,6 +263,36 @@ fn pitch_and_one_shot_tail_at_the_measurement_rate() {
     );
 }
 
+/// A wide source has parallax at full caller-managed gain. Immersion must
+/// darken the already playing stream even while its position is unchanged.
+#[test]
+fn area_voices_keep_their_gain_and_apply_live_muffling() {
+    let mut scene = Scene::new(CHIME);
+    let mut stream = scene.play(SoundPosition::Area(Vec3::X * 15.), 1., true);
+    let near = scene.play(SoundPosition::World(Vec3::X), 1., true);
+    let sample: Vec<_> = stream.by_ref().take(4096).collect();
+    assert!(near.take(4096).eq(sample));
+    let world = scene.app.world_mut();
+    world
+        .get_mut::<Transform>(scene.listener)
+        .unwrap()
+        .translation = Vec3::X * 20.;
+    world.run_schedule(PostUpdate);
+    let moved: Vec<_> = stream.by_ref().skip(2048).take(48_000).collect();
+    let (left, bright) = ear_response(&moved, 0);
+    assert!(left > ear_response(&moved, 1).0);
+    for mut cutoff in world.query::<&mut VoiceLowPass>().iter_mut(world) {
+        *cutoff = VoiceLowPass::from_hz(650.);
+    }
+    world.run_schedule(PostUpdate);
+    let dark: Vec<_> = stream.by_ref().skip(2048).take(48_000).collect();
+    let (damped, colour) = ear_response(&dark, 0);
+    assert!(
+        damped > 0. && damped < left && colour < bright,
+        "{damped} {left} {colour} {bright}"
+    );
+}
+
 /// A large radial move with sub-threshold rotation changes live gain while retaining the published direction.
 #[test]
 fn radial_motion_updates_only_the_distance_fader() {
@@ -274,15 +304,22 @@ fn radial_motion_updates_only_the_distance_fader() {
         .unwrap();
     let emitter = SpatialEmitter {
         dry: DrySound::new(&scene.clip, clip, true),
-        direction: None,
+        // This case exercises the ordinary point falloff, independent of area voices.
+        position: SoundPosition::World(Vec3::X),
         pitch: 1.,
     };
     let profile = world.resource::<HrtfProfile>();
-    let mut moving = BinauralSound::new(profile, emitter.clone(), Vec3::X);
+    let mut moving = BinauralSound::new(
+        profile,
+        emitter.clone(),
+        Vec3::X,
+        VoiceLowPass::default(),
+    );
     let mut actual = moving.decoder();
-    let reference = BinauralSound::new(profile, emitter, Vec3::X);
+    let reference =
+        BinauralSound::new(profile, emitter, Vec3::X, VoiceLowPass::default());
     let mut expected = reference.decoder();
-    moving.steer(profile, Vec3::new(2., 0.001, 0.));
+    moving.steer(profile, Vec3::new(2., 0.001, 0.), VoiceLowPass::default());
     assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::X);
     // Past the gain ramp and filter tail, both voices must differ only by inverse-square gain.
     let skip = 2 * (BLOCK + profile.plan.filter_len());
@@ -298,7 +335,7 @@ fn radial_motion_updates_only_the_distance_fader() {
         assert!((sample - dry * gain).abs() < 1e-5);
     }
     assert!(energy > 0.01);
-    moving.steer(profile, Vec3::Y);
+    moving.steer(profile, Vec3::Y, VoiceLowPass::default());
     assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::Y);
 }
 

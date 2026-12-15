@@ -9,6 +9,8 @@ use bevy::prelude::*;
 use voxel_assets::SoundBank;
 use voxel_core::GameState;
 
+// World effects can smoothly muffle a playing spatial voice without restarting it.
+pub use binaural::VoiceLowPass;
 pub use playback::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,
     SoundRequest, SoundSource, VoiceId, VoiceVolume,

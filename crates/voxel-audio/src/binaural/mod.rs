@@ -14,13 +14,38 @@ use sofar::render::{
 };
 use typed_builder::TypedBuilder;
 
-use crate::playback::PendingOutput;
+use crate::playback::{PendingOutput, SoundPosition};
 use crate::source::DrySound;
 use stream::BinauralStream;
 
 /// The measurement sample rate and the convolution partition size, in mono frames.
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 128;
+
+/// Optional coloration of a spatial voice before the head filter. Default is transparent.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct VoiceLowPass(f32);
+
+impl VoiceLowPass {
+    // Keep the requested pole below unity even for a zero cutoff.
+    const MIN_CUTOFF_HZ: f32 = 20.;
+
+    /// Convert a cutoff in Hz to the pole of a one-pole low-pass at the HRTF sample rate.
+    #[must_use]
+    pub fn from_hz(hz: f32) -> Self {
+        Self(
+            (-std::f32::consts::TAU * hz.max(Self::MIN_CUTOFF_HZ)
+                / SAMPLE_RATE as f32)
+                .exp(),
+        )
+    }
+}
+
+/// Independent, click-free controls shared with a single real-time decoder.
+struct Acoustics {
+    gain: AtomicU32,
+    pole: AtomicU32,
+}
 
 /// Game-thread pose lookup and the FFT plan shared by all world emitters.
 #[derive(Resource)]
@@ -77,11 +102,20 @@ impl HrtfProfile {
         }
         let listener = listeners.iter().next().copied().unwrap_or_default();
         let rotation = listener.rotation().inverse();
-        for (id, transform, emitter, player) in &emitters {
+        for (id, transform, emitter, low_pass, player) in &emitters {
+            let delta = transform.translation() - listener.translation();
+            // Only point sources use inverse-square attenuation. Area sources
+            // still derive their bearing from both propagated transforms.
             let offset = rotation
-                * emitter.direction.unwrap_or_else(|| {
-                    transform.translation() - listener.translation()
-                });
+                * match emitter.position {
+                    SoundPosition::Direction(v) => v.normalize_or_zero(),
+                    SoundPosition::Area(_) => delta.normalize_or_zero(),
+                    // Listener voices normally bypass HRTF. Preserve their
+                    // original transform fallback and require new modes to opt in.
+                    SoundPosition::World(_)
+                    | SoundPosition::Attached(_)
+                    | SoundPosition::Listener => delta,
+                };
             if !offset.is_finite() {
                 tracing::warn!(
                     "discarding spatial voice {id} with an invalid listener or emitter transform"
@@ -91,11 +125,15 @@ impl HrtfProfile {
             }
             if let Some(player) = player {
                 if let Some(sound) = assets.get_mut_untracked(&player.0) {
-                    sound.steer(&profile, offset);
+                    sound.steer(&profile, offset, *low_pass);
                 }
             } else {
-                let sound =
-                    BinauralSound::new(&profile, emitter.clone(), offset);
+                let sound = BinauralSound::new(
+                    &profile,
+                    emitter.clone(),
+                    offset,
+                    *low_pass,
+                );
                 commands
                     .entity(id)
                     .insert((AudioPlayer(assets.add(sound)), PendingOutput));
@@ -106,10 +144,11 @@ impl HrtfProfile {
 
 /// Original audio parameters; pitch and looping are applied before the head filter.
 #[derive(Component, Clone)]
+#[require(VoiceLowPass)]
 pub(crate) struct SpatialEmitter {
     pub(crate) dry: DrySound,
     pub(crate) pitch: f32,
-    pub(crate) direction: Option<Vec3>,
+    pub(crate) position: SoundPosition,
 }
 
 /// A newly spawned voice has no player until its first valid world transform.
@@ -117,6 +156,7 @@ type EmitterState<'a> = (
     Entity,
     &'a GlobalTransform,
     &'a SpatialEmitter,
+    &'a VoiceLowPass,
     Option<&'a AudioPlayer<BinauralSound>>,
 );
 
@@ -133,16 +173,21 @@ pub(crate) struct BinauralSound {
     emitter: SpatialEmitter,
     plan: RendererPlan,
     max_delay: f32,
-    gain: Arc<AtomicU32>,
+    controls: Arc<Acoustics>,
     steering: Mutex<Steering>,
 }
 
 impl BinauralSound {
+    // Ignore rotations below half a degree and smooth larger changes across two blocks.
+    const STEERING_COSINE: f32 = 0.999_961_9;
+    const CROSSFADE_BLOCKS: usize = 2;
+
     /// Installs the first direction before Bevy can construct a decoder.
     fn new(
         profile: &HrtfProfile,
         emitter: SpatialEmitter,
         offset: Vec3,
+        low_pass: VoiceLowPass,
     ) -> Self {
         let mut filter = Filter::new(profile.plan.filter_len());
         let direction = offset.normalize_or(Vec3::NEG_Z);
@@ -151,7 +196,10 @@ impl BinauralSound {
             .emitter(emitter)
             .plan(profile.plan.clone())
             .max_delay(profile.max_delay)
-            .gain(Arc::new(AtomicU32::new(distance_gain(offset).to_bits())))
+            .controls(Arc::new(Acoustics {
+                gain: AtomicU32::new(distance_gain(offset).to_bits()),
+                pole: AtomicU32::new(low_pass.0.to_bits()),
+            }))
             .steering(Mutex::new(Steering {
                 direction,
                 filter,
@@ -160,18 +208,27 @@ impl BinauralSound {
             .build()
     }
 
-    /// Publishes distance independently; half a degree of accumulated rotation warrants a new filter.
-    fn steer(&mut self, profile: &HrtfProfile, offset: Vec3) {
-        let gain = distance_gain(offset).to_bits();
-        if self.gain.load(Ordering::Relaxed) != gain {
-            self.gain.store(gain, Ordering::Relaxed);
+    /// Distance and shelter may change without rotating the head filter.
+    fn steer(
+        &mut self,
+        profile: &HrtfProfile,
+        offset: Vec3,
+        low_pass: VoiceLowPass,
+    ) {
+        for (control, value) in [
+            (&self.controls.gain, distance_gain(offset)),
+            (&self.controls.pole, low_pass.0),
+        ] {
+            if control.load(Ordering::Relaxed) != value.to_bits() {
+                control.store(value.to_bits(), Ordering::Relaxed);
+            }
         }
         let direction = offset.normalize_or(Vec3::NEG_Z);
         let state = self
             .steering
             .get_mut()
             .expect("exclusive game-thread filter state");
-        if direction.dot(state.direction) >= 0.999_961_9 {
+        if direction.dot(state.direction) >= Self::STEERING_COSINE {
             return;
         }
         state.direction = direction;
@@ -199,7 +256,9 @@ impl Decodable for BinauralSound {
         let mut state = self.steering.lock().expect("game-thread filter state");
         let mut renderer = Renderer::builder(&self.plan)
             .with_max_delay(self.max_delay)
-            .with_filter_transition(FilterTransition::crossfade(BLOCK * 2))
+            .with_filter_transition(FilterTransition::crossfade(
+                BLOCK * Self::CROSSFADE_BLOCKS,
+            ))
             .build()
             .expect("valid KEMAR renderer options");
         renderer
@@ -217,7 +276,7 @@ impl Decodable for BinauralSound {
             &self.emitter,
             renderer,
             tail,
-            Arc::clone(&self.gain),
+            Arc::clone(&self.controls),
         )
     }
 }
