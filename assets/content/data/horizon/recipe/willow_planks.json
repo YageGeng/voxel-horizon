@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:willow_log"
+    [
+      "horizon:willow_log",
+      "horizon:willow_wood"
+    ]
   ],
   "result": {
     "id": "horizon:willow_planks",

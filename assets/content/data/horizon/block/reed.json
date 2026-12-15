@@ -3,6 +3,7 @@
   "solid": false,
   "render_layer": "cutout",
   "behaviors": {
-    "needs_support": true
+    "needs_support": true,
+    "waterloggable": true
   }
 }

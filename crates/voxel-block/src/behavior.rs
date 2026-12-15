@@ -6,6 +6,7 @@ use glam::Vec3;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
+use crate::placement::PlacedForm;
 use crate::tags::TagTable;
 use crate::{
     Aabb, BlockDataFile, BlockDef, BlockId, BlockRegistry, Face, RegistryError,
@@ -64,6 +65,18 @@ pub struct BehaviorFile {
     #[serde(default)]
     #[builder(default)]
     pub chain_sprites: Vec<String>,
+    /// Authored fronts are independent of each species' position in the pack.
+    #[serde(default)]
+    #[builder(default)]
+    pub sprite_facing: BTreeMap<String, crate::SpriteFacing>,
+    /// Explicit opt-in for a standalone volume. Shared families must mark individual species.
+    #[serde(default)]
+    #[builder(default)]
+    pub waterloggable: bool,
+    /// The only species in a shared sprite block allowed to occupy a water cell.
+    #[serde(default)]
+    #[builder(default)]
+    pub waterloggable_sprites: Vec<String>,
     /// Property (`up`, `north`, `east`, `south`, `west`) naming the way the block points
     /// away from what holds it, like vanilla torch and wall torch: `up` stands on the
     /// middle of the top below, a side hangs on the whole face behind it. Placement tries
@@ -164,8 +177,92 @@ pub(crate) struct BlockBehavior {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpriteMount {
     Floor,
+    Waterloggable,
     Ceiling,
     Chain,
+}
+
+impl BehaviorFile {
+    /// Resolve per-species support and explicit waterlogging once, keeping
+    /// placement, replication and later support checks free of string lookups.
+    fn sprite_mounts(
+        &self,
+        def: &BlockDef,
+        solid: bool,
+    ) -> Result<Box<[SpriteMount]>, RegistryError> {
+        let bad = |reason| RegistryError::BadBehavior {
+            block: def.name.to_string(),
+            reason,
+        };
+        if let Some(name) = self
+            .chain_sprites
+            .iter()
+            .find(|n| !self.ceiling_sprites.contains(n))
+        {
+            return Err(bad(format!(
+                "chain sprite {name} must be a ceiling sprite"
+            )));
+        }
+        if self.ceiling_sprites.is_empty()
+            && self.waterloggable_sprites.is_empty()
+            && !self.waterloggable
+        {
+            return Ok(Box::default());
+        }
+        if !self.needs_support || self.attach.is_some() {
+            return Err(bad(
+                "sprite mounts require a supported block without attach".into(),
+            ));
+        }
+        if solid
+            && (self.waterloggable || !self.waterloggable_sprites.is_empty())
+        {
+            return Err(bad(
+                "waterloggable covers must have no collision".into()
+            ));
+        }
+        if self.waterloggable {
+            // Shared families must opt in per species. A block-wide switch
+            // must not enable every terrestrial flower beside a reed.
+            if !def.properties.is_empty()
+                || !self.waterloggable_sprites.is_empty()
+                || !self.ceiling_sprites.is_empty()
+            {
+                return Err(bad(
+                    "waterloggable requires a standalone floor plant".into(),
+                ));
+            }
+            return Ok(Box::new([SpriteMount::Waterloggable]));
+        }
+        let sprites = def
+            .sprite_variants()
+            .ok_or_else(|| bad("sprite mounts require source_sprite".into()))?;
+        let mut mounts = vec![SpriteMount::Floor; sprites.len()];
+        for name in &self.ceiling_sprites {
+            let mount = sprites
+                .iter()
+                .position(|s| s == name)
+                .and_then(|i| mounts.get_mut(i))
+                .ok_or_else(|| bad(format!("unknown ceiling sprite {name}")))?;
+            *mount = if self.chain_sprites.contains(name) {
+                SpriteMount::Chain
+            } else {
+                SpriteMount::Ceiling
+            };
+        }
+        for name in &self.waterloggable_sprites {
+            let mount = sprites
+                .iter()
+                .position(|s| s == name)
+                .and_then(|i| mounts.get_mut(i))
+                .filter(|mount| **mount == SpriteMount::Floor)
+                .ok_or_else(|| {
+                    bad(format!("invalid waterloggable floor sprite {name}"))
+                })?;
+            *mount = SpriteMount::Waterloggable;
+        }
+        Ok(mounts.into_boxed_slice())
+    }
 }
 
 impl BlockBehavior {
@@ -198,42 +295,9 @@ impl BlockBehavior {
             .as_deref()
             .map(|name| Property::resolve(def, name, Self::ATTACH))
             .transpose()?;
-        // Resolve per-species exceptions once, keeping support checks free of string lookups.
-        // A typo must not silently turn a floor plant into a chain.
-        if let Some(name) = file
-            .chain_sprites
-            .iter()
-            .find(|name| !file.ceiling_sprites.contains(name))
-        {
-            return Err(RegistryError::BadBehavior {
-                block: def.name.to_string(),
-                reason: format!("chain sprite {name} must be a ceiling sprite"),
-            });
-        }
-        let mut mounts = Vec::new();
-        if !file.ceiling_sprites.is_empty() {
-            let sprites = def.sprite_variants().filter(|_| file.needs_support && attach.is_none())
-                .ok_or_else(|| RegistryError::BadBehavior {
-                    block: def.name.to_string(),
-                    reason: "ceiling_sprites requires a supported sprite block without attach".into(),
-                })?;
-            mounts.resize(sprites.len(), SpriteMount::Floor);
-            for name in &file.ceiling_sprites {
-                let mount = sprites
-                    .iter()
-                    .position(|s| s == name)
-                    .and_then(|i| mounts.get_mut(i))
-                    .ok_or_else(|| RegistryError::BadBehavior {
-                        block: def.name.to_string(),
-                        reason: format!("unknown ceiling sprite {name}"),
-                    })?;
-                *mount = if file.chain_sprites.contains(name) {
-                    SpriteMount::Chain
-                } else {
-                    SpriteMount::Ceiling
-                };
-            }
-        }
+        // Compile the floor/ceiling and waterlogging capabilities together to
+        // reject contradictions before an item can reach either placement path.
+        let mounts = file.sprite_mounts(def, solid)?;
         let links = if let Some(tag) = &file.connects_to {
             // Neighbor updates rewrite every side, so a user toggle needs its own property.
             if let Some(property) = file.toggle.as_deref()
@@ -290,7 +354,7 @@ impl BlockBehavior {
             .chest(file.chest)
             .crafting_table(file.crafting_table)
             .needs_support(file.needs_support)
-            .mounts(mounts.into_boxed_slice())
+            .mounts(mounts)
             .build())
     }
 
@@ -371,6 +435,18 @@ impl BlockRegistry {
                 .skip(usize::from(def.first_state.0))
                 .take(usize::from(def.state_count));
             for (id, state) in (def.first_state.0..=u16::MAX).zip(states) {
+                // The sparse plane currently represents non-colliding plant volumes only.
+                let (base, _) =
+                    def.state_parts(usize::from(id - def.first_state.0));
+                if behavior.mounts.get(base)
+                    == Some(&SpriteMount::Waterloggable)
+                    && state.plant.is_none()
+                {
+                    return Err(RegistryError::BadBehavior {
+                        block: def.name.to_string(),
+                        reason: "waterloggable requires a volume plant".into(),
+                    });
+                }
                 behavior.bake_collision(BlockId(id), &mut state.collision);
             }
             def.behavior = Some(Box::new(behavior));
@@ -460,12 +536,28 @@ impl BlockRegistry {
     /// Look up the sprite's mount without parsing properties on each neighbor edit.
     fn sprite_mount(&self, id: BlockId) -> SpriteMount {
         let def = self.block_of(id);
-        let offset = usize::from(id.0 - def.first_state.0);
+        // A rotated sign still hangs from the ceiling; appended forms share the base mount.
+        let (offset, _) =
+            def.state_parts(usize::from(id.0 - def.first_state.0));
         def.behavior
             .as_ref()
             .and_then(|behavior| behavior.mounts.get(offset))
             .copied()
             .unwrap_or(SpriteMount::Floor)
+    }
+
+    /// Only an explicit pack marker permits sharing water with a placed species.
+    #[must_use]
+    pub fn waterloggable(&self, id: BlockId) -> bool {
+        self.sprite_mount(id) == SpriteMount::Waterloggable
+    }
+
+    /// Apply the same water host and explicit-marker checks to edits and remote replay.
+    #[must_use]
+    pub fn accepts_waterlogged(&self, host: BlockId, cover: BlockId) -> bool {
+        self.block_of(host).view_medium == crate::ViewMedium::Water
+            && self.state(host).fluid.is_some()
+            && self.waterloggable(cover)
     }
 
     /// The side of the cell whose neighbor holds this state, and how much of that
@@ -474,11 +566,17 @@ impl BlockRegistry {
     pub fn support(&self, id: BlockId) -> Option<(Face, SupportType)> {
         let def = self.block_of(id);
         let behavior = def.behavior.as_ref()?;
+        // A wall plate is held by the face directly behind its rotated front.
+        if let Some(PlacedForm::Facing(front, crate::SpriteFacing::Wall)) =
+            self.form(id)
+        {
+            return Some((front.opposite(), SupportType::Full));
+        }
         let Some(p) = &behavior.attach else {
             // Stand on a sturdy top or hang from a sturdy underside, using the same
             // rule for placement and for later edits to the holder.
             let side = match self.sprite_mount(id) {
-                SpriteMount::Floor => Face::Down,
+                SpriteMount::Floor | SpriteMount::Waterloggable => Face::Down,
                 SpriteMount::Ceiling | SpriteMount::Chain => Face::Up,
             };
             return behavior.needs_support.then_some((side, SupportType::Full));

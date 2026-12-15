@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/snowy_canopy",
+  "textures": {
+    "all": "horizon:block/acacia_leaves"
+  }
+}

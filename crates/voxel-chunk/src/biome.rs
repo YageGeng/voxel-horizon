@@ -91,6 +91,21 @@ impl BiomeTile {
             .get(i.cast_unsigned() as usize)
             .expect("in-tile coordinates")
     }
+
+    /// Only an interior cell can prove that its eight neighbours share the
+    /// same colour. The next tile may still be loading at a column edge.
+    #[must_use]
+    pub fn uniform_around(&self, x: i32, z: i32) -> bool {
+        let interior = 1..Chunk::SIZE - 1;
+        if !interior.contains(&x) || !interior.contains(&z) {
+            return false;
+        }
+        let row = [self.at(x, z); 3];
+        let start = ((z - 1) * Chunk::SIZE + x - 1).cast_unsigned() as usize;
+        [start, start + Self::SIDE, start + 2 * Self::SIDE]
+            .into_iter()
+            .all(|i| self.cells.get(i..i + 3) == Some(row.as_slice()))
+    }
 }
 
 #[cfg(test)]

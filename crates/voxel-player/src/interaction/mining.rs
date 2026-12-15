@@ -7,9 +7,13 @@ use voxel_assets::{Items, Tool};
 use voxel_block::{BlockId, Hardness};
 use voxel_particles::MiningDebris;
 use voxel_render::{CrackTarget, MiningCracks};
-use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
+use voxel_world::{
+    DroppedItem, PickTarget, ReadVoxels, VoxelReader, VoxelWorld,
+};
 
-use super::{Clicks, CurrentAim, HeldBlock, RemoteActions, RemoteBlockAction};
+use super::{
+    Clicks, CurrentAim, HeldBlock, RemoteActions, RemoteBlockAction, Target,
+};
 use crate::{HandSwing, HotbarSelection, Inventory, LocalPlayer};
 
 /// Presentation outputs updated alongside eligible input, including taps with no damage stage.
@@ -46,16 +50,16 @@ impl MiningHand<'_, '_> {
 pub(crate) struct Mining {
     armed: bool,
     /// Suppresses repeat finishes while the completed target still awaits its delta.
-    completed: Option<(IVec3, BlockId)>,
+    completed: Option<(IVec3, PickTarget)>,
     attempt: Option<Attempt>,
 }
 
 /// Only a new target starts a fresh clock and resolves its mining duration and drop.
 #[derive(TypedBuilder)]
 struct Attempt {
-    /// Cell, state and held tool. Switching tools restarts the clock; picking up a block
+    /// Cell, model layer and held tool. Switching tools restarts the clock; picking up a block
     /// into the empty held slot does not.
-    target: (IVec3, BlockId, Option<Tool>),
+    target: (IVec3, PickTarget, Option<Tool>),
     duration: Duration,
     /// Whether the held item harvests the block, so it drops when broken.
     drops: bool,
@@ -75,7 +79,7 @@ enum Damage {
 #[derive(Event)]
 pub(crate) struct MinedBlock {
     cell: IVec3,
-    state: BlockId,
+    owner: PickTarget,
     /// Whether the held item harvested the block when the attempt began.
     drops: bool,
 }
@@ -88,19 +92,23 @@ impl MinedBlock {
         aim: CurrentAim<'_, '_>,
         mut held: HeldBlock<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
+        mut target: ResMut<'_, Target>,
         mut commands: Commands<'_, '_>,
     ) {
         let Some((hit, _)) = aim.pick(&world.view()) else {
             return;
         };
-        if hit.cell != event.cell || world.block(hit.cell) != Some(event.state)
-        {
+        if hit.cell != event.cell || hit.owner != event.owner {
             return;
         }
-        match world.set_block(hit.cell, BlockId::AIR) {
-            Ok(old) if old != BlockId::AIR => {
+        // The fresh reach ray and the committed layer must both match the completed attempt.
+        match world.mine_block_if(hit.cell, |pick| pick.target == event.owner) {
+            Ok(Some(harvested)) => {
+                // The outline system runs next; do not draw a removed model for one extra frame.
+                target.0 = None;
                 let registry = world.registry();
-                let kind = registry.state(old).block;
+                let state = event.owner.state();
+                let kind = registry.state(state).block;
                 tracing::debug!(
                     "mined {} at {}{}",
                     registry.block(kind).name,
@@ -110,7 +118,7 @@ impl MinedBlock {
                 // Keep the mined species when its kind shares several sprite models.
                 if event.drops
                     && let Some(drop) =
-                        held.items.0.block_drop(old).and_then(|item| {
+                        held.items.0.block_drop(harvested).and_then(|item| {
                             DroppedItem::mined(item, hit.cell, hit.face)
                         })
                 {
@@ -121,11 +129,12 @@ impl MinedBlock {
                     held.wear_tool();
                 }
                 commands.trigger(MiningDebris::Break {
-                    state: old,
+                    // Debris belongs to the removed plant even though the host is still water.
+                    state,
                     cell: hit.cell,
                 });
             },
-            Ok(_) => {},
+            Ok(None) => {},
             Err(err) => {
                 tracing::debug!("mining at {} failed: {}", hit.cell, err)
             },
@@ -192,9 +201,9 @@ impl Mining {
         let tool = hand.tool();
         let view = world.view();
         let visible = clicks.target.0.and_then(|hit| {
-            let state =
-                view.block(hit.cell).filter(|&id| id != BlockId::AIR)?;
-            if mining.completed == Some((hit.cell, state)) {
+            // Reuse the owner picked this frame. Only the wire needs the bare state id.
+            let state = hit.owner.state();
+            if mining.completed == Some((hit.cell, hit.owner)) {
                 return None;
             }
             mining.completed = None;
@@ -202,7 +211,7 @@ impl Mining {
             if mining
                 .attempt
                 .as_ref()
-                .is_none_or(|a| a.target != (hit.cell, state, tool))
+                .is_none_or(|a| a.target != (hit.cell, hit.owner, tool))
             {
                 mining.cancel(&mut remote);
                 if remote.remote.is_some() {
@@ -214,7 +223,7 @@ impl Mining {
                 }
             }
             match mining.advance(
-                (hit.cell, state, tool),
+                (hit.cell, hit.owner, tool),
                 time.elapsed(),
                 || Tool::breaking(world.registry(), state, tool),
             ) {
@@ -253,7 +262,7 @@ impl Mining {
                     // Completion consumes the timer. Clearing cracks below must not send a cancel.
                     mining.attempt = None;
                     if remote.remote.is_some() {
-                        mining.completed = Some((hit.cell, state));
+                        mining.completed = Some((hit.cell, hit.owner));
                         remote.actions.write(RemoteBlockAction::FinishMining {
                             cell: hit.cell,
                             expected: state,
@@ -262,7 +271,7 @@ impl Mining {
                     }
                     commands.trigger(MinedBlock {
                         cell: hit.cell,
-                        state,
+                        owner: hit.owner,
                         drops,
                     });
                     None
@@ -281,7 +290,7 @@ impl Mining {
     /// Advances game-clock time independently of target acquisition, rendering and editing.
     fn advance(
         &mut self,
-        target: (IVec3, BlockId, Option<Tool>),
+        target: (IVec3, PickTarget, Option<Tool>),
         now: Duration,
         breaking: impl FnOnce() -> (Duration, bool),
     ) -> Damage {

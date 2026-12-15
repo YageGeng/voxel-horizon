@@ -18,6 +18,21 @@
     ],
     "chain_sprites": [
       "Liana"
+    ],
+    "waterloggable_sprites": [
+      "GrassBlue",
+      "Reed",
+      "SeaweedTemperate",
+      "SeaweedTropical",
+      "GiantKelp",
+      "BullKelp",
+      "WavyAlgae",
+      "SeaGrapes",
+      "Seagrass",
+      "StonyCoral",
+      "SoftCoral",
+      "MermaidsFan",
+      "SeaAnemone"
     ]
   },
   "properties": {

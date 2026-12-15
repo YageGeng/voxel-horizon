@@ -7,11 +7,78 @@ use crate::{
 };
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
-use voxel_assets::ItemIcons;
-use voxel_inventory::MenuSlot;
+use voxel_assets::{IconTint, ItemIcons};
+use voxel_inventory::{Item, MenuSlot};
+use voxel_render::ShaderOptions;
 use voxel_ui::theme::{
     EDGE, EDGE_SELECTED, FIELD, FIELD_HOVER, SURFACE_RAISED, TEXT_DIM,
 };
+use voxel_world::{ChunkMap, Generator};
+
+/// Viewer-local display state; changing this never dirties the inventory itself.
+#[derive(Default, Resource, Eq, PartialEq)]
+pub(crate) struct InventoryTint(Option<IconTint>);
+
+impl InventoryTint {
+    /// Sample the authoritative column at the player's feet. Re-evaluate stationary
+    /// players as well so a late column or a classic-mode toggle refreshes the HUD.
+    pub(crate) fn track(
+        player: Query<'_, '_, &Transform, With<LocalPlayer>>,
+        chunks: Option<Res<'_, ChunkMap>>,
+        generator: Option<Res<'_, Generator>>,
+        options: Option<Res<'_, ShaderOptions>>,
+        mut viewer: ResMut<'_, Self>,
+    ) {
+        let current = || {
+            if options.as_ref().is_some_and(|settings| settings.classic) {
+                return None;
+            }
+            let cell = player.single().ok()?.translation.floor().as_ivec3();
+            let biome = chunks.as_ref()?.0.biome(cell.x, cell.z)?;
+            let palette = generator.as_ref()?.config().biome_colors.as_ref()?;
+            Some(IconTint {
+                biome: biome as u8,
+                colors: palette[biome].into(),
+            })
+        };
+        viewer.set_if_neq(Self(current()));
+    }
+
+    /// Release the previous world's optional images before entering a new palette.
+    pub(crate) fn clear(
+        mut viewer: ResMut<'_, Self>,
+        icons: Option<ResMut<'_, ItemIcons>>,
+    ) {
+        viewer.0 = None;
+        if let Some(mut icons) = icons {
+            icons.clear_tints();
+        }
+    }
+}
+
+/// Shared lazy image lookup for slots, menu results and the cursor stack.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SlotIcons<'w> {
+    tint: Res<'w, InventoryTint>,
+    icons: Option<ResMut<'w, ItemIcons>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+}
+
+impl SlotIcons<'_> {
+    /// A new preview is needed even when all stacks are unchanged.
+    pub(super) fn changed(&self) -> bool {
+        self.tint.is_changed()
+    }
+
+    /// Only an actually visible stack can populate this biome's image cache.
+    pub(super) fn get(&mut self, item: Item) -> Option<Handle<Image>> {
+        let icons = self.icons.as_deref_mut()?;
+        match self.images.as_deref_mut() {
+            Some(images) => icons.for_biome(item, self.tint.0, images),
+            None => icons.get(item).cloned(),
+        }
+    }
+}
 
 /// References to a cell's retained icon, quantity label and wear bar.
 struct Widgets {
@@ -162,7 +229,9 @@ impl InventorySlot {
         mut content: SlotContents<'_, '_>,
     ) {
         let block = menu.block();
-        if !(stores.is_changed(block)
+        let recolor = content.icons.changed();
+        if !(recolor
+            || stores.is_changed(block)
             || selected.is_changed()
             || menu.is_changed())
         {
@@ -191,19 +260,21 @@ impl InventorySlot {
                 face.set_if_neq(background);
             }
             let stack = planned.or_else(|| stores.stack(slot.slot, block));
-            if !displayed.is_added() && displayed.0 == stack {
+            if !recolor && !displayed.is_added() && displayed.0 == stack {
                 continue;
             }
-            if displayed.is_added()
+            if recolor
+                || displayed.is_added()
                 || displayed.0.map(|s| s.item) != stack.map(|s| s.item)
             {
-                let handle =
-                    stack.and_then(|s| content.icons.as_ref()?.get(s.item));
+                let handle = stack.and_then(|s| content.icons.get(s.item));
                 if let Ok((mut image, mut visible)) =
                     content.images.get_mut(slot.widgets.icon)
                 {
                     if let Some(handle) = handle {
-                        image.image = handle.clone();
+                        if image.image != handle {
+                            image.image = handle;
+                        }
                         *visible = Visibility::Inherited;
                     } else {
                         *visible = Visibility::Hidden;
@@ -251,7 +322,7 @@ impl InventorySlot {
 /// Child components updated together from the shared inventory.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SlotContents<'w, 's> {
-    icons: Option<Res<'w, ItemIcons>>,
+    icons: SlotIcons<'w>,
     images: Query<'w, 's, (&'static mut ImageNode, &'static mut Visibility)>,
     labels: Query<'w, 's, &'static mut Text>,
     wear: WearBars<'w, 's>,

@@ -1,10 +1,10 @@
 {
   "variants": {
     "frosted=false": {
-      "model": "horizon:block/canopy"
+      "model": "horizon:block/kapok_leaves"
     },
     "frosted=true": {
-      "model": "horizon:block/snowy_canopy"
+      "model": "horizon:block/frosted_kapok_leaves"
     }
   }
 }

@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:birch_log"
+    [
+      "horizon:birch_log",
+      "horizon:birch_wood"
+    ]
   ],
   "result": {
     "id": "horizon:birch_planks",

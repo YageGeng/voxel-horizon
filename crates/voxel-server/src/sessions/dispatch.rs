@@ -288,11 +288,11 @@ impl SessionContext<'_, '_> {
 
     /// Samples reach and furnace timers after each fixed simulation step, even during catch-up.
     pub fn tick_menus(mut ctx: SessionContext<'_, '_>) {
-        ctx.refresh_menus();
+        ctx.refresh_interactions(None);
     }
 
-    /// Evicts invalid viewers and sends changed furnace baselines between actions.
-    fn refresh_menus(&mut self) {
+    /// Retire interactions invalidated by a terrain edit while refreshing the existing menu viewers.
+    fn refresh_interactions(&mut self, edited: Option<IVec3>) {
         let world = self.actions.world();
         for peer in self.sessions.peers.values_mut() {
             let Some(session) = &mut peer.session else {
@@ -302,6 +302,16 @@ impl SessionContext<'_, '_> {
             else {
                 continue;
             };
+            // Another player can remove and replace the same species before a
+            // pending finish arrives. Compare the edited cell, not the whole chunk.
+            if let Some(cell) = edited
+                && player
+                    .mining
+                    .as_ref()
+                    .is_some_and(|attempt| attempt.cell == cell)
+            {
+                player.mining = None;
+            }
             let Some(menu) = player.menu else { continue };
             if !menu.valid(&world, &player) {
                 if let Some(closed) = player.close_menu(&mut self.commands) {
@@ -340,29 +350,31 @@ impl SessionContext<'_, '_> {
                 message,
                 ControlC2S::FinishMining { .. } | ControlC2S::PlaceBlock { .. }
             );
-            let held = player.inventory.stack(player.hotbar.into());
+            // Placement may consume an off-hand block when the primary hand holds a tool.
+            let hands = [usize::from(player.hotbar), voxel_inventory::OFFHAND];
+            let held = hands.map(|slot| player.inventory.stack(slot));
             if let Some(ack) =
                 self.actions.apply(&mut player, message, bodies.into_iter())
             {
-                let edited = edits_terrain
-                    && matches!(
-                        ack,
-                        ControlS2C::BlockActionAck { accepted: true, .. }
-                    );
-                // Stamp only actions accepted by the authoritative world.
-                if matches!(
-                    ack,
-                    ControlS2C::BlockActionAck { accepted: true, .. }
-                ) {
-                    player.swing_tick = Some(tick);
-                }
+                // The acknowledgement contains the resolved destination, which can
+                // differ from the clicked support. A mining start changes no terrain.
+                let edited = match &ack {
+                    ControlS2C::BlockActionAck {
+                        accepted: true,
+                        cell,
+                    } => {
+                        player.swing_tick = Some(tick);
+                        edits_terrain.then_some(IVec3::from_array(*cell))
+                    },
+                    _ => None,
+                };
                 peer.controls.push_back(ack);
-                if held != player.inventory.stack(player.hotbar.into()) {
+                if held != hands.map(|slot| player.inventory.stack(slot)) {
                     peer.controls.push_back(player.inventory_sync());
                 }
-                // A table may be removed and reinstalled within one reliable input batch.
-                if edited {
-                    self.refresh_menus();
+                // Observe every accepted edit, even within one reliable input batch.
+                if edited.is_some() {
+                    self.refresh_interactions(edited);
                 }
             }
         }

@@ -18,6 +18,71 @@ use super::*;
 /// Clearing on the hillside suitable for a workbench.
 const CLEARING: IVec3 = IVec3::new(118, 198, -499);
 
+/// A late column, crossing its boundary and switching to classic must all
+/// change the real hotbar and open panel without changing the underlying stack.
+#[test]
+fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
+    use voxel_chunk::{Biome, BiomeTile};
+    use voxel_render::{ShaderOptions, ShaderProfile};
+    let mut app = common::shipped::player_app(WorldSeed(65));
+    common::load_floor(&mut app);
+    app.insert_resource(ShaderProfile::High.options());
+    common::place_player(&mut app, Vec3::new(2.5, 0., 2.5));
+    let grass = common::item(&app, "grass");
+    let fixed = app
+        .world()
+        .resource::<voxel_assets::ItemIcons>()
+        .get(grass)
+        .unwrap()
+        .clone();
+    let stack = ItemStack::new(grass, 5);
+    common::inventory_mut(&mut app).slots = [(0, stack)].into_iter().collect();
+    app.update();
+    let image = |app: &mut App, label: &str| {
+        let e = named(app, label).expect("inventory cell");
+        let w = app.world();
+        w.get::<Children>(e)
+            .unwrap()
+            .iter()
+            .find_map(|child| {
+                w.get::<ImageNode>(child).map(|node| node.image.clone())
+            })
+            .expect("stack image")
+    };
+    assert_eq!(image(&mut app, "Hotbar slot 1"), fixed);
+    let cells = std::array::from_fn(|i| {
+        if i % 32 < 4 {
+            Biome::Savanna
+        } else {
+            Biome::RiverValley
+        }
+    });
+    app.world_mut()
+        .resource_mut::<ChunkMap>()
+        .0
+        .set_biomes(IVec2::ZERO, Arc::new(BiomeTile { cells }));
+    app.update();
+    let dry = image(&mut app, "Hotbar slot 1");
+    assert_ne!(dry, fixed);
+    tap(&mut app, KeyCode::KeyE);
+    assert_eq!(image(&mut app, "Inventory slot 1"), dry);
+    let stamp = common::inventory_ref(&app).last_changed();
+    common::place_player(&mut app, Vec3::new(5.5, 0., 2.5));
+    app.update();
+    let wet = image(&mut app, "Inventory slot 1");
+    assert_ne!(wet, dry);
+    assert_eq!(image(&mut app, "Hotbar slot 1"), wet);
+    common::place_player(&mut app, Vec3::new(2.5, 0., 2.5));
+    app.update();
+    assert_eq!(image(&mut app, "Inventory slot 1"), dry);
+    app.insert_resource(ShaderOptions::classic());
+    app.update();
+    assert_eq!(image(&mut app, "Hotbar slot 1"), fixed);
+    assert_eq!(image(&mut app, "Inventory slot 1"), fixed);
+    assert_eq!(common::inventory_ref(&app).last_changed(), stamp);
+    assert_eq!(common::inventory(&app).stack(0), Some(stack));
+}
+
 /// Loads the shipped pack and a naturally generated woodland.
 fn survival_scene() -> App {
     let mut app = common::shipped::player_app(WorldSeed(65));
@@ -81,10 +146,11 @@ fn empty_hands_to_a_pine_workbench() {
     for _ in 0..12 {
         app.update();
     }
-    let log = ItemStack::new(common::item(&app, "pine_log"), 1);
+    // Natural trunks now keep all six bark faces through pickup and crafting.
+    let wood = ItemStack::new(common::item(&app, "pine_wood"), 1);
     let planks = ItemStack::new(common::item(&app, "pine_planks"), 4);
     let table = ItemStack::new(common::item(&app, "crafting_table"), 1);
-    assert_eq!(stack(&app, 0), Some(log));
+    assert_eq!(stack(&app, 0), Some(wood));
 
     tap(&mut app, KeyCode::KeyE);
     assert_eq!(crafting_layout(&mut app, 2), 4);
@@ -104,11 +170,11 @@ fn empty_hands_to_a_pine_workbench() {
 }
 
 /// Craft sticks from planks, combine them with cobblestone at a workbench,
-/// and harvest a log with the newly crafted axe at stone-tier speed.
+/// and harvest bark wood with the newly crafted axe at stone-tier speed.
 #[test]
 fn planks_supply_sticks_for_a_stone_axe() {
     let mut app = survival_scene();
-    let log = common::item(&app, "pine_log");
+    let wood = common::item(&app, "pine_wood");
     let trunk = IVec3::new(112, 199, -486);
     assert_eq!(*common::inventory(&app), Inventory::default());
     let planks = ItemStack::new(common::item(&app, "pine_planks"), 2);
@@ -192,6 +258,6 @@ fn planks_supply_sticks_for_a_stone_axe() {
         world
             .query::<&DroppedItem>()
             .iter(world)
-            .any(|drop| drop.stack() == ItemStack::new(log, 1))
+            .any(|drop| drop.stack() == ItemStack::new(wood, 1))
     );
 }

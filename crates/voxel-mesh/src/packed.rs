@@ -2,7 +2,7 @@
 
 use glam::{UVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{FacePaint, PaintPalette, TextureRef};
+use voxel_block::{BiomeTint, FacePaint, PaintPalette, PlantVoxel, TextureRef};
 
 /// One field of the 128-bit vertex: first bit (bit 0 is the low bit of word 0) and width.
 #[derive(Clone, Copy)]
@@ -85,7 +85,9 @@ const PAINT: Field = Field {
     offset: 115,
     count: 12,
 };
-const FLOWING: Field = Field {
+// A tagged water vertex carries a current. On dry geometry the same bit
+// selects either an item pigment or a terrain-neighborhood mask.
+const EXTENDED: Field = Field {
     offset: 127,
     count: 1,
 };
@@ -206,6 +208,12 @@ pub struct PackedVertex {
     /// Only a streamed flowing face can use its integral X/Z lanes for a current.
     #[builder(default)]
     pub current: Option<WaterCurrent>,
+    /// Item volumes have no texture layer and store one linear RGBA voxel in its place.
+    #[builder(default)]
+    pub voxel: Option<PlantVoxel>,
+    /// Eligible same-height neighbours of a gridded terrain face.
+    #[builder(default)]
+    pub neighbors: u8,
 }
 
 impl PackedVertex {
@@ -306,18 +314,38 @@ impl PackedVertex {
                 clamped = true;
             }
         }
-        // Biome shading no longer borrows UV bits. Every material preserves its model UVs.
-        for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
-            clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
+        let mut extended = self.water && self.flowing;
+        if let Some(voxel) =
+            self.voxel.filter(|_| self.item_light && !self.water)
+        {
+            // The 40-bit UV/layer region is free on constant-colour volume faces.
+            bits |= u128::from(u32::from_le_bytes(voxel.rgba)) << U.offset
+                | u128::from(voxel.tint.map_or(0, |role| role as u8))
+                    << (U.offset + 32);
+            extended = true;
+        } else {
+            for (field, uv) in [U, V].into_iter().zip(self.uv.to_array()) {
+                clamped |= field.quantize(&mut bits, uv, Self::UV_SCALE);
+            }
+            clamped |= LAYER.put(&mut bits, u32::from(self.layer));
+            // Only integral X coordinates can lend their fractional bits. The
+            // unmodified grid above continues to define the actual mesh bounds.
+            if self.neighbors != 0
+                && !self.water
+                && !self.item_light
+                && position.x & FRACTION == 0
+            {
+                bits |= u128::from(self.neighbors);
+                extended = true;
+            }
         }
         for (field, value) in [
-            (LAYER, u32::from(self.layer)),
             (FACE, face),
             (WATER, u32::from(self.water)),
             (ITEM_LIGHT, u32::from(self.item_light)),
             (LIGHT, u32::from(self.light)),
             (PAINT, u32::from(self.paint)),
-            (FLOWING, u32::from(self.water && self.flowing)),
+            (EXTENDED, u32::from(extended)),
         ] {
             clamped |= field.put(&mut bits, value);
         }
@@ -336,13 +364,17 @@ impl PackedVertex {
     pub fn decode_position(words: [u32; 4]) -> Vec3 {
         let bits = bits(words);
         // A tagged sheet stores no horizontal sub-block displacement.
-        let mask = if FACE.get(bits) == CURRENT_FACE && FLOWING.get(bits) != 0 {
-            !FRACTION
-        } else {
-            u32::MAX
-        };
+        let tagged = EXTENDED.get(bits) != 0;
+        let mask =
+            if FACE.get(bits) == CURRENT_FACE && tagged && WATER.get(bits) != 0
+            {
+                !FRACTION
+            } else {
+                u32::MAX
+            };
+        let seam = tagged && WATER.get(bits) == 0 && ITEM_LIGHT.get(bits) == 0;
         Self::grid_position(UVec3::new(
-            X.get(bits) & mask,
+            X.get(bits) & if seam { !FRACTION } else { mask },
             Y.get(bits),
             Z.get(bits) & mask,
         ))
@@ -355,7 +387,18 @@ impl From<[u32; 4]> for PackedVertex {
         let bits = bits(words);
         let uv =
             Vec2::new(U.get(bits) as f32, V.get(bits) as f32) / Self::UV_SCALE;
-        let flowing = FLOWING.get(bits) == 1 && WATER.get(bits) == 1;
+        let extended = EXTENDED.get(bits) == 1;
+        let flowing = extended && WATER.get(bits) == 1;
+        let item = ITEM_LIGHT.get(bits) == 1;
+        let voxel = (extended && !flowing && item).then(|| PlantVoxel {
+            rgba: ((bits >> U.offset) as u32).to_le_bytes(),
+            tint: BiomeTint::try_from((bits >> (U.offset + 32)) as u8).ok(),
+        });
+        let neighbors = if extended && !flowing && !item {
+            bits as u8
+        } else {
+            0
+        };
         let mut face = FACE.get(bits) as u8;
         let current = (flowing && u32::from(face) == CURRENT_FACE).then(|| {
             let data = X.get(bits) & FRACTION | (Z.get(bits) & FRACTION) << 14;
@@ -364,11 +407,15 @@ impl From<[u32; 4]> for PackedVertex {
             sample
         });
         // Every field below is at most 12 bits wide.
-        // Bit 127 is exclusively a fluid flag, including on editable meshes.
+        // A solid voxel has no authored UVs or layer.
         Self::builder()
             .position(Self::decode_position(words))
-            .uv(uv)
-            .layer(LAYER.get(bits) as u16)
+            .uv(if voxel.is_some() { Vec2::ZERO } else { uv })
+            .layer(if voxel.is_some() {
+                0
+            } else {
+                LAYER.get(bits) as u16
+            })
             .face(face)
             .water(WATER.get(bits) == 1)
             .item_light(ITEM_LIGHT.get(bits) == 1)
@@ -376,6 +423,8 @@ impl From<[u32; 4]> for PackedVertex {
             .paint(PAINT.get(bits) as u16)
             .flowing(flowing)
             .current(current)
+            .voxel(voxel)
+            .neighbors(neighbors)
             .build()
     }
 }
@@ -441,6 +490,36 @@ mod tests {
             .flowing(true)
             .build();
         assert_eq!(round_trip(v), v);
+    }
+
+    /// All eight terrain directions and voxel pigments round-trip without
+    /// perturbing a corner position, an item light or the paint index.
+    #[test]
+    fn extended_dry_vertices_preserve_masks_and_positions() {
+        for neighbors in 1..=u8::MAX {
+            let v = PackedVertex::builder()
+                .position(Vec3::new(32., 3.75, 0.))
+                .uv(Vec2::new(1., 0.5))
+                .layer(4095)
+                .light(1023)
+                .paint(4095)
+                .neighbors(neighbors)
+                .build();
+            assert_eq!(round_trip(v), v);
+        }
+        for (rgba, tint) in [
+            ([254, 128, 3, 255], None),
+            ([1, 20, 7, 121], Some(BiomeTint::Grass)),
+        ] {
+            let voxel = PlantVoxel { rgba, tint };
+            let v = PackedVertex::builder()
+                .position(Vec3::new(-0.25, 0.5, 0.125))
+                .item_light(true)
+                .voxel(Some(voxel))
+                .face(4)
+                .build();
+            assert_eq!(round_trip(v), v);
+        }
     }
 
     /// A current must not shift geometry, corrupt the face code, or consume

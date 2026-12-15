@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
-/// Biome color that replaces a block's fixed tint on terrain, like vanilla grass,
-/// foliage and water colors. The discriminant is its code in packed paint entries.
+/// Local biome role shared by terrain and item previews. The discriminant is its
+/// code in packed paint entries.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "lowercase")]
 #[repr(u8)]
@@ -18,8 +18,23 @@ pub enum BiomeTint {
     Foliage = 2,
     /// Water surfaces.
     Water = 3,
-    /// Grass-tinted soil shares the grass swatch but also exposes an earthen edge.
+    /// Grass-tinted soil uses the grass swatch above a fixed soil underside.
     Turf = 5,
+}
+
+impl TryFrom<u8> for BiomeTint {
+    type Error = u8;
+
+    /// Decode the role packed alongside solid item-plant pigments.
+    fn try_from(code: u8) -> Result<Self, Self::Error> {
+        match code {
+            1 => Ok(Self::Grass),
+            2 => Ok(Self::Foliage),
+            3 => Ok(Self::Water),
+            5 => Ok(Self::Turf),
+            _ => Err(code),
+        }
+    }
 }
 
 /// Render layer of a block.
@@ -85,6 +100,17 @@ impl Default for LightEmission {
     }
 }
 
+/// One exact pre-break state overrides the ordinary drop. A placeable override
+/// also issues the item that restores this state, for example snow-capped leaves.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StateDrop {
+    pub when: String,
+    pub item: crate::ResourceLocation,
+    #[serde(default)]
+    pub placeable: bool,
+}
+
 /// A `data/<ns>/block/*.json` file: what MC defines in code.
 #[derive(Clone, Debug, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +129,10 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub drop: Option<crate::ResourceLocation>,
+    /// A list preserves duplicate selectors for validation instead of silently overwriting them.
+    #[serde(default)]
+    #[builder(default)]
+    pub state_drops: Vec<StateDrop>,
     /// Property name to allowed values; the first value is the default.
     #[serde(default)]
     #[builder(default)]
@@ -111,11 +141,14 @@ pub struct BlockDataFile {
     #[serde(default)]
     #[builder(default)]
     pub tints: Vec<[u8; 3]>,
-    /// Biome color that tinted faces take on terrain; `tints` stays the color of the
-    /// block's item.
+    /// Tinted faces fall back to `tints` in classic mode and without a local palette.
     #[serde(default)]
     #[builder(default)]
     pub biome_tint: Option<BiomeTint>,
+    /// Only natural turf tops and leaves opt into local transitions between adjacent columns.
+    #[serde(default)]
+    #[builder(default)]
+    pub biome_blend: bool,
     /// State transitions and movement shapes enabled for this block.
     #[builder(default)]
     pub behaviors: Option<crate::BehaviorFile>,

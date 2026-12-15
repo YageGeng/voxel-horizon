@@ -47,7 +47,8 @@ pub use components::{
 pub use config::StreamingConfig;
 pub use drops::{DropSimPlugin, DropStep, DropSync, DroppedItem};
 pub use edit::{
-    EditError, FluidContact, ReadVoxels, VoxelReader, VoxelWorld, WorldView,
+    EditError, FluidContact, PickTarget, Placement, ReadVoxels, Selection,
+    VoxelReader, VoxelWorld, WorldView,
 };
 pub use generate::Generator;
 // Share the same bounded synchronization state with the renderer and each peer.

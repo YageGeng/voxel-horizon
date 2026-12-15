@@ -14,6 +14,8 @@ struct MaskCell {
     /// channels and AO, and 26–31 orientation.
     geometry: u32,
     paint: FacePaint,
+    /// Only equal adjacency masks may share one interpolated quad.
+    neighbors: u8,
 }
 
 impl MaskCell {
@@ -29,6 +31,7 @@ impl MaskCell {
                 | (u32::from(shade) << 16)
                 | (u32::from(tile.orientation) << 26),
             paint: tile.paint,
+            neighbors: tile.neighbors,
         }
     }
 
@@ -39,6 +42,7 @@ impl MaskCell {
             .orientation((self.geometry >> 26) as u8)
             .layer(self.geometry as u16 & FaceMask::MAX_LAYER)
             .paint(self.paint)
+            .neighbors(self.neighbors)
             .build()
     }
 
@@ -67,7 +71,7 @@ impl PaintedTiles {
 
     /// Leaves plain tiles inline; only painted keys allocate a reusable palette entry.
     fn encode(&mut self, key: MaskCell) -> u32 {
-        if key.paint == FacePaint::default() {
+        if key.paint == FacePaint::default() && key.neighbors == 0 {
             return key.geometry;
         }
         *self.codes.entry(key).or_insert_with(|| {
@@ -84,6 +88,7 @@ impl PaintedTiles {
             MaskCell {
                 geometry: code,
                 paint: FacePaint::default(),
+                neighbors: 0,
             }
         } else {
             self.keys

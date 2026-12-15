@@ -47,7 +47,8 @@ impl RemoteInterpolator {
         };
         let yaw_arc = (b.yaw - a.yaw + PI).rem_euclid(TAU) - PI;
         Some((
-            Vec3::from(a.position).lerp(b.position.into(), t),
+            // Preserve an unchanged cell coordinate for remote hand lighting and tint.
+            Vec3::from(a.position).lerp_monotonic(b.position.into(), t),
             Vec3::from(a.velocity).lerp(b.velocity.into(), t),
             Look {
                 yaw: a.yaw + t * yaw_arc,
@@ -105,6 +106,27 @@ impl RemoteInterpolator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Repeated snapshots at the same cell must not move a remote holder into
+    /// the floor or switch its biome for a single fractional tick.
+    #[test]
+    fn stationary_remote_hands_keep_their_light_and_biome_cell() {
+        let mut history = RemoteInterpolator::default();
+        let feet = Vec3::new(578., 578., -32.);
+        for time in [0., 1.] {
+            history.push(
+                time,
+                PlayerSnapshot::builder()
+                    .player_id(voxel_protocol::PlayerId::local())
+                    .position(feet.to_array())
+                    .velocity([0.; 3])
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            );
+        }
+        assert_eq!(history.sample(0.0105).unwrap().0.floor(), feet);
+    }
 
     /// A delayed halfway sample blends kinematics while yaw crosses the seam by the short arc.
     #[test]

@@ -4,15 +4,19 @@ use crate::ServerPlayer;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::time::Duration;
 use typed_builder::TypedBuilder;
-use voxel_block::{Aabb, BlockId, Face, TagId};
-use voxel_physics::{Ray, SolidQuery, VoxelCollider};
+use voxel_block::{Aabb, BlockId, Face};
+use voxel_physics::{Ray, RayHit, VoxelCollider};
 use voxel_protocol::{ControlC2S, ControlS2C};
-use voxel_world::{DroppedItem, ReadVoxels, VoxelWorld};
+use voxel_world::{
+    DroppedItem, PickTarget, Placement, ReadVoxels, Selection, VoxelWorld,
+};
 
 #[derive(TypedBuilder)]
 pub struct MiningSession {
-    cell: IVec3,
-    expected_state: BlockId,
+    // A committed edit at this cell also retires concurrent attempts by other players.
+    pub(crate) cell: IVec3,
+    // Distinguish the selected layer from the state id supplied on the wire.
+    target: PickTarget,
     started_at: Duration,
     #[builder(default)]
     tool: Option<voxel_assets::Tool>,
@@ -29,24 +33,18 @@ pub(crate) struct BlockActions<'w, 's> {
     commands: Commands<'w, 's>,
     terrain: TerrainAccess<'w, 's>,
     clock: Res<'w, Time<Fixed>>,
-    replaceable: Local<'s, Option<Option<TagId>>>,
 }
 
 impl ServerPlayer {
     /// A tall flower can be reached at its tip before its root cell center
     /// is in range. Keep the usual center check for ordinary blocks.
-    fn reaches_for_mining(
-        &self,
-        world: &VoxelWorld<'_, '_>,
-        cell: IVec3,
-        state: BlockId,
-    ) -> bool {
-        let block = world.registry().state(state);
-        if block.plant.is_none() {
+    fn reaches_for_mining(&self, cell: IVec3, pick: Selection<'_>) -> bool {
+        // Use the bounds already resolved for this target, including any plant overhang.
+        if pick.model.plant.is_none() {
             return self.reaches(cell);
         }
         let eye = self.eye() - cell.as_vec3();
-        world.view().selection_boxes(cell).iter().any(|bounds| {
+        pick.bounds.iter().any(|bounds| {
             eye.distance_squared(eye.clamp(bounds.min, bounds.max))
                 <= Self::REACH * Self::REACH
         })
@@ -67,17 +65,15 @@ impl BlockActions<'_, '_> {
         state: BlockId,
     ) -> Option<MiningSession> {
         let world = self.terrain.p0();
-        if state == BlockId::AIR
-            || world.block(cell) != Some(state)
-            || !player.reaches_for_mining(&world, cell, state)
+        // Identity and reach must refer to the same selectable model.
+        let view = world.view();
+        let pick = view.selection(cell)?;
+        if pick.target.state() != state
+            || !player.reaches_for_mining(cell, pick)
         {
             return None;
         }
         let registry = world.registry();
-        // Fluids and other states without a selection shape cannot be mining targets.
-        if registry.state(state).selection.is_empty() {
-            return None;
-        }
         let tool = player
             .inventory
             .stack(player.hotbar.into())
@@ -92,7 +88,7 @@ impl BlockActions<'_, '_> {
         Some(
             MiningSession::builder()
                 .cell(cell)
-                .expected_state(state)
+                .target(pick.target)
                 .started_at(self.clock.elapsed())
                 .tool(tool)
                 .harvests(harvests)
@@ -108,41 +104,46 @@ impl BlockActions<'_, '_> {
         cell: IVec3,
         state: BlockId,
     ) -> bool {
-        let Some(attempt) = &player.mining else {
+        // Consume a matching request before checking reach. A missing plant has
+        // no bounds and must not leave a timer armed for a later replant.
+        let Some(attempt) = player
+            .mining
+            .take_if(|a| a.cell == cell && a.target.state() == state)
+        else {
             return false;
         };
-        if attempt.cell != cell || attempt.expected_state != state {
-            return false;
-        }
-        let mut world = self.terrain.p0();
-        if !player.reaches_for_mining(&world, cell, state) {
-            return false;
-        }
         // Pickup can fill an empty selected slot during a mining attempt.
         let tool = player
             .inventory
             .stack(player.hotbar.into())
             .and_then(|s| self.items.0.get(s.item)?.tool);
-        if tool != attempt.tool || world.block(cell) != Some(state) {
-            player.mining = None;
+        if tool != attempt.tool {
             return false;
         }
+        let mut world = self.terrain.p0();
+        let valid = |pick: Selection<'_>| {
+            pick.target == attempt.target
+                && player.reaches_for_mining(cell, pick)
+        };
         if self.clock.elapsed().saturating_sub(attempt.started_at)
             < attempt
                 .required_duration
                 .saturating_sub(voxel_core::DayTime::TICK)
         {
+            // An early finish is retryable only while the original target is still valid.
+            if world.view().selection(cell).is_some_and(valid) {
+                player.mining = Some(attempt);
+            }
             return false;
         }
-        let harvests = attempt.harvests;
-        player.mining = None;
-        if world.set_block(cell, BlockId::AIR).is_err() {
+        // Recheck the actual layer and its reach in the same lookup as the world edit.
+        let Ok(Some(harvested)) = world.mine_block_if(cell, valid) else {
             return false;
-        }
+        };
         let registry = world.registry();
         // Resolve the species from the authoritative pre-break state.
-        if harvests
-            && let Some(item) = self.items.0.block_drop(state)
+        if attempt.harvests
+            && let Some(item) = self.items.0.block_drop(harvested)
             && let Some(drop) = DroppedItem::mined(item, cell, Face::Up)
         {
             drop.spawn(&mut self.commands);
@@ -156,79 +157,96 @@ impl BlockActions<'_, '_> {
         true
     }
 
-    /// Resolves a placement and tests the final connected shapes against active bodies and stacks.
+    /// Use the same main-hand priority as the client and consume only the
+    /// slot that supplied a successfully committed placement.
     fn place(
         &mut self,
-        player: &ServerPlayer,
+        player: &mut ServerPlayer,
         target: IVec3,
         clicked: (u8, [f32; 3]),
         state: BlockId,
         bodies: impl Iterator<Item = Aabb>,
     ) -> Option<IVec3> {
-        let cell = self.placement_cell(player, target, clicked, state)?;
-        self.commit_placement(cell, state, bodies)
+        let (slot, block) =
+            [usize::from(player.hotbar), voxel_inventory::OFFHAND]
+                .into_iter()
+                .find_map(|slot| {
+                    let held = player.inventory.stack(slot)?;
+                    Some((slot, self.items.0.get(held.item)?.block?))
+                })?;
+        let placement = self.placement(player, target, clicked, block)?;
+        // An exact comparison rejects forged species, lit/open states, axes,
+        // slab halves and wall mounts before the transaction touches the world.
+        if placement.state != state {
+            return None;
+        }
+        let occupied: Vec<_> = bodies
+            .chain(self.terrain.p1().iter().map(DroppedItem::bounds))
+            .collect();
+        let committed = self
+            .terrain
+            .p0()
+            .place_if(placement, |at, block| {
+                block.collision.iter().all(|shape| {
+                    let bounds = shape.translated(at.as_vec3());
+                    occupied.iter().all(|body| !bounds.intersects(body))
+                })
+            })
+            .ok()?;
+        if !committed {
+            return None;
+        }
+        player.inventory.take_one(slot);
+        player.mining = None;
+        Some(placement.cell)
     }
 
-    /// Resolves the claimed attachment face and validates replacement and reach.
-    fn placement_cell(
+    /// Recast the ray from the authoritative eye. Neither the client's hit
+    /// point nor its proposed state determines the supported pose.
+    fn placement(
         &mut self,
         player: &ServerPlayer,
         target: IVec3,
         clicked: (u8, [f32; 3]),
-        state: BlockId,
-    ) -> Option<IVec3> {
+        block: voxel_assets::BlockItem,
+    ) -> Option<Placement> {
         let (face, look) = clicked;
-        let face = Face::ALL.get(usize::from(face))?;
-        if state == BlockId::AIR {
-            return None;
-        }
+        let face = *Face::ALL.get(usize::from(face))?;
+        let direction = Vec3::from_array(look).try_normalize()?;
         let world = self.terrain.p0();
+        let view = world.view();
         let registry = world.registry();
-        // Matching just the kind would let a client place any plant using one grass stack.
-        let held = player.inventory.stack(player.hotbar.into())?;
-        let block = self.items.0.get(held.item)?.block?;
-        if usize::from(state.0) >= registry.state_count()
-            || !block.allows(registry, state)
-        {
-            return None;
-        }
-        let tag = *self.replaceable.get_or_insert_with(|| {
-            "horizon:replaceable"
-                .parse()
-                .ok()
-                .and_then(|name| registry.tag(&name))
-        });
-        let replaceable = |id| {
-            id == BlockId::AIR
-                || tag.is_some_and(|tag| registry.has_tag(id, tag))
-        };
-        let target_id = world.block(target)?;
+        let target_id = view.block(target)?;
         let plant = registry.state(target_id).plant.is_some();
         if !plant && !player.reaches(target) {
             return None;
         }
-        let replace_target = replaceable(target_id);
         let eye = player.eye();
-        // Air and fluids have no selectable face. For a plant the visible
-        // tip, not a ray toward the root center, determines reach and facing.
-        let view = world.view();
         let collider = VoxelCollider::new(&view);
-        if replace_target && !plant {
-            let toward = target.as_vec3() + Vec3::splat(0.5) - eye;
-            if collider
-                .raycast(
-                    Ray {
-                        origin: eye,
-                        dir: toward,
-                    },
-                    toward.length(),
-                )
-                .is_some_and(|hit| hit.cell != target)
+        let hit = if registry.placement_target(target_id) && !plant {
+            // Air and fluids cannot supply a selectable side. Keep the direct
+            // replacement path but never let it manufacture a side hit or upper slab.
+            let point = target.as_vec3() + Vec3::splat(0.5);
+            let toward = point - eye;
+            if face != Face::Up
+                || collider
+                    .raycast(
+                        Ray {
+                            origin: eye,
+                            dir: toward,
+                        },
+                        toward.length(),
+                    )
+                    .is_some_and(|hit| hit.cell != target)
             {
                 return None;
             }
+            RayHit {
+                cell: target,
+                face,
+                point,
+            }
         } else {
-            let direction = Vec3::from_array(look).try_normalize()?;
             let hit = collider.raycast(
                 Ray {
                     origin: eye,
@@ -236,46 +254,16 @@ impl BlockActions<'_, '_> {
                 },
                 ServerPlayer::REACH,
             )?;
-            if hit.cell != target || hit.face != *face {
+            if hit.cell != target || hit.face != face {
                 return None;
             }
-        }
-        let cell = if replace_target {
-            target
-        } else {
-            target.checked_add(face.normal())?
+            hit
         };
-        let previous = world.block(cell)?;
-        if previous == state
-            || !replaceable(previous)
-            || (cell != target && !player.reaches(cell))
-        {
-            return None;
-        }
-        Some(cell)
-    }
-
-    /// Rejects occupied collision shapes before committing the authoritative edit.
-    fn commit_placement(
-        &mut self,
-        cell: IVec3,
-        state: BlockId,
-        bodies: impl Iterator<Item = Aabb>,
-    ) -> Option<IVec3> {
-        let occupied: Vec<_> = bodies
-            .chain(self.terrain.p1().iter().map(DroppedItem::bounds))
-            .collect();
-        let mut world = self.terrain.p0();
-        let previous = world
-            .set_block_if(cell, state, |at, block| {
-                block.collision.iter().all(|shape| {
-                    let bounds = shape.translated(at.as_vec3());
-                    occupied.iter().all(|body| !bounds.intersects(body))
-                })
-            })
-            .ok()?;
-        // Connected shapes can resolve back to the prior state without placing anything.
-        (world.block(cell) != Some(previous)).then_some(cell)
+        // The last accepted yaw remains well-defined even for a vertical sight ray.
+        let horizontal = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+        let placement = view.placement(block, hit, direction, horizontal)?;
+        (placement.cell == target || player.reaches(placement.cell))
+            .then_some(placement)
     }
 
     /// Transfers ownership only after a thrown stack has a clear launch position.
@@ -354,10 +342,6 @@ impl BlockActions<'_, '_> {
                     BlockId(block_state),
                     bodies,
                 );
-                if placed.is_some() {
-                    player.inventory.take_one(player.hotbar.into());
-                    player.mining = None;
-                }
                 (
                     placed.map_or(target_cell, |cell| cell.to_array()),
                     placed.is_some(),

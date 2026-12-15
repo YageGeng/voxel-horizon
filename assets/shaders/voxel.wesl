@@ -15,7 +15,8 @@ import voxel_render::water_optics::{water_normal, water_normal_sampler};
 import super::water_refraction::{WaterBed, bed_behind};
 import voxel_render::water_optics::{sky_light, water_light};
 import super::voxel_fog::apply_fog;
-import super::landscape::landscape_color;
+@if(!VOXEL_BLEND && !VOXEL_PLANT && VERTEX_COLORS)
+import super::turf::turf_layer;
 import super::terrain_shadow::terrain_visibility;
 @if(!VOXEL_BLEND && !VOXEL_CLASSIC)
 import super::terrain_light::terrain_lighting;
@@ -33,7 +34,7 @@ import super::horizon_transition::distant_pixel;
 import super::plant::{PlantVertex, trace_plant};
 @if(VOXEL_PLANT_DEPTH && DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
-import voxel_render::voxel_biome::biome_color;
+import voxel_render::voxel_biome::{biome_color, item_color, seam_color};
 import super::voxel_normal::surface_normal;
 @if(VOXEL_BLEND)
 import super::voxel_packed::{AO_MIN, AO_MAX};
@@ -242,8 +243,23 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         @if(VOXEL_PLANT) {
             texel = plant_color;
         } @else {
-            let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
-            texel = textureSample(block_array, block_sampler, in.uv, i32(base + animation_frame(animations[base])));
+            var base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
+            var solid_voxel = false;
+            @if(VERTEX_COLORS) {
+                solid_voxel = (in.biome & 0x10000u) != 0u;
+                // The decoration belongs only to a world turf top. The item's
+                // unrotated face mode and every other material keep their UVs.
+                if (in.biome & 7u) == 5u && in.uv_b.y > 0.0 && in.world_normal.y > 0.999 {
+                    base = turf_layer(base, in.world_position.xyz);
+                }
+            }
+            let ddx = dpdx(in.uv);
+            let ddy = dpdy(in.uv);
+            texel = vec4(1.0);
+            if !solid_voxel {
+                let layer = i32(base + animation_frame(animations[base]));
+                texel = textureSampleGrad(block_array, block_sampler, in.uv, layer, ddx, ddy);
+            }
         }
     }
 
@@ -251,7 +267,8 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     var packed_light = abs(in.uv_b.y);
     if packed_light == 0.0 {
         // Shared item geometry receives its cell light from Bevy's per-instance mesh tag.
-        packed_light = 2.0 * f32(get_tag(in.instance_index)) + 1.0;
+        // The next byte is the biome row. Keep the light nibble pair independent.
+        packed_light = 2.0 * f32(get_tag(in.instance_index) & 255u) + 1.0;
     }
     let levels = floor(packed_light * 0.5);
     let sky_deficit = floor(levels / 16.0);
@@ -300,29 +317,47 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         }
         let walls = round(in.world_position.xyz) - step(vec3(0.5), normal);
         let owner = select(floor(in.world_position.xyz), walls, abs(normal) > vec3(0.999));
-        if in.biome != 0u {
-            let swatch = biome_color(owner.xz, in.biome);
-            // Leaves carry a species swatch. Local humidity adds a small
-            // common tint while preserving red maple, golden larch and frost.
-            let strength = select(1.0, 0.11, in.biome == 2u);
-            pigment = mix(pigment, swatch.rgb, swatch.a * strength);
+        let role = in.biome & 3u;
+        @if(!VOXEL_CLASSIC) {
+            if role != 0u {
+                var swatch: vec4<f32>;
+                if in.uv_b.y == 0.0 {
+                    let row = (get_tag(in.instance_index) >> 8u) & 255u;
+                    swatch = item_color(row, role);
+                } else if in.biome >= 256u {
+                    swatch = seam_color(owner.xz, in.world_position.xz, role, (in.biome >> 8u) & 255u);
+                } else {
+                    swatch = biome_color(owner.xz, role);
+                }
+                if (in.biome & 0x10000u) != 0u {
+                    // The volume mask is linear intensity, not coverage. Fixed
+                    // petals and snow have role zero and bypass this branch.
+                    let mask = f32((in.biome >> 8u) & 255u) / 255.0;
+                    pigment = mix(pigment, swatch.rgb * mask, swatch.a);
+                } else {
+                    // Linear-space species mix is identical to the inventory rasterizer.
+                    pigment = mix(pigment, swatch.rgb, swatch.a * select(1.0, 0.11, role == 2u));
+                }
+            }
         }
-        // Unshaded paint carries an authored color for sprites and editable
-        // geometry. The block-scale ramp belongs to lit surfaces only.
-        if in.color.a > 0.5 && in.uv_b.y > 0.0 && !water && (in.biome != 0u || any(in.color.rgb < vec3(0.995))) {
-            pigment = landscape_color(owner, pigment, in.biome == 1u || in.biome == 2u);
-        }
+        // Surface texture, biome and lighting supply the variation. A separate
+        // per-cell colour offset would make identical carried materials disagree.
         if in.color.a > 1.5 {
             let soil = vec3(0.115, 0.069, 0.044) * (0.65 + 1.7 * pigment.g);
-            // Grassy steps carry their full hue down the bank. Steeper cuts
-            // expose real soil layers. A held grass cube keeps a visible lip.
+            // The original model normal selects the same sides and underside
+            // even after rotating a held or dropped stack.
             if in.color.a > 2.5 {
                 pigment = soil;
-            } else if in.uv_b.y == 0.0 {
-                let lip = 0.18 + 0.31 * texel.g;
-                pigment = mix(pigment, soil, smoothstep(lip - 0.06, lip + 0.06, fract(in.uv.y)));
             } else {
                 pigment *= vec3(0.93, 0.97, 1.03);
+            }
+        }
+        @if(VOXEL_BLEND) {
+            // A water-source preview has no scene bed or wave pass. Give
+            // its still waterline enough contrast to read against the hand.
+            if in.uv_b.y == 0.0 && role == 3u {
+                let rim = min(fract(in.uv), 1.0 - fract(in.uv));
+                texel.a = select(0.42, 0.78, min(rim.x, rim.y) < 0.035);
             }
         }
         modulation *= pigment;

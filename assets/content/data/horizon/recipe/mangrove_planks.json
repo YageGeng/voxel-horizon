@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:mangrove_log"
+    [
+      "horizon:mangrove_log",
+      "horizon:mangrove_wood"
+    ]
   ],
   "result": {
     "id": "horizon:mangrove_planks",

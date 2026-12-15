@@ -1,0 +1,6 @@
+{
+  "parent": "horizon:block/cube_all_tinted",
+  "textures": {
+    "all": "horizon:block/birch_leaves"
+  }
+}

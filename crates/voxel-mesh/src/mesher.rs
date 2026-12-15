@@ -4,8 +4,12 @@ use std::cell::RefCell;
 
 use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
-use voxel_block::{Aabb, BlockId, BlockRegistry, Face, Layer, ViewMedium};
-use voxel_chunk::{ChunkNeighborhood, ChunkPos, PaddedBlocks, SkyNeighborhood};
+use voxel_block::{
+    Aabb, BiomeTint, BlockId, BlockRegistry, Face, Layer, ViewMedium,
+};
+use voxel_chunk::{
+    BiomeTile, ChunkNeighborhood, ChunkPos, PaddedBlocks, SkyNeighborhood,
+};
 
 use crate::ao::AoSampler;
 use crate::fluid::FluidSurface;
@@ -178,6 +182,7 @@ impl ChunkMesher<'_> {
         let emitter = FaceEmitter::builder()
             .registry(registry)
             .blocks(blocks)
+            .biomes(self.neighborhood.biomes.as_deref())
             .ao(&ao)
             .light(light)
             .sky(sky)
@@ -198,9 +203,14 @@ impl ChunkMesher<'_> {
                 let cell = voxel_chunk::LocalPos::from_index(usize::from(slot))
                     .expect("validated overlay")
                     .as_ivec3();
+                // Share visibility with picking so a stale snapshot row cannot hide a solid host.
                 if let Some(index) = PaddedBlocks::index(cell.x, cell.y, cell.z)
-                    && registry.state(blocks.at(index)).fluid.is_some()
-                    && registry.state(plant).layer == Layer::Cutout
+                    && registry
+                        .visible_overlay(
+                            registry.state(blocks.at(index)),
+                            || Some(plant),
+                        )
+                        .is_some()
                 {
                     emitter.emit(
                         index,
@@ -284,6 +294,8 @@ impl ChunkMesher<'_> {
 struct FaceEmitter<'a> {
     registry: &'a BlockRegistry,
     blocks: &'a PaddedBlocks,
+    #[builder(default)]
+    biomes: Option<&'a BiomeTile>,
     ao: &'a AoSampler<'a>,
     #[builder(default)]
     light: Option<&'a LightVolume>,
@@ -292,6 +304,50 @@ struct FaceEmitter<'a> {
 }
 
 impl FaceEmitter<'_> {
+    /// Record same-height neighbours in west/east/north/south then NW/NE/SW/SE
+    /// order. Both sides of a chunk boundary consult the same immutable halo.
+    /// Only direct neighbours can connect a diagonal at a concave corner.
+    fn biome_neighbors(
+        &self,
+        index: usize,
+        id: BlockId,
+        role: BiomeTint,
+    ) -> u8 {
+        let eligible = |delta: IVec3| {
+            let at = index.wrapping_add_signed(PaddedBlocks::offset(delta));
+            if !self.registry.same_block(id, self.blocks.at(at)) {
+                return false;
+            }
+            if role == BiomeTint::Foliage {
+                return true;
+            }
+            let above = self
+                .blocks
+                .at(at.wrapping_add_signed(PaddedBlocks::offset(IVec3::Y)));
+            above == BlockId::AIR || self.registry.state(above).plant.is_some()
+        };
+        if role == BiomeTint::Turf && !eligible(IVec3::ZERO) {
+            return 0;
+        }
+        let mut mask = 0;
+        for (bit, offset) in [IVec3::NEG_X, IVec3::X, IVec3::NEG_Z, IVec3::Z]
+            .into_iter()
+            .enumerate()
+        {
+            mask |= u8::from(eligible(offset)) << bit;
+        }
+        for i in 0..4 {
+            let x = i & 1;
+            let z = i >> 1;
+            if mask & ((1 << x) | (4 << z)) != 0
+                && eligible(IVec3::new(2 * x - 1, 0, 2 * z - 1))
+            {
+                mask |= 16 << i;
+            }
+        }
+        mask
+    }
+
     /// Appends the visible faces of block `id` (at flat padded index
     /// `index`, chunk cell `cell`) to `data`, or records full faces with
     /// uniform AO in `mask` for merging.
@@ -329,6 +385,7 @@ impl FaceEmitter<'_> {
         // Cutout faces need alpha testing; keeping them apart lets opaque terrain skip `discard`.
         let cutout = state.layer == Layer::Cutout;
         let origin = cell.as_vec3();
+        let mut neighbors = None;
         let surface = crate::CellSurface::new(self.registry, state, |delta| {
             self.blocks
                 .at(index.wrapping_add_signed(PaddedBlocks::offset(delta)))
@@ -345,17 +402,44 @@ impl FaceEmitter<'_> {
                 });
                 let light_bits = self.light_bits(cell, face.boundary, emission);
                 let levels = ao.map(|corner| light_bits | u16::from(corner));
+                // Only gridded eligible faces can lend the low X bits. Skip
+                // the mask inside a uniform biome so greedy faces stay merged.
+                // With no tile, preserve every seam for late palette updates.
+                let blend = match block.biome_blend {
+                    Some(role @ (BiomeTint::Turf | BiomeTint::Foliage))
+                        if (role == BiomeTint::Foliage
+                            || face.boundary == Some(Face::Up))
+                            && self.registry.paint(face.paint).biome
+                                == Some(role)
+                            && face
+                                .corners
+                                .iter()
+                                .all(|p| p.x.fract().abs() < f32::EPSILON) =>
+                    {
+                        *neighbors.get_or_insert_with(|| {
+                            if self.biomes.is_some_and(|tile| {
+                                tile.uniform_around(cell.x, cell.z)
+                            }) {
+                                0
+                            } else {
+                                self.biome_neighbors(index, id, role)
+                            }
+                        })
+                    },
+                    _ => 0,
+                };
                 // Merging keeps shading exact only when all corners match;
                 // translucent faces stay single so each sorts by its own
                 // centre.
                 let [l0, l1, l2, l3] = levels;
-                if let Some(tile) = state.merge_tile(face)
+                if let Some(mut tile) = state.merge_tile(face)
                     && !translucent
                     && tile.layer <= FaceMask::MAX_LAYER
                     && l0 == l1
                     && l1 == l2
                     && l2 == l3
                 {
+                    tile.neighbors = blend;
                     mask.insert(cell, tile, l0, cutout);
                     continue;
                 }
@@ -368,9 +452,9 @@ impl FaceEmitter<'_> {
                         block.view_medium,
                     );
                 } else if cutout {
-                    data.cutout.push_face(origin, face, levels);
+                    data.cutout.push_face(origin, face, levels, blend);
                 } else {
-                    data.solid.push_face(origin, face, levels);
+                    data.solid.push_face(origin, face, levels, blend);
                 }
             }
         });
@@ -743,7 +827,113 @@ mod tests {
         mesh_hood(r, &ChunkNeighborhood::new(Arc::new(chunk_with(cells))))
     }
 
-    /// A volume must not be drawn twice as both its inventory planes and its field model.
+    /// A negative-coordinate seam has the same mask from either side. A
+    /// different species, height, covered top or placed turf cannot bleed in.
+    #[test]
+    fn biome_seams_follow_same_height_materials_across_remeshes() {
+        use voxel_chunk::Biome;
+
+        let mut files = Files::default();
+        files.model(
+            "base/cube",
+            &box_model(16, false)
+                .replace(r#""texture":"#, r#""tintindex":0,"texture":"#),
+        );
+        for (name, role, blend, layer) in [
+            ("natural", "turf", true, "opaque"),
+            ("placed", "turf", false, "opaque"),
+            ("oak", "foliage", true, "cutout"),
+            ("pine", "foliage", true, "cutout"),
+        ] {
+            files.simple(name,"base/cube","tile",&format!(
+                r#"{{"solid":true,"render_layer":"{layer}","biome_tint":"{role}","biome_blend":{blend},"tints":[[80,130,55]]}}"#
+            ));
+        }
+        let textures = TextureTable(
+            [("block/tile".parse().unwrap(), TextureRef::default())].into(),
+        );
+        let registry = RegistryBuilder::builder()
+            .states(&files.states)
+            .data(&files.data)
+            .models(&files.models)
+            .textures(&textures)
+            .tags(&BTreeMap::new())
+            .build()
+            .build()
+            .unwrap();
+        let [natural, placed, oak, pine] = ["natural", "placed", "oak", "pine"]
+            .map(|name| id(&registry, name));
+        let plains = Arc::new(BiomeTile {
+            cells: [Biome::Plains; BiomeTile::CELLS],
+        });
+        let edge = |a, b, up: u32, covered| {
+            let left = Arc::new(chunk_with(&[([31, 7, 11], a)]));
+            let mut right = chunk_with(&[([0, 7 + up, 11], b)]);
+            if covered {
+                right.set(LocalPos::new(0, 8, 11).unwrap(), placed);
+            }
+            let right = Arc::new(right);
+            let mut a_hood = ChunkNeighborhood::new(Arc::clone(&left));
+            let mut b_hood = ChunkNeighborhood::new(Arc::clone(&right));
+            // A uniform centre tile alone says nothing about the other side.
+            a_hood.biomes = Some(Arc::clone(&plains));
+            a_hood.insert(IVec3::X, right);
+            b_hood.insert(IVec3::NEG_X, left);
+            let mut scratch = MeshScratch::new();
+            let mut build = |hood: &ChunkNeighborhood, x| {
+                ChunkMesher {
+                    registry: &registry,
+                    neighborhood: hood,
+                    scratch: &mut scratch,
+                }
+                .build_at(ChunkPos(IVec3::new(x, 0, -1)))
+            };
+            let a = build(&a_hood, -1);
+            let b = build(&b_hood, 0);
+            assert_eq!(build(&a_hood, -1), a);
+            let mask = |data: &ChunkMeshData| {
+                assert!(
+                    data.solid
+                        .decoded()
+                        .filter(|v| v.normal() != Vec3::Y)
+                        .all(|v| v.neighbors == 0)
+                );
+                data.solid
+                    .decoded()
+                    .chain(data.cutout.decoded())
+                    .filter(|v| v.normal() == Vec3::Y)
+                    .fold(0, |bits, v| bits | v.neighbors)
+            };
+            (mask(&a), mask(&b))
+        };
+        assert_eq!(edge(natural, natural, 0, false), (2, 1));
+        assert_eq!(edge(natural, placed, 0, false), (0, 0));
+        assert_eq!(edge(placed, placed, 0, false), (0, 0));
+        assert_eq!(edge(natural, natural, 1, false), (0, 0));
+        assert_eq!(edge(natural, natural, 0, true), (0, 0));
+        assert_eq!(edge(oak, oak, 0, false), (2, 1));
+        assert_eq!(edge(oak, pine, 0, false), (0, 0));
+        let mut hood = ChunkNeighborhood::new(Arc::new(chunk_with(&[
+            ([4, 1, 4], natural),
+            ([5, 1, 4], natural),
+            ([4, 1, 5], natural),
+            ([5, 1, 5], natural),
+        ])));
+        let corner = mesh_hood(&registry, &hood);
+        assert!(corner.solid.decoded().any(|v| v.neighbors == (2 | 8 | 128)));
+        // Late metadata never needs a remesh for correctness. Once known,
+        // uniform neighbourhoods let greedy meshing rejoin all four tiles.
+        hood.biomes = Some(Arc::clone(&plains));
+        let plain = mesh_hood(&registry, &hood);
+        assert!(plain.solid.decoded().all(|v| v.neighbors == 0));
+        assert!(plain.solid.quad_count() < corner.solid.quad_count());
+        let mut mixed = (*plains).clone();
+        mixed.cells[5 * BiomeTile::SIDE + 5] = Biome::Desert;
+        hood.biomes = Some(Arc::new(mixed));
+        assert_eq!(mesh_hood(&registry, &hood), corner);
+    }
+
+    /// A volume must not be drawn twice as both its fallback planes and its field model.
     #[test]
     fn terrain_plants_replace_the_item_mesh() {
         let registry = registry();

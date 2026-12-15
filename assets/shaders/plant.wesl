@@ -70,7 +70,8 @@ fn plant_vertex(input: PlantInput) -> PlantVertex {
     v.data = vec2(model, (bits >> 18u) & 255u);
     // All fragments share the root column. Fetch the swatch at the box
     // corners, including for a wind-bent leaf crossing a biome boundary.
-    @if(!PREPASS_PIPELINE) {
+    // Classic mode uses the atlas' original pigment, including the fallback leaf colour.
+    @if(!PREPASS_PIPELINE && !VOXEL_CLASSIC) {
         let tint = (input.data.y >> 20u) & 7u;
         if tint != 0u {
             v.swatch = biome_color(origin.xz, tint);

@@ -113,7 +113,32 @@ impl RemoteChunks<'_> {
         if self.0.get::<ChunkRevision>(entity) != Some(&base_rev)
             || new_rev.0 <= base_rev.0
             || edits.iter().any(|&(i, _)| usize::from(i) >= Chunk::VOLUME)
+            // Each revision is published in strictly increasing local order.
+            // A second write to a checked host could otherwise replace its water.
+            || edits.windows(2).any(|pair| matches!(pair, [a, b] if a.0 >= b.0))
         {
+            return false;
+        }
+        // Validate overlay hosts against the current baseline before mutating any
+        // slot. A malformed revision must leave the whole shared snapshot intact.
+        if edits.iter().any(|&(i, edit)| {
+            let voxel_chunk::CellEdit::SetOverlay(plant) = edit else {
+                return false;
+            };
+            let Some(registry) = self.0.get_resource::<voxel_assets::Blocks>()
+            else {
+                return true;
+            };
+            let Some(data) = self.0.get::<ChunkData>(entity) else {
+                return true;
+            };
+            let Some(local) = LocalPos::from_index(usize::from(i)) else {
+                return true;
+            };
+            let host = data.0.get(local);
+            !registry.0.accepts_waterlogged(host, plant)
+                || data.0.visuals().and_then(|v| v.at(local)).is_some()
+        }) {
             return false;
         }
         let Some(mut data) = self.0.get_mut::<ChunkData>(entity) else {

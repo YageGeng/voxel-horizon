@@ -154,16 +154,20 @@ impl MeshBuffers {
         origin: Vec3,
         face: &BakedFace,
         shades: [u16; 4],
+        neighbors: u8,
     ) {
+        let mut surface = PackedVertex::surface(
+            face.normal,
+            face.texture.base_layer,
+            face.paint,
+            false,
+        );
+        // Nonuniform AO must carry the same adjacency as a greedy tile.
+        surface.neighbors = neighbors;
         self.push_quad(
             face.corners.map(|c| origin + c),
             face.uvs,
-            PackedVertex::surface(
-                face.normal,
-                face.texture.base_layer,
-                face.paint,
-                false,
-            ),
+            surface,
             shades,
             None,
         );
@@ -266,15 +270,18 @@ impl MeshBuffers {
         // uv.x runs along corner 0 -> 1, uv.y along corner 3 -> 0.
         let scale =
             Vec2::new(extent.dot((c1 - c0).abs()), extent.dot((c3 - c0).abs()));
+        let mut surface = PackedVertex::surface(
+            tile.side.normal().as_vec3(),
+            tile.layer,
+            tile.paint,
+            false,
+        );
+        // Every cell in this rectangle has an identical seam mask.
+        surface.neighbors = tile.neighbors;
         self.push_quad(
             corners.map(|c| origin + c * extent),
             TileKey::UVS.map(|uv| uv * scale),
-            PackedVertex::surface(
-                tile.side.normal().as_vec3(),
-                tile.layer,
-                tile.paint,
-                false,
-            ),
+            surface,
             [shade; 4],
             None,
         );
@@ -369,6 +376,8 @@ impl MeshBuffers {
         );
         // Item models take their cell light from the per-instance mesh tag instead.
         surface.item_light = true;
+        // Atlas cells supply their exact pigment and mask without using any of the 4096 paints.
+        surface.voxel = face.voxel;
         self.push_quad(
             face.corners.map(|c| c - Vec3::splat(0.5)),
             uvs,
@@ -542,7 +551,7 @@ mod tests {
             .normal(Vec3::Z)
             .texture(TextureRef::default())
             .build();
-        buffers.push_face(center - Vec3::splat(0.5), &face, ao);
+        buffers.push_face(center - Vec3::splat(0.5), &face, ao, 0);
         buffers.quad_centers.push(center);
     }
 

@@ -16,6 +16,23 @@
     "horizon:cherry_leaves",
     "horizon:frostpine_leaves",
     "horizon:palm_leaves",
-    "horizon:mangrove_leaves"
+    "horizon:mangrove_leaves",
+    "horizon:oak_leaves/frosted",
+    "horizon:chestnut_leaves/frosted",
+    "horizon:birch_leaves/frosted",
+    "horizon:maple_leaves/frosted",
+    "horizon:pine_leaves/frosted",
+    "horizon:fir_leaves/frosted",
+    "horizon:larch_leaves/frosted",
+    "horizon:redwood_leaves/frosted",
+    "horizon:acacia_leaves/frosted",
+    "horizon:baobab_leaves/frosted",
+    "horizon:kapok_leaves/frosted",
+    "horizon:willow_leaves/frosted",
+    "horizon:cedar_leaves/frosted",
+    "horizon:cherry_leaves/frosted",
+    "horizon:frostpine_leaves/frosted",
+    "horizon:palm_leaves/frosted",
+    "horizon:mangrove_leaves/frosted"
   ]
 }

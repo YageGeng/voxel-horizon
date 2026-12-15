@@ -66,6 +66,7 @@ impl ContentFiles {
     fn plant_atlas(
         &self,
         registry: &BlockRegistry,
+        items: &mut crate::ItemRegistry,
         images: &mut Assets<Image>,
     ) -> Result<Option<Handle<Image>>, ContentError> {
         if registry.plant_shapes().len() == 0 {
@@ -81,11 +82,15 @@ impl ContentFiles {
         };
         let handle = self.textures.get(&id).ok_or_else(missing)?;
         let mut image = images.get_mut(handle).ok_or_else(missing)?;
-        PlantAtlas {
+        let mut atlas = PlantAtlas {
             registry,
             image: &mut image,
-        }
-        .prepare()?;
+        };
+        atlas.prepare()?;
+        // All three item views must be built before the verified image leaves the CPU.
+        items.install_plant_models(registry, |model| {
+            atlas.representative(model)
+        })?;
         Ok(Some(handle.clone()))
     }
 
@@ -276,25 +281,53 @@ impl ContentAssets<'_> {
             "built {} composite textures from unmodified sources",
             files.composites.len()
         );
-        let built = array.finish();
-        let fluid = fluids.finish();
         // Headless builds have no device limit but still need the packed-vertex cap.
         let device_limit = self.device.as_ref().map_or(u32::MAX, |device| {
             device.limits().max_texture_array_layers
         });
+        // The optional leaf art can put the stock pack over WebGPU's 256-layer
+        // limit. Only the default pack's foliage may share the original canopy.
+        let leaves = files
+            .rules
+            .data
+            .iter()
+            .filter(|(name, block)| {
+                name.namespace() == ResourceLocation::DEFAULT_NAMESPACE
+                    && name.path().ends_with("_leaves")
+                    && block.biome_tint == Some(voxel_block::BiomeTint::Foliage)
+            })
+            .map(|(name, _)| {
+                ResourceLocation::new(
+                    name.namespace(),
+                    &format!("block/{}", name.path()),
+                )
+                .expect("valid block name")
+            });
+        array.share_stills_if_needed(
+            device_limit,
+            &"horizon:block/canopy".parse().expect("valid canopy id"),
+            leaves,
+        );
+        let built = array.finish();
+        let fluid = fluids.finish();
         built.check_layers(device_limit)?;
         fluid.check_layers(device_limit)?;
         let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
         // Read before the array's pixels move into the image asset.
         let opaque = OpaqueTexels::from(&built);
-        let rules = files.rules.assemble_rules(
+        let mut rules = files.rules.assemble_rules(
             &built.table,
             &fluid.table,
             Some(&opaque),
         )?;
         let registry = &rules.blocks.0;
-        let plants = files.plant_atlas(registry, &mut self.images)?;
+        let plants = files.plant_atlas(
+            registry,
+            std::sync::Arc::get_mut(&mut rules.items.0)
+                .expect("unpublished item registry"),
+            &mut self.images,
+        )?;
         let mut translations = Translations::default();
         for (file, entries) in std::mem::take(&mut files.lang) {
             translations.merge(&file, entries);
@@ -376,7 +409,8 @@ mod tests {
                 .unwrap();
         let error = ContentFiles::builder()
             .build()
-            .plant_atlas(&rules.blocks.0, &mut Assets::default())
+            // The missing image must fail before any item mesh can be installed.
+            .plant_atlas(&rules.blocks.0, &mut crate::ItemRegistry::default(), &mut Assets::default())
             .unwrap_err();
         assert!(matches!(error, ContentError::Load { path, .. }
             if path == BlockTextures::PLANT_ATLAS));

@@ -17,7 +17,8 @@ mod tag;
 use serde::de::DeserializeOwned;
 
 pub use block_data::{
-    BiomeTint, BlockDataFile, FluidFile, Layer, LightEmission, ViewMedium,
+    BiomeTint, BlockDataFile, FluidFile, Layer, LightEmission, StateDrop,
+    ViewMedium,
 };
 pub use blockstate::{
     BadVariant, BlockStateFile, PlantModel, PlantVariants, VariantModel,

@@ -88,6 +88,27 @@ impl VisualStorage {
         self.0.capacity() * size_of::<(u16, BlockId)>()
     }
 
+    /// Insert one occupied slot in save order. Replaying an identical write
+    /// must not allocate or duplicate a plant shared with a mesh snapshot.
+    pub(super) fn insert(
+        plane: &mut Option<Arc<Self>>,
+        pos: LocalPos,
+        id: BlockId,
+    ) {
+        let index = pos.index() as u16;
+        let storage = plane.get_or_insert_with(Arc::default);
+        match storage.0.binary_search_by_key(&index, |row| row.0) {
+            Ok(slot)
+                if storage.0.get(slot).is_some_and(|&(_, old)| old == id) => {},
+            Ok(slot) => {
+                if let Some(entry) = Arc::make_mut(storage).0.get_mut(slot) {
+                    entry.1 = id;
+                }
+            },
+            Err(slot) => Arc::make_mut(storage).0.insert(slot, (index, id)),
+        }
+    }
+
     /// Remove only the requested sprite and release the last empty list.
     pub(super) fn clear(plane: &mut Option<Arc<Self>>, index: usize) {
         let Some(storage) = plane else { return };

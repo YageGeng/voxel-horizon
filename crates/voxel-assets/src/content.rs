@@ -109,6 +109,28 @@ impl BlockTextures {
     /// Kept outside the block and item arrays, even in a headless content scan.
     pub const PLANT_ATLAS: &'static str =
         "content/assets/horizon/textures/plant_atlas.png";
+
+    /// Resolve each optional grass top independently. A pack without turf or
+    /// either decoration uses its authored top, including any original animation.
+    #[must_use]
+    pub fn turf_layers(&self) -> bevy::math::UVec4 {
+        let layer = |path: &str| {
+            self.table
+                .get(&path.parse().ok()?)
+                .map(|t| u32::from(t.base_layer))
+        };
+        let Some(plain) = layer("horizon:block/turf") else {
+            return bevy::math::UVec4::ZERO;
+        };
+        let blades = layer("horizon:block/turf_top_blades").unwrap_or(plain);
+        let tufts = layer("horizon:block/turf_top_tufts").unwrap_or(plain);
+        bevy::math::UVec4::new(
+            plain,
+            blades,
+            tufts,
+            u32::from(blades != plain || tufts != plain),
+        )
+    }
 }
 
 /// Raw terrain settings from the loaded content pack.

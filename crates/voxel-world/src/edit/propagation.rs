@@ -4,26 +4,27 @@
 use bevy::platform::collections::{HashMap, hash_map::Entry};
 use bevy::prelude::IVec3;
 use voxel_block::{BlockId, Face};
-use voxel_chunk::ChunkPos;
+use voxel_chunk::CellEdit;
 
 use super::{EditError, WorldView};
 
 /// Preserves the original state even if several waves revisit a cell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, typed_builder::TypedBuilder)]
 pub(super) struct BlockChange {
     pub(super) before: BlockId,
-    pub(super) after: BlockId,
-    /// Item source when the holder is gone. A submerged sprite is distinct from its fluid.
+    /// The operation is explicit even when the host state stays unchanged.
+    pub(super) edit: CellEdit,
+    /// Only support loss awards a drop automatically. Miners handle their own tool and drop.
+    #[builder(default)]
     pub(super) detached: Option<BlockId>,
 }
 
 impl BlockChange {
-    /// The detached species is separate from its host only for a submerged overlay.
-    pub(super) fn edit(self) -> voxel_chunk::CellEdit {
-        if self.detached.is_some_and(|id| id != self.before) {
-            voxel_chunk::CellEdit::RemoveOverlay
-        } else {
-            voxel_chunk::CellEdit::Set(self.after)
+    /// Physics, lighting and fluid scheduling see only the resulting primary state.
+    pub(super) fn after(self) -> BlockId {
+        match self.edit {
+            CellEdit::Set(id) => id,
+            CellEdit::SetOverlay(_) | CellEdit::RemoveOverlay => self.before,
         }
     }
 }
@@ -53,7 +54,7 @@ impl ConnectionUpdate<'_, '_> {
     fn block(&self, cell: IVec3) -> Option<BlockId> {
         self.changes
             .get(&cell)
-            .map(|change| change.after)
+            .map(|change| change.after())
             .or_else(|| self.view.block(cell))
     }
 
@@ -95,26 +96,41 @@ impl ConnectionUpdate<'_, '_> {
         if before != after {
             self.changes.insert(
                 cell,
-                BlockChange {
-                    before,
-                    after,
-                    detached: None,
-                },
+                BlockChange::builder()
+                    .before(before)
+                    .edit(CellEdit::Set(after))
+                    .build(),
             );
             self.notify(cell);
         }
     }
 
-    /// Resolve the real supported state without mistaking an aquatic plant for its water.
-    fn detached(&self, cell: IVec3, id: BlockId) -> Option<BlockId> {
-        let supported = if self.view.registry.state(id).fluid.is_some() {
-            let (pos, local) = ChunkPos::from_world(cell);
-            let visuals = self.view.chunk(pos)?.0.visuals()?;
-            visuals.at(local)?
+    /// Stage support loss separately from direct harvest so only a detached model drops here.
+    fn propagated(&self, cell: IVec3, before: BlockId) -> Option<BlockChange> {
+        let registry = self.view.registry;
+        let (edit, detached) = if let Some((plant, _)) = registry
+            .visible_overlay(registry.state(before), || self.view.overlay(cell))
+        {
+            if !self.unsupported(cell, plant) {
+                return None;
+            }
+            (CellEdit::RemoveOverlay, Some(plant))
+        } else if self.unsupported(cell, before) {
+            (CellEdit::Set(BlockId::AIR), Some(before))
         } else {
-            id
+            let after = self.connected_state(cell, before);
+            if before == after {
+                return None;
+            }
+            (CellEdit::Set(after), None)
         };
-        self.unsupported(cell, supported).then_some(supported)
+        Some(
+            BlockChange::builder()
+                .before(before)
+                .edit(edit)
+                .detached(detached)
+                .build(),
+        )
     }
 
     /// Recomputes one cell and reports whether it changed a previously staged entry.
@@ -123,16 +139,10 @@ impl ConnectionUpdate<'_, '_> {
             return false;
         };
         let registry = self.view.registry;
-        // Removing a submerged overlay leaves the host fluid untouched.
-        let detached = self.detached(cell, before);
-        let after = if detached == Some(before) {
-            BlockId::AIR
-        } else {
-            self.connected_state(cell, before)
-        };
-        if before == after && detached.is_none() {
+        let Some(change) = self.propagated(cell, before) else {
             return false;
-        }
+        };
+        let after = change.after();
         let old = registry.state(before);
         let new = registry.state(after);
         if after == BlockId::AIR {
@@ -150,17 +160,14 @@ impl ConnectionUpdate<'_, '_> {
         }
         match self.changes.entry(cell) {
             Entry::Occupied(mut previous) => {
-                let change = previous.get_mut();
-                change.after = after;
-                change.detached = detached;
+                // Keep the original host across successive neighbor updates.
+                let staged = previous.get_mut();
+                staged.edit = change.edit;
+                staged.detached = change.detached;
                 true
             },
             Entry::Vacant(slot) => {
-                slot.insert(BlockChange {
-                    before,
-                    after,
-                    detached,
-                });
+                slot.insert(change);
                 false
             },
         }
@@ -201,8 +208,9 @@ impl ConnectionUpdate<'_, '_> {
             }
         }
         if revisited {
+            // A cover edit still changes the cell even when its primary state is unchanged.
             self.changes.retain(|_, change| {
-                change.before != change.after || change.detached.is_some()
+                !matches!(change.edit, CellEdit::Set(id) if id == change.before)
             });
         }
         Ok(self.changes)

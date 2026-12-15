@@ -305,6 +305,8 @@ impl MeshContext<'_, '_> {
         center: &ChunkData,
     ) -> Option<ChunkNeighborhood> {
         let mut hood = ChunkNeighborhood::new(Arc::clone(&center.0));
+        // Share the immutable tile without delaying a mesh for late climate data.
+        hood.biomes = self.map.0.biomes(pos.0.xz()).map(Arc::clone);
         for (offset, n) in pos.neighbors() {
             if n.0.y < ChunkPos::MIN_Y {
                 hood.insert(offset, Arc::clone(&self.floor.0));

@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:willow_log"
+  },
+  "result": {
+    "id": "horizon:willow_wood",
+    "count": 3
+  }
+}

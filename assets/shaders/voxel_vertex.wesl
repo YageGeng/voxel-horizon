@@ -120,8 +120,8 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
     }
     @if(!PREPASS_PIPELINE && VERTEX_COLORS) {
         out.color = v.color;
-        // Shared inventory, held and dropped models keep their fixed material.
-        out.biome = select(v.biome, 0u, v.uv_b.y == 0.0);
+        // Keep the role on shared items. Their instance tag supplies the owner's row.
+        out.biome = v.biome;
     }
     @if(!PREPASS_PIPELINE)
     out.instance_index = vertex.instance_index;
@@ -129,7 +129,8 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
     // fragment. Flowing water (negative layers) never glows.
     @if(!PREPASS_PIPELINE && VOXEL_EMISSION) {
         out.emission = 0u;
-        if v.uv_b.x >= 0.0 {
+        // A solid plant voxel has its own pigment and no emissive texture layer.
+        if v.uv_b.x >= 0.0 && (v.biome & 0x10000u) == 0u {
             // Clamped so a layer past the table never reads out of bounds.
             let layer = min(u32(v.uv_b.x + 0.5), arrayLength(&layer_emission) - 1u);
             out.emission = pack2x16float(layer_emission[layer]);

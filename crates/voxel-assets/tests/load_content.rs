@@ -186,8 +186,8 @@ fn real_content_reaches_in_game() {
     }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    // Seventeen distinct wood families have five blocks each, including posts and gates.
-    assert_eq!(blocks.0.block_count(), 136);
+    // The sixth block in each tree family has bark on its ends as well.
+    assert_eq!(blocks.0.block_count(), 153);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -217,15 +217,30 @@ fn real_content_reaches_in_game() {
         "horizon:oak_fence_gate"
     );
     assert_eq!(app.world().resource::<Hotbar>().0.len(), 9);
-    // Placement may replace water and tall grass.
+    // Open water is never replaced. Only explicitly waterloggable volumes may share it.
     let replaceable = blocks.0.tag(&"horizon:replaceable".parse().unwrap());
     let replaceable = replaceable.expect("replaceable tag");
-    for name in ["water", "tall_grass"] {
+    for (name, allowed) in [("water", false), ("tall_grass", true)] {
         let state = blocks
             .0
             .default_state(blocks.0.block_by_name(name).unwrap());
-        assert!(blocks.0.has_tag(state, replaceable), "{name}");
+        assert_eq!(blocks.0.has_tag(state, replaceable), allowed, "{name}");
     }
+    let water = blocks.0.state_by_name("water").unwrap();
+    let mut marked = 0;
+    for index in 0..blocks.0.state_count() {
+        let id = BlockId(index as u16);
+        if blocks.0.accepts_waterlogged(water, id) {
+            marked += 1;
+            assert!(blocks.0.state(id).plant.is_some());
+        }
+    }
+    assert_eq!(marked, 14);
+    assert!(
+        blocks
+            .0
+            .waterloggable(blocks.0.state_by_name("reed").unwrap())
+    );
     assert_eq!(
         app.world().resource::<WorldgenSettings>().0.as_ref(),
         PACK_SETTINGS
@@ -247,20 +262,12 @@ fn real_content_reaches_in_game() {
         })
         .sum();
     let layers = image.texture_descriptor.size.depth_or_array_layers;
-    // Each volume species contributes a single inventory projection. Rotations,
-    // growth variants and snow all live in the independent terrain atlas.
+    // Legacy sprite textures still cover the base species only. Seasonal
+    // placement forms draw from the separate volume atlas.
     let family = blocks
         .0
         .block(blocks.0.block_by_name("veloren_flora").unwrap());
-    let projections = (0..family.state_count)
-        .filter(|i| {
-            blocks
-                .0
-                .state(BlockId(family.first_state.0 + i))
-                .plant
-                .is_some()
-        })
-        .count();
+    let projections = family.sprite_variants().unwrap().len();
     let icons = textures
         .table
         .0
@@ -476,7 +483,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         names.sort_unstable();
         (tool_kind, names)
     });
-    // Every species contributes four axe-mined blocks. Leaves are not timber.
+    // Every species contributes five axe-mined blocks, including bark wood.
     let settings: serde_json::Value =
         serde_json::from_str(PACK_SETTINGS).unwrap();
     let mut timber = vec![
@@ -485,7 +492,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         "crafting_table".into(),
     ];
     for species in settings["blocks"]["woodland"].as_object().unwrap().keys() {
-        for kind in ["fence", "fence_gate", "log", "planks"] {
+        for kind in ["fence", "fence_gate", "log", "planks", "wood"] {
             timber.push(format!("{species}_{kind}"));
         }
     }
@@ -595,6 +602,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
         ("veloren_iron", 15.0, 1.125, "raw_iron"),
         ("veloren_coal", 15.0, 1.125, "coal"),
         ("oak_log", 3.0, 0.75, "oak_log"),
+        ("oak_wood", 3.0, 0.75, "oak_wood"),
         ("chest", 3.75, 0.9375, "chest"),
         ("crafting_table", 3.75, 0.9375, "crafting_table"),
         ("dirt", 0.75, 0.1875, "dirt"),
@@ -767,7 +775,28 @@ fn inventory_icons_show_models_and_textures_from_the_pack() {
     assert_ne!(named("oak_planks"), named("stone"));
     assert_ne!(named("oak_fence"), named("birch_fence"));
     assert_ne!(named("cherry_fence_gate"), named("redwood_fence_gate"));
-    assert!(named("water").iter().all(|p| p[3] <= 64));
+    // The transparent source preview has a readable waterline independent of full water optics.
+    let alpha = |name| {
+        named(name)
+            .iter()
+            .filter(|p| p[3] != 0)
+            .map(|p| p[3])
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(alpha("water"), [107, 199].into());
+    assert_ne!(mask("water"), mask("stone"));
+    for material in ["glass", "veloren_ice"] {
+        let values = alpha(material);
+        assert!(
+            values.len() > 1 && values.iter().all(|&a| a < 255),
+            "{material} {values:?}"
+        );
+    }
+    assert!(
+        named("lamp")
+            .iter()
+            .any(|p| p[0] == 255 && p[1] > 205 && p[3] == 255)
+    );
 }
 
 /// Stone tools share a hand pose and each has a
@@ -841,7 +870,8 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    assert_eq!(recipes.len(), 72);
+    // Each species adds one square-of-logs recipe, with no reverse conversion.
+    assert_eq!(recipes.len(), 89);
     let one = |name: &str| Some(ItemStack::new(shipped(items, name), 1));
     let craft = |grid: &[Option<ItemStack>], width| {
         recipes.craft(grid, width).map(|stack| {
@@ -1327,7 +1357,7 @@ fn notes_files_in_pack_are_ignored() {
     );
 }
 
-/// Every sprite must survive mining, saving by name, wire IDs, and replanting in either direction.
+/// Every sprite must survive mining, saving by name, wire IDs and state-specific placement.
 #[test]
 fn every_sprite_keeps_its_world_faces_and_placement() {
     let mut app = app_for("../../assets");
@@ -1346,12 +1376,27 @@ fn every_sprite_keeps_its_world_faces_and_placement() {
             let id = BlockId(def.first_state.0 + offset);
             let species = blocks.property(id, "source_sprite").unwrap();
             let item = items.block_drop(id).unwrap();
-            assert!(seen.insert(item), "{family}/{species} lost its identity");
+            // Multiple orientations share a single item; snowy plants have one additional item.
+            let source = blocks.item_source(id);
+            if source == id {
+                assert!(
+                    seen.insert(item),
+                    "{family}/{species} lost its identity"
+                );
+            } else {
+                assert_eq!(items.block_drop(source), Some(item));
+            }
+            assert_eq!(blocks.state_by_name(&blocks.state_name(id)), Some(id));
             let entry = items.get(item).unwrap();
+            let suffix = if blocks.property(id, "season") == Some("snow") {
+                "/snow"
+            } else {
+                ""
+            };
             // Even the first member must save with a permanent species name.
             assert_eq!(
                 entry.name.path(),
-                format!("{family}/{}", species.to_ascii_lowercase())
+                format!("{family}/{}{suffix}", species.to_ascii_lowercase())
             );
             assert_eq!(items.by_name(&entry.name), Some(item));
             assert_eq!(items.by_id(item.id()), Some(item));
@@ -1362,21 +1407,51 @@ fn every_sprite_keeps_its_world_faces_and_placement() {
                     2
                 ))
             );
-            assert_eq!(stack.stacks_with(ItemStack::new(base, 1)), offset == 0);
+            assert_eq!(
+                stack.stacks_with(ItemStack::new(base, 1)),
+                source == def.first_state
+            );
             let placement = entry.block.unwrap();
             assert_eq!(
-                placement.placement_state(blocks, Face::West, Vec3::Z),
-                id
+                blocks.item_source(placement.placement_state(
+                    blocks,
+                    Face::West,
+                    Vec3::Z
+                )),
+                source
             );
             assert!(placement.allows(blocks, id));
-            assert_eq!(placement.allows(blocks, def.first_state), offset == 0);
-            let state = blocks.state(id);
+            assert_eq!(
+                placement.allows(blocks, def.first_state),
+                source == def.first_state
+            );
+            let state = blocks.item_model_at(source);
             let mut faces = Vec::new();
             state.for_each_face_group(IVec3::ZERO, |group| {
                 faces.extend_from_slice(group)
             });
-            assert_eq!(entry.model.faces, faces, "{species}");
-            assert_eq!(entry.model.layer, state.layer);
+            if state.plant.is_some() {
+                // The representative item is a solid volume, not the four crossed fallback faces.
+                assert_eq!(entry.model.layer, Layer::Opaque);
+                assert!(
+                    entry.model.faces.len() >= 6
+                        && entry.model.faces.iter().all(|f| f.voxel.is_some()),
+                    "{species}"
+                );
+                for side in Face::ALL {
+                    assert!(
+                        entry
+                            .model
+                            .faces
+                            .iter()
+                            .any(|face| face.normal == side.normal().as_vec3()),
+                        "{species} {side:?}"
+                    );
+                }
+            } else {
+                assert_eq!(entry.model.faces, faces, "{species}");
+                assert_eq!(entry.model.layer, state.layer);
+            }
             let icon = images.get(icons.get(item).unwrap()).unwrap();
             assert!(
                 icon.data
@@ -1390,6 +1465,144 @@ fn every_sprite_keeps_its_world_faces_and_placement() {
             );
         }
     }
+}
+
+/// Test all declared directions, including north-front external assets and south-front furnishings.
+#[test]
+fn placement_rotates_the_actual_faces_and_the_required_holder() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let table = &world.resource::<BlockTextures>().table.0;
+    let front =
+        |name: &str| table[&format!("horizon:block/{name}").parse().unwrap()];
+    for (name, layer) in [
+        ("chest", "chest_front"),
+        ("carved_log", "trunk_top"),
+        ("furnace", "furnace_front"),
+        ("veloren_decor/chest", "chest_front"),
+        ("veloren_decor/forge", "furnace_front"),
+    ] {
+        let def = items.get(shipped(items, name)).unwrap();
+        let block = def.block.unwrap();
+        assert!(
+            def.model
+                .faces
+                .iter()
+                .any(|f| f.texture == front(layer) && f.normal == Vec3::Z),
+            "{name}"
+        );
+        for toward in Face::HORIZONTAL {
+            for face in Face::ALL {
+                let id = block.placement_state(
+                    blocks,
+                    face,
+                    -toward.normal().as_vec3(),
+                );
+                assert_eq!(blocks.property(id, "facing"), Some(toward.name()));
+                assert_eq!(items.block_drop(id), Some(def.item));
+                let mut found = false;
+                blocks.state(id).for_each_face_group(IVec3::ZERO, |group| {
+                    found |= group.iter().any(|f| {
+                        f.texture == front(layer)
+                            && f.normal == toward.normal().as_vec3()
+                    });
+                });
+                assert!(found, "{name} {toward:?}");
+                if name == "furnace" {
+                    let lit = blocks.furnace_lit(id, true).unwrap();
+                    assert_eq!(blocks.property(id, "lit"), Some("false"));
+                    assert_eq!(
+                        blocks.property(lit, "facing"),
+                        Some(toward.name())
+                    );
+                    assert!(!block.allows(blocks, lit));
+                }
+            }
+        }
+    }
+    let family = blocks.block(blocks.block_by_name("veloren_decor").unwrap());
+    let mut directional = 0;
+    let mut on_wall = 0;
+    for species in family.sprite_variants().unwrap() {
+        let base = blocks
+            .with_property(family.first_state, "source_sprite", species)
+            .unwrap();
+        let item = items.block_drop(base).unwrap();
+        let block = items.get(item).unwrap().block.unwrap();
+        let Some(north) = blocks.with_property(base, "facing", "north") else {
+            assert_eq!(
+                block.placement_state(blocks, Face::East, Vec3::Z),
+                base
+            );
+            continue;
+        };
+        directional += 1;
+        let wall = blocks.support(north).unwrap().0 == Face::South;
+        on_wall += usize::from(wall);
+        for face in Face::HORIZONTAL {
+            // A different view direction disambiguates a wall click from a free-standing prop.
+            let id =
+                block.placement_state(blocks, face, face.normal().as_vec3());
+            let front = if wall { face } else { face.opposite() };
+            assert_eq!(blocks.property(id, "facing"), Some(front.name()));
+            assert_eq!(items.block_drop(id), Some(item));
+            let holder = if wall {
+                face.opposite()
+            } else {
+                blocks.support(base).unwrap().0
+            };
+            assert_eq!(blocks.support(id), Some((holder, SupportType::Full)));
+            assert_eq!(blocks.state_by_name(&blocks.state_name(id)), Some(id));
+        }
+    }
+    assert_eq!((directional, on_wall), (167, 21));
+}
+
+/// Seasonal items pin exactly one row set. Absolute roots still choose the specimen and turn.
+#[test]
+fn harvested_plants_keep_only_species_and_season() {
+    let rules = shipped_rules();
+    let blocks = &rules.blocks.0;
+    let items = &rules.items.0;
+    let mut seasons = 0;
+    for i in 0..blocks.state_count() {
+        let source = BlockId(i as u16);
+        let Some(plant) = blocks.state(source).plant else {
+            continue;
+        };
+        let Some(snow) = plant.snow else { continue };
+        seasons += 1;
+        let mut forms = Vec::new();
+        for (winter, range) in [(false, plant.normal), (true, snow)] {
+            let state = blocks.harvest_state(source, || winter);
+            let drop = items.block_drop(state).unwrap();
+            let placement = items.get(drop).unwrap().block.unwrap();
+            let placed = placement.placement_state(blocks, Face::Up, Vec3::Z);
+            let model = blocks.state(placed).plant.unwrap();
+            assert_eq!(model.variants(|| !winter), range);
+            assert_eq!(items.block_drop(placed), Some(drop));
+            let mut rows = std::collections::BTreeSet::new();
+            for x in -65..=65 {
+                let at = IVec3::new(x, 64, -31);
+                let expected = range.pose(at);
+                let edge = IVec3::splat(32);
+                let (chunk, local) = (at.div_euclid(edge), at.rem_euclid(edge));
+                let actual = model.normal.pose(chunk * 32 + local);
+                assert_eq!(
+                    (actual.row, actual.turn),
+                    (expected.row, expected.turn)
+                );
+                rows.insert(actual.row);
+            }
+            assert_eq!(rows.len(), usize::from(range.count.get()));
+            forms.push(drop);
+        }
+        assert_ne!(forms[0], forms[1]);
+    }
+    assert_eq!(seasons, 8);
 }
 
 /// Decor entries sharing a model share its icon; entries with different models never
@@ -1419,6 +1632,90 @@ fn door_icons_follow_models() {
         &items.get(bone).unwrap().model
     ));
     assert_ne!(icons.get(door), icons.get(bone));
+}
+
+/// Reconstruct the occupied grid independently. Every exposed micro-face and
+/// only those faces must survive the item mesh's run merging with its exact pigment.
+#[test]
+fn plant_items_cover_the_representative_volume_without_internal_faces() {
+    use std::collections::HashMap;
+    use voxel_block::plant::layout;
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let atlas = world.resource::<BlockTextures>().plants.as_ref().unwrap();
+    let bytes = world
+        .resource::<Assets<Image>>()
+        .get(atlas)
+        .unwrap()
+        .data
+        .as_deref()
+        .unwrap();
+    let rows = bytes.as_chunks::<{ layout::WIDTH * 4 }>().0;
+    let mut checked = 0;
+    for entry in world.resource::<Items>().0.iter() {
+        let Some(block) = entry.block else { continue };
+        let Some(plant) = blocks.state(block.default_state(blocks)).plant
+        else {
+            continue;
+        };
+        let row = rows[usize::from(plant.normal.first)].as_chunks::<4>().0;
+        let [side, height, start, _] = row[0].map(usize::from);
+        let mut occupied = HashMap::new();
+        for y in 0..height {
+            for z in 0..side {
+                for x in 0..side {
+                    let pixel =
+                        row[start * layout::ALIGN + x + side * (z + side * y)];
+                    if pixel[3] != 0 {
+                        occupied.insert(
+                            IVec3::new(x as i32, y as i32, z as i32),
+                            pixel,
+                        );
+                    }
+                }
+            }
+        }
+        let mut expected = HashMap::<_, i32>::new();
+        for (cell, pixel) in occupied.iter() {
+            for side in Face::ALL {
+                if !occupied.contains_key(&(*cell + side.normal())) {
+                    *expected.entry((side, *pixel)).or_default() += 1;
+                }
+            }
+        }
+        let mut seen = HashMap::<_, i32>::new();
+        for face in &entry.model.faces {
+            let voxel = face.voxel.expect("actual atlas pigment");
+            let normal = Face::from_normal(face.normal.as_ivec3()).unwrap();
+            let [a, b, _, d] = face.corners;
+            let area =
+                (b - a).cross(d - a).dot(face.normal) * layout::UNITS.powi(2);
+            assert!(area > 0.99 && (area - area.round()).abs() < 0.0001);
+            *seen.entry((normal, voxel.rgba)).or_default() +=
+                area.round() as i32;
+            assert_eq!(voxel.tint, plant.tint.filter(|_| voxel.rgba[3] < 255));
+        }
+        assert_eq!(seen, expected, "{}", entry.name);
+        // Ground poses and hand grips both use the model's lower edge. A
+        // short specimen cannot float above an invisible unit-height box.
+        let bottom = entry
+            .model
+            .faces
+            .iter()
+            .flat_map(|face| face.corners)
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            bottom.abs() < 1e-5,
+            "{} floats {bottom} above the grip",
+            entry.name
+        );
+        checked += 1;
+    }
+    // The 116 ordinary species plus eight explicit snow forms share atlas rows.
+    assert_eq!(checked, 124);
 }
 
 /// Inventory projections must retain the same botanical differences as the world models.
@@ -1518,15 +1815,30 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
         let item = shipped(items, expected);
         for offset in 0..def.state_count {
             let state = BlockId(def.first_state.0 + offset);
+            // Only natural trunks and explicitly frosted leaves change the base wood identity.
+            let drop = if blocks.property(state, "axis") == Some("natural") {
+                shipped(items, &name.replace("_log", "_wood"))
+            } else if blocks.property(state, "frosted") == Some("true") {
+                shipped(items, &format!("{name}/frosted"))
+            } else if blocks.property(state, "season") == Some("snow") {
+                shipped(items, &format!("{name}/snow"))
+            } else {
+                item
+            };
             assert_eq!(
                 items.block_drop(state),
-                Some(item),
+                Some(drop),
                 "{name} + {offset}"
             );
         }
         // Exclude intentional resource conversions, whose item appearance differs by design.
         if !matches!(expected, "coal" | "raw_iron" | "stick" | "cobblestone") {
             let entry = items.get(item).unwrap();
+            if blocks.item_model(kind).plant.is_some() {
+                // The persistent block layer describes the old fallback mesh, not the volume.
+                assert!(entry.model.faces.iter().all(|f| f.voxel.is_some()));
+                continue;
+            }
             let mut textures = Vec::new();
             blocks
                 .item_model(kind)
@@ -1541,9 +1853,9 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
     }
 }
 
-/// The baked icon must show grass on the top and brown soil below its lip on both sides.
+/// No item-only brown band may replace the exposed grass on either side.
 #[test]
-fn grass_icon_has_an_earthen_base() {
+fn grass_icon_keeps_the_world_sides_to_the_base() {
     let mut app = app_for("../../assets");
     run_until_settled(&mut app);
     let world = app.world();
@@ -1551,26 +1863,165 @@ fn grass_icon_has_an_earthen_base() {
     let handle = world.resource::<ItemIcons>().get(item).unwrap();
     let image = world.resource::<Assets<Image>>().get(handle).unwrap();
     let pixels = image.data.as_ref().unwrap();
-    for (x, y, green) in [
-        (32, 16, true),
-        (16, 30, true),
-        (48, 30, true),
-        (16, 47, false),
-        (48, 47, false),
-    ] {
+    for (x, y) in [(32, 16), (16, 30), (48, 30), (16, 47), (48, 47)] {
         let i = (y * image.width() as usize + x) * 4;
         let [r, g, b, a] = pixels[i..i + 4] else {
             unreachable!()
         };
         assert_ne!(a, 0);
-        assert!(
-            if green {
-                g > r && g > b
-            } else {
-                r > g && g > b
-            },
-            "{x},{y} = {r},{g},{b}"
+        assert!(g > r && g > b, "{x},{y} = {r},{g},{b}");
+    }
+}
+
+/// Match the unlit world texture and palette across the centre of the top face.
+/// Adjacent biome changes are lazy, reversible and independent of stack identity.
+#[test]
+fn local_inventory_pixels_match_linear_world_materials() {
+    use voxel_assets::IconTint;
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world_mut();
+    let mut icons = world.remove_resource::<ItemIcons>().unwrap();
+    let items = world.resource::<Items>().clone();
+    let blocks = world.resource::<Blocks>().clone();
+    let textures = world.resource::<BlockTextures>().clone();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let settings: serde_json::Value =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    let palettes = [(10, "savanna"), (15, "river_valley"), (8, "meadow")].map(
+        |(biome, name)| IconTint {
+            biome,
+            colors: ["grass", "foliage", "water"].map(|kind| {
+                serde_json::from_value(
+                    settings["biome_colors"][name][kind].clone(),
+                )
+                .unwrap()
+            }),
+        },
+    );
+    let linear = |rgb: [u8; 3]| {
+        Vec3::from_array(
+            rgb.map(|v| Srgba::gamma_function(f32::from(v) / 255.)),
+        )
+    };
+    let count = images.len();
+    let stone = shipped(&items.0, "stone");
+    for palette in palettes {
+        assert_eq!(
+            icons.for_biome(stone, Some(palette), &mut images).as_ref(),
+            icons.get(stone)
         );
+    }
+    assert_eq!(images.len(), count);
+    for name in ["grass", "oak_leaves", "maple_leaves", "birch_leaves"] {
+        let item = shipped(&items.0, name);
+        let def = items.0.get(item).unwrap();
+        let top = def
+            .model
+            .faces
+            .iter()
+            .find(|face| face.normal == Vec3::Y)
+            .unwrap();
+        let paint = blocks.0.paint(top.paint);
+        let texture = images.get(&textures.array).unwrap();
+        let bytes = texture.data.as_deref().unwrap();
+        let stride = bytes.len()
+            / texture.texture_descriptor.size.depth_or_array_layers as usize;
+        // Invert the 2:1 camera on an interior scanline. New species textures
+        // may have a hole in the centre, so compare every covered texel here.
+        let [a, b, _, d] = top.corners;
+        let samples: Vec<_> = (20..=44)
+            .filter_map(|x| {
+                let offset = (x as f32 + 0.5 - 32.) / 62.;
+                let p = Vec3::new(0.5 + offset, 1., 0.5 - offset) - a;
+                let uv = top.uv_at(Vec2::new(p.dot(b - a), p.dot(d - a)));
+                let xy = (uv * texture.width() as f32).as_usizevec2();
+                let i = usize::from(top.texture.base_layer) * stride
+                    + 4 * (xy.y * texture.width() as usize + xy.x);
+                let &[r, g, b, alpha] = bytes[i..].first_chunk().unwrap();
+                (alpha != 0).then(|| (x, linear([r, g, b]), alpha))
+            })
+            .collect();
+        assert!(!samples.is_empty(), "{name}");
+        let mut seen = std::collections::HashSet::new();
+        for palette in palettes {
+            let handle =
+                icons.for_biome(item, Some(palette), &mut images).unwrap();
+            assert_eq!(
+                icons.for_biome(item, Some(palette), &mut images),
+                Some(handle.clone())
+            );
+            assert!(seen.insert(handle.id()));
+            let tint = if name == "grass" {
+                linear(palette.colors[0])
+            } else {
+                linear(paint.tint).lerp(linear(palette.colors[1]), 0.11)
+            };
+            let icon = images.get(&handle).unwrap();
+            assert_eq!(icon.width(), 64, "{name}");
+            for &(x, pigment, alpha) in &samples {
+                let expected = ((pigment * tint)
+                    .map(Srgba::gamma_function_inverse)
+                    * 255.)
+                    .round()
+                    .as_u8vec3()
+                    .to_array();
+                let pixel =
+                    icon.get_color_at(x, 16).unwrap().to_srgba().to_u8_array();
+                for (actual, reference) in pixel.into_iter().zip(expected) {
+                    assert!(
+                        actual.abs_diff(reference) <= 1,
+                        "{name} {palette:?} x={x} {pixel:?} {expected:?}"
+                    );
+                }
+                assert_eq!(pixel[3], alpha);
+            }
+        }
+        assert_eq!(
+            icons.for_biome(item, None, &mut images).as_ref(),
+            icons.get(item)
+        );
+    }
+    assert_eq!(images.len(), count + 12);
+    // Only the leaf tissue of a mixed plant changes; the authored pink petals are identical.
+    let pink = shipped(&items.0, "veloren_flora/pinkflower");
+    let [dry, wet] = [palettes[0], palettes[1]].map(|tint| {
+        let handle = icons.for_biome(pink, Some(tint), &mut images).unwrap();
+        images.get(&handle).unwrap().data.clone().unwrap()
+    });
+    let mut fixed = 0;
+    let mut tinted = 0;
+    for (a, b) in dry.as_chunks::<4>().0.iter().zip(wet.as_chunks::<4>().0) {
+        if a[0] > a[1] && a[2] > a[1] {
+            assert_eq!(a, b);
+            fixed += 1;
+        }
+        if a != b {
+            tinted += 1;
+        }
+    }
+    assert!(fixed > 8 && tinted > 8);
+}
+
+/// Optional turf art resolves by name even if a pack omits a layer or reorders both.
+#[test]
+fn turf_variant_layers_are_optional_and_independent() {
+    use voxel_block::TextureRef;
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let mut textures = app.world().resource::<BlockTextures>().clone();
+    textures.table.0.clear();
+    assert_eq!(textures.turf_layers(), UVec4::ZERO);
+    for (name, base_layer, expected) in [
+        ("turf", 16, [16, 16, 16, 0]),
+        ("turf_top_tufts", 4, [16, 16, 4, 1]),
+        ("turf_top_blades", 42, [16, 42, 4, 1]),
+    ] {
+        textures.table.0.insert(
+            format!("block/{name}").parse().unwrap(),
+            TextureRef { base_layer },
+        );
+        assert_eq!(textures.turf_layers().to_array(), expected);
     }
 }
 
@@ -1618,9 +2069,8 @@ fn woodland_to_iron_uses_real_drops_and_recipe_results() {
     let items = &rules.items.0;
     let recipes = &rules.recipes.0;
     let harvest = |name: &str, held: Option<ItemStack>| {
-        let block = blocks.default_state(
-            blocks.block_by_name(name).expect("terrain material"),
-        );
+        // Exercise the actual natural state rather than the placed log's default axis.
+        let block = blocks.state_by_name(name).expect("terrain material");
         let tool = held.and_then(|s| items.get(s.item).unwrap().tool);
         let (_, drops) = voxel_assets::Tool::breaking(blocks, block, tool);
         if drops {
@@ -1629,7 +2079,8 @@ fn woodland_to_iron_uses_real_drops_and_recipe_results() {
             None
         }
     };
-    let log = harvest("redwood_log", None).expect("hand harvest");
+    let log = harvest("redwood_log[axis=natural]", None).expect("hand harvest");
+    assert_eq!(log.item, shipped(items, "redwood_wood"));
     let planks = recipes
         .craft(&[Some(log), None, None, None], 2)
         .expect("redwood planks");
@@ -1671,7 +2122,7 @@ fn woodland_to_iron_uses_real_drops_and_recipe_results() {
     );
 }
 
-/// All three members of every family round-trip independently. Planks may
+/// All building materials of every family round-trip independently. Planks may
 /// share an ingredient tag without merging their actual inventory stacks.
 #[test]
 fn species_survive_mining_stacking_crafting_and_placement() {
@@ -1683,8 +2134,7 @@ fn species_survive_mining_stacking_crafting_and_placement() {
         serde_json::from_str(PACK_SETTINGS).unwrap();
     let families = settings["blocks"]["woodland"].as_object().unwrap();
     assert_eq!(families.len(), 17);
-    // Logs and leaves from all habitats fit in the standard inventory.
-    // A separate stock holds the three building products from each family.
+    // A full survey samples plain logs and leaves separately from building products.
     let mut bag = voxel_inventory::Container::<36>::default();
     let mut stock = voxel_inventory::Container::<51>::default();
     let stick = Some(ItemStack::new(shipped(items, "stick"), 1));
@@ -1701,10 +2151,23 @@ fn species_survive_mining_stacking_crafting_and_placement() {
                     blocks.block_by_name(&name).expect("distinct block");
                 let def = blocks.block(block);
                 for offset in 0..def.state_count {
-                    assert_eq!(
-                        items.block_drop(BlockId(def.first_state.0 + offset)),
-                        Some(item)
-                    );
+                    let state = BlockId(def.first_state.0 + offset);
+                    let expected = match kind {
+                        "log"
+                            if blocks.property(state, "axis")
+                                == Some("natural") =>
+                        {
+                            shipped(items, &format!("{species}_wood"))
+                        },
+                        "leaves"
+                            if blocks.property(state, "frosted")
+                                == Some("true") =>
+                        {
+                            shipped(items, &format!("{name}/frosted"))
+                        },
+                        _ => item,
+                    };
+                    assert_eq!(items.block_drop(state), Some(expected));
                 }
                 let placement =
                     items.get(item).unwrap().block.expect("placeable");
@@ -1753,4 +2216,147 @@ fn species_survive_mining_stacking_crafting_and_placement() {
     );
     let table = recipes.craft(&boards[..4], 2).expect("mixed timber");
     assert_eq!(table.item, shipped(items, "crafting_table"));
+}
+
+/// Each species has its own bark, two legal timber forms and a snow cap independent of location.
+#[test]
+fn tree_materials_match_natural_bark_and_preserve_leaf_snow() {
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let world = app.world();
+    let blocks = &world.resource::<Blocks>().0;
+    let items = &world.resource::<Items>().0;
+    let textures = &world.resource::<BlockTextures>().table.0;
+    let settings: serde_json::Value =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    let logs = blocks.tag(&"horizon:logs".parse().unwrap()).unwrap();
+    for species in settings["blocks"]["woodland"].as_object().unwrap().keys() {
+        let lookup = |suffix: &str| {
+            blocks
+                .state_by_name(&format!("{species}_{suffix}"))
+                .unwrap()
+        };
+        let item =
+            |suffix: &str| shipped(items, &format!("{species}_{suffix}"));
+        let natural = lookup("log[axis=natural]");
+        let bark = if species == "birch" {
+            "birch_log"
+        } else {
+            "bark"
+        };
+        let texture =
+            textures[&format!("horizon:block/{bark}").parse().unwrap()];
+        assert_eq!(items.block_drop(natural), Some(item("wood")));
+        assert!(
+            blocks
+                .with_property(lookup("wood"), "axis", "natural")
+                .is_none()
+        );
+        let model = &items.get(item("wood")).unwrap().model;
+        blocks
+            .state(natural)
+            .for_each_face_group(IVec3::ZERO, |faces| {
+                assert_eq!(model.faces, faces, "{species}");
+                assert_eq!(faces.len(), 6);
+                assert!(faces.iter().all(|f| f.texture == texture));
+            });
+        for kind in ["log", "wood"] {
+            let placement = items.get(item(kind)).unwrap().block.unwrap();
+            for face in Face::ALL {
+                let axis = match face {
+                    Face::East | Face::West => "x",
+                    Face::Up | Face::Down => "y",
+                    Face::North | Face::South => "z",
+                };
+                let state = placement.placement_state(blocks, face, Vec3::Z);
+                assert_eq!(state, lookup(&format!("{kind}[axis={axis}]")));
+                assert_eq!(items.block_drop(state), Some(item(kind)));
+                assert!(blocks.has_tag(state, logs));
+                assert_eq!(
+                    blocks.block_of(state).hardness,
+                    blocks.block_of(natural).hardness
+                );
+                blocks
+                    .state(state)
+                    .for_each_face_group(IVec3::ZERO, |group| {
+                        let ends = group
+                            .iter()
+                            .filter(|f| f.texture != texture)
+                            .count();
+                        assert_eq!(
+                            ends,
+                            if kind == "wood" { 0 } else { 2 },
+                            "{species} {axis}"
+                        );
+                    });
+            }
+        }
+        for (snow, suffix) in [(false, "leaves"), (true, "leaves/frosted")] {
+            let state = lookup(&format!("leaves[frosted={snow}]"));
+            let def = items.get(item(suffix)).unwrap();
+            assert_eq!(items.block_drop(state), Some(def.item));
+            assert_eq!(
+                def.block
+                    .unwrap()
+                    .placement_state(blocks, Face::Up, Vec3::X),
+                state
+            );
+            let fixed = def
+                .model
+                .faces
+                .iter()
+                .filter(|f| blocks.paint(f.paint).biome.is_none())
+                .count();
+            assert_eq!(fixed, if snow { 5 } else { 0 });
+            assert!(def.model.faces.iter().any(
+                |f| blocks.paint(f.paint).biome == Some(BiomeTint::Foliage)
+            ));
+        }
+    }
+}
+
+/// Both crafting grids accept a solid square of one kind of log and no wood-to-log shortcut.
+#[test]
+fn wood_recipes_accept_only_four_matching_logs_and_either_single_material() {
+    let rules = shipped_rules();
+    let items = &rules.items.0;
+    let book = &rules.recipes.0;
+    let settings: serde_json::Value =
+        serde_json::from_str(PACK_SETTINGS).unwrap();
+    let mut previous = None;
+    for species in settings["blocks"]["woodland"].as_object().unwrap().keys() {
+        let [log, wood, boards] = ["log", "wood", "planks"].map(|suffix| {
+            ItemStack::new(shipped(items, &format!("{species}_{suffix}")), 1)
+        });
+        let result = Some(ItemStack::new(wood.item, 3));
+        assert_eq!(book.craft(&[Some(log); 4], 2), result);
+        let mut large = [None; 9];
+        for slot in [4, 5, 7, 8] {
+            large[slot] = Some(log);
+        }
+        assert_eq!(book.craft(&large, 3), result);
+        for input in [log, wood] {
+            assert_eq!(
+                book.craft(&[None, Some(input), None, None], 2),
+                Some(ItemStack::new(boards.item, 4))
+            );
+            assert_eq!(book.burn_time(input.item), Some(300));
+            assert_eq!(
+                book.smelting(input).unwrap().result().item,
+                shipped(items, "charcoal")
+            );
+            assert_eq!(
+                book.craft(&[Some(input), Some(input), None, None], 2),
+                None
+            );
+        }
+        for invalid in [None, Some(wood), previous] {
+            assert_eq!(
+                book.craft(&[Some(log), Some(log), Some(log), invalid], 2),
+                None
+            );
+        }
+        assert_eq!(book.craft(&[Some(wood); 4], 2), None);
+        previous = Some(log);
+    }
 }

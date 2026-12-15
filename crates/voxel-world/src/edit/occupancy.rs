@@ -1,4 +1,4 @@
-//! Validates drop displacement against the complete prospective edit before changing the world.
+//! Validate displacement against the resulting primary shapes. Cover edits leave those intact.
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
@@ -27,7 +27,11 @@ impl SolidQuery for EditedTerrain<'_, '_> {
         self.changes.get(&cell).map_or_else(
             || self.view.collision_boxes(cell),
             |change| {
-                self.view.registry.state(change.after).collision.as_slice()
+                self.view
+                    .registry
+                    .state(change.after())
+                    .collision
+                    .as_slice()
             },
         )
     }
@@ -54,7 +58,7 @@ impl EditedTerrain<'_, '_> {
         };
         let collider = VoxelCollider::new(self);
         for (&cell, change) in self.changes {
-            if self.view.registry.same_block(change.before, change.after) {
+            if self.view.registry.same_block(change.before, change.after()) {
                 continue;
             }
             let Some(slots) = storage.at(cell) else {
@@ -93,7 +97,7 @@ impl EditedTerrain<'_, '_> {
                 continue;
             };
             let before = &self.view.registry.state(change.before).collision;
-            let after = &self.view.registry.state(change.after).collision;
+            let after = &self.view.registry.state(change.after()).collision;
             if before != after
                 && before.iter().chain(after).any(|shape| {
                     contact.intersects(&shape.translated(cell.as_vec3()))
@@ -156,7 +160,7 @@ impl EditDrops<'_, '_> {
         let margin = Vec3::splat(DroppedItem::CONTACT_RADIUS);
         for (&cell, change) in terrain.changes {
             let before = &terrain.view.registry.state(change.before).collision;
-            let after = &terrain.view.registry.state(change.after).collision;
+            let after = &terrain.view.registry.state(change.after()).collision;
             if before == after {
                 continue;
             }

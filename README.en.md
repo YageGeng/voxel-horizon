@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Bevy 0.20. Its world is generated on demand with no fixed map border: players can gather, craft, build, store and smelt, either solo, opened to a LAN, or on a dedicated server where everyone edits the same world.
 
-The current version is `0.1.0`; this document matches code snapshot `778b184` (2026-12-14). The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
+This guide covers version `0.1.0` as of 2026-12-15. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
 ## In-game screenshots
 
@@ -28,8 +28,8 @@ All screenshots below were captured by the repository's own examples with the fi
 ## What you can play today
 
 - **An infinite, on-demand world**: terrain is cached in 512×512-block regions and rebuilt independently from the seed. Coarse and fine erosion, drainage, depression filling and river carving produce valleys, lakes, waterfalls and coasts. There are 24 biomes (plains, forest, desert, snowy, rainforest, savanna, wetland, ocean, coral reef, alpine, glacier and more); temperature, humidity, slope and lithology shape the surface, vegetation and ores.
-- **Readable ecosystems**: 17 tree species, each with logs, leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
-- **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 72 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
+- **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
+- **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
 - **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
 - **Spatial water sounds** change with the depth and slope of a stream. A waterfall's low roar comes from where the water lands. Turn your head or walk along a river to hear its direction change. Going underwater or taking shelter muffles the sound. Still lakes and oceans stay quiet.
@@ -141,13 +141,19 @@ The dedicated server and clients must agree on the **same protocol version and g
 
 ## Progression
 
+Grass blocks, leaves and tintable plants use local biome colors. The inventory and hands follow the player, drops follow their own position, and placed blocks use the destination column. Biome colors do not split stacks. Species and snow forms remain distinct. Classic mode and packs without a biome palette use fixed colors. Natural turf tops and same-species leaves blend within a quarter block on each side of a biome boundary. Optional turf patterns vary by position and fall back to plain turf. On GPUs with limited texture array capacity, the default pack can share a canopy texture while preserving species colors and snow caps.
+
+Plant icons, held items and drops share one representative 3D specimen. Planting chooses the shape and rotation from the destination coordinates. The crosshair highlights the first selection shape it hits. Left-click an underwater plant to harvest it while leaving the water and the block beneath it intact. Aim outside its outline to target a block behind it.
+
+Only species explicitly marked as waterloggable can share a water cell. The default pack marks 13 aquatic sprites and the standalone reed. Right-click a sturdy underwater floor to replant them without changing the water level or flow. Unmarked blocks, slabs and plants leave both water and inventory intact. Click above the midpoint of a side face to place an upper slab. Furnaces face the player and wall decorations attach to the clicked wall.
+
 The default pack follows wood → stone → iron:
 
-1. Punch logs by hand.
-2. In the 2×2 crafting grid of the `E` inventory, turn logs into planks (1 log → 4 planks of the same wood), place four planks in a 2×2 square for a crafting table, and stack two planks vertically for 4 sticks.
-3. Craft a wooden pickaxe, axe and shovel from planks and sticks. A wooden pickaxe can mine stone for cobblestone. Logs, dirt and similar blocks drop by hand; stone, ores and other gated blocks need a suitable tool, while axes and shovels mainly speed up their matching blocks.
+1. Harvest a natural trunk by hand to get bark wood of that species. Placed logs and bark wood each drop themselves.
+2. Press `E` to open the inventory. One log or one block of bark wood makes four planks of that species. Four planks in a 2×2 square make a crafting table. Two vertical planks make four sticks. Four matching logs in a 2×2 square make three blocks of bark wood. There is no reverse recipe.
+3. Craft a wooden pickaxe, axe and shovel from planks and sticks. A wooden pickaxe can mine stone for cobblestone. You can gather timber and dirt by hand. Stone and ores require suitable tools.
 4. Upgrade to stone pickaxe, axe and shovel with cobblestone. A stone pickaxe can mine iron ore for raw iron (iron ore and iron deposits require a stone-tier tool).
-5. Ring cobblestone into a furnace: smelt raw iron into iron ingots, sand into glass and cobblestone into stone. Coal or charcoal plus a stick makes torches; coal comes from smelting coal ore, or burn logs into charcoal.
+5. Build a furnace from a ring of cobblestone. Smelt raw iron into iron ingots, sand into glass and cobblestone into stone. Make torches with a stick and coal or charcoal. Logs and bark wood both produce charcoal.
 6. Upgrade to iron tools, build wood/stone structures, chests and furnaces, or turn each wood species' planks into its own fences and fence gates.
 
 The default pack **no longer includes** knapping, flint/fallen branches/loose stones, off-hand knapping materials or old tool recipes mentioned in historical design documents; those mechanisms and archives are reference-only.
@@ -237,7 +243,9 @@ These version numbers are taken from the code constants and document this snapsh
 |---|---:|---|---|
 | Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
 | Terrain rules `TERRAIN_REVISION` | 10 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
-| Network protocol `PROTOCOL_VERSION` | 17 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+| Network protocol `PROTOCOL_VERSION` | 18 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+
+Protocol 18 adds `SetOverlay` for aquatic plants. Upgrade both sides of a protocol 17 connection. Regional terrain still generates natural trunks as `*_log[axis=natural]` under revision 10. Existing format 5 saves with that revision remain readable. Older versions may reject saves containing new item or placement names.
 
 The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
 

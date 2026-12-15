@@ -241,8 +241,8 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
         )
         .expect("log data parses"),
     );
-    // Non-solid, unselectable blocks: water may be replaced, rail not. Water is the shipped
-    // fluid, so swimming sees its levels.
+    // This fixture deliberately keeps the old replaceable-water tag. Placement
+    // must still require explicit waterlogging and preserve the real fluid levels.
     for (name, source) in [
         (
             "water",

@@ -1673,6 +1673,28 @@ EXTERNAL = {
 }
 # Models that hang from the block above instead of standing on the floor.
 HANGING = ("hanging_basket", "hanging_sign")
+# These groups refer to model axes, so every sprite reusing a mesh turns the same way.
+# Box fronts and the long-axis families share +Z. External chests and furnaces face -Z.
+FRONT = {
+    "anvil", "barricade", "bed_single", "bedroll", "bedroll_red", "bedroll_white", "bellows",
+    "bench", "bookshelf", "broom", "cart_head", "cart_middle", "cart_tail", "chair", "counter",
+    "cupboard", "cupboard_clay", "door", "door_bars", "door_dark", "door_double", "door_key",
+    "door_key_bone", "door_key_brass", "door_key_clay", "door_key_coral", "door_key_dark",
+    "drawers", "drop_gate_bottom", "fence_gate", "folding_screen", "gear", "glass_pane",
+    "gravestone", "hanging_sign", "helm", "keyhole_bone", "keyhole_brass", "keyhole_clay",
+    "keyhole_coral", "keyhole_glass", "keyhole_stone", "log_cutter", "logs", "logs_branch",
+    "logs_core", "loom", "magic_barrier", "pitchfork", "planter", "post_lantern", "railing",
+    "rake", "scarecrow", "shovel", "signpost", "sofa", "spinning_wheel", "statue",
+    "tanning_rack", "tent", "totem", "trough", "wall", "wardrobe", "wardrobe_clay", "window",
+    "window_arabic", "window_sea", "window_witch", "wreath",
+}
+# A wall model has its back against the north edge of its unrotated cell.
+WALL = {
+    "carpenter_tools", "emblem", "forge_tools", "ladder", "mirror", "mirror_clay", "sconce",
+    "shield", "trophy_bear", "trophy_deer", "wall_lamp_small", "wall_lantern_bark",
+    "wall_lantern_clay", "wall_lantern_iron", "wall_lantern_red", "wall_lantern_wood",
+    "wall_shelf", "wall_table", "wall_table_clay", "wall_wizard",
+}
 # Upstream bed families by blanket color.
 BEDS = {
     "blue": "Cliff",
@@ -1952,12 +1974,19 @@ def write(assets):
         for s in names
     }
     hanging = [s for name in HANGING for s in models[name][1].split()]
+    # Record only directional models. The old unrotated state remains readable in saves.
+    assert (FRONT | WALL) <= models.keys() and not FRONT & WALL
+    placement = {s: "north" for name in ("chest", "furnace") for s in sprites[name]}
+    for name, (_, names) in models.items():
+        if name in FRONT or name in WALL or name.startswith("bed_"):
+            placement.update(dict.fromkeys(names.split(), "wall" if name in WALL else "south"))
     # Furnishings stand on the floor except for those hung from the block above.
     block = {
         "hardness": 0.4,
         "solid": False,
         "render_layer": "cutout",
-        "behaviors": {"needs_support": True, "ceiling_sprites": hanging},
+        "behaviors": {"needs_support": True, "ceiling_sprites": hanging,
+                      "sprite_facing": placement},
         "properties": {"source_sprite": states},
     }
     emit(root / "data/horizon/block/veloren_decor.json", block)

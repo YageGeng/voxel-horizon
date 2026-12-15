@@ -177,6 +177,11 @@ def blocks():
         out[name] = img
     out["glass"] = Image.from_fn(lambda x, y: (172, 222, 228, 180) if min(x, y, 31-x, 31-y) < 1
                                  else (190, 231, 242, 65 if (x+y) % 24 < 3 else 14))
+    # Isolate ice opacity from the opaque rock/sand texture it previously reused.
+    # Preserve the original swatch and grain under a thin, lighter frozen edge.
+    out["lake_ice"] = Image.from_fn(
+        lambda x, y: (248, 248, 248, 218) if min(x, y, 31-x, 31-y) < 1
+        else (*out["veloren"].get(x, y)[:3], 183 if (x+2*y) % 27 < 4 else 151))
     out["lamp"] = Image.from_fn(lambda x, y: STEEL.at(.31) if min(x, y, 31-x, 31-y) < 3
                                 else BRONZE.at(.48) if (x+y) % 16 < 2 or (x-y) % 16 < 2
                                 else EMBER.at(1 - math.hypot(x-16, y-16) / 46))

@@ -4,6 +4,7 @@
   "render_layer": "opaque",
   "drop": "horizon:grass",
   "biome_tint": "turf",
+  "biome_blend": true,
   "tints": [
     [
       55,

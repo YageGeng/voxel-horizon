@@ -8,6 +8,7 @@ texture draws from its own fixed seed, so rerunning rewrites identical files.
 """
 import os
 
+import foliage
 import highlands
 import materials
 import models
@@ -33,7 +34,7 @@ def main():
     highlands.panorama().write(os.path.join(ASSETS, 'ui/highlands.png'))
     # Choose the water animation explicitly so its dimensions cannot select a different style.
     folders = {
-        "block": {**materials.blocks(), **woodland.textures(), **plants.textures(), **sky.cracks(), "water": sky.water()},
+        "block": {**materials.blocks(), **woodland.textures(), **plants.textures(), **foliage.textures(), **sky.cracks(), "water": sky.water()},
         "fluid": {"water_flow": sky.water_flow()},
         # Hanabi samples the alpha directly instead of packing it into a block atlas.
         "particle": {"water_spray": sky.water_spray()},

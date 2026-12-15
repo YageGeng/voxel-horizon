@@ -1,5 +1,7 @@
 # 合成：背包 2×2 合成格与工作台
 
+> 部分现行。合成格和配方格式仍有效。17 树种制板、四原木得三带皮木和默认包 89 条配方见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。
+
 工具会磨损坏掉，但除了开局的三把石质工具，游戏里没有任何办法得到新的。这一轮加上**原版的合成**：背包界面里的 2×2 合成格，和右键打开的 3×3 工作台。配方和物品标签都是数据文件，格式照原版。
 
 这一轮也是通用容器界面的第一次扩展：产物格是第一种“只能拿、不能放”的格子，工作台是继箱子之后的第二个容器方块。规则逐条对照了原版 1.21.11 的反编译源码（`AbstractContainerMenu`、`AbstractContainerScreen`、`ResultSlot`、`ResultContainer`、`CraftingMenu`、`InventoryMenu`、`ShapedRecipePattern`、`CraftingInput`）和 Mouse Tweaks 的源码（默认设置）。调研中发现现有界面有几处和源码不一致，这一轮一起改正，见最后一节。

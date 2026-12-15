@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:fir_log"
+  },
+  "result": {
+    "id": "horizon:fir_wood",
+    "count": 3
+  }
+}

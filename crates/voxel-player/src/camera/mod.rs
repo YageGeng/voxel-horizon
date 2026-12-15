@@ -80,9 +80,12 @@ impl PhysicsPos {
                 offset.0 *= (-time.delta_secs() / 0.10).exp();
                 offset.0
             });
+            // Interpolate the displacement. A weighted sum can round two
+            // identical feet positions below the floor or into a neighbouring
+            // biome, blacking out the held model for just one frame.
             transform
                 .map_unchanged(|t| &mut t.translation)
-                .set_if_neq(pos.prev.lerp(pos.curr, t) + correction);
+                .set_if_neq(pos.prev.lerp_monotonic(pos.curr, t) + correction);
             if !local {
                 continue;
             }
@@ -177,5 +180,41 @@ impl CameraMode {
             }
         }
         tracing::info!("camera mode: {:?}", *mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A stationary player's light and biome lookup must never sample the block
+    /// below a level floor or the column just across an integer boundary.
+    #[test]
+    fn stationary_interpolation_keeps_the_held_item_in_its_cell() {
+        let mut world = World::new();
+        let mut fixed = Time::<Fixed>::from_hz(30.);
+        // This phase rounded 578.0 down to 577.99994 with the weighted sum.
+        fixed.accumulate_overstep(std::time::Duration::from_micros(350));
+        world.insert_resource(fixed);
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlayerView::First);
+        let feet = Vec3::new(578., 578., -32.);
+        let id = world
+            .spawn((
+                Player,
+                crate::LocalPlayer,
+                Transform::default(),
+                PhysicsPos {
+                    prev: feet,
+                    curr: feet,
+                },
+            ))
+            .id();
+        world.run_system_once(PhysicsPos::interpolate).unwrap();
+        assert_eq!(
+            world.get::<Transform>(id).unwrap().translation.floor(),
+            feet
+        );
     }
 }

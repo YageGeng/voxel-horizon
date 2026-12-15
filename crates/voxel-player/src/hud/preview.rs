@@ -1,11 +1,11 @@
 //! Pointer decorations above the open inventory: the carried stack and the hovered item's name.
 
-use super::slot::{Displayed, WearBar, WearBars};
+use super::slot::{Displayed, SlotIcons, WearBar, WearBars};
 use crate::LocalPlayer;
 use crate::menu::{InventoryMenu, InventoryPanel, InventoryPointer};
 use crate::{Inventory, ItemStack};
 use bevy::prelude::*;
-use voxel_assets::{ItemIcons, Items, Translations};
+use voxel_assets::{Items, Translations};
 use voxel_ui::GameSettings;
 use voxel_ui::theme::popup;
 
@@ -70,7 +70,7 @@ impl CarriedPreview {
         inventory: Single<'_, '_, &Inventory, With<LocalPlayer>>,
         pointer: Res<'_, InventoryPointer>,
         scale: Option<Res<'_, UiScale>>,
-        icons: Option<Res<'_, ItemIcons>>,
+        mut icons: SlotIcons<'_>,
         widgets: Single<'_, '_, PreviewWidgets<'_>>,
         mut labels: Query<'_, '_, &mut Text>,
         mut wear: WearBars<'_, '_>,
@@ -90,13 +90,12 @@ impl CarriedPreview {
             point.x, point.y,
         )));
         visibility.set_if_neq(Visibility::Inherited);
-        if preview.displayed == Some(stack) {
+        // Walking between columns may change the carried model without changing the stack.
+        if preview.displayed == Some(stack) && !icons.changed() {
             return;
         }
-        if let Some(handle) =
-            icons.as_deref().and_then(|icons| icons.get(stack.item))
-        {
-            image.image = handle.clone();
+        if let Some(handle) = icons.get(stack.item) {
+            image.image = handle;
             image.color = Color::WHITE;
         } else {
             image.color = Color::NONE;

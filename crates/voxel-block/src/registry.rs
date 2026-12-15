@@ -24,18 +24,27 @@ pub struct BlockDef {
     /// Item that mining the block yields when harvested; `None` yields its own item.
     #[builder(default)]
     pub drop: Option<ResourceLocation>,
+    /// Exact-state rules are resolved after every target item has a number.
+    #[builder(default)]
+    pub state_drops: Vec<crate::StateDrop>,
     /// Block id, e.g. `horizon:stone`.
     pub name: ResourceLocation,
     /// First state id of the block (its default state).
     pub first_state: BlockId,
-    /// Number of states; the product of all property value counts.
+    /// Mixed-radix states followed by the sparse placement forms below.
     pub state_count: u16,
+    /// Sorted by source offset. The original species always occupy the first slots.
+    #[builder(default)]
+    pub(crate) forms: Vec<(usize, crate::placement::PlacedForm)>,
     /// Properties in key order; the first property varies fastest.
     #[builder(default)]
     pub properties: Vec<(String, Vec<String>)>,
     /// Whether faces between two blocks of this kind are hidden.
     #[builder(default)]
     pub cull_same: bool,
+    /// Eligible near-field biome seams. Item models never use terrain adjacency.
+    #[builder(default)]
+    pub biome_blend: Option<crate::BiomeTint>,
     /// Optical medium inside the rendered volume.
     #[builder(default)]
     pub view_medium: ViewMedium,
@@ -86,7 +95,9 @@ impl BlockDef {
         &self,
         offset: usize,
     ) -> impl Iterator<Item = (&str, &str)> {
-        self.properties.iter().zip(self.value_indices(offset)).map(
+        // Sparse placement forms reuse the species' predicates and emitted light.
+        let (base, _) = self.state_parts(offset);
+        self.properties.iter().zip(self.value_indices(base)).map(
             |((name, values), index)| {
                 (name.as_str(), values.get(index).map_or("", String::as_str))
             },
@@ -164,6 +175,9 @@ pub struct BlockRegistry {
     /// Optional ice exception to the downward pull of water beside a sturdy face.
     #[builder(default)]
     pub(crate) ice: Option<TagId>,
+    /// Pre-resolved shared replacement rule for client and authority placement.
+    #[builder(default)]
+    pub(crate) replaceable: Option<TagId>,
     /// Distinct face paints; entry `i` is the paint of [`FacePaint`] index `i`.
     pub(crate) paints: Vec<Paint>,
 }
@@ -217,6 +231,21 @@ impl BlockRegistry {
             .get(usize::from(id.0))
             .or_else(|| self.states.first())
             .unwrap_or(&AIR_STATE)
+    }
+
+    /// Resolve the same visible cover for meshing and picking. Delay the sparse
+    /// lookup until a fluid host actually needs it, even in a decorated chunk.
+    #[must_use]
+    #[inline]
+    pub fn visible_overlay(
+        &self,
+        host: &BlockState,
+        read: impl FnOnce() -> Option<BlockId>,
+    ) -> Option<(BlockId, &BlockState)> {
+        host.fluid?;
+        let id = read()?;
+        let model = self.state(id);
+        (model.layer == crate::Layer::Cutout).then_some((id, model))
     }
 
     /// Block owning a state.
@@ -275,7 +304,19 @@ impl BlockRegistry {
     /// Stable item pose shared by inventory icons and the three-dimensional dropped model.
     #[must_use]
     pub fn item_model(&self, block: u16) -> &BlockState {
-        let default = self.default_state(block);
+        self.item_model_at(self.default_state(block))
+    }
+
+    /// Show the front to the isometric viewer without changing placement or saved facing.
+    #[must_use]
+    pub fn item_model_at(&self, id: BlockId) -> &BlockState {
+        let default = if self.property(id, "facing") == Some("north")
+            || self.block_of(id).sprite_variants().is_some()
+        {
+            self.with_property(id, "facing", "south").unwrap_or(id)
+        } else {
+            id
+        };
         // A connected span shows both the post and the rails in an isolated fence model.
         self.state(self.connected_state(default, |side| {
             matches!(side, Face::East | Face::West).then_some(default)
@@ -315,12 +356,19 @@ impl BlockRegistry {
     pub fn property(&self, id: BlockId, name: &str) -> Option<&str> {
         let def = self.block_of(id);
         let offset = usize::from(id.0.checked_sub(def.first_state.0)?);
-        def.properties
-            .iter()
-            .zip(def.value_indices(offset))
-            .find(|((prop, _), _)| prop == name)
-            .and_then(|((_, values), index)| values.get(index))
-            .map(String::as_str)
+        // The optional suffix belongs only to its original species.
+        def.state_values(offset)
+            .chain(def.state_parts(offset).1.map(|form| form.property()))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    }
+
+    /// Water is a potential host, never an ordinary replacement. The selected
+    /// material must pass the separate waterlogging check at the final destination.
+    #[must_use]
+    pub fn placement_target(&self, id: BlockId) -> bool {
+        id == BlockId::AIR
+            || self.block_of(id).view_medium == ViewMedium::Water
+            || self.replaceable.is_some_and(|tag| self.has_tag(id, tag))
     }
 
     /// Name of state `id` that survives renumbering when a pack changes: the block id,
@@ -330,11 +378,13 @@ impl BlockRegistry {
     pub fn state_name(&self, id: BlockId) -> String {
         let def = self.block_of(id);
         let offset = usize::from(id.0.saturating_sub(def.first_state.0));
-        if def.properties.is_empty() {
+        let form = def.state_parts(offset).1;
+        if def.properties.is_empty() && form.is_none() {
             return def.name.to_string();
         }
         let values: Vec<String> = def
             .state_values(offset)
+            .chain(form.map(|form| form.property()))
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
         format!("{}[{}]", def.name, values.join(","))
@@ -366,12 +416,21 @@ impl BlockRegistry {
     ) -> Option<BlockId> {
         let def = self.block_of(id);
         let offset = usize::from(id.0.checked_sub(def.first_state.0)?);
+        let (offset, form) = def.state_parts(offset);
+        // Do not create a facing or season for species that do not declare it.
+        if !def.forms.is_empty() && matches!(name, "facing" | "season") {
+            return def.form_state(offset, name, value);
+        }
         let position = def.properties.iter().position(|(p, _)| p == name)?;
         let (_, values) = def.properties.get(position)?;
         let new_index = values.iter().position(|v| v == value)?;
         let old_index = def.value_indices(offset).nth(position)?;
         let stride = def.stride(position);
         let new_offset = offset - old_index * stride + new_index * stride;
+        if let Some(form) = form {
+            let (key, value) = form.property();
+            return def.form_state(new_offset, key, value);
+        }
         let new_id = usize::from(def.first_state.0) + new_offset;
         u16::try_from(new_id).ok().map(BlockId)
     }
@@ -379,9 +438,7 @@ impl BlockRegistry {
     /// State to place for `block` when the player clicked a face with
     /// outward normal `hit_normal` while looking along `look`.
     ///
-    /// `axis` follows the clicked face, `facing` points back at the
-    /// player, `half` is `top` when the underside was clicked; any other
-    /// property keeps its default.
+    /// A face-only caller has no sub-cell hit. Use the midpoint for this preview.
     #[must_use]
     pub fn placement_state(
         &self,
@@ -389,31 +446,7 @@ impl BlockRegistry {
         hit_normal: Face,
         look: Vec3,
     ) -> BlockId {
-        let mut id = self.default_state(block);
-        let axis = match hit_normal {
-            Face::Up | Face::Down => "y",
-            Face::North | Face::South => "z",
-            Face::East | Face::West => "x",
-        };
-        let back = -look;
-        let facing = if back.x.abs() > back.z.abs() {
-            if back.x > 0.0 { "east" } else { "west" }
-        } else if back.z > 0.0 {
-            "south"
-        } else {
-            "north"
-        };
-        let half = if hit_normal == Face::Down {
-            "top"
-        } else {
-            "bottom"
-        };
-        for (name, value) in
-            [("axis", axis), ("facing", facing), ("half", half)]
-        {
-            id = self.with_property(id, name, value).unwrap_or(id);
-        }
-        self.orient_by_look(id, look)
+        self.place_from(self.default_state(block), hit_normal, look, 0.5)
     }
 }
 
@@ -438,11 +471,14 @@ static AIR_DEF: BlockDef = BlockDef {
     hardness: crate::Hardness::ZERO,
     requires_tool: false,
     drop: None,
+    state_drops: Vec::new(),
     name: ResourceLocation::EMPTY,
     first_state: BlockId::AIR,
     state_count: 1,
+    forms: Vec::new(),
     properties: Vec::new(),
     cull_same: false,
+    biome_blend: None,
     exposed_height: 1.0,
     view_medium: ViewMedium::Air,
     flow_texture: None,

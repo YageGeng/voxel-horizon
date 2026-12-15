@@ -20,7 +20,7 @@ pub struct BlockStateFile {
     #[builder(default)]
     pub multipart: Option<serde_json::Value>,
     /// Terrain volumes by sprite name, or the empty key on a standalone block.
-    /// Inventory projections use the ordinary variants. Picking uses the shared shape catalog.
+    /// Picking and the representative item geometry share the same volume ranges.
     #[serde(default)]
     #[builder(default)]
     pub plants: BTreeMap<String, PlantModel>,
@@ -42,7 +42,7 @@ pub struct PlantVariants {
     pub wind: u8,
 }
 
-/// Seasonal variations never create additional items or serialized block states.
+/// A species can have a separate winter appearance. Individual specimens remain positional.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct PlantModel {

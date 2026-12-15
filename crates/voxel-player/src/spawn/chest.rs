@@ -111,8 +111,7 @@ impl StarterChest {
             };
             let registry = world.registry();
             let support = registry.state(ground);
-            // Clear only dry ground cover at the chosen site. Water is also replaceable during
-            // normal building, but the starter chest must never drain a shoreline cell.
+            // Only dry cover can be cleared. A chest has no waterlogging capability.
             let clear = block == BlockId::AIR
                 || starter
                     .ground_cover

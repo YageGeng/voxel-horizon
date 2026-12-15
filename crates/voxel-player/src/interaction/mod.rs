@@ -9,10 +9,10 @@ use crate::menu::{MenuBlock, OpenBlockMenu};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use voxel_assets::Items;
-use voxel_block::{BlockId, BlockState, TagId};
-use voxel_physics::{Ray, RayHit, SolidQuery, VoxelCollider};
-use voxel_world::{EditError, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
+use voxel_assets::{Blocks, Items};
+use voxel_block::{Aabb, BlockId, BlockState};
+use voxel_physics::{Ray, RayHit};
+use voxel_world::{PickTarget, ReadVoxels, VoxelReader, VoxelWorld, WorldView};
 
 use crate::hand::{Gesture, Gestures, Hand};
 use crate::{
@@ -53,9 +53,21 @@ pub(crate) struct RemoteActions<'w> {
     actions: MessageWriter<'w, RemoteBlockAction>,
 }
 
-/// The block under the crosshair.
+/// Keep the ray's owner and dynamic plant bounds for this frame's mining and outline.
+/// Ordinary models already own their static bounds in the shared registry.
+#[derive(Clone, Copy, Debug, Deref, PartialEq)]
+pub struct TargetHit {
+    /// The actual intersection, including the owning cell of an overhanging model.
+    #[deref]
+    pub hit: RayHit,
+    /// The layer and state that supplied the hit geometry.
+    pub owner: PickTarget,
+    plant_bounds: Option<Aabb>,
+}
+
+/// The currently aimed model, refreshed after placement and cleared on a successful break.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Resource)]
-pub struct Target(pub Option<RayHit>);
+pub struct Target(pub Option<TargetHit>);
 
 impl Target {
     /// How far the player can reach, in blocks.
@@ -71,14 +83,29 @@ pub(crate) struct CurrentAim<'w, 's> {
 
 impl CurrentAim<'_, '_> {
     /// Returns the hit and facing direction from one reach-limited ray through this world view.
-    fn pick(&self, world: &WorldView<'_, '_>) -> Option<(RayHit, Vec3)> {
+    fn pick(&self, world: &WorldView<'_, '_>) -> Option<(TargetHit, Vec3)> {
         let (feet, look) = self.players.single().ok()?;
         let ray = Ray {
             origin: feet.translation + Vec3::Y * Player::EYE_HEIGHT,
             dir: look.direction(),
         };
-        let hit = VoxelCollider::new(world).raycast(ray, Target::REACH)?;
-        Some((hit, ray.dir))
+        // Carry the winning selection out of the traversal instead of querying the cell again.
+        let (hit, pick) = ray.cast_with(Target::REACH, |cell| {
+            let pick = world.selection(cell)?;
+            Some((pick.bounds, pick))
+        })?;
+        let plant_bounds = match pick.bounds {
+            [bounds] if pick.model.plant.is_some() => Some(*bounds),
+            _ => None,
+        };
+        Some((
+            TargetHit {
+                hit,
+                owner: pick.target,
+                plant_bounds,
+            },
+            ray.dir,
+        ))
     }
 }
 
@@ -135,16 +162,14 @@ impl Target {
     /// Outlines the targeted block, keeping the subdivisions used for picking out of view.
     pub(crate) fn draw(
         target: Res<'_, Target>,
-        world: VoxelReader<'_, '_>,
+        blocks: Res<'_, Blocks>,
         mut gizmos: Gizmos<'_, '_>,
     ) {
         let Some(hit) = target.0 else {
             return;
         };
-        let Some(id) = world.block(hit.cell) else {
-            return;
-        };
-        let state = world.registry().state(id);
+        // No terrain lookup here: use the model and pose actually struck by this frame's ray.
+        let state = blocks.0.state(hit.owner.state());
         let origin = hit.cell.as_vec3();
         let color = Color::srgb(0.05, 0.05, 0.05);
         const PADDING: f32 = 0.002;
@@ -155,7 +180,11 @@ impl Target {
         {
             return;
         }
-        for b in world.view().selection_boxes(hit.cell) {
+        let bounds = hit
+            .plant_bounds
+            .as_ref()
+            .map_or(state.selection.as_slice(), std::slice::from_ref);
+        for b in bounds {
             let b = b.translated(origin);
             let size = b.max - b.min + Vec3::splat(2. * PADDING);
             let center = (b.min + b.max) * 0.5;
@@ -172,13 +201,15 @@ impl Target {
         mut held: HeldBlock<'_, '_>,
         mut view: PlacementView<'_, '_>,
         mut world: VoxelWorld<'_, '_>,
-        mut replaceable: Local<'_, Option<Option<TagId>>>,
         mut commands: Commands<'_, '_>,
     ) {
         if !clicks.active() {
             return;
         }
-        let Some((hit, direction)) = view.aim.pick(&world.view()) else {
+        // Placement still validates the physical host and destination against the current world.
+        let Some((TargetHit { hit, .. }, direction)) =
+            view.aim.pick(&world.view())
+        else {
             return;
         };
         let Some(target) = world.block(hit.cell) else {
@@ -223,18 +254,6 @@ impl Target {
             }
             return;
         }
-        // Content loads once per run, so the tag lookup is cached on the
-        // first click instead of parsing the id on every click.
-        let tag = *replaceable.get_or_insert_with(|| {
-            "horizon:replaceable"
-                .parse()
-                .ok()
-                .and_then(|name| world.registry().tag(&name))
-        });
-        let accepts_placement = |id| {
-            id == BlockId::AIR
-                || tag.is_some_and(|tag| world.registry().has_tag(id, tag))
-        };
         // The main hand places if it can, even when that placement fails; only a main hand
         // with nothing it may place lets the off hand place.
         let Some((hand, item, block)) =
@@ -245,67 +264,38 @@ impl Target {
         else {
             return;
         };
-        // A selectable plant receives the click itself. A solid face points to the next cell,
-        // which must also be loaded and replaceable (including water skipped by the ray).
-        let cell = if accepts_placement(target) {
-            hit.cell
-        } else {
-            let Some(next) = hit.cell.checked_add(hit.face.normal()) else {
-                return;
-            };
-            if !world.block(next).is_some_and(accepts_placement) {
-                return;
-            }
-            next
+        // Derive horizontal facing from yaw even when the pitched ray is almost vertical.
+        let Ok((_, look)) = view.aim.players.single() else {
+            return;
         };
-        // Preserve the selected species in both local edits and remote requests.
-        let state =
-            block.placement_state(world.registry(), hit.face, direction);
-        // A block that attaches, like a torch, tries each side until one holds it.
-        let clicked = (cell != hit.cell).then_some(hit.face);
-        let candidates =
-            world.registry().attachments(state, clicked, direction);
+        let horizontal = Quat::from_rotation_y(look.yaw) * Vec3::NEG_Z;
+        let Some(placement) =
+            world.view().placement(block, hit, direction, horizontal)
+        else {
+            return;
+        };
         if view.remote.remote.is_some() {
-            // Choose the same first supported orientation without touching chunks or inventory.
-            let registry = world.registry();
-            if let Some(state) = candidates.into_iter().find(|&id| {
-                registry.is_supported(id, |side| {
-                    cell.checked_add(side.normal())
-                        .and_then(|at| world.block(at))
-                })
-            }) {
-                view.remote.actions.write(RemoteBlockAction::PlaceBlock {
-                    hit,
-                    direction,
-                    state,
-                    sneaking: clicks.sneaking(),
-                });
-                view.gestures.play(Gesture::Interact, hand);
-            }
+            // The authority rebuilds this pose before editing the main or cover plane.
+            view.remote.actions.write(RemoteBlockAction::PlaceBlock {
+                hit,
+                direction,
+                state: placement.state,
+                sneaking: clicks.sneaking(),
+            });
+            view.gestures.play(Gesture::Interact, hand);
             return;
         }
-        let placed = candidates
-            .into_iter()
-            .map(|state| {
-                world.set_block_if(cell, state, |cell, state| {
-                    view.accepts(cell, state)
-                })
-            })
-            .find(|result| !matches!(result, Err(EditError::Unsupported(_))));
-        match placed {
-            // Neighbor rules can resolve a requested state back to the one already present.
-            Some(Ok(old)) if world.block(cell) != Some(old) => {
+        match world.place_if(placement, |cell, state| view.accepts(cell, state))
+        {
+            Ok(true) => {
                 let slot = Inventory::hand_slot(hand, &held.selection);
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));
                 view.gestures.play(Gesture::Place, hand);
             },
-            Some(Ok(_)) => {},
-            Some(Err(err)) => {
-                tracing::debug!("place at {} failed: {}", cell, err)
-            },
-            None => {
-                tracing::debug!("place at {} failed: nothing holds it", cell)
+            Ok(false) => {},
+            Err(err) => {
+                tracing::debug!("place at {} failed: {}", placement.cell, err)
             },
         }
     }

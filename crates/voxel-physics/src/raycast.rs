@@ -88,6 +88,19 @@ impl Ray {
         max_dist: f32,
         mut boxes: impl FnMut(IVec3) -> &'a [Aabb],
     ) -> Option<RayHit> {
+        // Geometry-only callers use the same traversal without carrying any model data.
+        self.cast_with(max_dist, |cell| Some((boxes(cell), ())))
+            .map(|(hit, ())| hit)
+    }
+
+    /// Return the nearest hit together with the data that supplied its bounds.
+    /// Neighboring plants can protrude into a cell, so retain the winning owner.
+    #[must_use]
+    pub fn cast_with<'a, T: Copy>(
+        self,
+        max_dist: f32,
+        mut query: impl FnMut(IVec3) -> Option<(&'a [Aabb], T)>,
+    ) -> Option<(RayHit, T)> {
         let ray = self.normalized()?;
         let Ray { origin, dir } = ray;
         let mut cell = origin.floor().as_ivec3();
@@ -111,7 +124,10 @@ impl Ray {
             let mut hit = None;
             for offset in ray.owners(cell, t, end) {
                 let owner = cell.saturating_add(offset);
-                for bounds in boxes(owner) {
+                let Some((boxes, data)) = query(owner) else {
+                    continue;
+                };
+                for bounds in boxes {
                     // Exclude adjacent ordinary blocks touching only a plane.
                     if offset != IVec3::ZERO
                         && !bounds
@@ -123,18 +139,19 @@ impl Ray {
                     if let Some((distance, face)) =
                         ray.enter(&bounds.translated(owner.as_vec3()))
                         && distance <= end
-                        && hit.is_none_or(|(best, _, _)| distance < best)
+                        && hit.is_none_or(|(best, _, _, _)| distance < best)
                     {
-                        hit = Some((distance, owner, face));
+                        hit = Some((distance, owner, face, data));
                     }
                 }
             }
-            if let Some((distance, owner, face)) = hit {
-                return Some(RayHit {
+            if let Some((distance, owner, face, data)) = hit {
+                let hit = RayHit {
                     cell: owner,
                     face,
                     point: origin + dir * distance,
-                });
+                };
+                return Some((hit, data));
             }
             // Advance only after all overhanging neighbors have competed.
             t = t_max[axis];
@@ -195,19 +212,22 @@ mod tests {
             origin: Vec3::new(0.02, 1.15, 2.),
             dir: Vec3::NEG_Z,
         };
+        // A later candidate must not replace the model associated with a nearer hit.
         let pick = |blocked: bool, reach: f32| {
-            ray.cast_boxes(reach, |cell| {
+            ray.cast_with(reach, |cell| {
                 if cell == root {
-                    &tip
+                    Some((tip.as_slice(), "plant"))
                 } else if blocked && cell == IVec3::Y {
-                    &[Aabb::FULL]
+                    Some((&[Aabb::FULL], "wall"))
                 } else {
-                    &[]
+                    None
                 }
             })
         };
-        assert_eq!(pick(false, 2.).unwrap().cell, root);
+        let (hit, model) = pick(false, 2.).unwrap();
+        assert_eq!((hit.cell, model), (root, "plant"));
         assert!(pick(false, 1.95).is_none());
-        assert_eq!(pick(true, 2.).unwrap().cell, IVec3::Y);
+        let (hit, model) = pick(true, 2.).unwrap();
+        assert_eq!((hit.cell, model), (IVec3::Y, "wall"));
     }
 }

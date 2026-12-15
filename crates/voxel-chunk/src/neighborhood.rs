@@ -5,12 +5,14 @@ use std::sync::Arc;
 use glam::IVec3;
 use voxel_block::BlockId;
 
-use crate::{Chunk, ChunkPos};
+use crate::{BiomeTile, Chunk, ChunkPos};
 
 /// An immutable snapshot of a chunk and its neighbours.
 #[derive(Clone, Debug)]
 pub struct ChunkNeighborhood {
     center: Arc<Chunk>,
+    /// Immutable column snapshot, absent for previews or while climate data is in flight.
+    pub biomes: Option<Arc<BiomeTile>>,
     /// Neighbours by `(x + 1) + (z + 1) * 3 + (y + 1) * 9`; the centre
     /// slot is unused.
     neighbors: [Option<Arc<Chunk>>; 27],
@@ -38,6 +40,7 @@ impl ChunkNeighborhood {
     pub fn new(center: Arc<Chunk>) -> Self {
         Self {
             center,
+            biomes: None,
             neighbors: Default::default(),
         }
     }

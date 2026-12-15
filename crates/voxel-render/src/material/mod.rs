@@ -287,6 +287,10 @@ pub struct VoxelExt {
     #[texture(130)]
     #[builder(default)]
     pub rain: Handle<Image>,
+    /// Independent array layers for plain turf, blades and tufts, plus an enable flag.
+    #[uniform(131)]
+    #[builder(default)]
+    pub turf_layers: UVec4,
     /// Triangle debug view; part of the pipeline key, not a binding.
     #[builder(default)]
     pub debug: DebugView,
@@ -630,6 +634,8 @@ impl VoxelBindings<'_> {
             },
             extension: VoxelExt::builder()
                 .array(textures.array.clone())
+                // Optional decorations may be missing or non-contiguous in a resource pack.
+                .turf_layers(textures.turf_layers())
                 .animations(textures.animations.clone())
                 .emission(textures.emission.clone())
                 .water(self.water.0.clone())

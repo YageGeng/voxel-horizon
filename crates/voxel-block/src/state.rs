@@ -7,6 +7,14 @@ use typed_builder::TypedBuilder;
 
 use crate::{Aabb, Face, FacePaint, Layer, TextureRef};
 
+/// A solid plant voxel's original linear RGB and leaf mask. Alpha 255
+/// preserves its pigment, intermediate values scale only the affected tissue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlantVoxel {
+    pub rgba: [u8; 4],
+    pub tint: Option<crate::BiomeTint>,
+}
+
 /// One quad of a block model, already rotated into its final pose.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct BakedFace {
@@ -32,6 +40,9 @@ pub struct BakedFace {
     pub ao_face: Option<Face>,
     /// Texture array location.
     pub texture: TextureRef,
+    /// Item plant faces contain a single voxel pigment instead of sampling a block layer.
+    #[builder(default, setter(strip_option))]
+    pub voxel: Option<PlantVoxel>,
     /// Resolved paint shared by every vertex of this face.
     #[builder(default)]
     pub paint: FacePaint,
@@ -64,6 +75,9 @@ pub struct TileKey {
     /// Merging requires identical surface paint as well as identical UVs.
     #[builder(default)]
     pub paint: FacePaint,
+    /// A worker fills in eligible biome neighbours from its padded snapshot.
+    #[builder(default)]
+    pub neighbors: u8,
 }
 
 impl TileKey {

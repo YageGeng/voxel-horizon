@@ -33,14 +33,15 @@ fn registry(values: [&str; 2]) -> BlockRegistry {
         .expect("valid panel registry")
 }
 
-/// Item iteration order is immaterial; state renumbering and regrouped item bytes are observable.
+/// Reordered numeric IDs in either namespace must prevent an ambiguous handshake.
 #[test]
 fn digest_tracks_content() {
     let a = registry(["left", "right"]);
     let same = registry(["left", "right"]);
     let reordered = registry(["right", "left"]);
     let digest = ContentDigest::from_registry(&a, ["ab", "c"]);
-    assert_eq!(digest, ContentDigest::from_registry(&same, ["c", "ab"]));
+    assert_eq!(digest, ContentDigest::from_registry(&same, ["ab", "c"]));
+    assert_ne!(digest, ContentDigest::from_registry(&same, ["c", "ab"]));
     assert_ne!(
         digest,
         ContentDigest::from_registry(&reordered, ["ab", "c"])

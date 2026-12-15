@@ -269,4 +269,19 @@ fn one_plant_costs_eight_bytes_and_survives_no_op_writes() {
     decoded.apply_edit(pos, CellEdit::RemoveOverlay);
     assert!(decoded.visuals().is_none());
     assert_eq!(decoded.get(pos), water);
+    // Replanting a uniform or previously cleared cell must reproduce the same wire snapshot.
+    for mut host in [decoded, Chunk::Uniform(water)] {
+        for _ in 0..2 {
+            assert_eq!(
+                host.apply_edit(pos, CellEdit::SetOverlay(BlockId(3))),
+                water
+            );
+            assert_eq!(host.visuals().unwrap().entries().len(), 1);
+            assert_eq!(encode(&host).decode(3).unwrap(), overlay);
+        }
+        let old = host.clone();
+        host.apply_edit(pos, CellEdit::RemoveOverlay);
+        assert!(host.visuals().is_none());
+        assert_eq!(old.visuals().unwrap().at(pos), Some(BlockId(3)));
+    }
 }

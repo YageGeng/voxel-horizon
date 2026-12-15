@@ -1,7 +1,7 @@
 // Decodes the 16-byte packed voxel vertex shared by the forward and prepass vertex entries.
 // The 128-bit layout must match `PackedVertex` in crates/voxel-mesh/src/packed.rs:
 // x 0..20, y 20..40, z 40..60, u 60..74, v 74..88, layer 88..100, face 100..103,
-// water 103, item light 104, light + AO 105..115, paint 115..127, flowing water 127.
+// water 103, item light 104, light + AO 105..115, paint 115..127, extended data 127.
 
 import bevy_render::color_operations::srgb_to_linear;
 
@@ -10,7 +10,7 @@ const AO_MIN: f32 = 0.45;
 const AO_MAX: f32 = 1.0;
 
 // Packed `Paint` entries: sRGB RGB in bytes 0-2, the shade switch in bit 24 and the
-// `BiomeTint` code (zero for none) in bits 25-26.
+// `BiomeTint` code (zero for none) in bits 25-27.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
 var<storage, read> paints: array<u32>;
 
@@ -81,7 +81,7 @@ fn unpack(vertex: VoxelInput) -> Unpacked {
             // Other codes store the biome role and shade bit from IntoEditableMesh.
             let mode = u32(round(vertex.color.a * 255.0));
             let kind = select(mode >> 1u, 0u, mode == 255u);
-            biome = kind & 3u;
+            biome = kind;
             let shade = f32(mode & 1u);
             color = vec4<f32>(srgb_to_linear(vertex.color.rgb), face_mode(shade, kind == 5u, vertex.normal.y));
         }
@@ -103,9 +103,30 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
     ) / 16384.0 - 8.0;
     out.uv = vec2<f32>(f32(bits(w, 60u, 14u)), f32(bits(w, 74u, 14u))) / 256.0;
     var face = bits(w, 100u, 3u);
+    let extended = bits(w, 127u, 1u) != 0u;
+    let water = bits(w, 103u, 1u) != 0u;
+    let item = bits(w, 104u, 1u) != 0u;
+    // A rigid plant face needs no UVs. These bytes are the same linear
+    // pigment and tissue mask as in the highest-detail world atlas row.
+    if extended && !water && item {
+        let rgb = vec3(bits(w, 60u, 8u), bits(w, 68u, 8u), bits(w, 76u, 8u));
+        out.normal = face_normal(face);
+        out.uv = vec2(0.0);
+        out.uv_b = vec2(0.0);
+        out.color = vec4(vec3<f32>(rgb) / 255.0, 1.0);
+        out.biome = 0x10000u | (bits(w, 84u, 8u) << 8u) | bits(w, 92u, 3u);
+        return out;
+    }
+    var neighbors = 0u;
+    if extended && !water {
+        // Terrain uses only integral X corners here. Restore the exact
+        // position in every pass, including shadows and motion vectors.
+        neighbors = bits(w, 0u, 8u);
+        out.position.x = floor(out.position.x);
+    }
     // Face 7 tags integral water corners. The two 14-bit X/Z fractions hold
     // the still layer, impact flag, actual face, horizontal velocity and pitch.
-    if face == 7u && bits(w, 127u, 1u) != 0u {
+    if face == 7u && extended && water {
         let data = bits(w, 0u, 14u) | (bits(w, 40u, 14u) << 14u);
         out.position.x = floor(out.position.x);
         out.position.z = floor(out.position.z);
@@ -120,15 +141,15 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
     var ao_brightness = array<f32, 4>(AO_MIN, 0.6, 0.8, AO_MAX);
     let level = bits(w, 105u, 10u);
     var light = 2.0 * f32(level >> 2u) + ao_brightness[level & 3u];
-    if bits(w, 103u, 1u) == 1u {
+    if water {
         light = -light;
     }
-    if bits(w, 104u, 1u) == 1u {
+    if item {
         light = 0.0;
     }
     // A negative layer, -(layer + 1), selects the fluid texture array for flowing water.
     let layer = f32(bits(w, 88u, 12u));
-    let flowing = bits(w, 127u, 1u) == 1u && light < 0.0;
+    let flowing = extended && light < 0.0;
     out.uv_b = vec2<f32>(select(layer, -layer - 1.0, flowing), light);
     // All faces retain authored UVs. Only the material role selects biome shading.
     let paint = paints[min(bits(w, 115u, 12u), arrayLength(&paints) - 1u)];
@@ -138,6 +159,6 @@ fn decode_words(w: vec4<u32>) -> Unpacked {
         srgb_to_linear(vec3<f32>(f32(paint & 0xFFu), f32((paint >> 8u) & 0xFFu), f32((paint >> 16u) & 0xFFu)) / 255.0),
         mode,
     );
-    out.biome = (paint >> 25u) & 3u;
+    out.biome = ((paint >> 25u) & 7u) | (neighbors << 8u);
     return out;
 }

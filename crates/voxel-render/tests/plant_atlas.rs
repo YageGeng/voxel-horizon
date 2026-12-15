@@ -264,10 +264,28 @@ fn every_plant_has_a_bounded_colored_volume_at_every_distance() {
     let data = image.data.as_ref().unwrap().as_chunks::<4>().0;
     let mut rows = BTreeSet::new();
     let mut heights = [Vec::new(), Vec::new(), Vec::new()];
-    let sprites = (0..block.state_count).map(|offset| {
-        let id = BlockId(block.first_state.0 + offset);
-        (reg.property(id, "source_sprite").unwrap(), id)
-    });
+    // Only natural species own atlas ranges. Placed summer/winter forms must
+    // reuse exactly one of those ranges and never introduce another row.
+    let sprites = block.sprite_variants().unwrap().iter().enumerate().map(
+        |(offset, name)| {
+            let id = BlockId(block.first_state.0 + offset as u16);
+            assert_eq!(reg.property(id, "source_sprite"), Some(name.as_str()));
+            if let Some(plant) = reg.state(id).plant
+                && let Some(snow) = plant.snow
+            {
+                for (season, range) in
+                    [("normal", plant.normal), ("snow", snow)]
+                {
+                    let placed =
+                        reg.with_property(id, "season", season).unwrap();
+                    let model = reg.state(placed).plant.unwrap();
+                    assert_eq!(model.normal, range);
+                    assert!(model.snow.is_none());
+                }
+            }
+            (name.as_str(), id)
+        },
+    );
     let meadow =
         ["meadow_clover", "meadow_yarrow", "meadow_tussock"].map(|name| {
             (name, reg.default_state(reg.block_by_name(name).unwrap()))

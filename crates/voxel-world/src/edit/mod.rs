@@ -1,7 +1,11 @@
 //! Reading and editing blocks of loaded chunks.
 
 mod occupancy;
+mod placement;
 mod propagation;
+mod selection;
+pub use placement::Placement;
+pub use selection::{PickTarget, Selection};
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -39,9 +43,12 @@ pub enum EditError {
     /// The cell lies above or below the world.
     #[error("cell {0} is outside the world")]
     OutOfWorld(IVec3),
-    /// The block needs support, and the block below the cell has no sturdy top.
-    #[error("nothing below {0} can hold the block")]
+    /// An attachment needs a valid floor, wall or ceiling.
+    #[error("no suitable support at {0}")]
     Unsupported(IVec3),
+    /// Only an unoccupied water cell may receive an aquatic attachment.
+    #[error("cannot plant an underwater cover at {0}")]
+    InvalidOverlay(IVec3),
 }
 
 pub use voxel_physics::WaterContact as FluidContact;
@@ -69,6 +76,23 @@ impl WorldView<'_, '_> {
             return Some(BlockId::AIR);
         }
         Some(self.chunk(pos)?.0.get(local))
+    }
+
+    /// Resolve the pre-break appearance before an edit can remove the snow under
+    /// a plant. The caller supplies the actual detached state, including a cover.
+    #[must_use]
+    pub fn harvest_state(&self, cell: IVec3, state: BlockId) -> BlockId {
+        self.registry.harvest_state(state, || {
+            self.state(cell - IVec3::Y)
+                .is_some_and(|support| support.snow_cover)
+        })
+    }
+
+    /// Read the optional underwater plant separately from its host fluid.
+    #[must_use]
+    pub fn overlay(&self, cell: IVec3) -> Option<BlockId> {
+        let (pos, local) = ChunkPos::from_world(cell);
+        self.chunk(pos)?.0.visuals()?.at(local)
     }
 
     /// Returns only mapped chunks with currently installed terrain data.
@@ -184,14 +208,9 @@ impl SolidQuery for WorldView<'_, '_> {
             .map_or(WorldView::UNLOADED, |s| s.collision.as_slice())
     }
 
-    /// Plants pick their root's static pose even when wind or detail changes.
+    /// Share the resolved model bounds with server reach checks and client outlines.
     fn selection_boxes(&self, cell: IVec3) -> &[Aabb] {
-        let Some(state) = self.state(cell) else {
-            return &[];
-        };
-        self.registry.selection_at(state, cell, || {
-            self.state(cell - IVec3::Y).is_some_and(|s| s.snow_cover)
-        })
+        self.selection(cell).map_or(&[], |pick| pick.bounds)
     }
 }
 
@@ -395,8 +414,9 @@ impl VoxelWorld<'_, '_> {
         let changes = update.settle(&[]).inspect_err(|err| {
             tracing::warn!("rejected block edit at {}: {}", cell, err);
         })?;
+        // Collision checks follow the primary shape even when a cover detaches.
         for (&at, change) in &changes {
-            if !accepts(at, self.blocks.0.state(change.after)) {
+            if !accepts(at, self.blocks.0.state(change.after())) {
                 tracing::debug!("block edit at {} obstructed at {}", cell, at);
                 return Err(EditError::Obstructed(at));
             }
@@ -448,7 +468,8 @@ impl VoxelWorld<'_, '_> {
             return 0;
         }
         let before = registry.emissions().level(change.before);
-        let after = registry.emissions().level(change.after);
+        // Overlay edits do not change the primary light source or shape.
+        let after = registry.emissions().level(change.after());
         let direct = if before == after {
             0
         } else {
@@ -457,7 +478,7 @@ impl VoxelWorld<'_, '_> {
         if direct == max
             || registry
                 .state(change.before)
-                .same_light_shape(registry.state(change.after))
+                .same_light_shape(registry.state(change.after()))
         {
             return direct;
         }
@@ -540,14 +561,16 @@ impl VoxelWorld<'_, '_> {
     ) -> CommittedEdit {
         let mut committed = CommittedEdit::builder().build();
         let record_edits = self.edited.is_some();
-        // Blocks that broke because their support went; the explicit cell drops by its editor.
+        // Snapshot every dependent drop before the first write. Iteration order must
+        // not decide whether a detached plant observes the old or the new support.
+        let view = self.view();
+        committed.broken.extend(changes.iter().filter_map(
+            |(&cell, change)| {
+                // Only support propagation sets detached, independently of the edit kind.
+                Some((cell, view.harvest_state(cell, change.detached?)))
+            },
+        ));
         for (&cell, change) in changes {
-            // A detached overlay drops its own species and leaves the underlying fluid in place.
-            if explicit != Some(cell)
-                && let Some(id) = change.detached
-            {
-                committed.broken.push((cell, id));
-            }
             let (pos, local) = ChunkPos::from_world(cell);
             // Staging read every changed cell using this same system borrow. Chunk
             // membership and components cannot change between validation and this write.
@@ -565,7 +588,7 @@ impl VoxelWorld<'_, '_> {
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
             // Publish the exact operation applied here so observers never have to
             // infer an overlay removal from a repeated fluid state.
-            let edit = change.edit();
+            let edit = change.edit;
             Arc::make_mut(&mut data.0).apply_edit(local, edit);
             // Every written chunk needs a revision. Only message consumers need cell details.
             if record_edits {
@@ -581,14 +604,14 @@ impl VoxelWorld<'_, '_> {
                     "block {}: {:?} -> {:?}",
                     cell,
                     change.before,
-                    change.after
+                    change.edit
                 );
             }
             committed.dirty.insert(entity);
             let before = self.blocks.0.state(change.before);
-            let after = self.blocks.0.state(change.after);
+            let after = self.blocks.0.state(change.after());
             if !before.same_light_shape(after) {
-                committed.shapes.push((cell, change.before, change.after));
+                committed.shapes.push((cell, change.before, change.after()));
             }
             if light_range > 0 {
                 committed.dirty.extend(pos.neighbors().filter_map(
@@ -689,8 +712,11 @@ impl VoxelWorld<'_, '_> {
                 view.block(at)
                     .is_some_and(|id| view.registry.state(id).fluid.is_some())
             };
-            for cell in changes.into_keys() {
-                ticks.changed(cell, fluid);
+            // Cover-only operations must neither wake nor reschedule the host fluid.
+            for (cell, change) in changes {
+                if change.before != change.after() {
+                    ticks.changed(cell, fluid);
+                }
             }
         }
     }

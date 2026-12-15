@@ -1,7 +1,7 @@
 //! Inventory images shared by every slot holding the same item: sprites as drawn, blocks
 //! rendered isometrically, and element items such as tools in their `gui` pose.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -11,73 +11,188 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat,
 };
 use voxel_block::{
-    BakedFace, BiomeTint, BlockRegistry, DisplayTransform, TextureRef,
+    BakedFace, BiomeTint, BlockRegistry, DisplayTransform, Layer, TextureRef,
 };
 use voxel_inventory::Item;
 
 use crate::{ItemRegistry, TextureArray};
 
-/// Content-pack inventory images indexed by item number, each beside the item it shows.
-#[derive(Debug, Default, Resource)]
-pub struct ItemIcons(Vec<(Item, Option<Handle<Image>>)>);
+/// The viewer's current column and sRGB material palette. This key is private
+/// to presentation and is never stored on a stack, chunk or network message.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct IconTint {
+    pub biome: u8,
+    pub colors: [[u8; 3]; 3],
+}
 
-impl ItemIcons {
-    /// Returns the shared image of this item, or none for items the pack did not issue.
-    #[must_use]
-    pub fn get(&self, item: Item) -> Option<&Handle<Image>> {
-        let (issued, icon) =
-            self.0.get(usize::from(item.id().checked_sub(1)?))?;
-        (*issued == item).then_some(icon.as_ref()?)
+impl IconTint {
+    /// Read the same grass, foliage and water columns as the GPU palette.
+    fn linear(self, role: BiomeTint) -> Vec3 {
+        let [grass, leaves, water] = self.colors;
+        let [r, g, b] = match role {
+            BiomeTint::Grass | BiomeTint::Turf => grass,
+            BiomeTint::Foliage => leaves,
+            BiomeTint::Water => water,
+        };
+        LinearRgba::from(Srgba::rgb_u8(r, g, b)).to_vec3()
+    }
+}
+
+/// A shared projection and the pixels whose pigment depends on a local swatch.
+/// Grouping equal ramps avoids reprojecting 3D models on the first inventory frame.
+#[derive(Debug)]
+struct Icon {
+    fixed: Handle<Image>,
+    shades: HashMap<IconShade, Vec<u16>>,
+}
+
+/// Linear material = base + factor * biome colour. Exact float bits make equal
+/// lighting and texture samples share a single conversion back to sRGB.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct IconShade {
+    role: BiomeTint,
+    base: [u32; 3],
+    factor: [u32; 3],
+}
+
+impl IconShade {
+    /// Encode the final linear colour once after texture, mask and light multiplication.
+    fn encode(color: Vec3) -> [u8; 3] {
+        (color
+            .clamp(Vec3::ZERO, Vec3::ONE)
+            .map(Srgba::gamma_function_inverse)
+            * 255.)
+            .round()
+            .as_u8vec3()
+            .to_array()
     }
 
-    /// Shows sprites as they are and renders one stable pose per block or element item, while
-    /// the packed texture array is still on the CPU.
+    /// Resolve a palette entry without accumulating rounding error from its fixed preview.
+    fn resolve(self, tint: IconTint) -> [u8; 3] {
+        let base = Vec3::from_array(self.base.map(f32::from_bits));
+        let factor = Vec3::from_array(self.factor.map(f32::from_bits));
+        Self::encode(base + factor * tint.linear(self.role))
+    }
+}
+
+/// Shared fixed icons and the visible subset of biome-tinted images.
+#[derive(Debug, Default, Resource)]
+pub struct ItemIcons {
+    fixed: Vec<(Item, Option<Arc<Icon>>)>,
+    tinted: HashMap<(Item, IconTint), Handle<Image>>,
+}
+
+impl ItemIcons {
+    /// Reject stale handles even when they happen to reuse a current item number.
+    fn icon(&self, item: Item) -> Option<&Icon> {
+        let (issued, icon) =
+            self.fixed.get(usize::from(item.id().checked_sub(1)?))?;
+        (*issued == item).then_some(icon.as_deref()?)
+    }
+
+    /// Fixed preview for classic rendering, missing columns and models without a mask.
+    #[must_use]
+    pub fn get(&self, item: Item) -> Option<&Handle<Image>> {
+        Some(&self.icon(item)?.fixed)
+    }
+
+    /// Recolour an actually visible (item, biome) pair once, reusing the baked
+    /// silhouette, alpha, fixed petals and frost without retaining raw texture layers.
+    pub fn for_biome(
+        &mut self,
+        item: Item,
+        tint: Option<IconTint>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        let Some(tint) = tint else {
+            return self.get(item).cloned();
+        };
+        let key = (item, tint);
+        if let Some(handle) = self.tinted.get(&key) {
+            return Some(handle.clone());
+        }
+        let icon = self.icon(item)?;
+        if icon.shades.is_empty() {
+            return Some(icon.fixed.clone());
+        }
+        let mut image = images.get(&icon.fixed)?.clone();
+        let pixels = image.data.as_deref_mut()?.as_chunks_mut::<4>().0;
+        for (&shade, offsets) in &icon.shades {
+            let rgb = shade.resolve(tint);
+            for &index in offsets {
+                if let Some([r, g, b, _]) = pixels.get_mut(usize::from(index)) {
+                    [*r, *g, *b] = rgb;
+                }
+            }
+        }
+        let handle = images.add(image);
+        self.tinted.insert(key, handle.clone());
+        Some(handle)
+    }
+
+    /// Release world-specific images without invalidating the pack's fixed icons.
+    pub fn clear_tints(&mut self) {
+        self.tinted.clear();
+    }
+
+    /// Bake each distinct projection once while the texture array is on the CPU.
     pub(crate) fn bake(
         blocks: &BlockRegistry,
         items: &ItemRegistry,
         textures: &TextureArray,
         images: &mut Assets<Image>,
     ) -> Self {
-        // Registry-level interning is shared with held and dropped meshes.
-        let mut shared = HashMap::<_, Handle<Image>>::new();
-        let icons: Vec<_> = items
-            .iter()
-            .map(|def| {
-                let faces = def.model.faces.as_slice();
-                let cutout = def.block.is_some()
-                    && def.model.layer == voxel_block::Layer::Cutout;
-                if let Some(icon) = shared.get(&def.model_id) {
-                    return (def.item, Some(icon.clone()));
-                }
-                let image = match (def.model.sprite, def.block) {
-                    (Some(sprite), _) => Self::sprite(textures, sprite),
-                    (None, block) => Some(
-                        IconCanvas::builder()
-                            .textures(textures)
-                            .registry(blocks)
-                            .view(if block.is_some() {
-                                IconView::Block
-                            } else {
-                                IconView::Posed(def.model.display.gui)
-                            })
-                            .pixels(vec![[0; 4]; IconCanvas::PIXELS])
-                            .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
-                            .build()
-                            .render(faces, cutout),
-                    ),
+        let mut shared = HashMap::<_, Arc<Icon>>::new();
+        let mut fixed = Vec::new();
+        for def in items.iter() {
+            if let Some(icon) = shared.get(&def.model_id) {
+                fixed.push((def.item, Some(Arc::clone(icon))));
+                continue;
+            }
+            let model = &def.model;
+            let icon = if let Some(sprite) = model.sprite {
+                Self::sprite(textures, sprite).map(|image| Icon {
+                    fixed: images.add(image),
+                    shades: HashMap::new(),
+                })
+            } else {
+                let view = if def.block.is_some() {
+                    IconView::Block
+                } else {
+                    IconView::Posed(model.display.gui)
                 };
-                let handle = image.map(|image| images.add(image));
-                if let Some(icon) = &handle {
-                    shared.insert(def.model_id, icon.clone());
-                }
-                (def.item, handle)
-            })
-            .collect();
+                let trim = def.block.is_some()
+                    && (model.layer == Layer::Cutout
+                        || model
+                            .faces
+                            .first()
+                            .is_some_and(|face| face.voxel.is_some()));
+                Some(
+                    IconCanvas::builder()
+                        .registry(blocks)
+                        .textures(textures)
+                        .view(view)
+                        .pixels(vec![[0; 4]; IconCanvas::PIXELS])
+                        .depths(vec![f32::NEG_INFINITY; IconCanvas::PIXELS])
+                        .build()
+                        .render(&model.faces, trim, images),
+                )
+            }
+            .map(Arc::new);
+            if let Some(icon) = &icon {
+                shared.insert(def.model_id, Arc::clone(icon));
+            }
+            fixed.push((def.item, icon));
+        }
         tracing::debug!(
-            "baked {} inventory icons from the loaded item models",
-            icons.len()
+            "baked {} distinct inventory icons for {} items",
+            shared.len(),
+            fixed.len()
         );
-        Self(icons)
+        Self {
+            fixed,
+            tinted: HashMap::new(),
+        }
     }
 
     /// The sprite's original-resolution texels; the nearest sampler keeps them sharp when the
@@ -144,23 +259,87 @@ impl IconView {
     }
 }
 
-/// A small orthographic rasterizer over the packed RGBA8 texture layers.
+/// Fixed linear pigment, optional biome contribution and first-frame texture.
+#[derive(typed_builder::TypedBuilder)]
+struct IconSurface<'a> {
+    #[builder(default, setter(strip_option))]
+    texels: Option<&'a [[u8; 4]]>,
+    #[builder(default)]
+    emission: [f32; 2],
+    color: Vec3,
+    /// Role, constant term and coefficient of the local swatch.
+    #[builder(default)]
+    tint: Option<(BiomeTint, Vec3, Vec3)>,
+}
+
+impl IconSurface<'_> {
+    /// Apply the actual first-frame texel and emission response to both the
+    /// fixed preview and the reusable, still-linear biome contribution.
+    fn sample(
+        &self,
+        uv: Vec2,
+        edge: usize,
+    ) -> Option<([u8; 4], Option<IconShade>)> {
+        let mut texture = Vec3::ONE;
+        let mut alpha = 255;
+        if let Some(pixels) = self.texels {
+            let local = uv.rem_euclid(Vec2::ONE);
+            let xy = (local * edge as f32)
+                .as_usizevec2()
+                .min(USizeVec2::splat(edge - 1));
+            let &[r, g, b, a] = pixels.get(xy.y * edge + xy.x)?;
+            if a == 0 {
+                return None;
+            }
+            alpha = if matches!(self.tint, Some((BiomeTint::Water, _, _))) {
+                // Match the still-water preview's outline in voxel.wesl.
+                if local.min(Vec2::ONE - local).min_element() < 0.035 {
+                    199
+                } else {
+                    107
+                }
+            } else {
+                a
+            };
+            let texel = LinearRgba::from(Srgba::rgb_u8(r, g, b)).to_vec3();
+            let [strength, threshold] = self.emission;
+            let t = ((texel.max_element() - threshold) / 0.15).clamp(0., 1.);
+            texture = texel * (1. + strength * t * t * (3. - 2. * t));
+        }
+        let [r, g, b] = IconShade::encode(self.color * texture);
+        let shade = self.tint.map(|(role, base, factor)| IconShade {
+            role,
+            base: (base * texture).to_array().map(f32::to_bits),
+            factor: (factor * texture).to_array().map(f32::to_bits),
+        });
+        Some(([r, g, b, alpha], shade))
+    }
+}
+
+/// A small orthographic rasterizer over packed texture layers and solid voxel faces.
 #[derive(typed_builder::TypedBuilder)]
 struct IconCanvas<'a> {
     textures: &'a TextureArray,
-    /// Resolves each face's paint index to its tint and lighting.
     registry: &'a BlockRegistry,
+    /// Allocate this temporary plane only when a visible sample has a biome mask.
+    #[builder(default)]
+    shades: Vec<Option<IconShade>>,
     view: IconView,
     pixels: Vec<[u8; 4]>,
     depths: Vec<f32>,
 }
 
-impl IconCanvas<'_> {
+impl<'a> IconCanvas<'a> {
     const EDGE: usize = 64;
     const PIXELS: usize = Self::EDGE * Self::EDGE;
 
     /// Centers the model's faces in the icon and paints those turned toward the viewer.
-    fn render(mut self, faces: &[BakedFace], cutout: bool) -> Image {
+    fn render(
+        mut self,
+        faces: &[BakedFace],
+        cutout: bool,
+        images: &mut Assets<Image>,
+    ) -> Icon {
         let bounds = faces.iter().flat_map(|face| face.corners).fold(
             Rect::EMPTY,
             |bounds, point| {
@@ -198,7 +377,16 @@ impl IconCanvas<'_> {
             RenderAssetUsages::default(),
         );
         image.sampler = ImageSampler::nearest();
-        image
+        let mut shades = HashMap::<IconShade, Vec<u16>>::new();
+        for (index, shade) in self.shades.into_iter().enumerate() {
+            if let Some(shade) = shade {
+                shades.entry(shade).or_default().push(index as u16);
+            }
+        }
+        Icon {
+            fixed: images.add(image),
+            shades,
+        }
     }
 
     /// Compacts a cutout into a square with a one-pixel gutter, reusing the canvas buffer.
@@ -223,9 +411,63 @@ impl IconCanvas<'_> {
             // Each destination precedes its source, so later rows are still intact.
             let offset = (start.y + row) * Self::EDGE + start.x;
             self.pixels.copy_within(offset..offset + edge, row * edge);
+            if !self.shades.is_empty() {
+                self.shades.copy_within(offset..offset + edge, row * edge);
+            }
         }
         self.pixels.truncate(edge * edge);
+        self.shades.truncate(edge * edge);
         edge
+    }
+
+    /// Resolve the same fixed swatches, botanical masks and local terrain formula as WESL.
+    fn surface(&self, face: &BakedFace) -> Option<IconSurface<'a>> {
+        let paint = self.registry.paint(face.paint);
+        let normal = self.view.normal(face.normal);
+        let light = if paint.shade {
+            (normal * normal).dot(Vec3::new(0.72, 1., 0.86))
+        } else {
+            1.
+        };
+        if let Some(voxel) = face.voxel {
+            let [r, g, b, mask] = voxel.rgba.map(f32::from);
+            let tint = voxel.tint.map(|role| {
+                (role, Vec3::ZERO, Vec3::splat(light * mask / 255.))
+            });
+            return Some(
+                IconSurface::builder()
+                    .color(Vec3::new(r, g, b) * (light / 255.))
+                    .tint(tint)
+                    .build(),
+            );
+        }
+        let [r, g, b] = paint.tint;
+        let pigment = LinearRgba::from(Srgba::rgb_u8(r, g, b)).to_vec3();
+        // The fixed isometric camera only sees the grass top and two full
+        // green sides. Bottom faces are culled before the rasterizer runs.
+        let factor =
+            if paint.biome == Some(BiomeTint::Turf) && face.normal.y < 0.5 {
+                Vec3::new(0.93, 0.97, 1.03) * light
+            } else {
+                Vec3::splat(light)
+            };
+        let tint = paint.biome.map(|role| {
+            let strength = if role == BiomeTint::Foliage {
+                0.11
+            } else {
+                1.0
+            };
+            (role, pigment * factor * (1. - strength), factor * strength)
+        });
+        let layer = face.texture.base_layer;
+        Some(
+            IconSurface::builder()
+                .texels(self.textures.base_texels(layer)?)
+                .emission(*self.textures.emissions.get(usize::from(layer))?)
+                .color(pigment * factor)
+                .tint(tint)
+                .build(),
+        )
     }
 
     /// Samples each covered pixel through the baked quad's affine UV and depth gradients.
@@ -242,32 +484,9 @@ impl IconCanvas<'_> {
         let origin = p0.truncate() * scale + offset;
         let [uv0, uv1, _, uv3] = face.uvs;
         let edge = self.textures.image.width() as usize;
-        let Some(texels) = self.textures.base_texels(face.texture.base_layer)
-        else {
+        let Some(surface) = self.surface(face) else {
             return;
         };
-
-        // A brighter top and two differently lit sides make equally textured cube faces legible.
-        let paint = self.registry.paint(face.paint);
-        let normal = self.view.normal(face.normal);
-        let light = if paint.shade {
-            (normal * normal).dot(Vec3::new(0.72, 1.0, 0.86))
-        } else {
-            1.0
-        };
-        let tint =
-            Vec3::from_array(paint.tint.map(f32::from)) * (light / 255.0);
-        // Match the turf material in voxel.wesl. Only exposed sides need soil in
-        // the isometric view. Fixed tint keeps all biome colors in one icon.
-        let soil = (paint.biome == Some(BiomeTint::Turf)
-            && face.normal.y < 0.5)
-            .then(|| {
-                let green =
-                    Srgba::gamma_function(f32::from(paint.tint[1]) / 255.0);
-                (Vec3::new(0.115, 0.069, 0.044) * (0.65 + 1.7 * green))
-                    .map(Srgba::gamma_function_inverse)
-                    * light
-            });
         // The extreme corners of the projected parallelogram bound every covered pixel.
         let min = (origin
             + basis.x_axis.min(Vec2::ZERO)
@@ -297,28 +516,17 @@ impl IconCanvas<'_> {
                 }
                 // Packed layers repeat just like the world material, including UVs outside the unit square.
                 let uv = uv0 + local.x * (uv1 - uv0) + local.y * (uv3 - uv0);
-                let xy = (uv.rem_euclid(Vec2::ONE) * edge as f32)
-                    .as_usizevec2()
-                    .min(USizeVec2::splat(edge - 1));
-                if let Some(&[r, g, b, alpha]) = texels.get(xy.y * edge + xy.x)
-                    && alpha != 0
-                {
-                    // Use the same texture-driven lip and smoothstep as the world.
-                    let color = if let Some(soil) = soil {
-                        let lip = 0.18
-                            + 0.31
-                                * Srgba::gamma_function(f32::from(g) / 255.0);
-                        let t = ((uv.y.rem_euclid(1.0) - lip + 0.06) / 0.12)
-                            .clamp(0.0, 1.0);
-                        tint.lerp(soil, t * t * (3.0 - 2.0 * t))
-                    } else {
-                        tint
-                    };
-                    let rgb =
-                        Vec3::from_array([r, g, b].map(f32::from)) * color;
-                    let [r, g, b] = rgb.round().as_u8vec3().to_array();
-                    *pixel = [r, g, b, alpha];
+                if let Some((rgba, shade)) = surface.sample(uv, edge) {
+                    *pixel = rgba;
                     *depth = z;
+                    // A nearer petal can hide a tinted stem. Clear its mask too.
+                    if shade.is_some() && self.shades.is_empty() {
+                        self.shades.resize(Self::PIXELS, None);
+                    }
+                    if let Some(slot) = self.shades.get_mut(y * Self::EDGE + x)
+                    {
+                        *slot = shade;
+                    }
                 }
             }
         }

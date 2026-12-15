@@ -22,6 +22,8 @@ pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.
 /// Bump when the same seed and rules can produce different natural cells.
+/// Revision 10 still emits natural-axis logs and sparse aquatic covers. Their
+/// new drops and protocol 18 cover writes affect edits only, preserving format 5 saves.
 pub const TERRAIN_REVISION: u32 = 10;
 
 /// Resident terrain entries and total completed builds for diagnostics.

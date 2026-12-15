@@ -9,7 +9,15 @@
       "true"
     ]
   },
+  "state_drops": [
+    {
+      "when": "frosted=true",
+      "item": "horizon:willow_leaves/frosted",
+      "placeable": true
+    }
+  ],
   "biome_tint": "foliage",
+  "biome_blend": true,
   "tints": [
     [
       130,

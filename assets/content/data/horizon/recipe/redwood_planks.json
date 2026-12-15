@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:redwood_log"
+    [
+      "horizon:redwood_log",
+      "horizon:redwood_wood"
+    ]
   ],
   "result": {
     "id": "horizon:redwood_planks",

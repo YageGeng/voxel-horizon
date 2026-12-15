@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:acacia_log"
+    [
+      "horizon:acacia_log",
+      "horizon:acacia_wood"
+    ]
   ],
   "result": {
     "id": "horizon:acacia_planks",

@@ -16,6 +16,23 @@
     "horizon:cherry_log",
     "horizon:frostpine_log",
     "horizon:palm_log",
-    "horizon:mangrove_log"
+    "horizon:mangrove_log",
+    "horizon:oak_wood",
+    "horizon:chestnut_wood",
+    "horizon:birch_wood",
+    "horizon:maple_wood",
+    "horizon:pine_wood",
+    "horizon:fir_wood",
+    "horizon:larch_wood",
+    "horizon:redwood_wood",
+    "horizon:acacia_wood",
+    "horizon:baobab_wood",
+    "horizon:kapok_wood",
+    "horizon:willow_wood",
+    "horizon:cedar_wood",
+    "horizon:cherry_wood",
+    "horizon:frostpine_wood",
+    "horizon:palm_wood",
+    "horizon:mangrove_wood"
   ]
 }

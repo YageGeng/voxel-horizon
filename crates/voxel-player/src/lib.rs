@@ -31,7 +31,8 @@ use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
-pub use interaction::{RemoteBlockAction, Target};
+// Expose the hit geometry together with its resolved model identity.
+pub use interaction::{RemoteBlockAction, Target, TargetHit};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryPointer};
 pub use menu::{
@@ -81,6 +82,7 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<voxel_render::MiningCracks>()
             .add_message::<inventory::InventoryFull>()
             .init_resource::<InventoryMenu>()
+            .init_resource::<hud::InventoryTint>()
             // Initialize storage idempotently for headless tests without VoxelWorldPlugin.
             .init_resource::<voxel_world::Chests>()
             .init_resource::<voxel_world::Furnaces>()
@@ -148,7 +150,7 @@ impl Plugin for VoxelPlayerPlugin {
             )
             .add_systems(
                 OnExit(GameState::InGame),
-                (InventoryMenu::leave, Mining::reset),
+                (InventoryMenu::leave, Mining::reset, hud::InventoryTint::clear),
             )
             .add_systems(
                 Update,
@@ -232,6 +234,11 @@ impl Plugin for VoxelPlayerPlugin {
             .add_systems(
                 Update,
                 (
+                    // Both slot grids and the pointer must see the same newly sampled column.
+                    hud::InventoryTint::track
+                        .after(voxel_world::StreamingSet::Apply)
+                        .before(InventorySlot::refresh)
+                        .before(CarriedPreview::refresh),
                     InventoryHud::focus
                         .run_if(resource_changed::<InventoryMenu>),
                     InventorySlot::refresh,

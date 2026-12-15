@@ -1,10 +1,10 @@
 {
   "variants": {
     "frosted=false": {
-      "model": "horizon:block/canopy"
+      "model": "horizon:block/redwood_leaves"
     },
     "frosted=true": {
-      "model": "horizon:block/snowy_canopy"
+      "model": "horizon:block/frosted_redwood_leaves"
     }
   }
 }

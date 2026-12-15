@@ -11,6 +11,7 @@ mod hardness;
 mod id;
 mod item;
 mod paint;
+mod placement;
 pub mod plant;
 mod registry;
 mod resolve;
@@ -31,6 +32,7 @@ pub use item::{
     DisplayHand, DisplayTransform, DisplayView, ItemDisplay, ItemModel,
 };
 pub use paint::{FacePaint, Paint, PaintPalette};
+pub use placement::SpriteFacing;
 pub use registry::{BlockDef, BlockRegistry, EmissionTable};
 pub use resolve::{ItemShape, ModelResolver};
 pub use schema::{
@@ -39,10 +41,10 @@ pub use schema::{
     EmissionMeta, FaceFile, FluidFile, FromJson, FuelFile, FuelMapFile,
     IngredientFile, ItemDataFile, Layer, LightEmission, McMeta, ModelFile,
     PlantModel, PlantVariants, RecipeFile, RecipeResultFile, RotationFile,
-    SmeltingResultFile, TagEntry, TagFile, ToolFile, TransformFile,
+    SmeltingResultFile, StateDrop, TagEntry, TagFile, ToolFile, TransformFile,
     VariantModel, VariantValue, ViewMedium,
 };
-pub use state::{BakedFace, BlockState, SupportType, TileKey};
+pub use state::{BakedFace, BlockState, PlantVoxel, SupportType, TileKey};
 pub use tags::{TagExpander, TagId};
 pub use texture::{TextureRef, TextureTable};
 pub use voxel_core::{LocationError, ResourceLocation};

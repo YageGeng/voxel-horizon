@@ -15,7 +15,26 @@ fn roundtrip<T: WireMessage + std::fmt::Debug + PartialEq>(message: T) {
     );
 }
 
-/// Exercises every v2 message and rejection reason.
+/// A v17 peer has no overlay write. Reject its greeting before payload decoding.
+#[test]
+fn overlay_protocol_requires_version_eighteen() {
+    assert_eq!(PROTOCOL_VERSION, 18);
+    let hello = ControlC2S::Hello {
+        content_digest: ContentDigest([0; 32]),
+        player_id: PlayerId::local(),
+        display_name: "Visitor".into(),
+        view_radius: 4,
+    };
+    let mut frame = encode_frame(&hello).expect("greeting");
+    assert_eq!(decode_frame::<ControlC2S>(&frame).unwrap(), hello);
+    *frame.get_mut(4).expect("one-byte envelope version") = 17;
+    assert!(matches!(
+        decode_frame::<ControlC2S>(&frame),
+        Err(ProtocolError::VersionMismatch(17))
+    ));
+}
+
+/// Exercises every message and rejection reason.
 #[test]
 fn messages_roundtrip() {
     let id = PlayerId::local();
@@ -312,6 +331,13 @@ fn messages_roundtrip() {
             .edits(vec![
                 (700, voxel_chunk::CellEdit::Set(voxel_block::BlockId(256))),
                 (701, voxel_chunk::CellEdit::RemoveOverlay),
+                // Protocol 18 can also restore a cover without transmitting another water state.
+                (
+                    702,
+                    voxel_chunk::CellEdit::SetOverlay(voxel_block::BlockId(
+                        301,
+                    )),
+                ),
             ])
             .build(),
     ));

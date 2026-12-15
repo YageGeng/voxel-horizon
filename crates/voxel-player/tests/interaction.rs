@@ -216,6 +216,41 @@ fn chest_opens_regardless_of_hands() {
     assert_eq!(gesture(&app), Some((Gesture::Interact, Hand::Main)));
 }
 
+/// A real side click must use the hit's local height rather than always placing the lower half.
+#[test]
+fn slab_side_click_tracks_the_hit_half() {
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    common::load_floor(&mut app);
+    let target = IVec3::new(2, 1, 2);
+    let cell = target + IVec3::X;
+    let stone = common::id(&app, "stone");
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(target, stone).unwrap();
+        })
+        .unwrap();
+    standing(&mut app, Vec3::new(5.5, 0., 2.5));
+    for (y, half) in [(0.76, "top"), (0.24, "bottom")] {
+        equip(&mut app, "stone_slab");
+        common::look_at(&mut app, target.as_vec3() + Vec3::new(1., y, 0.5));
+        app.update();
+        let hit = app.world().resource::<Target>().0.unwrap();
+        assert_eq!(hit.face, voxel_block::Face::East);
+        assert!((hit.point.y - 1. - y).abs() < 0.001);
+        click(&mut app, MouseButton::Right);
+        let id = block(&mut app, cell).expect("loaded");
+        let blocks = &app.world().resource::<voxel_assets::Blocks>().0;
+        assert_eq!(blocks.property(id, "half"), Some(half));
+        assert!(common::inventory(&app).stack(0).is_none());
+        app.world_mut()
+            .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+                world.set_block(cell, BlockId::AIR).unwrap();
+            })
+            .unwrap();
+    }
+}
+
+/// Axis selection follows the model's contacted end.
 #[test]
 fn placing_log_on_east_face_sets_axis_x() {
     let mut app = common::player_app(true);
@@ -302,12 +337,191 @@ fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
     (app, cell)
 }
 
-/// Blocks replace members of `horizon:replaceable`, such as water.
+/// A legacy pack's replaceable-water tag cannot grant a log the ability to displace water.
 #[test]
-fn placement_replaces_only_tagged_blocks() {
+fn waterlogging_requires_a_marker_even_with_the_legacy_replaceable_tag() {
     let (app, cell) = place_into("water", "log");
-    let registry = &app.world().resource::<voxel_assets::Blocks>().0;
-    assert_eq!(registry.block_of(cell).name.to_string(), "horizon:log");
+    assert_eq!(cell, common::id(&app, "water"));
+    assert_eq!(
+        common::inventory(&app).stack(0),
+        Some(ItemStack::new(common::item(&app, "log"), 1))
+    );
+}
+
+/// Exercise the complete right-click path through non-selectable water. Unmarked
+/// solids, side-mounted blocks and land plants leave both planes and the stack untouched.
+#[test]
+fn only_marked_species_can_be_placed_in_a_water_cell() {
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    common::load_floor(&mut app);
+    standing(&mut app, Vec3::new(5.5, 0., 2.5));
+    let cell = IVec3::new(3, 0, 2);
+    let water = app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .state_by_name("water[level=3]")
+        .unwrap();
+    app.world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(cell, water).unwrap();
+        })
+        .unwrap();
+    common::look_at(&mut app, cell.as_vec3() + Vec3::new(0.5, 0., 0.5));
+    app.update();
+    assert_eq!(
+        app.world().resource::<Target>().0.unwrap().cell,
+        cell - IVec3::Y
+    );
+    for name in [
+        "stone",
+        "oak_wood",
+        "stone_slab",
+        "oak_fence",
+        "torch",
+        "fern",
+        "veloren_flora/pinkflower",
+        "veloren_flora/seagrass",
+    ] {
+        let held = common::item(&app, name);
+        let stack = ItemStack::new(held, 2);
+        common::inventory_mut(&mut app).slots =
+            [(0, stack)].into_iter().collect();
+        click(&mut app, MouseButton::Right);
+        let cover = app
+            .world_mut()
+            .run_system_once(move |world: VoxelReader<'_, '_>| {
+                world.view().overlay(cell)
+            })
+            .unwrap();
+        assert_eq!(block(&mut app, cell), Some(water));
+        if name.ends_with("/seagrass") {
+            let planted = app
+                .world()
+                .resource::<voxel_assets::Blocks>()
+                .0
+                .state_by_name("veloren_flora[source_sprite=Seagrass]")
+                .unwrap();
+            assert_eq!(cover, Some(planted));
+            click(&mut app, MouseButton::Right);
+            assert_eq!(
+                common::inventory(&app).stack(0),
+                Some(ItemStack::new(held, 1))
+            );
+        } else {
+            assert!(cover.is_none(), "{name}");
+            assert_eq!(common::inventory(&app).stack(0), Some(stack), "{name}");
+        }
+    }
+}
+
+/// Aim through the lower part of a real seagrass specimen towards its supporting floor.
+fn submerged_seagrass() -> (App, IVec3, BlockId, BlockId) {
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    common::load_floor(&mut app);
+    standing(&mut app, Vec3::new(5.5, 0., 2.5));
+    let cell = IVec3::new(3, 0, 2);
+    let blocks = &app.world().resource::<voxel_assets::Blocks>().0;
+    let water = blocks
+        .state_by_name("water[level=3]")
+        .expect("flowing water");
+    let plant = blocks
+        .state_by_name("veloren_flora[source_sprite=Seagrass]")
+        .expect("shipped seagrass");
+    let sand = common::id(&app, "sand");
+    app.world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            // Sand gives the next ray a target with a measurable, non-zero mining time.
+            terrain.set_block(cell - IVec3::Y, sand).expect("sand bed");
+            terrain.set_block(cell, water).expect("water column");
+            terrain.plant_overlay(cell, plant).expect("submerged plant");
+        })
+        .expect("install underwater fixture");
+    common::look_at(&mut app, Vec3::new(3.5, 0.2, 2.5));
+    app.update();
+    (app, cell, water, plant)
+}
+
+/// Picking must stop at the submerged plant, then reach the intact floor after one harvest.
+#[test]
+fn submerged_plant_is_picked_and_mined_without_draining_its_cell() {
+    use voxel_world::DroppedItem;
+    let (mut app, cell, water, _) = submerged_seagrass();
+    let floor = cell - IVec3::Y;
+    let sand = common::id(&app, "sand");
+    let item = common::item(&app, "veloren_flora/seagrass");
+    let hit = app.world().resource::<Target>().0.expect("plant in reach");
+    assert_eq!(hit.cell, cell);
+    assert!(hit.point.y > 0.);
+    click(&mut app, MouseButton::Left);
+    assert_eq!(app.world().resource::<Target>().0.unwrap().cell, floor);
+    assert_eq!(block(&mut app, cell), Some(water));
+    assert_eq!(block(&mut app, floor), Some(sand));
+    let world = app.world_mut();
+    let cover = world
+        .run_system_once(move |r: VoxelReader<'_, '_>| r.view().overlay(cell))
+        .unwrap();
+    assert_eq!(cover, None);
+    let drop = world
+        .query::<&DroppedItem>()
+        .single(world)
+        .expect("one drop");
+    assert_eq!(drop.stack(), ItemStack::new(item, 1));
+}
+
+/// A held press follows the next visible shape using that target's own break time.
+#[test]
+fn submerged_harvest_follows_the_next_target_while_held() {
+    let (mut app, cell, water, _) = submerged_seagrass();
+    let floor = cell - IVec3::Y;
+    let sand = common::id(&app, "sand");
+    left(&mut app, ButtonState::Pressed);
+    app.update();
+    // Drawing happens after the edit. This frame must not outline a freshly removed specimen.
+    assert_ne!(
+        app.world().resource::<Target>().0.map(|hit| hit.cell),
+        Some(cell)
+    );
+    app.update();
+    assert_eq!(app.world().resource::<Target>().0.unwrap().cell, floor);
+    assert_eq!(block(&mut app, floor), Some(sand));
+    for _ in 0..10 {
+        app.update();
+    }
+    left(&mut app, ButtonState::Released);
+    app.update();
+    assert_eq!(block(&mut app, floor), Some(BlockId::AIR));
+    assert_eq!(block(&mut app, cell), Some(water));
+}
+
+/// A network client sends the species as the expected state and waits for the server's removal.
+#[test]
+fn submerged_mining_intents_name_the_plant_and_leave_the_mirror_untouched() {
+    use voxel_player::RemoteBlockAction;
+    let (mut app, cell, water, plant) = submerged_seagrass();
+    app.insert_resource(voxel_world::RemoteWorld);
+    click(&mut app, MouseButton::Left);
+    let actions: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<RemoteBlockAction>>()
+        .drain()
+        .collect();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [
+                RemoteBlockAction::StartMining { cell: start, expected: first, slot: 0 },
+                RemoteBlockAction::FinishMining { cell: end, expected: last },
+            ] if *start == cell && *end == cell && *first == plant && *last == plant
+        ),
+        "{actions:?}"
+    );
+    assert_eq!(block(&mut app, cell), Some(water));
+    let cover = app
+        .world_mut()
+        .run_system_once(move |r: VoxelReader<'_, '_>| r.view().overlay(cell))
+        .unwrap();
+    assert_eq!(cover, Some(plant));
 }
 
 /// A direct hit replaces each selectable ground cover in place using the clicked face.

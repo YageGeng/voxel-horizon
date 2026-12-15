@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "axis=y": {
+      "model": "horizon:block/bark"
+    },
+    "axis=x": {
+      "model": "horizon:block/bark",
+      "x": 90,
+      "y": 90
+    },
+    "axis=z": {
+      "model": "horizon:block/bark",
+      "x": 90
+    }
+  }
+}

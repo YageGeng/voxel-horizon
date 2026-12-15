@@ -204,7 +204,7 @@ fn grass_shadow_is_porous_even_outside_the_camera_frustum() {
     });
 }
 
-/// Switching only the biome palette should recolor live foliage, never the pink petals.
+/// The ordinary path recolours live foliage only. Classic keeps fixed atlas RGB.
 #[test]
 #[ignore = "requires a GPU adapter for offscreen readback"]
 fn plant_foliage_uses_the_root_biome() {
@@ -213,6 +213,10 @@ fn plant_foliage_uses_the_root_biome() {
     use voxel_render::{BiomeMap, BiomeWindow};
     let mut scene = Scene::new(&[View::Dry], UVec2::splat(144));
     scene.clear_fixture();
+    // The synthetic scene has no ambient lighting. Aim the physical sun at
+    // the top faces so both pipelines measure pigment rather than a silhouette.
+    scene.aim_sun(Vec3::NEG_Y, Vec3::NEG_Z);
+    scene.cast_shadows(false);
     scene.place_views(
         Transform::from_xyz(0.5, 2., 0.5).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
     );
@@ -240,41 +244,65 @@ fn plant_foliage_uses_the_root_biome() {
         "PinkFlower",
     ] {
         let plant = scene.plant(kind);
-        let mut first = None;
-        for rgb in [[224, 32, 16], [16, 224, 32]] {
-            map.set_palette(
-                &mut scene.app.world_mut().resource_mut::<Assets<Image>>(),
-                |_| Some([rgb, [0, 0, 255], [0, 0, 255]]),
-            );
-            scene.readback("palette", |_, image| {
-                let data = image.data.as_ref().unwrap();
-                let Some(reference): Option<&Vec<u8>> = first.as_ref() else {
-                    first = Some(data.clone());
-                    return;
-                };
-                let changed = data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(reference.as_chunks::<4>().0)
-                    .filter(|(a, b)| a != b)
-                    .count();
-                assert!(changed > 100, "{kind} changed only {changed} pixels");
-                if kind == "PinkFlower" {
-                    let pink = data
+        // The common fixture uses classic lighting. Explicitly exercise both
+        // specializations so fixed RGB cannot accidentally disable local pigments.
+        for classic in [false, true] {
+            let world = scene.app.world_mut();
+            let handle = world.resource::<VoxelMaterials>().plants.clone();
+            world
+                .resource_mut::<Assets<VoxelMaterial>>()
+                .get_mut(&handle)
+                .unwrap()
+                .extension
+                .features
+                .classic = classic;
+            let mut first = None;
+            for rgb in [[224, 32, 16], [16, 224, 32]] {
+                map.set_palette(
+                    &mut scene.app.world_mut().resource_mut::<Assets<Image>>(),
+                    |_| Some([rgb, [0, 0, 255], [0, 0, 255]]),
+                );
+                scene.readback("palette", |_, image| {
+                    let data = image.data.as_ref().unwrap();
+                    let Some(reference): Option<&Vec<u8>> = first.as_ref()
+                    else {
+                        first = Some(data.clone());
+                        return;
+                    };
+                    let changed = data
                         .as_chunks::<4>()
                         .0
                         .iter()
                         .zip(reference.as_chunks::<4>().0)
-                        .filter(|(a, b)| {
-                            a == b
-                                && a[0] > a[1].saturating_add(30)
-                                && a[2] > a[1]
-                        })
+                        .filter(|(a, b)| a != b)
                         .count();
-                    assert!(pink > 60, "{pink} preserved petals");
-                }
-            });
+                    if classic {
+                        assert_eq!(
+                            changed, 0,
+                            "{kind} classic must keep its original pigment"
+                        );
+                    } else {
+                        assert!(
+                            changed > 100,
+                            "{kind} changed only {changed} pixels"
+                        );
+                    }
+                    if kind == "PinkFlower" {
+                        let pink = data
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(reference.as_chunks::<4>().0)
+                            .filter(|(a, b)| {
+                                a == b
+                                    && a[0] > a[1].saturating_add(30)
+                                    && a[2] > a[1]
+                            })
+                            .count();
+                        assert!(pink > 60, "{pink} preserved petals");
+                    }
+                });
+            }
         }
         scene.app.world_mut().despawn(plant);
     }

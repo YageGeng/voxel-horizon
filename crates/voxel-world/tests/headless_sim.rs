@@ -738,6 +738,308 @@ fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
     assert_eq!(dropped(world, item), 4);
 }
 
+/// Seams and arbitrary transaction order cannot turn a snowy harvest back into a summer item.
+#[test]
+fn removing_snow_captures_the_plant_before_either_chunk_changes() {
+    use voxel_world::ReadVoxels;
+    let mut app = headless_app();
+    let floor = IVec3::new(-1, 223, -1);
+    let plant = floor + IVec3::Y;
+    let positions = [floor, plant].map(|p| ChunkPos::from_world(p).0);
+    app.world_mut().spawn((
+        StreamingAnchor,
+        Transform::from_translation(floor.as_vec3()),
+    ));
+    await_chunks(&mut app, &positions);
+    let world = app.world_mut();
+    let blocks = &world.resource::<Blocks>().0;
+    let snow = blocks.state_by_name("veloren_snow").unwrap();
+    let flower = blocks
+        .state_by_name("veloren_flora[source_sprite=RedFlower]")
+        .unwrap();
+    let items = &world.resource::<voxel_assets::Items>().0;
+    let summer = items.block_drop(flower).unwrap();
+    let winter = items
+        .by_name(&"horizon:veloren_flora/redflower/snow".parse().unwrap())
+        .unwrap();
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            terrain.set_block(floor, snow).unwrap();
+            terrain.set_block(plant, flower).unwrap();
+            assert_eq!(
+                terrain.registry().property(
+                    terrain.view().harvest_state(plant, flower),
+                    "season"
+                ),
+                Some("snow")
+            );
+            terrain.set_block(floor, BlockId::AIR).unwrap();
+            assert_eq!(terrain.block(plant), Some(BlockId::AIR));
+        })
+        .unwrap();
+    assert_eq!(dropped(world, winter), 1);
+    assert_eq!(dropped(world, summer), 0);
+}
+
+/// Covers mutate only their sparse plane, including at a chunk border and on a non-source level.
+#[test]
+fn underwater_placement_preserves_water_ticks_and_replays_atomically() {
+    use voxel_chunk::Chunk;
+    use voxel_world::{EditError, FluidTicks, ReadVoxels, RemoteChunks};
+    let mut app = headless_app();
+    let cell = IVec3::new(-32, 240, 2);
+    let (pos, local) = ChunkPos::from_world(cell);
+    app.world_mut()
+        .spawn((StreamingAnchor, Transform::from_translation(cell.as_vec3())));
+    await_chunks(&mut app, &[pos]);
+    let world = app.world_mut();
+    let blocks = world.resource::<Blocks>().clone();
+    let species = |name: &str| {
+        blocks
+            .0
+            .state_by_name(&format!("veloren_flora[source_sprite={name}]"))
+            .unwrap()
+    };
+    let seagrass = species("Seagrass");
+    let flower = species("PinkFlower");
+    for name in [
+        "GrassBlue",
+        "Reed",
+        "SeaweedTemperate",
+        "SeaweedTropical",
+        "GiantKelp",
+        "BullKelp",
+        "WavyAlgae",
+        "SeaGrapes",
+        "Seagrass",
+        "StonyCoral",
+        "SoftCoral",
+        "MermaidsFan",
+        "SeaAnemone",
+    ] {
+        assert!(blocks.0.waterloggable(species(name)), "{name}");
+    }
+    assert!(!blocks.0.waterloggable(flower));
+    let stone = blocks.0.state_by_name("stone").unwrap();
+    let water = blocks.0.state_by_name("water[level=3]").unwrap();
+    let entity = world.resource::<ChunkMap>().0[&pos];
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    chunk.set(local, water);
+    world.get_mut::<ChunkData>(entity).unwrap().0 = Arc::new(chunk);
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(
+                terrain.plant_overlay(cell, seagrass),
+                Err(EditError::Unsupported(cell))
+            );
+        })
+        .unwrap();
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    chunk.set(local, water);
+    chunk.set(ChunkPos::from_world(cell - IVec3::Y).1, stone);
+    let initial = Arc::new(chunk);
+    world.get_mut::<ChunkData>(entity).unwrap().0 = Arc::clone(&initial);
+    let mut edits = world
+        .resource::<Messages<ChunkEdited>>()
+        .get_cursor_current();
+    assert!(!world.resource::<FluidTicks>().pending_near(cell, 0));
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(
+                terrain.plant_overlay(cell, flower),
+                Err(EditError::InvalidOverlay(cell))
+            );
+            terrain.plant_overlay(cell, seagrass).unwrap();
+            assert_eq!(
+                terrain.plant_overlay(cell, seagrass),
+                Err(EditError::InvalidOverlay(cell))
+            );
+            assert_eq!(terrain.block(cell), Some(water));
+            assert_eq!(terrain.view().overlay(cell), Some(seagrass));
+        })
+        .unwrap();
+    assert!(!world.resource::<FluidTicks>().pending_near(cell, 0));
+    let journal = edits
+        .read(world.resource::<Messages<ChunkEdited>>())
+        .collect::<Vec<_>>();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0].edits, [(local, CellEdit::SetOverlay(seagrass))]);
+    let mut peer = World::new();
+    peer.init_resource::<ChunkMap>();
+    peer.insert_resource(blocks);
+    let index = local.index() as u16;
+    let mut remote = RemoteChunks(&mut peer);
+    remote.install_snapshot(pos, ChunkRevision(0), initial);
+    let bad = [
+        (0, CellEdit::Set(stone)),
+        (index, CellEdit::SetOverlay(flower)),
+    ];
+    assert!(!remote.apply_delta(pos, ChunkRevision(0), ChunkRevision(1), &bad));
+    // A duplicate local index cannot turn a single validated water host into stone.
+    let duplicate = [
+        (index, CellEdit::Set(stone)),
+        (index, CellEdit::SetOverlay(seagrass)),
+    ];
+    assert!(!remote.apply_delta(
+        pos,
+        ChunkRevision(0),
+        ChunkRevision(1),
+        &duplicate
+    ));
+    let change = [(index, CellEdit::SetOverlay(seagrass))];
+    assert!(remote.apply_delta(
+        pos,
+        ChunkRevision(0),
+        ChunkRevision(1),
+        &change
+    ));
+    assert!(!remote.apply_delta(
+        pos,
+        ChunkRevision(0),
+        ChunkRevision(1),
+        &change
+    ));
+    let mirrored = peer.resource::<ChunkMap>().0[&pos];
+    assert_eq!(
+        peer.get::<ChunkData>(mirrored).unwrap().0,
+        world.get::<ChunkData>(entity).unwrap().0
+    );
+
+    // Harvest the planted cover across the same seam. Stale requests must not
+    // publish a second revision, schedule water, or remove the substrate.
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(terrain.mine_block(cell, water).unwrap(), None);
+            assert_eq!(terrain.mine_block(cell, flower).unwrap(), None);
+            assert_eq!(
+                terrain.mine_block(cell, seagrass).unwrap(),
+                Some(seagrass)
+            );
+            assert_eq!(terrain.mine_block(cell, seagrass).unwrap(), None);
+            assert_eq!(terrain.block(cell), Some(water));
+            assert_eq!(terrain.block(cell - IVec3::Y), Some(stone));
+            assert_eq!(terrain.view().overlay(cell), None);
+        })
+        .unwrap();
+    assert!(!world.resource::<FluidTicks>().pending_near(cell, 0));
+    let mut removals = edits.read(world.resource::<Messages<ChunkEdited>>());
+    assert_eq!(
+        removals.next().unwrap().edits,
+        [(local, CellEdit::RemoveOverlay)]
+    );
+    assert!(removals.next().is_none());
+    assert!(RemoteChunks(&mut peer).apply_delta(
+        pos,
+        ChunkRevision(1),
+        ChunkRevision(2),
+        &[(index, CellEdit::RemoveOverlay)]
+    ));
+    assert_eq!(
+        peer.get::<ChunkData>(mirrored).unwrap().0,
+        world.get::<ChunkData>(entity).unwrap().0
+    );
+}
+
+/// Snapshot rows that the mesher skips must neither mask a solid block nor make water pickable.
+#[test]
+fn hidden_snapshot_overlays_do_not_replace_the_visible_target() {
+    use voxel_chunk::Chunk;
+    use voxel_physics::{Ray, VoxelCollider};
+    use voxel_world::{ReadVoxels, RemoteChunks};
+    let mut app = headless_app();
+    let world = app.world_mut();
+    let blocks = &world.resource::<Blocks>().0;
+    let stone = blocks.state_by_name("stone").unwrap();
+    let water = blocks.state_by_name("water").unwrap();
+    let grass = blocks
+        .state_by_name("veloren_flora[source_sprite=Seagrass]")
+        .unwrap();
+    let cell = IVec3::new(5, 240, 4);
+    let (pos, local) = ChunkPos::from_world(cell);
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    let next = ChunkPos::from_world(cell + IVec3::X).1;
+    chunk.set(local, stone);
+    chunk.set(next, water);
+    // A full baseline can contain legacy rows that ordinary placement would reject.
+    let rows = [(local, grass), (next, stone)].into_iter().collect();
+    RemoteChunks(world).install_snapshot(
+        pos,
+        ChunkRevision(1),
+        Arc::new(chunk.with_overlays(rows)),
+    );
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            let view = terrain.view();
+            let ray = Ray {
+                origin: cell.as_vec3() + Vec3::new(0.5, 2., 0.5),
+                dir: Vec3::NEG_Y,
+            };
+            let hit = VoxelCollider::new(&view).raycast(ray, 4.).unwrap();
+            assert_eq!(view.target_state(hit.cell), Some(stone));
+            assert_eq!(hit.point, cell.as_vec3() + Vec3::new(0.5, 1., 0.5));
+            assert_eq!(view.target_state(cell + IVec3::X), None);
+            assert_eq!(terrain.mine_block(cell, grass).unwrap(), None);
+            assert_eq!(
+                terrain.mine_block(cell + IVec3::X, stone).unwrap(),
+                None
+            );
+        })
+        .unwrap();
+}
+
+/// Underwater sprites must have the same picking bounds as their dry pose, without adding collision.
+#[test]
+fn underwater_selection_respects_the_specimen_and_passes_through_open_water() {
+    use voxel_physics::{Ray, SolidQuery, VoxelCollider};
+    use voxel_world::ReadVoxels;
+    let mut app = headless_app();
+    let cell = IVec3::new(-32, 224, 2);
+    let (pos, _) = ChunkPos::from_world(cell);
+    app.world_mut()
+        .spawn((StreamingAnchor, Transform::from_translation(cell.as_vec3())));
+    await_chunks(&mut app, &[pos, ChunkPos(pos.0 - IVec3::Y)]);
+    app.world_mut()
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            let water =
+                terrain.registry().state_by_name("water[level=3]").unwrap();
+            let bed = terrain.registry().state_by_name("sand").unwrap();
+            terrain.set_block(cell - IVec3::Y, bed).unwrap();
+            terrain.set_block(cell + IVec3::Y, water).unwrap();
+            let ray = Ray {
+                origin: cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5),
+                dir: Vec3::NEG_Y,
+            };
+            for name in ["reed", "veloren_flora[source_sprite=Seagrass]"] {
+                let plant = terrain.registry().state_by_name(name).unwrap();
+                terrain.set_block(cell, plant).unwrap();
+                let dry = terrain.view().selection_boxes(cell).to_vec();
+                assert!(!dry.is_empty(), "{name}");
+                terrain.set_block(cell, water).unwrap();
+                let open = VoxelCollider::new(&terrain.view())
+                    .raycast(ray, 4.)
+                    .unwrap();
+                assert_eq!(open.cell, cell - IVec3::Y);
+                terrain.plant_overlay(cell, plant).unwrap();
+                let view = terrain.view();
+                assert_eq!(view.selection_boxes(cell), dry, "{name}");
+                assert!(view.collision_boxes(cell).is_empty());
+                let hit = VoxelCollider::new(&view).raycast(ray, 4.).unwrap();
+                assert_eq!(hit.cell, cell);
+                assert!(hit.point.y > cell.y as f32);
+            }
+            // This corner lies inside the occupied cell but outside the seagrass model.
+            let beside = Ray {
+                origin: cell.as_vec3() + Vec3::new(0.95, 1.5, 0.05),
+                dir: Vec3::NEG_Y,
+            };
+            let floor = VoxelCollider::new(&terrain.view())
+                .raycast(beside, 4.)
+                .unwrap();
+            assert_eq!(floor.cell, cell - IVec3::Y);
+        })
+        .unwrap();
+}
+
 /// A single edit can break support on opposite sides. Only the aquatic sprite
 /// detaches from its water cell, including on the mirror replaying the delta.
 #[test]

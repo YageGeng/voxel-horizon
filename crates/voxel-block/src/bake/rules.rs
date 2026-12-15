@@ -4,6 +4,7 @@ use serde_json::Value;
 use typed_builder::TypedBuilder;
 
 use super::{BlockBaker, FaceQuad, ModelGeometry, SurfaceRect};
+use crate::placement::PlacedForm;
 use crate::state::{ModelChoice, ModelPart, StateModel};
 use crate::{
     Aabb, BakedFace, BlockDef, BlockState, PlantModel, PlantVariants,
@@ -76,6 +77,86 @@ impl LoweredPart {
 }
 
 impl BlockBaker<'_> {
+    /// Append rotations and fixed seasons only for species that declare them. The
+    /// original state order is significant to terrain generation and old save names.
+    pub(super) fn placement_forms(
+        &self,
+    ) -> Result<Vec<(usize, PlacedForm)>, RegistryError> {
+        let mut forms = Vec::new();
+        let facing = self.data.behaviors.as_ref().map(|b| &b.sprite_facing);
+        let sprites = self
+            .data
+            .properties
+            .get("source_sprite")
+            .filter(|_| self.data.properties.len() == 1);
+        if let Some(orientations) = facing {
+            for name in orientations.keys() {
+                if !sprites.is_some_and(|list| list.contains(name))
+                    || self.states.plants.contains_key(name)
+                {
+                    return Err(self.bad_rule(
+                        name,
+                        "sprite_facing requires an existing furnishing",
+                    ));
+                }
+            }
+        }
+        let sources = sprites
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .chain(self.data.properties.is_empty().then_some(""));
+        for (offset, species) in sources.enumerate() {
+            if let Some(&front) =
+                facing.and_then(|entries| entries.get(species))
+            {
+                forms.extend(
+                    crate::Face::HORIZONTAL
+                        .map(|dir| (offset, PlacedForm::Facing(dir, front))),
+                );
+            } else if self
+                .states
+                .plants
+                .get(species)
+                .is_some_and(|plant| plant.snow.is_some())
+            {
+                forms.extend(
+                    [false, true]
+                        .map(|snow| (offset, PlacedForm::Season(snow))),
+                );
+            }
+        }
+        Ok(forms)
+    }
+
+    /// Reuse the model baker so collision, outline, face culling and UVs rotate together.
+    fn rotated_sprite(
+        &mut self,
+        species: &str,
+        degrees: u16,
+    ) -> Result<Rule, RegistryError> {
+        let key = format!("source_sprite={species}");
+        let raw = self
+            .states
+            .variants
+            .as_ref()
+            .and_then(|variants| variants.get(&key))
+            .ok_or_else(|| {
+                self.bad_rule(&key, "directional sprite needs an exact model")
+            })?;
+        let mut value = VariantValue::try_from(raw)
+            .map_err(|err| self.bad_rule(&key, err))?;
+        let models = match &mut value {
+            VariantValue::One(model) => std::slice::from_mut(model),
+            VariantValue::Weighted(models) => models.as_mut_slice(),
+        };
+        for model in models {
+            self.quarter(model.y)?;
+            model.y = (model.y + degrees) % 360;
+        }
+        self.bake_rule(0, &key, Condition::All(Vec::new()), value)
+    }
+
     /// Resolve the atlas once and reject a typo before it can silently select an item icon.
     fn validate_plants(&self, def: &BlockDef) -> Result<(), RegistryError> {
         for (name, spec) in &self.states.plants {
@@ -117,15 +198,22 @@ impl BlockBaker<'_> {
         &self,
         state: &mut BlockState,
         values: &[(&str, &str)],
+        form: Option<PlacedForm>,
     ) -> Result<(), RegistryError> {
         let key = match values {
             [] => "",
             [("source_sprite", name)] => *name,
             _ => return Ok(()),
         };
-        let Some(&model) = self.states.plants.get(key) else {
+        let Some(mut model) = self.states.plants.get(key).copied() else {
             return Ok(());
         };
+        // Naturally generated roots still consult the support. A harvested
+        // season fixes only the row range, never the individual pose.
+        if let Some(PlacedForm::Season(snow)) = form {
+            model.normal = model.variants(|| snow);
+            model.snow = None;
+        }
         let resolve = |set: PlantVariants| {
             set.envelope(self.plant_shapes).map_err(|rows| {
                 RegistryError::MissingPlantRows {
@@ -165,7 +253,19 @@ impl BlockBaker<'_> {
         let mut states = Vec::with_capacity(usize::from(def.state_count));
         for offset in 0..usize::from(def.state_count) {
             let values: Vec<_> = def.state_values(offset).collect();
-            let matching: Vec<_> = rules
+            let (base, form) = def.state_parts(offset);
+            // Match the source species once and bake the requested local quarter turn.
+            let rotated = if let (Some(turn), [("source_sprite", species)]) =
+                (form.and_then(PlacedForm::rotation), values.as_slice())
+            {
+                Some(self.rotated_sprite(species, turn)?)
+            } else {
+                None
+            };
+            let candidates = rotated
+                .as_ref()
+                .map_or(rules.as_slice(), std::slice::from_ref);
+            let matching: Vec<_> = candidates
                 .iter()
                 .filter(|rule| rule.when.matches(&values))
                 .take(if multipart { usize::MAX } else { 1 })
@@ -198,7 +298,7 @@ impl BlockBaker<'_> {
                 .fluid(fluid)
                 .build();
             if !self.states.plants.is_empty() {
-                self.bake_plant(&mut state, &values)?;
+                self.bake_plant(&mut state, &values, form)?;
             }
             state.faces =
                 StateModel::from_parts(matching.iter().map(|rule| &rule.part));
@@ -206,7 +306,7 @@ impl BlockBaker<'_> {
             // Biome-tinted materials use the separate renderer palette.
             if state.plant.is_none()
                 && let [("source_sprite", _)] = values.as_slice()
-                && let Some(&tint) = self.data.tints.get(offset)
+                && let Some(&tint) = self.data.tints.get(base)
                 && let StateModel::Fixed(faces) = &mut state.faces
             {
                 let paint = self.paints.intern(crate::Paint {

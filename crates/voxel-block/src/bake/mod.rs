@@ -122,6 +122,9 @@ impl RegistryBuilder<'_> {
                 properties.iter().fold(1usize, |product, (_, values)| {
                     product.saturating_mul(values.len().max(1))
                 });
+            // Append only authored, placeable species forms after the original generator states.
+            let forms = baker.placement_forms()?;
+            let count = count.saturating_add(forms.len());
             let total = states.len().saturating_add(count);
             if total > usize::from(u16::MAX) + 1 {
                 return Err(RegistryError::TooManyStates { count: total });
@@ -161,11 +164,15 @@ impl RegistryBuilder<'_> {
                 .hardness(data.hardness)
                 .requires_tool(data.requires_tool)
                 .drop(data.drop.clone())
+                // Keep state selectors for the item pass, including forward references.
+                .state_drops(data.state_drops.clone())
                 .name(id.clone())
                 .first_state(first_state)
                 .state_count(Self::fit_u16(count)?)
                 .properties(properties)
+                .forms(forms)
                 .cull_same(data.cull_same)
+                .biome_blend(data.biome_tint.filter(|_| data.biome_blend))
                 .view_medium(data.view_medium)
                 .exposed_height(1.0 - f32::from(data.surface_drop) / 16.0)
                 .flow_texture(baker.flow_texture()?)
@@ -194,6 +201,7 @@ impl RegistryBuilder<'_> {
             .by_name(by_name)
             // Resolve once so waterfall contact queries only read the tag's state bitset.
             .ice(tags.tag(&Self::ICE_TAG.parse().expect("valid built-in ice tag")))
+            .replaceable(tags.tag(&"horizon:replaceable".parse().expect("valid replacement tag")))
             .tags(tags)
             .paints(paints.into())
             .build();
@@ -510,8 +518,11 @@ impl FaceOwner for BlockBaker<'_> {
         self.paints.intern(crate::Paint {
             tint,
             shade: face.shade,
-            // Only faces that take a tint follow the biome, like the grass block's overlay.
-            biome: face.tint.and(self.data.biome_tint),
+            // Foliage slot one is the fixed snow cap, independent of the local leaf colour.
+            biome: match (face.tint, self.data.biome_tint) {
+                (None, _) | (Some(1), Some(crate::BiomeTint::Foliage)) => None,
+                (_, role) => role,
+            },
         })
     }
 

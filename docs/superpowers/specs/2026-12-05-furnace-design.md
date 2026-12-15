@@ -1,5 +1,7 @@
 # 熔炉与烧炼
 
+> 部分现行。烧炼与燃料规则仍有效，工具等级见 12-06 规格。带皮木入炉、炉口朝向和新放炉子熄灭校验见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。
+
 世界里能挖到铁矿石（掉粗铁）和煤，但粗铁现在没有任何用处。这一轮加上**原版的熔炉**：用燃料把原料一个个烧成产物，界面关着也继续烧。烧炼配方和燃料表都是数据文件。
 
 这一轮也是通用容器界面的第二次扩展：熔炉是第三个容器方块，带来两种新格子——只收燃料的燃料格、只能拿不能放的产物格，以及“按物品种类决定 Shift 点击去向”的规则。规则逐条对照了原版 1.21.11 的反编译源码（`AbstractFurnaceBlockEntity`、`AbstractFurnaceMenu`、`FurnaceFuelSlot`、`FurnaceResultSlot`、`FuelValues`、`AbstractCookingRecipe`、`AbstractFurnaceBlock`、`AbstractContainerMenu`、`Slot`）和 Mouse Tweaks 的源码（默认设置）。

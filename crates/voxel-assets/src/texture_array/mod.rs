@@ -235,6 +235,57 @@ impl TextureArrayBuilder {
         self.push(id, &image, None)
     }
 
+    /// Reuse one authored fallback only if it makes the entire pack fit.
+    /// Resolve aliases before baking models, mips, opacity and animation tables
+    /// so no consumer ever observes the old array indices.
+    pub(crate) fn share_stills_if_needed(
+        &mut self,
+        limit: u32,
+        fallback: &ResourceLocation,
+        optional: impl Iterator<Item = ResourceLocation>,
+    ) {
+        if self.layers.len() <= limit as usize {
+            return;
+        }
+        let still = |id: &ResourceLocation| {
+            let index = self.table.get(id)?.base_layer;
+            let layer = self.layers.get(usize::from(index))?;
+            (layer.animation[0] == 1 && layer.emission[0] == 0.)
+                .then_some(index)
+        };
+        let Some(shared) = still(fallback) else {
+            return;
+        };
+        let mut removed: Vec<_> = optional
+            .filter_map(|id| still(&id))
+            .filter(|&index| index != shared)
+            .collect();
+        removed.sort_unstable();
+        removed.dedup();
+        if self.layers.len() - removed.len() > limit as usize {
+            return;
+        }
+        tracing::warn!(
+            "texture array needs {} layers on a device limited to {}, sharing {} for {} optional textures",
+            self.layers.len(),
+            limit,
+            fallback,
+            removed.len()
+        );
+        // Only still images are removed, preserving consecutive animation frames.
+        for texture in self.table.values_mut() {
+            let mut index = texture.base_layer;
+            if removed.binary_search(&index).is_ok() {
+                index = shared;
+            }
+            texture.base_layer =
+                index - removed.partition_point(|&i| i < index) as u16;
+        }
+        for index in removed.into_iter().rev() {
+            self.layers.remove(usize::from(index));
+        }
+    }
+
     /// Builds the array image (with a full mip chain), the name table and
     /// the per-layer animation table.
     #[must_use]
@@ -419,6 +470,59 @@ mod tests {
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::all(),
         )
+    }
+
+    /// A small adapter can share the optional canopy while retaining both
+    /// sides of the old layer table and a contiguous animated strip.
+    #[test]
+    fn optional_stills_share_only_when_the_hardware_needs_it() {
+        let build = |limit, fallback| {
+            let mut array = TextureArrayBuilder::default();
+            for (i, name) in ["oak_leaves", "canopy", "turf", "pine_leaves"]
+                .into_iter()
+                .enumerate()
+            {
+                array.push(&id(name), &image(2, 2, i as u8), None).unwrap();
+            }
+            array
+                .push(&id("water"), &image(2, 4, 7), Some(&animated(3)))
+                .unwrap();
+            array
+                .push(&id("turf_top_tufts"), &image(2, 2, 9), None)
+                .unwrap();
+            array.share_stills_if_needed(
+                limit,
+                &id(fallback),
+                ["oak_leaves", "pine_leaves", "water", "missing"]
+                    .into_iter()
+                    .map(id),
+            );
+            array.finish()
+        };
+        let full = build(7, "canopy");
+        let reduced = build(5, "canopy");
+        let layer = |array: &TextureArray, name| {
+            array.table.get(&id(name)).unwrap().base_layer
+        };
+        for tree in ["oak_leaves", "pine_leaves"] {
+            assert_ne!(layer(&full, tree), layer(&full, "canopy"));
+            assert_eq!(layer(&reduced, tree), layer(&reduced, "canopy"));
+        }
+        reduced.check_layers(5).unwrap();
+        assert_eq!(layer(&reduced, "water"), 2);
+        assert_eq!(reduced.animations[2..4], [[2, 150]; 2]);
+        for name in ["canopy", "turf", "turf_top_tufts"] {
+            assert_eq!(
+                full.base_texels(layer(&full, name)),
+                reduced.base_texels(layer(&reduced, name)),
+            );
+        }
+        // An unusable fallback cannot hide a genuine pack size error.
+        for (limit, fallback) in [(4, "canopy"), (5, "missing"), (5, "water")] {
+            let oversized = build(limit, fallback);
+            assert_eq!(oversized.animations.len(), 7);
+            oversized.check_layers(limit).expect_err("required layers");
+        }
     }
 
     #[test]

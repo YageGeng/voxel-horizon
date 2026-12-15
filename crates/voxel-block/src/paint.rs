@@ -11,7 +11,7 @@ pub struct Paint {
     pub tint: [u8; 3],
     /// Whether the surface participates in directional lighting.
     pub shade: bool,
-    /// Biome color replacing `tint` on terrain; items keep `tint`.
+    /// Local biome role shared with item forms; `tint` supplies the fallback.
     pub biome: Option<crate::BiomeTint>,
 }
 

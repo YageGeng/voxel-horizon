@@ -41,7 +41,7 @@ pub struct ItemDef {
 pub struct BlockItem {
     /// Shared block kind, also used for orientation and support rules.
     pub kind: u16,
-    /// Only a distinct sprite species pins its exact state on placement.
+    /// An explicit material or sprite identity seeds placement before orientation.
     variant: Option<BlockId>,
 }
 
@@ -54,17 +54,27 @@ impl BlockItem {
         face: Face,
         look: Vec3,
     ) -> BlockId {
-        self.variant
-            .unwrap_or_else(|| blocks.placement_state(self.kind, face, look))
+        // Species select a starting state; they must still follow this click's orientation.
+        blocks.place_from(self.default_state(blocks), face, look, 0.5)
     }
 
     /// Prevents clients from substituting a different species of the same block kind.
     #[must_use]
     pub fn allows(self, blocks: &BlockRegistry, state: BlockId) -> bool {
-        self.variant.map_or_else(
-            || blocks.state(state).block == self.kind,
-            |id| id == state,
-        )
+        // Only orientation and the chosen summer pose may vary within an issued identity.
+        if blocks.state(state).block != self.kind {
+            return false;
+        }
+        match self.variant {
+            Some(id) => blocks.item_source(state) == id,
+            None => {
+                blocks.property(state, "axis") != Some("natural")
+                    && blocks.property(state, "frosted") != Some("true")
+                    && blocks.property(state, "season") != Some("snow")
+                    && blocks.property(state, "lit") != Some("true")
+                    && blocks.property(state, "open") != Some("true")
+            },
+        }
     }
 
     /// Resolves the state to sample for held light without applying a placement orientation.
@@ -220,9 +230,96 @@ impl ItemRegistry {
                 registry.push_block(blocks, block, name, display)?;
             }
         }
+        registry.register_snow_plants(blocks)?;
+        // Variant items are appended after all ordinary IDs, so a rule may also
+        // reference a block declared later (a natural log yields its bark block).
+        registry.register_state_drops(blocks, &poses)?;
         registry.share_block_models();
-        registry.resolve_drops(blocks)?;
         Ok(registry)
+    }
+
+    /// Issue a single snow item per seasonal plant, never one per atlas row or biome.
+    fn register_snow_plants(
+        &mut self,
+        blocks: &BlockRegistry,
+    ) -> Result<(), ContentError> {
+        for index in 0..self.defs.len() {
+            let Some(def) = self.defs.get(index) else {
+                continue;
+            };
+            let Some(mut block) = def.block else { continue };
+            let id = block.default_state(blocks);
+            if !blocks
+                .state(id)
+                .plant
+                .is_some_and(|plant| plant.snow.is_some())
+            {
+                continue;
+            }
+            let snow = blocks.harvest_state(id, || true);
+            block.variant = Some(snow);
+            let name = Self::sprite_name(&def.name, "snow")?;
+            self.push_block(blocks, block, name, def.model.display)?;
+        }
+        Ok(())
+    }
+
+    /// Validate exact selectors once and issue only explicitly placeable variants.
+    /// A canonical round trip rejects missing, extra and repeated property assignments.
+    fn register_state_drops(
+        &mut self,
+        blocks: &BlockRegistry,
+        poses: &impl BlockItemPoses,
+    ) -> Result<(), ContentError> {
+        let mut overrides = std::collections::BTreeMap::new();
+        for kind in (1..=u16::MAX).take(blocks.block_count().saturating_sub(1))
+        {
+            let def = blocks.block(kind);
+            for rule in &def.state_drops {
+                let name = format!("{}[{}]", def.name, rule.when);
+                let state = blocks
+                    .state_by_name(&name)
+                    .filter(|&id| blocks.state_name(id) == name)
+                    .ok_or_else(|| {
+                        ContentError::item(
+                            &def.name,
+                            format_args!("invalid exact drop selector {name}"),
+                        )
+                    })?;
+                if overrides.insert(state, &rule.item).is_some() {
+                    return Err(ContentError::item(
+                        &def.name,
+                        format_args!("duplicate drop selector {name}"),
+                    ));
+                }
+                if rule.placeable {
+                    let block = BlockItem {
+                        kind,
+                        variant: Some(state),
+                    };
+                    self.push_block(
+                        blocks,
+                        block,
+                        rule.item.clone(),
+                        poses.poses(&def.name)?,
+                    )?;
+                }
+            }
+        }
+        self.resolve_drops(blocks)?;
+        // Exact pre-break facts take precedence over species and block-wide conversions.
+        for (state, name) in overrides {
+            let item = self.by_name(name).ok_or_else(|| {
+                ContentError::item(
+                    &blocks.block_of(state).name,
+                    format_args!("state drops unknown item {name}"),
+                )
+            })?;
+            *self.drops.get_mut(usize::from(state.0)).ok_or_else(|| {
+                ContentError::item(name, "drop state outside registry")
+            })? = Some(item);
+        }
+        Ok(())
     }
 
     /// Name every sprite identically regardless of its order in the blockstate file.
@@ -242,6 +339,9 @@ impl ItemRegistry {
         let mut buckets: HashMap<_, Vec<(ItemModelId, Arc<ItemModel>)>> =
             HashMap::new();
         for def in self.defs.iter_mut().filter(|d| d.block.is_some()) {
+            // A previous client pass may have interned an identical fallback
+            // projection. Recompute IDs after installing the real volume faces.
+            def.model_id = ItemModelId(def.item.id());
             let faces = &def.model.faces;
             let key =
                 (faces.len(), faces.first().map(|f| (f.texture, f.paint)));
@@ -257,8 +357,35 @@ impl ItemRegistry {
         }
     }
 
+    /// Replace legacy crossed projections only on clients, after atlas validation.
+    /// Servers keep the same IDs and selection data without decoding any pixels.
+    #[cfg(feature = "client")]
+    pub(crate) fn install_plant_models(
+        &mut self,
+        blocks: &BlockRegistry,
+        mut bake: impl FnMut(
+            voxel_block::PlantModel,
+        )
+            -> Result<Vec<voxel_block::BakedFace>, ContentError>,
+    ) -> Result<(), ContentError> {
+        for def in &mut self.defs {
+            let Some(plant) = def.block.and_then(|block| {
+                blocks.state(block.default_state(blocks)).plant
+            }) else {
+                continue;
+            };
+            // Occupied voxel faces are opaque. Empty cells never reach the mesh or the shadow pass.
+            let model = Arc::make_mut(&mut def.model);
+            model.faces = bake(plant)?;
+            model.layer = voxel_block::Layer::Opaque;
+        }
+        // Shared atlas aliases can have identical geometry but different hand transforms.
+        self.share_block_models();
+        Ok(())
+    }
+
     /// Resolves names after every item is registered. Ordinary items cover a whole
-    /// range of orientations, sprite items cover one state, and explicit drops always win.
+    /// range of orientations and sprite items cover one state before exact overrides.
     fn resolve_drops(
         &mut self,
         blocks: &BlockRegistry,
@@ -289,6 +416,19 @@ impl ItemRegistry {
                 })?
                 .fill(Some(drop));
         }
+        // All rotated furnishings and explicitly placed summer plants collapse to
+        // their original species. Snow forms already have their own entry above.
+        for index in 1..drops.len() {
+            let id = BlockId(index as u16);
+            let source = blocks.item_source(id);
+            if source != id {
+                let original =
+                    drops.get(usize::from(source.0)).copied().flatten();
+                if let Some(slot) = drops.get_mut(index) {
+                    *slot = original;
+                }
+            }
+        }
         self.drops = drops;
         Ok(())
     }
@@ -302,14 +442,26 @@ impl ItemRegistry {
         name: ResourceLocation,
         display: ItemDisplay,
     ) -> Result<(), ContentError> {
-        let state = block.variant.map_or_else(
-            || blocks.item_model(block.kind),
-            |id| blocks.state(id),
-        );
+        // Furnace mouths and latches must be visible for both ordinary and decor models.
+        let state = blocks.item_model_at(block.default_state(blocks));
         let mut faces = Vec::new();
         state.for_each_face_group(IVec3::ZERO, |group| {
             faces.extend_from_slice(group)
         });
+        // Preview a still source at its exposed height. Keep the full top UVs
+        // and crop only the dry part of the side walls.
+        if let Some(fluid) = state.fluid {
+            let height = fluid.height();
+            for face in &mut faces {
+                for (point, uv) in face.corners.iter_mut().zip(&mut face.uvs) {
+                    point.y *= height;
+                    if face.normal.y.abs() < 0.5 {
+                        uv.y = 1.0 - point.y;
+                    }
+                }
+                face.tile = None;
+            }
+        }
         let model = ItemModel::builder()
             .faces(faces)
             .layer(state.layer)

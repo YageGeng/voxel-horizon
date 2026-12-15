@@ -23,6 +23,7 @@ pub use hotbar::HotbarSelection;
 pub(crate) use perspective::PerspectiveHud;
 pub(crate) use preview::{CarriedPreview, ItemTooltip};
 pub use slot::InventorySlot;
+pub(crate) use slot::InventoryTint;
 
 /// Marks the crosshair that disappears while the inventory has focus.
 #[derive(Component)]

@@ -38,7 +38,7 @@ pub use content::{
 };
 pub use error::ContentError;
 #[cfg(feature = "client")]
-pub use icons::ItemIcons;
+pub use icons::{IconTint, ItemIcons};
 pub use items::{
     BlockItem, BlockItemPoses, ItemDef, ItemModelId, ItemRegistry, Tool,
 };

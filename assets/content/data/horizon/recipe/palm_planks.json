@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:palm_log"
+    [
+      "horizon:palm_log",
+      "horizon:palm_wood"
+    ]
   ],
   "result": {
     "id": "horizon:palm_planks",

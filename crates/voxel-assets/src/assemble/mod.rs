@@ -90,6 +90,8 @@ impl RuleFiles {
             {
                 data.remove("tints");
                 data.remove("biome_tint");
+                // A display-only boundary mask cannot change gameplay identity.
+                data.remove("biome_blend");
             }
             value.sort_all_objects();
             self.hashes.insert(
@@ -150,6 +152,7 @@ impl RuleFiles {
     fn gameplay_hash(
         &self,
         registry: &voxel_block::BlockRegistry,
+        items: &ItemRegistry,
     ) -> GameplayHash {
         let mut hash =
             blake3::Hasher::new_derive_key("Voxel Horizon gameplay files v1");
@@ -160,6 +163,18 @@ impl RuleFiles {
                 hash.update(field.as_bytes());
             }
             hash.update(digest.as_bytes());
+        }
+        // Fingerprint the resolved pre-break table as well as the sorted recipe and
+        // block files. A rule compiler change can alter the result without editing JSON.
+        hash.update(b"harvest by state");
+        for index in 0..registry.state_count() {
+            let state = voxel_block::BlockId(index as u16);
+            hash.update(
+                &items
+                    .block_drop(state)
+                    .map_or(0, |item| item.id())
+                    .to_le_bytes(),
+            );
         }
         // Bind only pose-affecting data. Colors, animation strength and
         // display models can differ, but both peers must pick the same root.
@@ -234,7 +249,7 @@ impl RuleFiles {
         let recipes = resolver.book(&self.recipes, &self.fuels)?;
 
         Ok(ContentRules::builder()
-            .gameplay(self.gameplay_hash(&registry))
+            .gameplay(self.gameplay_hash(&registry, &items))
             .blocks(Blocks(Arc::new(registry)))
             .items(Items(Arc::new(items)))
             .recipes(Recipes(recipes))
@@ -351,25 +366,137 @@ impl ContentRules {
 mod tests {
     use super::*;
 
+    /// Apply a single mutation to the same decoded, headless pack as the game server.
+    fn assemble(
+        change: impl FnOnce(&mut RuleFiles),
+    ) -> Result<GameplayHash, ContentError> {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        let mut files = RuleFiles::builder().build();
+        let mut textures = TextureTable::default();
+        let mut fluids = TextureTable::default();
+        files.collect_rules(
+            &root,
+            Path::new(""),
+            &mut textures,
+            &mut fluids,
+        )?;
+        change(&mut files);
+        files
+            .assemble_rules(&textures, &fluids, None)
+            .map(|rules| rules.gameplay)
+    }
+
+    /// A broad family opt-in, a hanging species and an unknown sprite must
+    /// fail at pack load instead of silently expanding the set of water hosts.
+    #[test]
+    fn waterlogging_requires_individual_supported_volume_markers() {
+        for invalid in [
+            None,
+            Some("Liana"),
+            Some("UnknownWaterPlant"),
+            Some("Seagrass"),
+        ] {
+            let error = assemble(|files| {
+                let behavior = files
+                    .data
+                    .get_mut(&"veloren_flora".parse().unwrap())
+                    .unwrap()
+                    .behaviors
+                    .as_mut()
+                    .unwrap();
+                match invalid {
+                    None => behavior.waterloggable = true,
+                    Some(name) => {
+                        behavior.waterloggable_sprites.push(name.to_owned())
+                    },
+                }
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("waterloggable"), "{error}");
+        }
+        // Removing the marker must change the gameplay handshake even though
+        // the image, state names and generated species did not change.
+        let changed=assemble(|files| {
+            let source=r#"{"hardness":0,"solid":false,"render_layer":"cutout","behaviors":{"needs_support":true}}"#;
+            files.parse(ContentKind::BlockData,"reed".parse().unwrap(),source).unwrap();
+        }).unwrap();
+        assert_ne!(assemble(|_| {}).unwrap(), changed);
+    }
+
+    /// Exact drops and recipe yields affect the handshake even when IDs stay fixed.
+    #[test]
+    fn harvest_rules_validate_selectors_and_bind_resolved_drops() {
+        let original = assemble(|_| {}).unwrap();
+        // Modify an already parsed rule to exercise the resolved table, independently of file hashes.
+        let changed = assemble(|files| {
+            files
+                .data
+                .get_mut(&"oak_log".parse().unwrap())
+                .unwrap()
+                .state_drops[0]
+                .item = "birch_wood".parse().unwrap();
+        });
+        assert_ne!(original, changed.unwrap());
+        let recipe = assemble(|files| {
+            let name = "oak_wood".parse().unwrap();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content/data/horizon/recipe/oak_wood.json");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            value["result"]["count"] = 2.into();
+            files
+                .parse(ContentKind::Recipe, name, &value.to_string())
+                .unwrap();
+        });
+        assert_ne!(original, recipe.unwrap());
+        assert!(
+            assemble(|files| {
+                let rules = &mut files
+                    .data
+                    .get_mut(&"oak_log".parse().unwrap())
+                    .unwrap()
+                    .state_drops;
+                rules.push(rules[0].clone());
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate drop selector")
+        );
+        assert!(
+            assemble(|files| {
+                files
+                    .data
+                    .get_mut(&"oak_log".parse().unwrap())
+                    .unwrap()
+                    .state_drops[0]
+                    .when = "axis=missing".into();
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("invalid exact drop selector")
+        );
+        assert!(
+            assemble(|files| {
+                files
+                    .data
+                    .get_mut(&"oak_log".parse().unwrap())
+                    .unwrap()
+                    .state_drops[0]
+                    .item = "absent".parse().unwrap();
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("unknown item")
+        );
+    }
+
     /// Mutate the decoded pack in memory so presentation and gameplay changes
     /// can be checked independently, without modifying a shipped asset.
     #[test]
     fn plant_picking_binds_geometry_but_not_cosmetics() {
-        let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
-        let hash = |change: fn(&mut RuleFiles)| {
-            let mut files = RuleFiles::builder().build();
-            let mut textures = TextureTable::default();
-            let mut fluids = TextureTable::default();
-            files
-                .collect_rules(&root, Path::new(""), &mut textures, &mut fluids)
-                .unwrap();
-            change(&mut files);
-            files
-                .assemble_rules(&textures, &fluids, None)
-                .unwrap()
-                .gameplay
-        };
+        // Keep all mutations on the same parser and registry construction path.
+        let hash = |change: fn(&mut RuleFiles)| assemble(change).unwrap();
         let reference = hash(|_| {});
         assert_eq!(
             reference,

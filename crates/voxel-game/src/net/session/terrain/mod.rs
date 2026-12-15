@@ -107,8 +107,19 @@ impl NetSession {
                 // Validate the whole operation list before touching a replicated revision.
                 let pos = ChunkPos(delta.pos.into());
                 let invalid = delta.edits.iter().any(|&(index, edit)| {
-                    matches!(edit, voxel_chunk::CellEdit::Set(id) if id.0 > max_id)
-                        || usize::from(index) >= Chunk::VOLUME
+                    // Covers must resolve to a supported aquatic volume, not merely a valid ID.
+                    usize::from(index) >= Chunk::VOLUME
+                        || match edit {
+                            voxel_chunk::CellEdit::Set(id) => id.0 > max_id,
+                            voxel_chunk::CellEdit::SetOverlay(id) => {
+                                id.0 > max_id
+                                    || !world
+                                        .resource::<Blocks>()
+                                        .0
+                                        .waterloggable(id)
+                            },
+                            voxel_chunk::CellEdit::RemoveOverlay => false,
+                        }
                 });
                 if !pos.in_world() || delta.new_rev <= delta.base_rev || invalid
                 {

@@ -14,6 +14,34 @@ struct Simulation {
     guest: Client<QuicClient>,
 }
 
+impl<C: NetClient> Client<C> {
+    /// Read the acknowledgement on the issuing transport when two miners share a target.
+    #[track_caller]
+    fn expect_action(
+        &mut self,
+        app: &mut App,
+        request: ControlC2S,
+        destination: IVec3,
+        expected: bool,
+    ) {
+        self.io.send_control(request).expect("action");
+        let event = self.take(
+            || app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::BlockActionAck { .. })
+                )
+            },
+        );
+        assert!(
+            matches!(event, ClientEvent::Control(ControlS2C::BlockActionAck {cell,accepted})
+                if cell == destination.to_array() && accepted == expected),
+            "{event:?}"
+        );
+    }
+}
+
 impl Simulation {
     const CELL: IVec3 = IVec3::new(5, 240, 4);
 
@@ -104,16 +132,16 @@ impl Simulation {
     /// Seeds only the actor's authoritative bag so placement still exercises ownership checks.
     fn equip(&mut self, state: BlockId, count: u8) {
         let world = self.app.world_mut();
-        let kind = world
-            .resource::<voxel_assets::Blocks>()
-            .0
-            .state(state)
-            .block;
-        let item = world
-            .resource::<voxel_assets::Items>()
-            .0
-            .block_item(kind)
-            .expect("block item");
+        // A sprite species is an inventory identity, but a stone fixture still needs
+        // the placeable stone itself rather than its cobblestone harvest.
+        let blocks = &world.resource::<voxel_assets::Blocks>().0;
+        let items = &world.resource::<voxel_assets::Items>().0;
+        let item = if blocks.block_of(state).sprite_variants().is_some() {
+            items.block_drop(state)
+        } else {
+            items.block_item(blocks.state(state).block)
+        }
+        .expect("block item");
         let mut player = world
             .query::<&mut voxel_server::ServerPlayer>()
             .iter_mut(world)
@@ -132,21 +160,44 @@ impl Simulation {
     }
 
     /// Submits a reliable interaction and checks the returned placement or mining cell.
+    #[track_caller]
     fn action(&mut self, request: ControlC2S, expected: bool) {
-        self.host.io.send_control(request).expect("action");
-        let event = self.host.take(
-            || self.app.update(),
-            |e| {
-                matches!(
-                    e,
-                    ClientEvent::Control(ControlS2C::BlockActionAck { .. })
-                )
-            },
-        );
-        assert!(
-            matches!(event, ClientEvent::Control(ControlS2C::BlockActionAck {cell,accepted}) if cell == Self::CELL.to_array() && accepted == expected),
-            "{event:?}"
-        );
+        self.host
+            .expect_action(&mut self.app, request, Self::CELL, expected);
+    }
+
+    /// Keep the same enclosed source in the replication and concurrent harvest scenarios.
+    fn seagrass_pool(&mut self) -> BlockId {
+        let cell = Self::CELL;
+        let water = self.state("water");
+        let sand = self.state("sand");
+        let plant = self
+            .app
+            .world()
+            .resource::<voxel_assets::Blocks>()
+            .0
+            .state_by_name("veloren_flora[source_sprite=Seagrass]")
+            .expect("seagrass");
+        self.app
+            .world_mut()
+            .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+                for face in [
+                    Face::Down,
+                    Face::West,
+                    Face::South,
+                    Face::North,
+                    Face::East,
+                ] {
+                    terrain
+                        .set_block(cell + face.normal(), sand)
+                        .expect("pool wall");
+                }
+                terrain.set_block(cell, water).expect("source");
+                terrain.plant_overlay(cell, plant).expect("initial plant");
+            })
+            .expect("create pool");
+        self.delta(cell, water);
+        plant
     }
 
     /// Builds a placement onto a replaceable cell using the wire face numbering.
@@ -512,6 +563,418 @@ fn solid_target_resolves_the_visible_face() {
     ));
     sim.action(place(Face::West), true);
     sim.delta(Simulation::CELL, stone);
+}
+
+/// Recasting a side hit must override a forged sub-cell height on both sides of the midpoint.
+#[test]
+fn authoritative_slab_uses_ray_height_and_rejects_the_wrong_half() {
+    let mut sim = Simulation::new();
+    let stone = sim.state("stone");
+    let slab = sim.state("stone_slab");
+    let upper = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .with_property(slab, "half", "top")
+        .unwrap();
+    let side = Simulation::CELL + IVec3::X;
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(side, stone).unwrap();
+        })
+        .unwrap();
+    sim.equip(slab, 3);
+    for (height, good, bad) in
+        [(0.76, upper, slab), (0.5, slab, upper), (0.24, slab, upper)]
+    {
+        let point = side.as_vec3() + Vec3::new(0., height, 0.5);
+        let ray = point - Vec3::new(3.5, 241.62, 4.5);
+        let packet = |id: BlockId| ControlC2S::PlaceBlock {
+            target_cell: side.to_array(),
+            face: Face::West.index() as u8,
+            hit_point: (point + Vec3::Y * (1. - 2. * height)).to_array(),
+            look_dir: ray.to_array(),
+            block_state: id.0,
+            sneaking: false,
+        };
+        sim.host.io.send_control(packet(bad)).expect("forged half");
+        let rejected = sim.host.take(
+            || sim.app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::BlockActionAck { .. })
+                )
+            },
+        );
+        assert!(matches!(
+            rejected,
+            ClientEvent::Control(ControlS2C::BlockActionAck {
+                accepted: false,
+                ..
+            })
+        ));
+        sim.action(packet(good), true);
+        sim.delta(Simulation::CELL, good);
+        sim.app
+            .world_mut()
+            .run_system_once(|mut world: VoxelWorld<'_, '_>| {
+                world.set_block(Simulation::CELL, BlockId::AIR).unwrap();
+            })
+            .unwrap();
+    }
+}
+
+/// Only the yaw-derived, closed or unlit state is accepted. Rejections do not spend the stack.
+#[test]
+fn authority_rebuilds_furnace_decor_and_log_poses() {
+    let mut sim = Simulation::new();
+    let blocks = std::sync::Arc::clone(
+        &sim.app.world().resource::<voxel_assets::Blocks>().0,
+    );
+    let floor = sim.state("stone");
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            world.set_block(Simulation::CELL - IVec3::Y, floor).unwrap();
+        })
+        .unwrap();
+    for (source, illegal, legal) in [
+        (
+            "furnace",
+            "furnace[facing=south,lit=true]",
+            "furnace[facing=south,lit=false]",
+        ),
+        (
+            "furnace",
+            "furnace[facing=north,lit=false]",
+            "furnace[facing=south,lit=false]",
+        ),
+        (
+            "veloren_decor[source_sprite=ChairWoodWoodland]",
+            "veloren_decor[source_sprite=ChairWoodWoodland,facing=east]",
+            "veloren_decor[source_sprite=ChairWoodWoodland,facing=south]",
+        ),
+        ("oak_log", "oak_log[axis=natural]", "oak_log[axis=y]"),
+        (
+            "oak_leaves",
+            "oak_leaves[frosted=true]",
+            "oak_leaves[frosted=false]",
+        ),
+        (
+            "oak_fence_gate",
+            "oak_fence_gate[facing=north,open=true]",
+            "oak_fence_gate[facing=north,open=false]",
+        ),
+    ] {
+        let [base, bad, good] = [source, illegal, legal]
+            .map(|name| blocks.state_by_name(name).expect(name));
+        sim.equip(base, 1);
+        sim.place(bad, false);
+        sim.place(good, true);
+        sim.delta(Simulation::CELL, good);
+        sim.app
+            .world_mut()
+            .run_system_once(|mut world: VoxelWorld<'_, '_>| {
+                world.set_block(Simulation::CELL, BlockId::AIR).unwrap();
+            })
+            .unwrap();
+    }
+}
+
+/// The underwater cover is replicated as a single typed operation, survives a
+/// checkpoint and drops once if support is removed after reconnecting.
+#[test]
+fn replanted_seagrass_survives_both_transports_and_a_restart() {
+    use voxel_chunk::CellEdit;
+    use voxel_world::{ReadVoxels, SaveWorld};
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("voxel-replant-{}", std::process::id())),
+    );
+    let mut sim = Simulation::with_save(Some(&folder.0));
+    let plant = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .state_by_name("veloren_flora[source_sprite=Seagrass]")
+        .unwrap();
+    let water = sim.state("water");
+    let floor = sim.state("stone");
+    let cell = Simulation::CELL;
+    let (pos, local) = ChunkPos::from_world(cell);
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
+            // Contain the source so a real fluid tick cannot flood the test player's body.
+            for direction in
+                [Face::Down, Face::West, Face::South, Face::North, Face::East]
+            {
+                world.set_block(cell + direction.normal(), floor).unwrap();
+            }
+            world.set_block(cell, water).unwrap();
+        })
+        .unwrap();
+    sim.delta(cell, water);
+    // A top-down ray reaches the bottom through the non-selectable water.
+    sim.locate("actor", [4.5, 241., 4.5]);
+    let ray =
+        cell.as_vec3() + Vec3::new(0.5, 0., 0.5) - Vec3::new(4.5, 242.62, 4.5);
+    let request = |id: BlockId| ControlC2S::PlaceBlock {
+        target_cell: (cell - IVec3::Y).to_array(),
+        face: Face::Up.index() as u8,
+        hit_point: [0.; 3],
+        look_dir: ray.to_array(),
+        block_state: id.0,
+        sneaking: false,
+    };
+    // All clicks share the same valid ray. Only the explicit species marker
+    // permits an edit, including when a client asks to place a solid block.
+    for unmarked in [floor, sim.state("stone_slab"), sim.state("fern")] {
+        sim.equip(unmarked, 1);
+        sim.host.io.send_control(request(unmarked)).unwrap();
+        let rejected = sim.host.take(
+            || sim.app.update(),
+            |e| {
+                matches!(
+                    e,
+                    ClientEvent::Control(ControlS2C::BlockActionAck { .. })
+                )
+            },
+        );
+        assert!(matches!(
+            rejected,
+            ClientEvent::Control(ControlS2C::BlockActionAck {
+                accepted: false,
+                ..
+            })
+        ));
+        let world = sim.app.world_mut();
+        let actor = world
+            .query::<&voxel_server::ServerPlayer>()
+            .iter(world)
+            .find(|p| p.id.as_str() == "actor")
+            .unwrap();
+        assert_eq!(actor.inventory.stack(0).unwrap().count, 1);
+        world
+            .run_system_once(move |terrain: VoxelWorld<'_, '_>| {
+                assert_eq!(terrain.block(cell), Some(water));
+                assert_eq!(terrain.view().overlay(cell), None);
+            })
+            .unwrap();
+    }
+    sim.equip(plant, 2);
+    sim.action(request(plant), true);
+    let index = local.index() as u16;
+    let installed = |e: &ClientEvent| {
+        matches!(e,ClientEvent::Stream(StreamS2C::ChunkDelta(d))
+        if d.pos==pos.0.to_array() && d.new_rev==d.base_rev+1 && d.edits==[(index,CellEdit::SetOverlay(plant))])
+    };
+    sim.host.take(|| sim.app.update(), installed);
+    sim.guest.take(|| sim.app.update(), installed);
+    sim.host.io.send_control(request(plant)).unwrap();
+    let duplicate = sim.host.take(
+        || sim.app.update(),
+        |e| {
+            matches!(e, ClientEvent::Control(ControlS2C::BlockActionAck { .. }))
+        },
+    );
+    assert!(matches!(
+        duplicate,
+        ClientEvent::Control(ControlS2C::BlockActionAck {
+            accepted: false,
+            ..
+        })
+    ));
+    sim.app.world_mut().trigger(SaveWorld { wait: true });
+    sim.app.world_mut().flush();
+    drop(sim);
+    let mut restarted = Simulation::with_save(Some(&folder.0));
+    let world = restarted.app.world_mut();
+    let item = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(plant)
+        .unwrap();
+    let actor = world
+        .query::<&voxel_server::ServerPlayer>()
+        .iter(world)
+        .find(|p| p.id.as_str() == "actor")
+        .unwrap();
+    assert_eq!(
+        actor.inventory.stack(0),
+        Some(voxel_inventory::ItemStack::new(item, 1))
+    );
+    world
+        .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(terrain.block(cell), Some(water));
+            assert_eq!(terrain.view().overlay(cell), Some(plant));
+            terrain.set_block(cell - IVec3::Y, BlockId::AIR).unwrap();
+            assert_eq!(terrain.block(cell), Some(water));
+            assert_eq!(terrain.view().overlay(cell), None);
+        })
+        .unwrap();
+    let removed = |e: &ClientEvent| {
+        matches!(e,ClientEvent::Stream(StreamS2C::ChunkDelta(d))
+        if d.pos==pos.0.to_array() && d.edits.contains(&(index,CellEdit::RemoveOverlay)))
+    };
+    restarted.host.take(|| restarted.app.update(), removed);
+    restarted.guest.take(|| restarted.app.update(), removed);
+    let world = restarted.app.world_mut();
+    assert_eq!(
+        world
+            .query::<&DroppedItem>()
+            .iter(world)
+            .filter(|d| d.stack().item == item)
+            .count(),
+        1
+    );
+}
+
+/// Mining an occupied water cell must authorize the actual species and replicate only its removal.
+#[test]
+fn underwater_harvest_replicates_one_drop_and_preserves_the_host_and_floor() {
+    use voxel_chunk::CellEdit;
+    use voxel_world::ReadVoxels;
+    let mut sim = Simulation::new();
+    let cell = Simulation::CELL;
+    let water = sim.state("water");
+    let sand = sim.state("sand");
+    let reed = sim.state("reed");
+    let plant = sim.seagrass_pool();
+    let item = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"veloren_flora/seagrass".parse().unwrap())
+        .unwrap();
+    let start = |expected: BlockId| ControlC2S::StartMining {
+        cell: cell.to_array(),
+        expected_state: expected.0,
+        tool_slot: 0,
+    };
+    let finish = || ControlC2S::FinishMining {
+        cell: cell.to_array(),
+        expected_state: plant.0,
+    };
+    sim.locate("actor", [13.5, 240., 4.5]);
+    sim.action(start(plant), false);
+    sim.locate("actor", [2.5, 240., 4.5]);
+    sim.action(start(water), false);
+    sim.action(start(reed), false);
+    // Losing reach retires the timer even when the plant itself did not change.
+    sim.action(start(plant), true);
+    sim.locate("actor", [13.5, 240., 4.5]);
+    sim.action(finish(), false);
+    sim.locate("actor", [2.5, 240., 4.5]);
+    sim.action(finish(), false);
+    sim.action(start(plant), true);
+    sim.action(finish(), true);
+    sim.action(finish(), false);
+    sim.action(start(plant), false);
+    let (pos, local) = ChunkPos::from_world(cell);
+    let removed = |event: &ClientEvent| {
+        matches!(event,
+        ClientEvent::Stream(StreamS2C::ChunkDelta(d))
+        if d.pos == pos.0.to_array() && d.new_rev == d.base_rev + 1
+            && d.edits == [(local.index() as u16, CellEdit::RemoveOverlay)])
+    };
+    sim.host.take(|| sim.app.update(), removed);
+    sim.guest.take(|| sim.app.update(), removed);
+    let visible = |event: &ClientEvent| {
+        matches!(event,
+        ClientEvent::Control(ControlS2C::DropSpawned { stack, .. })
+        if stack.item == item.id() && stack.count == 1)
+    };
+    sim.host.take(|| sim.app.update(), visible);
+    sim.guest.take(|| sim.app.update(), visible);
+    let world = sim.app.world_mut();
+    world
+        .run_system_once(move |terrain: VoxelWorld<'_, '_>| {
+            assert_eq!(terrain.block(cell), Some(water));
+            assert_eq!(terrain.block(cell - IVec3::Y), Some(sand));
+            assert_eq!(terrain.view().overlay(cell), None);
+        })
+        .unwrap();
+    assert_eq!(
+        world.query::<&DroppedItem>().single(world).unwrap().stack(),
+        voxel_inventory::ItemStack::new(item, 1)
+    );
+}
+
+/// Only a change to the target cell retires another player's pending harvest.
+#[test]
+fn replanting_the_same_species_invalidates_the_previous_harvest() {
+    use voxel_world::ReadVoxels;
+    let mut sim = Simulation::new();
+    let plant = sim.seagrass_pool();
+    let cell = Simulation::CELL;
+    sim.locate("observer", [8.5, 240., 4.5]);
+    sim.locate("actor", [4.5, 241., 4.5]);
+    let start = ControlC2S::StartMining {
+        cell: cell.to_array(),
+        expected_state: plant.0,
+        tool_slot: 0,
+    };
+    let finish = ControlC2S::FinishMining {
+        cell: cell.to_array(),
+        expected_state: plant.0,
+    };
+    // The second player can replant before or after the first stale finish reaches the server.
+    for finish_while_empty in [true, false] {
+        sim.guest
+            .expect_action(&mut sim.app, start.clone(), cell, true);
+        sim.action(start.clone(), true);
+        sim.action(finish.clone(), true);
+        if finish_while_empty {
+            sim.guest
+                .expect_action(&mut sim.app, finish.clone(), cell, false);
+        }
+        // Replant through the regular floor click, without restarting the guest's mining session.
+        sim.equip(plant, 1);
+        sim.action(
+            ControlC2S::PlaceBlock {
+                target_cell: (cell - IVec3::Y).to_array(),
+                face: Face::Up.index() as u8,
+                hit_point: [0.; 3],
+                look_dir: [1., -2.62, 0.],
+                block_state: plant.0,
+                sneaking: false,
+            },
+            true,
+        );
+        sim.guest
+            .expect_action(&mut sim.app, finish.clone(), cell, false);
+        sim.app
+            .world_mut()
+            .run_system_once(move |terrain: VoxelWorld<'_, '_>| {
+                assert_eq!(terrain.view().overlay(cell), Some(plant));
+            })
+            .unwrap();
+    }
+    // A valid new attempt survives an unrelated edit in the very same chunk.
+    sim.guest.expect_action(&mut sim.app, start, cell, true);
+    let adjacent = cell + IVec3::Y + IVec3::Z;
+    let sand = sim.state("sand");
+    sim.equip(sand, 1);
+    sim.host.expect_action(
+        &mut sim.app,
+        ControlC2S::PlaceBlock {
+            target_cell: adjacent.to_array(),
+            face: Face::Up.index() as u8,
+            hit_point: [0.5; 3],
+            look_dir: [1., -1., 1.],
+            block_state: sand.0,
+            sneaking: false,
+        },
+        adjacent,
+        true,
+    );
+    sim.guest.expect_action(&mut sim.app, finish, cell, true);
 }
 
 /// A worn tool in the ninth hotbar slot controls mining time, harvest eligibility and breakage.
@@ -1458,8 +1921,16 @@ fn harvested_flower_round_trips_with_authoritative_species() {
     );
     sim.locate("actor", [3.5, 240., 4.5]);
     sim.place(grass, false);
-    sim.place(flower, true);
-    sim.delta(Simulation::CELL, flower);
+    // A planted summer form keeps its season but chooses a pose at its new root.
+    let planted = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .with_property(flower, "season", "normal")
+        .expect("summer plant");
+    sim.place(planted, true);
+    sim.delta(Simulation::CELL, planted);
 }
 
 /// Mining natural snow by hand, picking it up and placing it must not turn
@@ -1685,13 +2156,18 @@ fn distinct_timber_survives_quic_crafting_and_a_server_restart() {
     let mut boards = Vec::new();
     let mut fences = Vec::new();
     let mut gates = Vec::new();
-    // Decorative sprites may have similar names. Only harvestable timber
-    // belongs to the pack's log tag.
+    // Exercise both timber identities; one inventory can hold only one form
+    // per family beside the 17 other distinct products.
+    let mut bark = Vec::new();
     for entry in items.iter().filter(|entry| {
         entry.block.is_some_and(|block| {
             blocks.has_tag(blocks.default_state(block.kind), timber)
         })
     }) {
+        if entry.name.path().ends_with("_wood") {
+            bark.push(ItemStack::new(entry.item, 1));
+            continue;
+        }
         let species = entry
             .name
             .path()
@@ -1723,11 +2199,12 @@ fn distinct_timber_survives_quic_crafting_and_a_server_restart() {
         gates.push(blocks.with_property(gate, "open", open).expect("toggle"));
     }
     assert_eq!(logs.len(), 17);
+    assert_eq!(bark.len(), 17);
     // Each bag holds two different products. The last product lives in
     // authoritative terrain, with an orientation and alternating open state.
     let mut guest_stock = logs.clone();
     guest_stock.extend(leaves.iter().copied());
-    let mut host_stock = logs;
+    let mut host_stock = bark;
     host_stock.extend(fences);
     for mut player in world
         .query::<&mut voxel_server::ServerPlayer>()
@@ -1869,6 +2346,17 @@ fn timber_handshake_covers_recipes_and_terrain_but_not_presentation() {
         digest(&ContentRules::load_dir(&folder.0).expect("alternative yield"));
     value["result"]["count"] = serde_json::json!(4);
     fs::write(&recipe, value.to_string()).unwrap();
+    // Same names and recipes cannot hide altered natural-trunk harvest semantics.
+    let trunk = folder.0.join("data/horizon/block/cherry_log.json");
+    let original = fs::read(&trunk).unwrap();
+    let mut rules: serde_json::Value =
+        serde_json::from_slice(&original).unwrap();
+    rules["state_drops"][0]["item"] = "horizon:oak_wood".into();
+    fs::write(&trunk, rules.to_string()).unwrap();
+    let changed_drop = digest(
+        &ContentRules::load_dir(&folder.0).expect("alternative harvest"),
+    );
+    fs::write(&trunk, original).unwrap();
     fs::write(folder.0.join("assets/horizon/lang/en_us.json"), "{}").unwrap();
     let mut pack = ContentRules::load_dir(&folder.0).expect("cosmetic pack");
     let mut settings: serde_json::Value =
@@ -1886,11 +2374,13 @@ fn timber_handshake_covers_recipes_and_terrain_but_not_presentation() {
     pack.worldgen.0 = settings.to_string().into();
     let remapped = digest(&pack);
     assert_ne!(changed, expected);
+    assert_ne!(changed_drop, expected);
     assert_ne!(remapped, expected);
     assert_eq!(cosmetic, expected);
 
     for (id, hash) in [
         ("yield", changed),
+        ("harvest", changed_drop),
         ("forest", remapped),
         ("visual", cosmetic),
     ] {

@@ -438,6 +438,20 @@ impl Scene {
                         shade: false,
                     }
                     .packed(),
+                    // Distinguish a real turf top from plain grass and preserve
+                    // a species swatch when testing the 11% foliage contribution.
+                    voxel_block::Paint {
+                        tint: [255; 3],
+                        biome: Some(voxel_block::BiomeTint::Turf),
+                        shade: false,
+                    }
+                    .packed(),
+                    voxel_block::Paint {
+                        tint: [99, 157, 57],
+                        biome: Some(voxel_block::BiomeTint::Foliage),
+                        shade: false,
+                    }
+                    .packed(),
                 ],
                 RenderAssetUsages::all(),
             ),

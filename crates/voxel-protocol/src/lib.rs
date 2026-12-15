@@ -20,7 +20,8 @@ use voxel_block::{BlockId, BlockRegistry};
 
 /// Version sixteen adds ordered, server-owned landmark replacements outside column interest.
 /// Version seventeen expands the fixed WeatherSync payload from 5×5 to 11×11 cells.
-pub const PROTOCOL_VERSION: u32 = 17;
+/// Version eighteen adds SetOverlay for replanting aquatic species into existing water.
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {
@@ -58,13 +59,12 @@ impl ContentDigest {
         Self(*hash.finalize().as_bytes())
     }
 
-    /// Hashes block states in numeric ID order and items in lexical order.
+    /// Both namespaces use numeric wire IDs. Sorting names would hide a swapped pair.
     pub fn from_registry(
         blocks: &BlockRegistry,
         item_names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Self {
-        let mut items: Vec<_> = item_names.into_iter().collect();
-        items.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        let items: Vec<_> = item_names.into_iter().collect();
         let mut hash = blake3::Hasher::new();
         // Counts separate the two namespaces; byte lengths separate adjacent UTF-8 names.
         hash.update(&(blocks.state_count() as u64).to_le_bytes());

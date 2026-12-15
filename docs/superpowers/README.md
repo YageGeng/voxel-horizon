@@ -1,6 +1,6 @@
 # superpowers 文档状态索引
 
-> 最后更新：2026-12-15（基于 `a0f3c5ab`，新增水声）。
+> 最后更新：2026-12-15（采集外观、放置、水下选取与回种）。
 >
 > 当前可运行行为以代码、测试和根 `README.md` / `README.en.md` 为准；本索引只说明 `docs/superpowers/` 中各文档的生命周期、取代关系和可信范围。
 
@@ -20,25 +20,25 @@
 
 - **时钟**：30 TPS，物理预测与权威更新共用同一 30 Hz 步长；一天 54,000 刻 / 1,800 秒。
 - **水声**：客户端按近处水流、水帘和落点播放空间环境声，复用现有流体、群系和水花数据。
-- **格式版本**：存档格式 `5`，地形修订 `10`，联机协议 `17`。
-- **内容规模**：24 种群系、17 种树、72 条配方；默认玩法为木 → 石 → 铁。
-- **多人**：QUIC 权威服 + 进程内集成服，协议 17；旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
+- **格式版本**：存档格式 `5`，地形修订 `10`，联机协议 `18`。
+- **内容规模**：24 种群系、17 种树、89 条配方；默认玩法为木 → 石 → 铁。
+- **多人**：QUIC 权威服 + 进程内集成服，协议 18；旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
 - **玩法移除**：打制、燧石部件、地表石子/燧石/枯枝、副手打制交互均已移除；通用副手栏保留。
-- **架构总纲**：`specs/2026-12-13-infinite-landscape-design.md`，其版本号和局部细节由 2026-12-14 的四份规格及代码更新。
+- **架构总纲**：`specs/2026-12-13-infinite-landscape-design.md`，树材、采收及协议细节以 `specs/2026-12-15-harvested-block-appearance-design.md` 和当前代码为准。
 
 ## 主要取代链
 
 | 主题 | 旧文档 | 现行文档 / 结论 |
 | --- | --- | --- |
-| 顶点格式 | `2026-11-29-compressed-vertices-design.md` | `2026-12-02-packed-vertices-design.md`（16 B `VOXEL_VERTEX`）；贪心合并仍有效 |
+| 顶点格式 | `2026-11-29-compressed-vertices-design.md` | `2026-12-02-packed-vertices-design.md`（16 B `VOXEL_VERTEX`）。12-15 增加相邻格遮罩和植物物品体素颜色 |
 | 地形与水文 | `2026-12-01-biomes-and-watersheds-design.md` | `2026-12-13-infinite-landscape-design.md`（无限世界、全局双层侵蚀、允许内流盆地） |
 | 角色外观 | `2026-12-02-player-avatar-design.md` → `2026-12-07-articulated-avatar-design.md` / `2026-12-07-vs-style-player-rig-design.md` | `2026-12-09-ysm-player-model-design.md` 及 YSM 子项目 2–6 |
-| 开局与工具链 | `2026-12-03-stone-pickaxe-item-design.md`、`2026-12-04-stone-axe-shovel-design.md`、`2026-12-08-flint-hafting-design.md` | 12-13 恢复木 → 石 → 铁：原木制木镐、圆石制石镐；打制链已废弃 |
+| 开局与工具链 | `2026-12-03-stone-pickaxe-item-design.md`、`2026-12-04-stone-axe-shovel-design.md`、`2026-12-08-flint-hafting-design.md` | 12-13 恢复木 → 石 → 铁：天然树干掉带皮木，制板后做木镐，圆石制石镐；打制链已废弃 |
 | 水体 | `2026-11-30-static-water-design.md`、`2026-12-04-water-design.md` | `2026-12-04-water-flow-swim-design.md` → `2026-12-09-water-optics-design.md` → `2026-12-14-water-surface-polish-design.md` |
 | 大气与光照 | `2026-12-04-fog-atmosphere-design.md`、`2026-12-04-lighting-design.md` | `2026-12-08-atmosphere-fog-volumetrics-design.md`、`2026-12-08-shader-settings-postprocess-design.md`、`2026-12-09-lighting-ambient-design.md`、`2026-12-13-infinite-landscape-design.md` |
 | 存档 | `2026-12-05-world-save-design.md` | `2026-12-11-multiplayer-master-design.md` 的多人布局 + `2026-12-13-infinite-landscape-design.md` 的稀疏编辑与地形修订校验 |
 | 时钟 | `2026-12-06-day-night-design.md`（20 TPS）、`2026-12-11-multiplayer-master-design.md`（64/20 Hz）、M2 计划 | 12-13 的 30 TPS 与 30 分钟一天 |
-| 协议号 | `2026-12-14-distant-weather-design.md` 的“15→16” | 16 = Landmark（`2026-12-14-sharper-horizon-design.md`），17 = 天气 11×11（代码） |
+| 协议号 | `2026-12-14-distant-weather-design.md` 的“15→16” | 16 = Landmark（`2026-12-14-sharper-horizon-design.md`），17 = 天气 11×11，18 = 水下覆盖写入（`2026-12-15-harvested-block-appearance-design.md`） |
 
 ---
 
@@ -53,11 +53,11 @@
 | `specs/2026-11-29-greedy-meshing-design.md` | 现行 | 贪心合并网格；仍在 `voxel-mesh` 中，与打包顶点并存。 |
 | `specs/2026-11-30-inventory-drag-design.md` | 现行 | 背包整叠拖拽与取消规则。 |
 | `specs/2026-11-30-static-water-design.md` | 已被取代 | 静态水面设计；被 12-04 水体、流动/游泳、12-09 水体光学和 12-14 水面抛光取代。 |
-| `specs/2026-11-30-survival-inventory-design.md` | 现行 | 生存背包与九格快捷栏；副手和后续配方在其上扩展。 |
+| `specs/2026-11-30-survival-inventory-design.md` | 部分现行 | 36 格与九格快捷栏仍有效。掉落物拾取、跨群系预览和无数量变化时的图标刷新见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-01-biomes-and-watersheds-design.md` | 已被取代 | 有限世界、逐流域汇水；被 12-13 的无限世界全局双层采样/侵蚀取代。 |
 | `specs/2026-12-01-single-chest-design.md` | 部分现行 | 箱子交互仍是基础；单箱仅会话内保存与首箱语义已由后续容器、存档和 master 的 `starter_chest` 扩展。 |
 | `specs/2026-12-02-block-hardness-design.md` | 现行 | 方块硬度与徒手用时。 |
-| `specs/2026-12-02-packed-vertices-design.md` | 现行 | 16 B 打包顶点格式；取代 11-29 的压缩顶点方案。 |
+| `specs/2026-12-02-packed-vertices-design.md` | 部分现行 | 16 B 布局仍有效。第 127 位按水面、地形接缝、体积物品复用，实例标签新增群系行。扩展位定义见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-02-player-avatar-design.md` | 已被取代 | 初代空手模型/背后视角；先后被 12-07 骨骼和 12-09 YSM 取代。 |
 | `specs/2026-12-03-meadow-generation.md` | 历史 | 草花生成阶段记录；植被生成已由 12-13 重构，仅作背景。 |
 | `specs/2026-12-03-mining-debris-design.md` | 已被取代 | 挖掘碎屑实现已迁移到 `specs/2026-12-08-hanabi-particles-design.md`。 |
@@ -65,23 +65,23 @@
 | `specs/2026-12-03-stone-pickaxe-item-design.md` | 部分现行 | 物品注册表和石镐仍有效；“正常开局发石镐”已被 12-08/12-13 的开局流程取代，也与同名 plan 冲突。 |
 | `specs/2026-12-03-tool-mining-design.md` | 现行 | 工具速度与采收规则；工具等级由 12-06 补充。 |
 | `specs/2026-12-03-vegetation-habitats-design.md` | 历史 | 平原/林下/淡水岸植被阶段记录；植被生成已由 12-13 重构。 |
-| `specs/2026-12-04-biome-blending-design.md` | 部分现行 | 群系颜色连续混合机制仍在；4 群系旧口径已被 12-13 的 24 群系取代。 |
-| `specs/2026-12-04-birch-design.md` | 部分现行 | 白桦作为树种存在；树种生成规则已由 12-13 重写。 |
+| `specs/2026-12-04-biome-blending-design.md` | 部分现行 | 群系色角色和固定色回退仍有效。24 群系逐列查色、局部边界混色与物品预览见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
+| `specs/2026-12-04-birch-design.md` | 部分现行 | 地形生成按 12-13 无限地形规则。白桦树皮、带皮木、叶片纹理与所在地染色见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-04-fog-atmosphere-design.md` | 已被取代 | 被 12-08 大气/雾/体积光和 12-13 的光照/天气重构取代。 |
 | `specs/2026-12-04-lighting-design.md` | 已被取代 | 被 12-08 光影设置、12-09 漫反射/环境光和 12-13 的光照重构取代。 |
 | `specs/2026-12-04-stone-axe-shovel-design.md` | 部分现行 | 石斧/石铲仍有效；“开局发三件石工具”已废弃。 |
 | `specs/2026-12-04-water-design.md` | 已被取代 | 被同日的 `water-flow-swim` 及后续 `water-optics`、`water-surface-polish` 取代。 |
-| `specs/2026-12-04-water-flow-swim-design.md` | 部分现行 | 流动与游泳仍有效；水面光学由 12-09/12-14 扩展。 |
+| `specs/2026-12-04-water-flow-swim-design.md` | 部分现行 | 流动和游泳仍有效，水面光学由 12-09 和 12-14 扩展。只改覆盖物时的流体刻与回种规则见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-05-container-menu-design.md` | 现行 | 通用容器界面与鼠标操作。 |
-| `specs/2026-12-05-crafting-design.md` | 部分现行 | 2×2/工作台与配方格式仍有效；旧配方表已被 12-13 的 17 树种/72 配方扩展。 |
-| `specs/2026-12-05-furnace-design.md` | 部分现行 | 熔炉/烧炼仍有效；“工具等级不做、石镐照挖铁矿”已被 12-06 tool-tiers 取代。 |
+| `specs/2026-12-05-crafting-design.md` | 部分现行 | 合成格和配方格式仍有效。17 树种制板、四原木得三带皮木和默认包 89 条配方见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
+| `specs/2026-12-05-furnace-design.md` | 部分现行 | 烧炼与燃料规则仍有效，工具等级见 12-06 规格。带皮木入炉、炉口朝向和新放炉子熄灭校验见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-05-item-components-design.md` | 现行 | 物品数据组件与工具耐久。 |
 | `specs/2026-12-05-world-save-design.md` | 已被取代 | 存档布局和“改生成器不影响老存档”被 12-11 master 与 12-13 的稀疏编辑 + 地形修订校验取代。 |
 | `specs/2026-12-06-day-night-design.md` | 部分现行 | 昼夜/太阳/月亮仍有效；20 TPS、24,000 刻、20 分钟一天已被 12-13 的 30 TPS、54,000 刻、30 分钟取代。 |
 | `specs/2026-12-06-tool-tiers-design.md` | 现行 | 木/石/铁工具等级与圆石。 |
 | `specs/2026-12-06-torch-design.md` | 现行 | 火把。 |
 | `specs/2026-12-07-articulated-avatar-design.md` | 已被取代 | 被 12-07 `vs-style-player-rig` 取代，随后被 12-09 YSM 取代。 |
-| `specs/2026-12-07-element-item-models-design.md` | 现行 | 立体物品模型与工具重做。 |
+| `specs/2026-12-07-element-item-models-design.md` | 部分现行 | 工具姿势和元素模型仍有效。方块物品的群系色与植物实心体积模型见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-07-knapping-design.md` | 已废弃 | 12-13 明确移除打制状态、菜单、动画、配方与网络消息。 |
 | `specs/2026-12-07-loose-stones-design.md` | 已废弃 | 12-13 不再生成石子、燧石、枯枝或碎石。 |
 | `specs/2026-12-07-offhand-slot-design.md` | 现行 | 通用副手栏保留；打制相关使用场景已废弃。 |
@@ -93,18 +93,19 @@
 | `specs/2026-12-09-lighting-ambient-design.md` | 部分现行 | 环境光、手持光、软阴影、SSAO、彩色光仍有效；统一太阳/天气与体素光照由 12-13 重构。 |
 | `specs/2026-12-09-water-optics-design.md` | 现行 | 水体光学；12-14 `water-surface-polish` 在其上增加急流/水帘/落水点。 |
 | `specs/2026-12-09-ysm-player-model-design.md` | 现行 | YSM 核心；后续子项目 2–6 扩展。 |
-| `specs/2026-12-10-classic-mode-design.md` | 部分现行 | 经典渲染开关仍有效；“敲石视图”相关描述已随 12-13 废弃。 |
+| `specs/2026-12-10-classic-mode-design.md` | 部分现行 | 经典开关仍有效，敲石已于 12-13 移除。经典模式的固定材质色回退见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-10-performance-design.md` | 历史 | 性能优化实测记录；帧时间数据是当时基线，方法仍可参考。 |
 | `specs/2026-12-10-ysm-library-roulette-design.md` | 现行 | YSM 模型库、选择界面与动画轮盘。 |
 | `specs/2026-12-10-ysm-physics-design.md` | 现行 | YSM 一阶/二阶物理。 |
-| `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构、存档布局和安全边界仍有效；64 Hz/20 Hz 时钟和敲石会话已被 12-13 取代（旧 day-night 规格的 20 分钟一天也在 12-13 改为 30 分钟）。 |
+| `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。协议 18、权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-11-ysm-community-compat-design.md` | 现行 | YSM 社区模型兼容。 |
 | `specs/2026-12-11-ysm-controllers-design.md` | 现行 | YSM 自定义动画控制器；子项目编号说明有误（声音应从原子项目 4 顺延到 6）。 |
-| `specs/2026-12-13-infinite-landscape-design.md` | 现行 | 当前地形/天气/光照/树木总纲；文中版本 8/14 已过期，当前为地形 10、协议 17（存档 5 不变）。 |
-| `specs/2026-12-14-distant-weather-design.md` | 现行 | 注意第 7 行“15→16”已过期：Landmark 占 16，天气 11×11 占 17。 |
+| `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干映射、树材采收及版本基线（地形 10、协议 18、存档 5）见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
+| `specs/2026-12-14-distant-weather-design.md` | 部分现行 | 11×11 天气窗口实际使用协议 17，地标已占用 16。协议 18 新增的水下覆盖写入见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-14-sharper-horizon-design.md` | 现行 | 地形修订 9 已被 12-14 树木挂饰升到 10。 |
 | `specs/2026-12-14-tree-hangings-design.md` | 现行 | 树冠挂饰；地形修订 10。 |
 | `specs/2026-12-14-water-surface-polish-design.md` | 部分现行 | 急流、水帘与落水点仍有效；环境声范围由 `specs/2026-12-15-water-audio-design.md` 扩展。 |
+| `specs/2026-12-15-harvested-block-appearance-design.md` | 现行 | 第 2 节为旧版审计。按所在地染色、三种顶饰、17 种带皮木与树叶模型、代表株型与放置方向。第 6 节规定按可见模型选取、单独采收水草、标记物种回种及同格联机采收计时失效规则。地形 10、协议 18、存档 5。 |
 | `specs/2026-12-15-water-audio-design.md` | 现行 | 溪流、河道、水帘和瀑布落点的客户端空间环境声。 |
 
 ## 实施计划（plans）

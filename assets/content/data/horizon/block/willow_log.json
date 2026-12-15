@@ -8,6 +8,12 @@
       "natural"
     ]
   },
+  "state_drops": [
+    {
+      "when": "axis=natural",
+      "item": "horizon:willow_wood"
+    }
+  ],
   "solid": true,
   "render_layer": "opaque",
   "tints": [

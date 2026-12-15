@@ -141,9 +141,14 @@ def write(assets):
     hanging = [sprite for sprite in sprites if sprite in flora.HANGING]
     # Preserve pack order and only allow ceiling species with matching end faces.
     chains = [sprite for sprite in hanging if sprite in flora.CHAINS]
+    # Match the submerged groundcover catalogue without treating every cutout as water-safe.
+    aquatic = ["GrassBlue", "Reed", "SeaweedTemperate", "SeaweedTropical", "GiantKelp",
+               "BullKelp", "WavyAlgae", "SeaGrapes", "Seagrass", "StonyCoral", "SoftCoral",
+               "MermaidsFan", "SeaAnemone"]
+    assert set(aquatic) <= set(sprites)
     block = {"hardness": 0, "solid": False, "render_layer": "cutout",
              "behaviors": {"needs_support": True, "ceiling_sprites": hanging,
-                           "chain_sprites": chains},
+                           "chain_sprites": chains, "waterloggable_sprites": aquatic},
              "properties": {"source_sprite": sprites}, "tints": colors}
     (root / "data/horizon/block/veloren_flora.json").write_text(json.dumps(block, indent=2) + "\n")
     # Serialize the family before adding the meadow-only standalone species.
@@ -163,4 +168,7 @@ def write(assets):
         spec = json.loads(path.read_text())
         spec["plants"] = {"": atlas.models[kind]}
         path.write_text(json.dumps(spec, indent=2) + "\n")
+        # Standalone aliases use the same upright grip as the matching volume family.
+        pose = {"parent": "horizon:item/veloren_flora"}
+        (art / f"models/item/{name}.json").write_text(json.dumps(pose) + "\n")
     atlas.write(Path(assets).resolve())

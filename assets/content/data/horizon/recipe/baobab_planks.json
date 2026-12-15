@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:baobab_log"
+    [
+      "horizon:baobab_log",
+      "horizon:baobab_wood"
+    ]
   ],
   "result": {
     "id": "horizon:baobab_planks",

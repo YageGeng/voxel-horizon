@@ -86,6 +86,59 @@ fn spawn(app: &mut App, kind: &str, count: u8, position: Vec3) -> Entity {
     id
 }
 
+/// Held and dropped instances of one mesh use different physical columns.
+/// Metadata may arrive later than the light field, without changing either item.
+#[test]
+fn item_tags_follow_the_physical_drop_and_the_holder() {
+    use bevy::mesh::MeshTag;
+    use voxel_chunk::{Biome, BiomeTile};
+    use voxel_scene::{ChunkIllumination, LightFrom};
+    let mut app = scene();
+    let drop = spawn(&mut app, "slab", 1, Vec3::new(1.5, 1., 3.5));
+    let world = app.world_mut();
+    let chunk = world.resource::<ChunkMap>().0[&ChunkPos::default()];
+    world
+        .entity_mut(chunk)
+        .insert(ChunkIllumination(Some(voxel_mesh::CellLights::default())));
+    let holder = world
+        .spawn(GlobalTransform::from_translation(Vec3::new(6., 1., 3.)))
+        .id();
+    let hand = world
+        .spawn((
+            LightFrom(holder),
+            Visibility::Hidden,
+            GlobalTransform::from_translation(Vec3::new(1., 1., 3.)),
+        ))
+        .id();
+    app.update();
+    let tags = |app: &App| {
+        [drop, hand].map(|id| app.world().get::<MeshTag>(id).unwrap().value)
+    };
+    let old = tags(&app);
+    let cells = std::array::from_fn(|i| {
+        if i % 32 < 4 {
+            Biome::Meadow
+        } else {
+            Biome::Savanna
+        }
+    });
+    app.world_mut()
+        .resource_mut::<ChunkMap>()
+        .0
+        .set_biomes(IVec2::ZERO, Arc::new(BiomeTile { cells }));
+    app.update();
+    let [meadow, dry] =
+        [Biome::Meadow, Biome::Savanna].map(|b| u32::from(b as u8) + 1);
+    let current = tags(&app);
+    assert_eq!(current.map(|tag| tag >> 8), [meadow, dry]);
+    assert_eq!(current.map(|tag| tag & 255), old);
+    app.world_mut()
+        .entity_mut(holder)
+        .insert(GlobalTransform::from_translation(Vec3::new(2., 1., 3.)));
+    app.update();
+    assert_eq!(tags(&app).map(|tag| tag >> 8), [meadow, meadow]);
+}
+
 /// A mined block arcs outward and lands at the top of the authored half-height collider.
 #[test]
 fn mined_item_arcs_and_spins_on_a_slab() {
@@ -365,7 +418,8 @@ fn rendered_stack_tracks_the_light_of_its_cell() {
         common::run_until(a, 3000, |a| {
             a.world()
                 .get::<MeshTag>(id)
-                .is_some_and(|tag| tag.value == expected)
+                // The low byte is the unchanged sky/lamp pair, above it is the biome row.
+                .is_some_and(|tag| tag.value & 255 == expected)
         })
     };
     assert!(
@@ -746,7 +800,8 @@ fn child_items_sample_their_world_cell() {
         common::run_until(&mut app, 3000, |a| a
             .world()
             .get::<MeshTag>(child)
-            .is_some_and(|tag| tag.value == 0xfe)),
+            // Inspect the light independently of the new biome byte.
+            .is_some_and(|tag| tag.value & 255 == 0xfe)),
         "the parent's sealed cell has no sky and level 14 lamp light"
     );
     assert_eq!(
@@ -811,7 +866,8 @@ fn held_items_light_from_their_holder() {
         common::run_until(&mut app, 3000, |a| a
             .world()
             .get::<MeshTag>(held)
-            .is_some_and(|tag| tag.value == 0xfe)),
+            // The same tag also carries the holder's current biome.
+            .is_some_and(|tag| tag.value & 255 == 0xfe)),
         "the holder's sealed cell has no sky and level 14 lamp light"
     );
 }

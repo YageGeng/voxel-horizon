@@ -3,6 +3,7 @@
 //! and draws the interface over, at the target's own resolution.
 
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::ecs::system::SystemParam;
@@ -207,6 +208,9 @@ impl ScaleContext<'_, '_> {
         shape: FrameShape,
         logical: Vec2,
     ) -> Handle<Image> {
+        // The world frame already contains the selection outline. Projecting it
+        // again through Camera2d draws a second, pixel-sized box over the HUD.
+        const PRESENT_LAYER: RenderLayers = RenderLayers::layer(1);
         let image = self.frame_image(shape.pixels);
         let order = self
             .cameras
@@ -222,6 +226,7 @@ impl ScaleContext<'_, '_> {
             .commands
             .spawn((
                 Camera2d,
+                PRESENT_LAYER,
                 Camera {
                     order: order + 1,
                     ..default()
@@ -234,6 +239,7 @@ impl ScaleContext<'_, '_> {
             ))
             .with_child((
                 Mesh2d(quad),
+                PRESENT_LAYER,
                 MeshMaterial2d(material),
                 Transform::from_scale(logical.extend(1.)),
                 PresentQuad,
@@ -542,6 +548,23 @@ mod tests {
         app.update();
         assert!(app.world().get_resource::<ScaledFrame>().is_none());
         assert!(app.world().get_entity(present).is_err());
+    }
+
+    /// A scaled frame already contains the world outline. Its 2D pass must only see the quad.
+    #[test]
+    fn presentation_does_not_project_world_outlines_a_second_time() {
+        let (mut app, _) = scale_app();
+        rescale(&mut app, 0.75);
+        let world = app.world_mut();
+        let present = world.resource::<ScaledFrame>().present;
+        let quad = world
+            .query_filtered::<Entity, With<PresentQuad>>()
+            .single(world)
+            .expect("upscale quad");
+        let camera = world.get::<RenderLayers>(present).unwrap_or_default();
+        let image = world.get::<RenderLayers>(quad).unwrap_or_default();
+        assert!(camera.intersects(image));
+        assert!(!camera.intersects(&GizmoConfig::default().render_layers));
     }
 
     /// Moving to a display of another scale factor keeps the frame's logical size the

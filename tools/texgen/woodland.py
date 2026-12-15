@@ -27,6 +27,9 @@ SWATCHES = {
     "mangrove": ([88, 63, 53], [146, 68, 55], [57, 123, 64]),
 }
 
+# Each species samples its own leaf art, drawn by foliage.py.
+LEAF_TEXTURES = {name: f"horizon:block/{name}_leaves" for name in SWATCHES}
+
 
 def textures():
     """Produce neutral boards and cut ends so tinting never needs a new atlas per species."""
@@ -68,10 +71,18 @@ def write(assets):
     for side in ("up", "down"):
         faces[side].update(texture="#cut", tintindex=1)
     emit(client / "models/block/cut_log.json", cube)
-    cube["textures"] = {"all": "horizon:block/canopy", "particle": "#all"}
-    for face in faces.values():
-        face.update(texture="#all", tintindex=1)
-    emit(client / "models/block/snowy_canopy.json", cube)
+    # Keep the species' leaf texture and UVs continuous under a thin uncoloured snow cap.
+    # Only the exterior sides are present, so neither culling nor the silhouette changes.
+    canopy = {"parent": "horizon:block/block", "textures": {"particle": "#all"}, "elements": []}
+    for low, high, end, slot in ((0, 12, "down", 0), (12, 16, "up", 1)):
+        exterior = {side: {"texture": "#all", "cullface": side, "tintindex": slot,
+                           "uv": [0, 16 - high, 16, 16 - low] if side != end else [0, 0, 16, 16]}
+                    for side in (end, "north", "south", "west", "east")}
+        canopy["elements"].append({"from": [0, low, 0], "to": [16, high, 16], "faces": exterior})
+    emit(client / "models/block/snowy_canopy.json", canopy)
+    # Birch bark is already coloured, unlike the neutral bark tinted by all other species.
+    emit(client / "models/block/birch_bark.json", {
+        "parent": "horizon:block/cube_all", "textures": {"all": "horizon:block/birch_log"}})
     emit(client / "models/block/sawn.json", {
         "parent": "horizon:block/cube_all_tinted", "textures": {"all": "horizon:block/sawn"}})
 
@@ -90,29 +101,47 @@ def write(assets):
                 "model": f"horizon:block/fence_gate_{model}", **rotation}
 
     for name, (bark, boards, leaves) in SWATCHES.items():
-        # Natural limbs keep bark at junctions. Harvested logs expose cut ends along the placement axis.
+        # Keep generator bindings intact. Only natural limbs harvest as six-sided bark.
+        log, wood = f"horizon:{name}_log", f"horizon:{name}_wood"
+        trunk = "horizon:block/birch_bark" if name == "birch" else "horizon:block/bark"
         emit(data / f"block/{name}_log.json", {
             "hardness": 2, "properties": {"axis": ["y", "x", "z", "natural"]},
+            "state_drops": [{"when": "axis=natural", "item": wood}],
             "solid": True, "render_layer": "opaque", "tints": [bark, boards]})
-        model = "horizon:block/birch_log" if name == "birch" else "horizon:block/cut_log"
-        emit(client / f"blockstates/{name}_log.json", {"variants": {
-            "axis=y": {"model": model},
-            "axis=x": {"model": model, "x": 90, "y": 90},
-            "axis=z": {"model": model, "x": 90},
-            "axis=natural": {"model": "horizon:block/bark"}}})
+        emit(data / f"block/{name}_wood.json", {
+            "hardness": 2, "properties": {"axis": ["y", "x", "z"]},
+            "solid": True, "render_layer": "opaque", "tints": [bark]})
+        cut = "horizon:block/birch_log" if name == "birch" else "horizon:block/cut_log"
+        for kind, model in (("log", cut), ("wood", trunk)):
+            axes = {"axis=y": {"model": model},
+                    "axis=x": {"model": model, "x": 90, "y": 90},
+                    "axis=z": {"model": model, "x": 90}}
+            if kind == "log":
+                axes["axis=natural"] = {"model": trunk}
+            emit(client / f"blockstates/{name}_{kind}.json", {"variants": axes})
+        # Each species shares one texture binding across its plain and snow-capped forms.
+        for prefix, parent in (("", "cube_all_tinted"), ("frosted_", "snowy_canopy")):
+            emit(client / f"models/block/{prefix}{name}_leaves.json", {
+                "parent": f"horizon:block/{parent}", "textures": {"all": LEAF_TEXTURES[name]}})
         emit(data / f"block/{name}_leaves.json", {
             "hardness": .2, "solid": True, "render_layer": "cutout", "cull_same": True,
             "properties": {"frosted": ["false", "true"]},
-            "biome_tint": "foliage", "tints": [leaves, [220, 232, 236]]})
+            "state_drops": [{"when": "frosted=true", "item": f"horizon:{name}_leaves/frosted",
+                             "placeable": True}],
+            "biome_tint": "foliage", "biome_blend": True, "tints": [leaves, [220, 232, 236]]})
         emit(client / f"blockstates/{name}_leaves.json", {"variants": {
-            "frosted=false": {"model": "horizon:block/canopy"},
-            "frosted=true": {"model": "horizon:block/snowy_canopy"}}})
+            "frosted=false": {"model": f"horizon:block/{name}_leaves"},
+            "frosted=true": {"model": f"horizon:block/frosted_{name}_leaves"}}})
         emit(data / f"block/{name}_planks.json", {
             "hardness": 2, "solid": True, "render_layer": "opaque", "tints": [boards]})
         emit(client / f"blockstates/{name}_planks.json", {"variants": {
             "": {"model": "horizon:block/sawn"}}})
+        # One species per recipe prevents mixed squares and keeps both forms useful at spawn.
+        emit(data / f"recipe/{name}_wood.json", {
+            "type": "horizon:crafting_shaped", "pattern": ["##", "##"], "key": {"#": log},
+            "result": {"id": wood, "count": 3}})
         emit(data / f"recipe/{name}_planks.json", {
-            "type": "horizon:crafting_shapeless", "ingredients": [f"horizon:{name}_log"],
+            "type": "horizon:crafting_shapeless", "ingredients": [[log, wood]],
             "result": {"id": f"horizon:{name}_planks", "count": 4}})
         emit(data / f"block/{name}_fence.json", {
             "hardness": 2, "properties": {side: ["false", "true"] for side in sides},
@@ -133,5 +162,10 @@ def write(assets):
     for tag, suffix in (("logs", "log"), ("planks", "planks"), ("leaves", "leaves"),
                         ("fences", "fence"), ("fence_gates", "fence_gate")):
         values = [f"horizon:{name}_{suffix}" for name in SWATCHES]
+        # Tools, charcoal and fuels all consume the same family tag.
+        if tag == "logs":
+            values.extend(f"horizon:{name}_wood" for name in SWATCHES)
         for kind in ("block", "item"):
+            if tag == "leaves" and kind == "item":
+                values = values + [f"{leaf}/frosted" for leaf in values]
             emit(data / f"tags/{kind}/{tag}.json", {"values": values})

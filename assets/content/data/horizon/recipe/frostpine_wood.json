@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:frostpine_log"
+  },
+  "result": {
+    "id": "horizon:frostpine_wood",
+    "count": 3
+  }
+}

@@ -19,6 +19,8 @@ use crate::{LightSources, LocalPos, light::SourceIndex};
 pub enum CellEdit {
     Set(BlockId),
     RemoveOverlay,
+    /// Installs an aquatic species without modifying the host water level.
+    SetOverlay(BlockId),
 }
 
 /// Mixed block storage and the lazily built source index shared by all readers of this snapshot.
@@ -113,6 +115,27 @@ impl Chunk {
     pub fn apply_edit(&mut self, p: LocalPos, edit: CellEdit) -> BlockId {
         match edit {
             CellEdit::Set(id) => self.set(p, id),
+            CellEdit::SetOverlay(id) => {
+                // A uniform volume can acquire its first sparse cover without
+                // changing the palette entry or any light source.
+                let host = self.get(p);
+                if id == BlockId::AIR {
+                    return host;
+                }
+                if let Self::Uniform(_) = self {
+                    *self = Self::from(ChunkPalette::filled(host));
+                }
+                match self {
+                    Self::Uniform(_) => {},
+                    Self::Paletted(storage) => {
+                        VisualStorage::insert(&mut storage.visuals, p, id)
+                    },
+                    Self::Dense(storage) => {
+                        VisualStorage::insert(&mut storage.visuals, p, id)
+                    },
+                }
+                host
+            },
             CellEdit::RemoveOverlay => {
                 match self {
                     Self::Uniform(_) => {},

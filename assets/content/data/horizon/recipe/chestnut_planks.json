@@ -1,7 +1,10 @@
 {
   "type": "horizon:crafting_shapeless",
   "ingredients": [
-    "horizon:chestnut_log"
+    [
+      "horizon:chestnut_log",
+      "horizon:chestnut_wood"
+    ]
   ],
   "result": {
     "id": "horizon:chestnut_planks",

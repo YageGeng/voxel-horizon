@@ -184,7 +184,12 @@ impl PredictedBodyItem<'_, '_> {
         }) {
             return;
         }
-        let displayed = self.position.prev.lerp(self.position.curr, fraction)
+        // Both sides of the visual correction must use the same monotonic
+        // interpolation as the player transform to avoid a one-cell sampling error.
+        let displayed = self
+            .position
+            .prev
+            .lerp_monotonic(self.position.curr, fraction)
             + self.offset.0;
         let mut previous = motion.position;
         for (frame, predicted) in &mut self.buffer.history {
@@ -192,7 +197,8 @@ impl PredictedBodyItem<'_, '_> {
             PredictionBuffer::step(*frame, &mut motion, view);
             *predicted = motion;
         }
-        let correction = displayed - previous.lerp(motion.position, fraction);
+        let correction =
+            displayed - previous.lerp_monotonic(motion.position, fraction);
         self.offset.0 = if self.position.curr.distance(motion.position)
             <= Self::SMOOTHING_DISTANCE
         {
