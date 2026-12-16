@@ -187,7 +187,7 @@ fn real_content_reaches_in_game() {
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
     // The sixth block in each tree family has bark on its ends as well.
-    assert_eq!(blocks.0.block_count(), 153);
+    assert_eq!(blocks.0.block_count(), 155);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -508,6 +508,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "cobblestone",
                     "furnace",
                     "iron_ore",
+                    "mossy_cobblestone",
                     "orange_terracotta",
                     "red_terracotta",
                     "stone",
@@ -520,6 +521,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
                     "veloren_misc",
                     "veloren_rock",
                     "veloren_weak_rock",
+                    "weathered_stone_bricks",
                     "white_terracotta",
                     "yellow_terracotta"
                 ]
@@ -557,6 +559,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             "cobblestone",
             "furnace",
             "iron_ore",
+            "mossy_cobblestone",
             "orange_terracotta",
             "red_terracotta",
             "stone",
@@ -569,6 +572,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             "veloren_misc",
             "veloren_rock",
             "veloren_weak_rock",
+            "weathered_stone_bricks",
             "white_terracotta",
             "yellow_terracotta"
         ]
@@ -595,6 +599,13 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     for (name, bare, tooled, drop) in [
         ("stone", 7.5, 0.5625, "cobblestone"),
         ("cobblestone", 10.0, 0.75, "cobblestone"),
+        ("mossy_cobblestone", 10.0, 0.75, "mossy_cobblestone"),
+        (
+            "weathered_stone_bricks",
+            7.5,
+            0.5625,
+            "weathered_stone_bricks",
+        ),
         ("stone_slab", 10.0, 0.75, "stone_slab"),
         ("coal_ore", 15.0, 1.125, "coal"),
         ("iron_ore", 15.0, 1.125, "raw_iron"),

@@ -2,11 +2,15 @@
 import math
 import random
 
-from canvas import EDGE, Field, Image, Ramp, hexc, line, shade
+from canvas import EDGE, Field, Image, Ramp, clamp01, hexc, line, mix, shade, smoothstep
 
 N = EDGE
 # Start from the stone, earth, wood, mesa and snow colors of the source columns.
 SHALE = Ramp("#364055", "#45536d", "#5a6e96", "#7689a2", "#91a6b9")
+FIELDSTONE = Ramp("#4a4845", "#666460", "#827f7a", "#9e9a93", "#b8b3ab")
+ASHLAR = Ramp("#4f4e4b", "#6e6c68", "#8c8a85", "#a7a49d", "#bfbcb4")
+MOSS = Ramp("#37462f", "#4b5e3e", "#60744e", "#768961")
+LICHEN = Ramp("#7d8572", "#939b86", "#aab29c")
 CEDAR = Ramp("#392723", "#553526", "#754630", "#9a6341", "#c08a53", "#e3ae6a")
 BRONZE = Ramp("#603925", "#945727", "#c58136", "#edb860", "#ffe3a1")
 STEEL = Ramp("#273447", "#435568", "#678493", "#99b3ba", "#cbdfde", "#f0faef")
@@ -80,8 +84,8 @@ def board(seed, width=8):
     return img
 
 
-def masonry(seed):
-    """Staggered slate blocks with cool stone facets and dark mortar."""
+def masonry(seed, ramp=SHALE):
+    """Staggered stone blocks with upper-left lit facets and dark mortar."""
     rng = random.Random(seed)
     img = Image()
     for row in range(4):
@@ -91,7 +95,123 @@ def masonry(seed):
             for y in range(8):
                 for i in range(stop - start):
                     k = (-.35 if not i or y == 7 else .28 if i == 1 or not y else -.10 if y == 6 else 0)
-                    img.set(start + i + row * 5, y + row * 8, SHALE.at(light + k + rng.uniform(-.09, .09)))
+                    img.set(start + i + row * 5, y + row * 8, ramp.at(light + k + rng.uniform(-.09, .09)))
+    return img
+
+
+def mossy_masonry(seed, moss_seed, ramp=FIELDSTONE):
+    """Fieldstone masonry with irregular, soft-edged olive moss clumps across stones and joints."""
+    img = masonry(seed, ramp)
+    rng = random.Random(moss_seed)
+    # Tileable multi-octave fields create irregular, non-repeating moss patches that wrap seamlessly.
+    warp_x = Field(rng, [(2, 2, .5), (4, 4, .35), (8, 8, .15)])
+    warp_y = Field(rng, [(2, 2, .5), (4, 4, .35), (8, 8, .15)])
+    macro = Field(rng, [(2, 2, .40), (4, 4, .35), (8, 8, .18), (16, 16, .07)])
+    detail = Field(rng, [(8, 8, .45), (16, 16, .55)])
+
+    # Record mortar recesses from the masonry layout so moss creeps naturally along damp joints.
+    mortar = [[False] * N for _ in range(N)]
+    for row in range(4):
+        for col in range(3):
+            start, stop = (0, 10, 23, 32)[col:col + 2]
+            for y in range(8):
+                for i in range(stop - start):
+                    if not i or y == 7:
+                        mortar[y + row * 8][(start + i + row * 5) % N] = True
+
+    density = [[0.0] * N for _ in range(N)]
+    for py in range(N):
+        # Periodic vertical bias favors lower courses without creating a hard seam at y = 0 / 31.
+        bottom_bias = .06 * math.cos(2.0 * math.pi * (py - 25.0) / N)
+        for px in range(N):
+            # Domain-warp the macro field so patches stretch into ragged, organic clumps.
+            ux = px + (warp_x.at(px, py) - .5) * 9.0
+            uy = py + (warp_y.at(px, py) - .5) * 7.5
+            base = macro.at(ux, uy) + bottom_bias
+
+            near_mortar = any(
+                mortar[(py + oy) % N][(px + ox) % N]
+                for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+            )
+            # Joints catch dampness first where a moss patch is nearby, leaving bare stones clean.
+            joint_boost = (.13 if mortar[py][px] else .05 if near_mortar else 0.0) * smoothstep(
+                clamp01((base - .36) / .24)
+            )
+            density[py][px] = clamp01(base + joint_boost)
+
+    for py in range(N):
+        for px in range(N):
+            d = density[py][px]
+            # Soft edge feathers moss gradually into bare stone while giving clump cores clear body.
+            raw_cov = smoothstep(clamp01((d - .50) / .20))
+            if raw_cov <= .03:
+                continue
+            cov = raw_cov * (.95 if mortar[py][px] else .88)
+            # Upper-left lighting from the moss cushion slope itself, darkened in mortar recesses.
+            slope = density[(py + 1) % N][(px + 1) % N] - density[(py - 1) % N][(px - 1) % N]
+            tone = .48 + slope * 1.8 + (detail.at(px, py) - .5) * .42 + rng.uniform(-.07, .07)
+            if mortar[py][px]:
+                tone -= .30
+            moss_color = MOSS.at(tone)
+            img.set(px, py, mix(img.get(px, py), moss_color, cov))
+    return img
+
+
+def weathered_stone_bricks(seed):
+    """Worn, rounded, slightly uneven grey cut-stone bricks with chipped edges and faint lichen."""
+    rng = random.Random(seed)
+    img = Image()
+    # Gentle tileable mottling for weathered stone grain and sparse lichen patches.
+    grain_field = Field(rng, [(4, 4, .35), (8, 8, .45), (16, 16, .20)])
+    lichen_field = Field(rng, [(4, 4, .6), (8, 8, .4)])
+    # Slight per-course width unevenness keeps the running bond hand-dressed.
+    splits = (15, 17, 16, 15)
+    offsets = (0, 8, 1, 9)
+    for row in range(4):
+        split = splits[row]
+        offset = offsets[row]
+        spans = ((0, split), (split, N))
+        for start, stop in spans:
+            width = stop - start
+            base_light = rng.uniform(.36, .58)
+            # Pick one or two small edge chips per brick, avoiding cracks across the center.
+            top_chip = rng.randint(3, width - 4) if rng.random() < .65 else -1
+            bot_chip = rng.randint(3, width - 4) if rng.random() < .5 else -1
+            for y in range(8):
+                for i in range(width):
+                    x = (start + i + offset) % N
+                    py = y + row * 8
+                    noise = (grain_field.at(x, py) - .5) * .26 + rng.uniform(-.05, .05)
+                    # Mortar joints along left and bottom edges of each brick cell.
+                    is_mortar = i == 0 or y == 7
+                    # Round all four brick corners by pulling corner texels toward the mortar recess.
+                    is_corner = (i in (1, width - 1) and y in (0, 6))
+                    # Small chipped indents on the top or bottom bevel.
+                    is_chip = (
+                        (y == 0 and top_chip >= 0 and i in (top_chip, top_chip + 1))
+                        or (y == 6 and bot_chip >= 0 and i == bot_chip)
+                    )
+                    if is_mortar:
+                        tone = .05 + rng.uniform(-.04, .06)
+                    elif is_corner:
+                        tone = base_light - .24 + noise * .5
+                    elif is_chip:
+                        tone = base_light - .18 + noise * .5
+                    elif y == 0 or i == 1:
+                        # Soft upper-left highlight on dressed brick edges.
+                        tone = base_light + .22 + noise
+                    elif y == 6 or i == width - 1:
+                        # Worn lower-right shadow bevel.
+                        tone = base_light - .12 + noise
+                    else:
+                        tone = base_light + noise
+                    color = ASHLAR.at(tone)
+                    # Faint pale sage lichen clings sparingly near worn edges and upper faces.
+                    if not is_mortar and (y <= 2 or i <= 2 or is_corner):
+                        lichen = lichen_field.at(x, py) + rng.uniform(-.04, .04)
+                        if lichen > .69:
+                            color = LICHEN.at((lichen - .69) * 3.2)
+                    img.set(x, py, color)
     return img
 
 
@@ -165,7 +285,9 @@ def blocks():
     trunk, cut = timber(143)
     birch, birch_cut = timber(144, True)
     out = {**natural(), **fittings(), **forge(), "trunk_side": trunk, "trunk_top": cut,
-           "birch_log": birch, "birch_log_top": birch_cut, "cobblestone": masonry(207),
+           "birch_log": birch, "birch_log_top": birch_cut, "cobblestone": masonry(207, FIELDSTONE),
+           "mossy_cobblestone": mossy_masonry(207, 208, FIELDSTONE),
+           "weathered_stone_bricks": weathered_stone_bricks(209),
            "stone": grain(230, SHALE, (7, 10))}
     for name, ramp in (("stone_coal", ASH), ("stone_iron", BRONZE)):
         img = out["stone"].copy()
