@@ -1,4 +1,4 @@
-seed=-2147483648 revision=10 spawn=[176, 155, 208]
+seed=-2147483648 revision=11 spawn=[176, 155, 208]
 biomes {Plains: 164, Forest: 37, Taiga: 13, MixedForest: 5, Meadow: 2, Swamp: 4, Wetland: 16, RiverValley: 48}
 logs count=653 nearest=[152, 155, 179] distance=53
 horizon:veloren_coal count=16 nearest=[175, 109, 166] distance=89
@@ -6,7 +6,7 @@ horizon:veloren_iron count=6 nearest=[166, 96, 225] distance=86
 horizon:veloren_rock count=778290 nearest=[176, 150, 208] distance=5
 cells e6e9eae46e17bcccafcd99fe41e1ab6decb894e6d8847e131c43a5ff5bb53ab7
 
-seed=-1980697397 revision=10 spawn=[368, 184, 400]
+seed=-1980697397 revision=11 spawn=[368, 184, 400]
 biomes {Plains: 31, Forest: 193, Taiga: 8, MixedForest: 2, Wetland: 23, RiverValley: 30, AlpineMeadow: 2}
 logs count=10355 nearest=[372, 184, 400] distance=4
 horizon:veloren_coal count=0
@@ -14,7 +14,7 @@ horizon:veloren_iron count=0
 horizon:veloren_rock count=761586 nearest=[368, 177, 400] distance=7
 cells 168d94a830e8eacb9a57b26c2cd02bd07bf9f791cd9b82511eb4e1f917df9392
 
-seed=-1 revision=10 spawn=[-80, 157, -16]
+seed=-1 revision=11 spawn=[-80, 157, -16]
 biomes {Plains: 87, Forest: 37, Desert: 4, MixedForest: 5, Meadow: 1, Rainforest: 9, Savanna: 29, Badlands: 5, Swamp: 47, Wetland: 24, RiverValley: 41}
 logs count=6306 nearest=[-81, 158, -36] distance=22
 horizon:veloren_coal count=11 nearest=[-56, 96, -39] distance=108
@@ -22,7 +22,7 @@ horizon:veloren_iron count=10 nearest=[-82, 97, -63] distance=109
 horizon:veloren_rock count=797568 nearest=[-80, 152, -16] distance=5
 cells a5c59e76f4e8900a016a642f7d0f42ef3095ac2c2d8251aafca7caeaa90e7520
 
-seed=0 revision=10 spawn=[-48, 194, 400]
+seed=0 revision=11 spawn=[-48, 194, 400]
 biomes {Plains: 103, Taiga: 2, Meadow: 158, RiverValley: 18, ShallowOcean: 1, Beach: 4, AlpineMeadow: 3}
 logs count=6 nearest=[-94, 199, 447] distance=98
 horizon:veloren_coal count=0
@@ -30,7 +30,7 @@ horizon:veloren_iron count=0
 horizon:veloren_rock count=556769 nearest=[-48, 189, 400] distance=5
 cells 38be9a7377523a7111159b52c9555216ddb15d108af5a381c0dde55c5dd0960a
 
-seed=1 revision=10 spawn=[-368, 163, -304]
+seed=1 revision=11 spawn=[-368, 163, -304]
 biomes {Plains: 96, Forest: 67, MixedForest: 46, Meadow: 4, Rainforest: 11, Savanna: 30, Swamp: 11, Wetland: 9, RiverValley: 10, ShallowOcean: 2, CoralReef: 1, Beach: 2}
 logs count=5989 nearest=[-372, 163, -301] distance=7
 horizon:veloren_coal count=0
@@ -38,7 +38,7 @@ horizon:veloren_iron count=0
 horizon:veloren_rock count=578271 nearest=[-368, 158, -304] distance=5
 cells 825ca8e78a792ec524479746bc5807c975a69e2f01f6a1defa4d1883c571817a
 
-seed=20261128 revision=10 spawn=[16, 162, -112]
+seed=20261128 revision=11 spawn=[16, 162, -112]
 biomes {Plains: 97, Forest: 15, Desert: 13, MixedForest: 13, Meadow: 67, Savanna: 29, Badlands: 11, Swamp: 3, Wetland: 4, RiverValley: 37}
 logs count=787 nearest=[-10, 170, -128] distance=50
 horizon:veloren_coal count=0
@@ -46,7 +46,7 @@ horizon:veloren_iron count=0
 horizon:veloren_rock count=563193 nearest=[16, 157, -112] distance=5
 cells f9bd59bb68d117d678e64ded43f00d85d4de87d4e7f81e1be7a345eb5c21ef38
 
-seed=123456789 revision=10 spawn=[-80, 164, -368]
+seed=123456789 revision=11 spawn=[-80, 164, -368]
 biomes {Plains: 44, Forest: 45, Desert: 4, MixedForest: 9, Rainforest: 29, Savanna: 93, Badlands: 1, Swamp: 25, Wetland: 15, RiverValley: 24}
 logs count=7813 nearest=[-92, 163, -387] distance=32
 horizon:veloren_coal count=66 nearest=[-77, 132, -380] distance=47
@@ -54,7 +54,7 @@ horizon:veloren_iron count=35 nearest=[-80, 133, -373] distance=36
 horizon:veloren_rock count=545395 nearest=[-80, 159, -368] distance=5
 cells c41e7c53918de0afb957fb61706fac17f89182b6b7d9cf983e184ea6809016ec
 
-seed=2147483647 revision=10 spawn=[208, 244, -400]
+seed=2147483647 revision=11 spawn=[208, 244, -400]
 biomes {Plains: 5, Forest: 21, MixedForest: 38, Meadow: 200, RiverValley: 24, Beach: 1}
 logs count=1839 nearest=[196, 249, -410] distance=27
 horizon:veloren_coal count=0

@@ -3,6 +3,8 @@
 mod authority;
 #[path = "../common/mod.rs"]
 mod models;
+// Exercise the shared authority against the shipped terrain, including checkpoint recovery.
+mod ruins;
 mod streaming;
 mod stress;
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
@@ -47,11 +49,13 @@ fn config() -> ServerConfig {
 
 /// Produces the same fingerprint as the game client.
 fn digest(rules: &ContentRules) -> ContentDigest {
-    ContentDigest::from_registry(
-        &rules.blocks.0,
-        rules.items.0.iter().map(|item| item.name.to_string()),
+    // Mirror live terrain revision checks even in the flat, ruin-free arena.
+    voxel_server::session_digest(
+        &rules.blocks,
+        &rules.items,
+        rules.gameplay,
+        &rules.worldgen,
     )
-    .with_rules(rules.gameplay.for_world(&rules.worldgen))
 }
 
 /// Inspect either delivery path at a particular layer, including its epoch and revision.

@@ -49,6 +49,9 @@ pub struct WorldgenConfig {
     pub cave_min_depth: i32,
     /// Density multiplier for the region’s climate-dependent tree candidates.
     pub tree_chance: f32,
+    /// Omit both sites together so minimal packs need no construction materials.
+    #[builder(default, setter(strip_option))]
+    pub ruins: Option<RuinLayouts>,
     /// Exposed cave-floor ores, in descending priority when rules match the same cell.
     pub ores: Vec<OreConfig>,
     /// Block names used by the generator.
@@ -56,6 +59,16 @@ pub struct WorldgenConfig {
     /// Grass, foliage and water colors per biome; omission keeps every block's fixed tints.
     #[builder(default, setter(strip_option))]
     pub biome_colors: Option<crate::BiomePalette>,
+}
+
+/// Bottom-up plans use a closed alphabet, never arbitrary block or container IDs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuinLayouts {
+    /// Seven rows per layer, with the doorway facing local +Z.
+    pub cottage: Vec<Vec<String>>,
+    /// Five rows per layer, with the broken deck facing the river.
+    pub bridgehead: Vec<Vec<String>>,
 }
 
 impl WorldgenConfig {

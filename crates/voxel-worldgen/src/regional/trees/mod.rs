@@ -52,6 +52,16 @@ impl Branch {
         let high = (self.start.max(self.end) + pad).floor().as_ivec3();
         (low, high)
     }
+
+    /// Both rasterization and whole-site clearance must include the same crossing branches.
+    fn heights_in(self, root: IVec2, last: i32) -> Option<(i32, i32)> {
+        let (lo, hi) = self.bounds();
+        (hi.x + root.x >= 0
+            && hi.z + root.y >= 0
+            && lo.x + root.x <= last
+            && lo.z + root.y <= last)
+            .then_some((lo.y, hi.y))
+    }
 }
 
 /// All coordinates are relative to an integer root to preserve precision at distant seams.
@@ -84,6 +94,16 @@ pub(super) struct TreeSite {
 }
 
 impl TreeSite {
+    /// Grow the same uncut graph for a terrain tile and a ruin footprint. Reject
+    /// distant sites before allocating branches, even when their roots are off-tile.
+    fn branches_reaching(&self, last: i32) -> Option<Vec<Branch>> {
+        let growth = Growth::new(self.species, self.seed, self.density);
+        let nearest = self.root.clamp(IVec2::ZERO, IVec2::splat(last));
+        let distance = (self.root - nearest).abs().max_element();
+        (distance == 0 || distance <= growth.horizontal_bound())
+            .then(|| growth.grow())
+    }
+
     /// Share maturity and competition for light with the detailed branch generator.
     pub(super) fn silhouette(&self) -> (Vec3, Vec3) {
         Growth::new(self.species, self.seed, self.density).silhouette()
@@ -93,21 +113,45 @@ impl TreeSite {
 impl Woodland<'_> {
     const STRIDE: i64 = 14;
 
-    /// Include neighboring roots for both crossing branches and the distant height map.
-    pub(super) fn sites(&self, side: i32, mut visit: impl FnMut(TreeSite)) {
+    /// Check complete root graphs before clipping to any one tile. Extra space
+    /// above the roof protects ornaments even when their supports are off-slice.
+    pub(super) fn obstructs(&self, side: i32, bottom: i32, top: i32) -> bool {
         let last = side - 1;
-        if self.config.tree_chance == 0. {
-            return;
-        }
+        // Stop selecting roots as soon as the entire site has been vetoed.
+        self.sites(side).any(|site| {
+            let root = site.root;
+            if root.min_element() >= -2 && root.max_element() <= last + 2 {
+                return true;
+            }
+            let Some(branches) = site.branches_reaching(last) else {
+                return false;
+            };
+            let ground = site.surface.terrain.ground;
+            branches
+                .into_iter()
+                .filter_map(|branch| branch.heights_in(root, last))
+                .any(|(lo, hi)| {
+                    hi + ground >= bottom
+                        && lo + ground <= top + Hanging::MAX_LENGTH
+                })
+        })
+    }
+
+    /// Yield nearby roots lazily in the same row-major order for every consumer.
+    pub(super) fn sites(&self, side: i32) -> impl Iterator<Item = TreeSite> {
+        let last = side - 1;
         let edge = I64Vec2::splat(i64::from(TREE_REACH));
         let stride = I64Vec2::splat(Self::STRIDE);
         let lo = (self.origin - edge).div_euclid(stride);
         let hi = (self.origin + edge + I64Vec2::splat(i64::from(last)))
             .div_euclid(stride);
         let jitter = Self::STRIDE as u64 - 3;
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let cell = I64Vec2::new(x, z);
+        // Disabled tree generation must skip the entire candidate grid.
+        let rows = (self.config.tree_chance != 0.).then_some(lo.y..=hi.y);
+        rows.into_iter()
+            .flatten()
+            .flat_map(move |z| (lo.x..=hi.x).map(move |x| I64Vec2::new(x, z)))
+            .filter_map(move |cell| {
                 let bits = hash(self.config.seed, cell, 80);
                 let root = cell * stride
                     + I64Vec2::new(
@@ -118,13 +162,10 @@ impl Woodland<'_> {
                 if delta.min_element() < -TREE_REACH
                     || delta.max_element() > last + TREE_REACH
                 {
-                    continue;
+                    return None;
                 }
-                if let Some(site) = self.select(root, delta, unit(bits)) {
-                    visit(site);
-                }
-            }
-        }
+                self.select(root, delta, unit(bits))
+            })
     }
 
     /// Reject unsuitable soils, sparse stands and exposed banks before growth.
@@ -161,10 +202,13 @@ impl Woodland<'_> {
         );
         // Leave walkable banks at the water's edge. Wetland trees can
         // grow closer to a shore than broad, shallow-rooted conifers.
+        // Off-tile tree probes must stay inside the shared site margin.
+        const MAX_GAP: i64 = 6;
+        const _: () = assert!(MAX_GAP <= super::SITE_SPACING);
         let gap = match species {
             Species::Mangrove => 4,
             Species::Palm | Species::Willow => 2,
-            _ => 6,
+            _ => MAX_GAP,
         };
         if [I64Vec2::X, I64Vec2::Y, I64Vec2::NEG_X, I64Vec2::NEG_Y]
             .into_iter()
@@ -207,55 +251,40 @@ impl Tree {
             region,
             origin,
         };
-        woodland.sites(Chunk::SIZE, |site| {
-            let TreeSite {
-                root: delta,
-                surface,
-                species,
-                seed,
-                density,
-            } = site;
-            // Grow the same graph on either side of a seam. Keep only branches that
-            // can affect this column, even when the parent lies entirely outside.
-            let growth = Growth::new(species, seed, density);
-            let nearest = delta.clamp(IVec2::ZERO, IVec2::splat(Self::LAST));
-            if delta != nearest
-                && (delta - nearest).abs().max_element()
-                    > growth.horizontal_bound()
-            {
-                return;
-            }
-            let mut branches = growth.grow();
+        for site in woodland.sites(Chunk::SIZE) {
+            // Use the same horizontal bounds as a whole-site obstruction check.
+            let Some(mut branches) = site.branches_reaching(Self::LAST) else {
+                continue;
+            };
             // Draw from the complete graph so the tile boundary never rerolls a twig.
             // The resolved palette decides which ornaments are available.
             site.anchors(&branches, &mut anchors);
             let mut bounds = (i32::MAX, i32::MIN);
             branches.retain(|branch| {
-                let (low, high) = branch.bounds();
-                let intersects = high.x + delta.x >= 0
-                    && high.z + delta.y >= 0
-                    && low.x + delta.x <= Self::LAST
-                    && low.z + delta.y <= Self::LAST;
-                if intersects {
-                    bounds.0 = bounds.0.min(low.y);
-                    bounds.1 = bounds.1.max(high.y);
-                }
-                intersects
+                // Clip only after retaining the same full bounds used by site clearance.
+                let Some((low, high)) =
+                    branch.heights_in(site.root, Self::LAST)
+                else {
+                    return false;
+                };
+                bounds.0 = bounds.0.min(low);
+                bounds.1 = bounds.1.max(high);
+                true
             });
             if !branches.is_empty() {
                 trees.push(
                     Self::builder()
-                        .root(delta)
-                        .ground(surface.terrain.ground)
-                        .species(species)
-                        .snowy(surface.cover == Cover::Snow)
-                        .seed(seed)
+                        .root(site.root)
+                        .ground(site.surface.terrain.ground)
+                        .species(site.species)
+                        .snowy(site.surface.cover == Cover::Snow)
+                        .seed(site.seed)
                         .branches(branches.into_boxed_slice())
                         .bounds(bounds)
                         .build(),
                 );
             }
-        });
+        }
         (trees, anchors)
     }
 
@@ -275,6 +304,37 @@ mod tests {
     use voxel_chunk::LocalPos;
 
     include!("../../../tests/fixtures/canopy.rs");
+
+    /// The lower tip of a real vine has no branch in its slice. Its remote
+    /// root and full graph must still veto construction below the support.
+    #[test]
+    fn clearance_preserves_incoming_wood_and_hanging_tips() {
+        let config: WorldgenConfig = serde_json::from_str(include_str!(
+            "../../../../../assets/content/data/horizon/worldgen/settings.json"
+        ))
+        .unwrap();
+        let p = LIANA_TOP.xz();
+        let region = Region::build(&config, Region::key(p.x, p.y));
+        let woods = Woodland {
+            config: &config,
+            region: &region,
+            origin: p.as_i64vec2(),
+        };
+        // The full traversal must preserve the existing deterministic root order.
+        let roots: Vec<_> = woods.sites(1).map(|site| site.root).collect();
+        assert!(
+            !roots.is_empty()
+                && roots.iter().all(|r| r.abs().max_element() > 2)
+        );
+        assert!(woods.obstructs(1, LIANA_TOP.y - 3, LIANA_TOP.y - 3));
+        assert!(!woods.obstructs(1, LIANA_TOP.y - 40, LIANA_TOP.y - 40));
+        // A viable root within the two-cell setback wins even below any visible foliage.
+        let root = Woodland {
+            origin: woods.origin + roots[0].as_i64vec2() - I64Vec2::splat(2),
+            ..woods
+        };
+        assert!(root.obstructs(1, 0, 0));
+    }
 
     /// Bind each growth habit to the shipped log, leaves and frosted state.
     #[test]

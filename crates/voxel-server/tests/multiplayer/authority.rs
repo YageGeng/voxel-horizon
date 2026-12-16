@@ -8,16 +8,17 @@ use voxel_core::DayTime;
 use voxel_physics::{PLAYER_FIXED_DT, PlayerMotion};
 use voxel_world::DroppedItem;
 
-struct Simulation {
-    app: App,
-    host: Client<LocalClient>,
-    guest: Client<QuicClient>,
+// Share the real two-peer harness with natural terrain fixtures.
+pub(super) struct Simulation {
+    pub(super) app: App,
+    pub(super) host: Client<LocalClient>,
+    pub(super) guest: Client<QuicClient>,
 }
 
 impl<C: NetClient> Client<C> {
     /// Read the acknowledgement on the issuing transport when two miners share a target.
     #[track_caller]
-    fn expect_action(
+    pub(super) fn expect_action(
         &mut self,
         app: &mut App,
         request: ControlC2S,
@@ -53,12 +54,6 @@ impl Simulation {
     /// Uses the same authoritative clients and terrain fixture for persistent worlds.
     fn with_save(folder: Option<&Path>) -> Self {
         let rules = fixture_rules();
-        let fingerprint = digest(&rules);
-        let (local, client) = local_pair(2048);
-        let listener = QuicServer::bind(loopback()).expect("listener");
-        let address = listener.local_addr();
-        let mut mux = ServerMux::new(local);
-        mux.attach_quic(listener).expect("attach listener");
         let mut settings = config();
         if let Some(folder) = folder {
             // Appearance recovery fixtures install their own catalog beside the checkpoint.
@@ -85,6 +80,24 @@ impl Simulation {
                 .expect("create")
             });
         }
+        let mut sim = Self::connect(rules, settings, Self::CELL);
+        sim.locate("actor", [3.5, 240., 4.5]);
+        sim.locate("observer", [9.5, 240., 4.5]);
+        sim
+    }
+
+    /// Admit both peers against the supplied world's actual spawn column.
+    pub(super) fn connect(
+        rules: ContentRules,
+        settings: ServerConfig,
+        at: IVec3,
+    ) -> Self {
+        let fingerprint = digest(&rules);
+        let (local, client) = local_pair(2048);
+        let listener = QuicServer::bind(loopback()).expect("listener");
+        let address = listener.local_addr();
+        let mut mux = ServerMux::new(local);
+        mux.attach_quic(listener).expect("attach listener");
         let mut app = settings
             .into_app(rules, ServerTransport::Integrated(mux))
             .expect("server");
@@ -95,15 +108,12 @@ impl Simulation {
             "observer",
             fingerprint,
         );
-        let (chunk, _) = ChunkPos::from_world(Self::CELL);
+        let (chunk, _) = ChunkPos::from_world(at);
         let baseline =
             |event: &ClientEvent| baseline_at(event, chunk).is_some();
         host.take(|| app.update(), baseline);
         guest.take(|| app.update(), baseline);
-        let mut sim = Self { app, host, guest };
-        sim.locate("actor", [3.5, 240., 4.5]);
-        sim.locate("observer", [9.5, 240., 4.5]);
-        sim
+        Self { app, host, guest }
     }
 
     /// Stages a grounded authoritative player without exposing test teleports on the wire.
@@ -216,7 +226,7 @@ impl Simulation {
     }
 
     /// Requires the exact cell edit on both independent bulk streams.
-    fn delta(&mut self, cell: IVec3, state: BlockId) {
+    pub(super) fn delta(&mut self, cell: IVec3, state: BlockId) {
         let (pos, local) = ChunkPos::from_world(cell);
         let matches = |event: &ClientEvent| matches!(event, ClientEvent::Stream(StreamS2C::ChunkDelta(d)) if d.pos == pos.0.to_array() && d.edits.contains(&(local.index() as u16,voxel_chunk::CellEdit::Set(state))) && d.new_rev == d.base_rev + 1);
         self.host.take(|| self.app.update(), matches);
@@ -224,7 +234,7 @@ impl Simulation {
     }
 
     /// Advances exactly the given number of 30 Hz simulation steps.
-    fn advance(&mut self, ticks: usize) {
+    pub(super) fn advance(&mut self, ticks: usize) {
         for _ in 0..ticks {
             self.app.update();
         }
@@ -1262,7 +1272,7 @@ fn disconnect_spills_private_grid_and_cursor_overflow() {
 }
 
 /// A saved world that is reopened by a completely new app and transport.
-struct RecoveryFolder(PathBuf);
+pub(super) struct RecoveryFolder(pub(super) PathBuf);
 
 impl Drop for RecoveryFolder {
     /// Removes only the private world created by this test case.

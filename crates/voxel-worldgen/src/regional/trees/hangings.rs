@@ -125,7 +125,9 @@ impl TreeSite {
             {
                 Ornament::JungleLeaves
             } else {
-                let length = 1 + ((pick >> 24) & 3) as i32;
+                // Share the maximum descent with the ruin clearance test.
+                let length =
+                    1 + ((pick >> 24) % Hanging::MAX_LENGTH as u64) as i32;
                 if length == 1
                     && matches!(
                         self.species,
@@ -207,6 +209,9 @@ impl Anchor {
 }
 
 impl Hanging {
+    /// Reserve every possible link below a branch when testing a construction site.
+    pub(super) const MAX_LENGTH: i32 = 4;
+
     /// Write only the part of the resolved air column owned by this vertical slice.
     pub(in super::super) fn draw(&self, bottom: i32, cells: &mut [BlockId]) {
         let lo = self.heights.start.max(bottom);

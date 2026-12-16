@@ -13,6 +13,18 @@
   "cave_threshold": 0.08,
   "cave_min_depth": 4,
   "tree_chance": 0.02,
+  "ruins": {
+    "cottage": [
+      ["CCCS.CC", "C.....C", "C.PPP.C", "S.P.P.S", "..PPP.C", "C.....S", "CCS.SCC"],
+      ["LCC...L", "C.....C", "S......", ".......", "......S", "L......", "CS....L"],
+      ["LC....S", "S......", ".......", ".......", ".......", "L......", "S.....L"]
+    ],
+    "bridgehead": [
+      ["S...S", "CPPPC", "CPPPC", "CPPPC", "CCP.C"],
+      [".....", "L...L", "S...Z", "....Z", "L...S"],
+      [".....", "L...S", ".....", ".....", "L...."]
+    ]
+  },
   "ores": [
     { "block": "horizon:veloren_coal", "salt": 74, "min_y": -128, "max_y": 920, "chance": 0.02 },
     { "block": "horizon:veloren_iron", "salt": 75, "min_y": -128, "max_y": 300, "chance": 0.012 }

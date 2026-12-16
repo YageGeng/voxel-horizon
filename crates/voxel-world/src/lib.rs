@@ -68,9 +68,10 @@ pub use stats::StreamingStats;
 pub use task::TaskOutcome;
 // Terrain is native. Cancellation only coordinates the integrated server and UI.
 pub use generate::WorldPreparation;
+// Use the same terrain identity for save compatibility and both handshake endpoints.
 pub use voxel_worldgen::{
-    Canopy, DistantResolution, DistantTile, DistantTree, WaterBody,
-    WorldgenConfig,
+    Canopy, DistantResolution, DistantTile, DistantTree, TERRAIN_REVISION,
+    WaterBody, WorldgenConfig,
 };
 
 /// Ordered phases of chunk streaming within `Update`.

@@ -180,9 +180,10 @@ impl Terrain {
             region: &region,
             origin,
         };
-        woodland.sites(DistantTile::SIZE, |site| {
-            tile.add_tree(site, &self.palette)
-        });
+        // The horizon consumes all roots in order, while ruin checks may stop early.
+        for site in woodland.sites(DistantTile::SIZE) {
+            tile.add_tree(site, &self.palette);
+        }
         Some(tile)
     }
 }

@@ -1,5 +1,5 @@
 //! Bind the project's installed material and sprite states once, outside generation loops.
-use super::{groundcover::Groundcover, trees::Species};
+use super::{groundcover::Groundcover, ruins::Ruins, trees::Species};
 use crate::{WorldgenConfig, WorldgenError};
 use typed_builder::TypedBuilder;
 use voxel_block::{
@@ -41,6 +41,9 @@ pub(super) struct Palette {
     pub canopy_holders: Box<[BlockId]>,
     pub ores: Vec<Deposit>,
     pub plants: Groundcover,
+    /// Keep optional palettes free of building-material dependencies.
+    #[builder(default)]
+    pub ruins: Option<Ruins>,
     /// Canopy decorations retain their individual support rules and item identities.
     pub liana: BlockId,
     pub ensnaring_vines: BlockId,
@@ -314,6 +317,10 @@ impl TryFrom<(&WorldgenConfig, &BlockRegistry)> for Palette {
             .canopy_holders(canopy_holders)
             .ores(bind.ores()?)
             .plants(plants)
+            // Compile both orientations and all support rules before workers start.
+            .ruins(
+                config.ruins.as_ref().map(|plans| Ruins::try_from((plans, blocks))).transpose()?,
+            )
             .liana(bind.hanging("Liana", true))
             .ensnaring_vines(bind.hanging("EnsnaringVines", false))
             .jungle_leaves(bind.hanging("CeilingJungleLeafyPlant", false))

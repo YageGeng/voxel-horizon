@@ -9,6 +9,8 @@ pub(crate) mod horizon;
 mod landform;
 mod palette;
 mod profile;
+// Sites are resolved inside the owning region, before vertical slicing.
+mod ruins;
 mod surface;
 mod trees;
 mod weather;
@@ -31,6 +33,11 @@ use voxel_chunk::{Chunk, ChunkPos};
 const TREE_REACH: i32 = 36;
 const TREE_HEADROOM: i32 = 96;
 const SITE_SPACING: i64 = 8;
+// A site can just touch a tile and still inspect roots at its far edge.
+// Derive the solver's margin here to keep erosion independent of placement.
+const RUIN_RADIUS: i64 = 3;
+const ROOT_MARGIN: i64 = TREE_REACH as i64 + SITE_SPACING;
+const PROBE_REACH: usize = (2 * RUIN_RADIUS + ROOT_MARGIN) as usize;
 
 #[derive(TypedBuilder)]
 pub(crate) struct Terrain {

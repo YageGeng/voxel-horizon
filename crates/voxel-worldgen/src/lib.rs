@@ -1,4 +1,4 @@
-//! Seeded procedural terrain: heights, biomes, caves, ores and trees.
+//! Seeded heights, biomes, caves, ores, trees and dismantlable ruins.
 
 mod cache;
 mod config;
@@ -8,8 +8,8 @@ mod regional;
 mod terrain;
 
 pub use config::{
-    GeneratorVersion, OreConfig, Stratum, TreeBlocks, WorldgenBlocks,
-    WorldgenConfig,
+    GeneratorVersion, OreConfig, RuinLayouts, Stratum, TreeBlocks,
+    WorldgenBlocks, WorldgenConfig,
 };
 pub use error::WorldgenError;
 pub use geography::{
@@ -22,9 +22,9 @@ pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.
 /// Bump when the same seed and rules can produce different natural cells.
-/// Revision 10 still emits natural-axis logs and sparse aquatic covers. Their
-/// new drops and protocol 18 cover writes affect edits only, preserving format 5 saves.
-pub const TERRAIN_REVISION: u32 = 10;
+/// Ruins change the baseline under sparse edits. Revision 10 worlds must
+/// stay with their original generator even though the save schema is unchanged.
+pub const TERRAIN_REVISION: u32 = 11;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

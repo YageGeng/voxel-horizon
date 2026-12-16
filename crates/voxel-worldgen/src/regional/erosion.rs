@@ -8,11 +8,9 @@ use typed_builder::TypedBuilder;
 pub(super) const REGION: i32 = 512;
 pub(super) const STEP: i32 = 16;
 const CELLS: usize = (REGION / STEP) as usize;
-// Even the farthest crown owner can choose a land site beyond the root.
-// Reserve an extra interval for the outer nodes of the four-point stencil.
-const BORDER: usize = 1
-    + (super::TREE_REACH as usize + super::SITE_SPACING as usize)
-        .div_ceil(STEP as usize);
+// A site touching one corner checks trees across its entire footprint.
+// Retain one more interval for the four-point stencil, without changing any passes.
+const BORDER: usize = 1 + super::PROBE_REACH.div_ceil(STEP as usize);
 const SIDE: usize = CELLS + 1 + 2 * BORDER;
 /// The live area shrinks by the true dependency radius of every update.
 #[derive(Clone, Copy)]
@@ -395,7 +393,9 @@ mod tests {
                             &config, &reference, tile
                         )
                     );
-                    for a in -5..=5 {
+                    // Exercise the farthest off-tile root and its climate anchor, too.
+                    let reach = super::super::PROBE_REACH as i64;
+                    for a in (-5..=5).chain([-reach, reach]) {
                         for b in 0..=240 {
                             for delta in [
                                 I64Vec2::new(a, b * (2 * dz + 1)),

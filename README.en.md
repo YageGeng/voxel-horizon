@@ -6,6 +6,8 @@ Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Be
 
 This guide covers version `0.1.0` as of 2026-12-15. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
+**Start a new world for terrain revision 11.** Keep revision 10 saves with their matching older build.
+
 ## In-game screenshots
 
 All screenshots below were captured by the repository's own examples with the fixed seed `20261128` and the High shader preset (rendered at 1920×1080, scaled to 1280×720), with no HUD. More images live in [`docs/images/`](docs/images).
@@ -28,6 +30,7 @@ All screenshots below were captured by the repository's own examples with the fi
 ## What you can play today
 
 - **An infinite, on-demand world**: terrain is cached in 512×512-block regions and rebuilt independently from the seed. Coarse and fine erosion, drainage, depression filling and river carving produce valleys, lakes, waterfalls and coasts. There are 24 biomes (plains, forest, desert, snowy, rainforest, savanna, wetland, ocean, coral reef, alpine, glacier and more); temperature, humidity, slope and lithology shape the surface, vegetation and ores.
+- **Dismantlable ruins** appear as cottage foundations in forests and mixed forests, and broken bridgeheads on dry riverbanks. Reuse the walls or take the cobblestone, stone slabs, oak planks and logs. Stone still requires a suitable tool. Ruins contain no containers or bonus loot. Removed blocks stay gone when you return.
 - **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
 - **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
@@ -223,6 +226,8 @@ VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- 
 
 The [terrain baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Each survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts logs, rock and ores in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint. Nearest distances use three-dimensional Manhattan distance within the sample. Each digest records the full names of block states and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves the digest unchanged. To investigate drift, run the printed replay command and review the terrain revision and generated cells before updating the affected record.
 
+The [ruin tests](crates/voxel-worldgen/src/regional/ruins/tests.rs) cover placement and seams separately. Run `cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
+
 ### Other focused checks and benchmarks
 
 ```sh
@@ -270,10 +275,12 @@ These version numbers are taken from the code constants and document this snapsh
 | Item | Current value | Defined in | On mismatch |
 |---|---:|---|---|
 | Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
-| Terrain rules `TERRAIN_REVISION` | 10 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
+| Terrain rules `TERRAIN_REVISION` | 11 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
 | Network protocol `PROTOCOL_VERSION` | 19 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-Protocol 19 adds a reliable `PickupReceipt` for the collector. Upgrade clients and servers together. The minimap uses the near terrain already replicated to the client. Aquatic plants still use `SetOverlay` from protocol 18. Regional terrain still generates natural trunks as `*_log[axis=natural]` under revision 10. Existing format 5 saves with that revision remain readable. Older versions may reject saves containing new item or placement names.
+**Terrain revision 11 requires a new world. Save format 5 is unchanged.** Ruins are part of the seeded baseline. The game refuses revision 10 saves without rewriting them, even in unexplored regions. Keep the original files and use the matching old build. Never edit the revision number to bypass the check. Protocol 19 is unchanged, but the handshake now includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Both endpoints still need the update.
+
+Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 
 The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
 
@@ -300,6 +307,6 @@ The current policy is **exact match and explicit failure**: old saves are not mi
 - Development and verification currently target Linux; other platforms may compile and run but have no support matrix or prebuilt packages.
 
 **Known behavior and trade-offs**
-- Distant terrain only generates natural surface and crowns from the seed and does not read player digging; player builds appear only as above-ground landmark silhouettes and lights, with no underground structures, dug-out areas or missing natural-tree gaps. Landmark lights do not feed local lighting or shadows.
+- Distant terrain only generates natural surface and crowns from the seed and does not read player digging; player builds appear only as above-ground landmark silhouettes and lights, with no underground structures, dug-out areas or missing natural-tree gaps. Landmark lights do not feed local lighting or shadows. Natural ruins appear only in near terrain and add no distant landmark or map marker.
 - World generation uses a bounded local solve: a region rebuilds independently, but upstream drainage covers only a limited distance, so rivers are not guaranteed to reach the sea.
 - Shadows, reflections, clouds and the horizon use real-time approximations; for example, terrain beyond 9 chunks leaves cascaded shadows and falls back to heightmap occlusion, and lower quality presets disable some effects.

@@ -36,11 +36,17 @@ pub fn session_digest(
     gameplay: GameplayHash,
     settings: &WorldgenSettings,
 ) -> voxel_protocol::ContentDigest {
+    // Identical settings can still generate different cells across revisions,
+    // even for packs without ruins. Keep this independent of the wire format.
+    let mut terrain =
+        blake3::Hasher::new_derive_key("Voxel Horizon terrain rules v1");
+    terrain.update(&voxel_world::TERRAIN_REVISION.to_le_bytes());
+    terrain.update(&gameplay.for_world(settings));
     voxel_protocol::ContentDigest::from_registry(
         &blocks.0,
         items.0.iter().map(|item| item.name.to_string()),
     )
-    .with_rules(gameplay.for_world(settings))
+    .with_rules(*terrain.finalize().as_bytes())
 }
 
 /// Owns either a standalone listener or an integrated endpoint with optional LAN access.

@@ -5,6 +5,7 @@ use super::{
     erosion::Region,
     palette::Palette,
     profile::Cover,
+    ruins::{Survey, Write},
     surface::{LandSites, Surface},
     trees::{Hanging, Tree},
 };
@@ -33,6 +34,8 @@ pub(super) struct Tile {
     trees: Vec<Tree>,
     /// Resolve sparse canopy columns once, including supports above a slice boundary.
     hangings: Vec<Hanging>,
+    /// Absolute heights keep a crossing wall independent of vertical load order.
+    ruins: Box<[Write]>,
     bottom: i32,
     cave_layers: u128,
     top: i32,
@@ -105,11 +108,18 @@ impl Tile {
         for tree in &trees {
             top = top.max(tree.top());
         }
+        // Count only this tile's highest write so empty upper slices can still return early.
+        let ruins = Survey::new(config, region, ids)
+            .map_or_else(Box::default, |survey| survey.writes(origin));
+        if let Some(last) = ruins.last() {
+            top = top.max(last.y);
+        }
         Self::builder()
             .columns(columns)
             .biomes(Arc::new(biomes))
             .trees(trees)
             .hangings(hangings)
+            .ruins(ruins)
             .bottom(bottom)
             .cave_layers(cave_layers)
             .top(top)
@@ -141,12 +151,17 @@ impl Tile {
             return Chunk::Uniform(ids.rock);
         }
         let mut cells = Box::new([BlockId::AIR; Chunk::VOLUME]);
+        // Reuse the solid-rock bound before resolving the surface and its
+        // extra site layers. Carve any tunnels through the filled prefix below.
+        let start = y.max(self.bottom).min(y + Chunk::SIZE);
+        cells[..BiomeTile::CELLS * (start - y).cast_unsigned() as usize]
+            .fill(ids.rock);
         let mut overlays = Vec::new();
         for (index, column) in self.columns.iter().enumerate() {
             let terrain = column.surface.terrain;
             // Fill through the same cover or waterline used by the tile bounds.
             let end = terrain.top().max(terrain.ground + 1);
-            for h in y..=end.min(y + Chunk::SIZE - 1) {
+            for h in start..=end.min(y + Chunk::SIZE - 1) {
                 let i =
                     index + BiomeTile::CELLS * (h - y).cast_unsigned() as usize;
                 cells[i] = column.at(h, ids, depth);
@@ -186,6 +201,23 @@ impl Tile {
         for hanging in &self.hangings {
             hanging.draw(y, &mut *cells);
         }
+        // Writes are sorted by absolute height. Skip entire courses outside this
+        // slice, including the far side of a wall that crosses the vertical seam.
+        let first = self.ruins.partition_point(|write| write.y < y);
+        for write in self.ruins[first..]
+            .iter()
+            .take_while(|write| write.y < y + Chunk::SIZE)
+        {
+            let column = usize::from(write.column);
+            let i = column
+                + BiomeTile::CELLS * (write.y - y).cast_unsigned() as usize;
+            // A branch or hanging here means the full-site clearance proof failed.
+            debug_assert!(
+                cells[i] == BlockId::AIR
+                    || cells[i] == self.columns[column].feature
+            );
+            cells[i] = write.state;
+        }
         Chunk::from(cells).with_overlays(overlays.into_iter().collect())
     }
 }
@@ -208,6 +240,9 @@ impl Column {
 
 impl Surface {
     /// Use the same top block and stratum selection for near and distant terrain.
+    // The foundation check adds a call site. Keep the hot slice loop from
+    // copying a whole Surface into a separate call for every rock voxel.
+    #[inline]
     pub(super) fn substrate(
         self,
         y: i32,
