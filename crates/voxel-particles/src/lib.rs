@@ -17,7 +17,7 @@ use bevy_hanabi::prelude::{
     EffectAsset, EffectMaterial, EffectMesh, EffectProperties, HanabiPlugin,
 };
 use voxel_assets::{BlockTextures, Blocks};
-use voxel_block::{BlockId, Face, Layer};
+use voxel_block::Layer;
 use voxel_core::GameState;
 use voxel_render::{
     BiomeMap, DayTimeVisuals, RenderSet, ShaderOptions, SkyFrame,
@@ -30,35 +30,8 @@ use self::emitters::{BurstPool, PendingBurst};
 use self::surface::{DebrisSurfaces, SurfaceModifier};
 use self::terrain::{ParticleTerrain, ParticleTerrainPlugin};
 
-/// What mining did to a block, so the world can throw matching fragments.
-#[derive(Clone, Copy, Debug, Event)]
-pub enum MiningDebris {
-    /// A struck face sheds a few chips while the block holds.
-    Hit {
-        /// State being mined.
-        state: BlockId,
-        /// Where the player's ray meets the block.
-        point: Vec3,
-        /// Face the player is striking.
-        face: Face,
-    },
-    /// A hard surface sheds fine fragments alongside the larger impact particles.
-    Chips {
-        /// What the flakes are made of.
-        state: BlockId,
-        /// Where the tool touched the rock.
-        point: Vec3,
-        /// Unit direction pointing away from the exposed face.
-        away: Vec3,
-    },
-    /// A removed block bursts into fragments filling its cell.
-    Break {
-        /// State that was removed.
-        state: BlockId,
-        /// Its cell, now empty.
-        cell: IVec3,
-    },
-}
+// Keep the public event path for existing observers while the scene owns its definition.
+pub use voxel_scene::MiningDebris;
 
 /// Marks an active Hanabi fragment emitter. Individual fragments live on the GPU.
 #[derive(Component, Debug, Clone, Copy)]

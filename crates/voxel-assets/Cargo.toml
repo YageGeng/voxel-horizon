@@ -5,8 +5,20 @@ version.workspace = true
 
 [features]
 default = ["client"]
-# Client pack assembly uploads textures and decodes audio alongside gameplay rules.
-client = ["bevy/default", "dep:fastrand", "dep:lewton", "dep:opus-pure", "dep:rodio", "voxel-core/client"]
+# Pack assembly needs image uploads, shader buffers and audio decoding without
+# pulling windowing, PBR or UI into standalone content checks.
+client = [
+    "bevy/bevy_asset",
+    "bevy/bevy_audio",
+    "bevy/bevy_image",
+    "bevy/bevy_render",
+    "bevy/png",
+    "bevy/vorbis",
+    "dep:fastrand",
+    "dep:lewton",
+    "dep:opus-pure",
+    "dep:rodio",
+]
 
 [[test]]
 name = "load_content"

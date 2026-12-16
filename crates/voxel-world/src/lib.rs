@@ -13,6 +13,8 @@ mod generate;
 mod landmarks;
 mod map;
 mod planner;
+// Local and replicated edits invalidate the same sampled mesh neighborhood.
+mod remesh;
 mod remote;
 mod save;
 // Spawn validation is shared by local play and the authoritative server.

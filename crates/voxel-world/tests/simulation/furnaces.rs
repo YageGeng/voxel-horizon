@@ -1,10 +1,7 @@
 //! Furnaces burn on the world's clock while their chunk is loaded, show their fire in their
 //! block's state and spill their stacks when broken.
-#[allow(
-    dead_code,
-    reason = "the streaming helpers are shared with other integration targets"
-)]
-mod common;
+
+use crate::common;
 
 use std::time::Duration;
 
@@ -26,8 +23,8 @@ const CELL: IVec3 = IVec3::new(5, 60, 5);
 /// A streaming world around a furnace at [`CELL`] holding one dirt that smelts to glass in
 /// 200 ticks over one stone that burns 300, with the clock at four game ticks a frame.
 fn scene() -> (App, BlockId, BlockEntityId) {
-    let mut app =
-        common::test_app_with_registry(1, common::registry_with_storage(true));
+    // Only this simulation installs the artificial fuel and smelting rules.
+    let mut app = common::test_app(None);
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         Duration::from_millis(200),
     ));

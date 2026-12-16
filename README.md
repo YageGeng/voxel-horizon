@@ -194,13 +194,27 @@ cargo run --release -p voxel-game -- --connect 127.0.0.1:25565 --name Bob
 
 ## 开发与验证
 
+[无窗口 CI](.github/workflows/headless.yml) 在 Linux 上检查独立包的功能组合、工作区测试、WESL、文档索引和 Python 工具。它会连续生成两次贴图与模型，每次都与仓库中的资源比对。GPU 回读和压力测试仍需单独运行。
+
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -Dwarnings
 cargo test --workspace
+ruff check tools/
+python3 tools/check_docs_index.py
 ```
 
-常用专项验证与性能复测：
+`simulation` 覆盖箱子、连接传播、熔炉和存档。`worldgen_stats` 检查出生点及地形分布，设置 `VOXEL_WORLDGEN_SEED` 可单独重放一个记录过的种子。
+
+```sh
+cargo test -p voxel-world --test simulation
+cargo test -p voxel-world --test worldgen_stats
+VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- --nocapture
+```
+
+[地形采样基线](crates/voxel-world/tests/worldgen_stats/baseline.txt)覆盖 8 个固定种子。每个出生点周围按 32 格间距采样 17×17 个群系位置，并统计出生区块周围 3×3×3 个区块和同一水平范围内第 0 层的木材、岩石及矿物。最近距离是样本内的三维曼哈顿距离。每个种子的摘要按样本内首次出现顺序编码方块状态和水下覆盖物，并记录完整状态名。未参与生成的方块重新编号不会改变摘要。出现差异时，按测试打印的命令重放，核对地形修订和生成结果后再更新对应记录。
+
+### 其他专项验证与性能复测
 
 ```sh
 # 世界生成（区域、接缝、群系、侵蚀守恒）
@@ -266,7 +280,7 @@ cargo run --release -p voxel-game --example landmarks -- target/horizon/tower
 - 没有专用服 Web/HTTP 健康检查或 Prometheus 指标；排障主要依赖日志与 F3。
 
 **交付与平台**
-- 尚未配置许可证文件、CI、自动化测试流水线或发布打包脚本。
+- 尚未配置许可证文件或发布打包脚本。
 - 客户端和专用服的默认资源路径在编译期指向源码树的 `assets/`；直接拷贝二进制离开源码树无法找到资源。发行前需要改为可配置/可执行目录相对路径。
 - 游戏界面与内置内容只有简体中文和英文两种语言，缺少翻译覆盖检查和复数/占位符框架。
 - 当前开发与验证平台为 Linux；其他平台可以尝试编译运行，但尚未提供支持矩阵或预编译包。

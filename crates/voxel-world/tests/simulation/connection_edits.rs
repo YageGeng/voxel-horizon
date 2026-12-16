@@ -1,10 +1,6 @@
 //! Exercises connection propagation through model-dependent occlusion.
 
-#[allow(
-    dead_code,
-    reason = "this suite supplies its own registry for the shared streaming fixture"
-)]
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -22,6 +18,15 @@ use voxel_world::{
     ChunkData, ChunkMap, EditError, Edited, EditedChunks, ReadVoxels,
     VoxelWorld,
 };
+
+/// Full cube with one dummy texture on every side.
+const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+    "up":{"texture":"block/t","cullface":"up"},
+    "down":{"texture":"block/t","cullface":"down"},
+    "north":{"texture":"block/t","cullface":"north"},
+    "south":{"texture":"block/t","cullface":"south"},
+    "east":{"texture":"block/t","cullface":"east"},
+    "west":{"texture":"block/t","cullface":"west"}}}]}"#;
 
 /// The wall and fence straddle a chunk boundary. Only the wall can expose a full face.
 struct ConnectionScene(World);
@@ -60,10 +65,13 @@ impl ConnectionScene {
             .collision = CollisionShape::Fence;
         let mut data = BTreeMap::new();
         let mut states = BTreeMap::new();
-        let water = BlockDataFile::from_json(common::WATER_DATA)
-            .expect("water block data");
+        // The connection fixture only needs the physical water and plant definitions.
+        let water = BlockDataFile::from_json(include_str!(
+            "../../../../assets/content/data/horizon/block/water.json"
+        ))
+        .expect("water block data");
         let plant = BlockDataFile::from_json(include_str!(
-            "../../../assets/content/data/horizon/block/tall_grass.json"
+            "../../../../assets/content/data/horizon/block/tall_grass.json"
         ))
         .expect("ground cover data");
         for (name, behavior, visual) in [
@@ -78,7 +86,17 @@ impl ConnectionScene {
             ("inverter", &connected, inverter),
         ]
         .into_iter()
-        .chain(common::PLANTS.iter().map(|&name| (name, &plant, full)))
+        .chain(
+            [
+                "poppy",
+                "short_grass",
+                "seed_grass",
+                "tall_grass",
+                "fern",
+                "reed",
+            ]
+            .map(|name| (name, &plant, full)),
+        )
         .chain(
             [
                 "grass",
@@ -104,7 +122,7 @@ impl ConnectionScene {
         }
         let mut models = HashMap::from([(
             "block/water".parse().expect("water model name"),
-            ModelFile::from_json(common::CUBE).expect("water cube"),
+            ModelFile::from_json(CUBE).expect("water cube"),
         )]);
         for (name, from, to) in [
             ("block/post", "6,0,6", "10,16,10"),
@@ -300,7 +318,7 @@ fn restoring_an_oscillating_boundary_preserves_an_independent_chain() {
             .or_insert_with(|| Arc::new(Chunk::Uniform(BlockId::AIR)));
         Arc::make_mut(chunk).set(local, S::id(&registry, name));
     }
-    let mut app = common::test_app_with_registry(1, registry);
+    let mut app = common::test_app(Some(registry));
     app.insert_resource(cached);
     // Center on the eastern chunk so the western cache entry is first among its neighbors.
     common::move_anchor(&mut app, wall.as_vec3());

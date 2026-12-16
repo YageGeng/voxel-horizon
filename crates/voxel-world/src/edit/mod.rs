@@ -19,6 +19,7 @@ use voxel_block::{
 use voxel_chunk::{ChunkPos, LocalPos};
 use voxel_physics::SolidQuery;
 
+use crate::remesh::EditNeighborhood;
 use crate::{
     BlockShapesChanged, ChunkData, ChunkEdited, ChunkMap, ChunkRevision,
     DroppedItem, Edited, NeedsMesh, Unsaved,
@@ -288,7 +289,6 @@ type WrittenChunks =
 /// Effects of a terrain write that are published once all changed cells are readable.
 #[derive(typed_builder::TypedBuilder)]
 struct CommittedEdit {
-    #[builder(default)]
     dirty: EntityHashSet,
     #[builder(default)]
     written: WrittenChunks,
@@ -455,64 +455,6 @@ impl VoxelWorld<'_, '_> {
         }
     }
 
-    /// Bounds the light that can change at an edited cell, including paths opened or closed by a wall.
-    fn edit_light_range(
-        &self,
-        pos: ChunkPos,
-        local: LocalPos,
-        change: &BlockChange,
-    ) -> u8 {
-        let registry = &self.blocks.0;
-        let max = registry.max_light_emission();
-        if max == 0 {
-            return 0;
-        }
-        let before = registry.emissions().level(change.before);
-        // Overlay edits do not change the primary light source or shape.
-        let after = registry.emissions().level(change.after());
-        let direct = if before == after {
-            0
-        } else {
-            before.max(after)
-        };
-        if direct == max
-            || registry
-                .state(change.before)
-                .same_light_shape(registry.state(change.after()))
-        {
-            return direct;
-        }
-        // Each step to the edited face consumes one level before light can travel onward.
-        // Work in chunk-relative coordinates to avoid overflow at horizontal world limits.
-        let mut range = direct;
-        for (offset, candidate) in
-            std::iter::once((IVec3::ZERO, pos)).chain(pos.neighbors())
-        {
-            let relative = local.as_ivec3() - ChunkPos(offset).origin();
-            if ChunkPos::mesh_sample_distance(relative)
-                >= i32::from(max - range)
-            {
-                continue;
-            }
-            if let Some(data) = self
-                .map
-                .0
-                .get(&candidate)
-                .and_then(|e| self.chunks.get(*e).ok())
-            {
-                range = range.max(
-                    data.0
-                        .light_sources(registry.emissions())
-                        .level_at(relative),
-                );
-                if range == max {
-                    break;
-                }
-            }
-        }
-        range
-    }
-
     /// Writes validated changes and schedules each affected chunk for meshing once.
     fn apply_changes(
         &mut self,
@@ -559,7 +501,18 @@ impl VoxelWorld<'_, '_> {
         changes: &BlockChanges,
         explicit: Option<IVec3>,
     ) -> CommittedEdit {
-        let mut committed = CommittedEdit::builder().build();
+        // Read the whole batch against one baseline, just as a remote revision does.
+        let dirty = EditNeighborhood {
+            map: &self.map,
+            registry: Some(&self.blocks.0),
+            data: |entity| self.chunks.get(entity).ok(),
+        }
+        .affected(
+            changes
+                .iter()
+                .map(|(&cell, change)| (cell, change.before, change.after())),
+        );
+        let mut committed = CommittedEdit::builder().dirty(dirty).build();
         let record_edits = self.edited.is_some();
         // Snapshot every dependent drop before the first write. Iteration order must
         // not decide whether a detached plant observes the old or the new support.
@@ -583,7 +536,6 @@ impl VoxelWorld<'_, '_> {
                     (entity, Vec::new())
                 });
             let entity = *entity;
-            let light_range = self.edit_light_range(pos, local, change);
             let mut data =
                 self.chunks.get_mut(entity).expect("staged chunk is loaded");
             // Publish the exact operation applied here so observers never have to
@@ -607,28 +559,18 @@ impl VoxelWorld<'_, '_> {
                     change.edit
                 );
             }
-            committed.dirty.insert(entity);
-            let before = self.blocks.0.state(change.before);
-            let after = self.blocks.0.state(change.after());
-            if !before.same_light_shape(after) {
-                committed.shapes.push((cell, change.before, change.after()));
+            // A transparent roof can move the rain surface without affecting skylight.
+            let blocks = &self.blocks.0;
+            let after = change.after();
+            if change.before != after
+                && (!blocks
+                    .state(change.before)
+                    .same_light_shape(blocks.state(after))
+                    || blocks.catches_rain(change.before)
+                        != blocks.catches_rain(after))
+            {
+                committed.shapes.push((cell, change.before, after));
             }
-            if light_range > 0 {
-                committed.dirty.extend(pos.neighbors().filter_map(
-                    |(offset, neighbor)| {
-                        // A face can sample one cell beyond the receiving chunk's geometry.
-                        let relative =
-                            local.as_ivec3() - ChunkPos(offset).origin();
-                        (ChunkPos::mesh_sample_distance(relative)
-                            < i32::from(light_range))
-                        .then(|| self.map.0.get(&neighbor).copied())
-                        .flatten()
-                    },
-                ));
-            }
-            committed.dirty.extend(local.border_offsets().filter_map(
-                |offset| self.map.0.get(&ChunkPos(pos.0 + offset)).copied(),
-            ));
         }
         committed
     }
@@ -679,6 +621,7 @@ impl VoxelWorld<'_, '_> {
         committed: CommittedEdit,
         changes: BlockChanges,
     ) {
+        // Publish the deduplicated set only after all writes are visible.
         for entity in committed.dirty {
             self.commands.entity(entity).insert(NeedsMesh);
         }

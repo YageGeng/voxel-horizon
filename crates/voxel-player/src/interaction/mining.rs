@@ -5,8 +5,9 @@ use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_assets::{Items, Tool};
 use voxel_block::{BlockId, Hardness};
-use voxel_particles::MiningDebris;
 use voxel_render::{CrackTarget, MiningCracks};
+// The scene event stays available even when the particle plugin is absent.
+use voxel_scene::MiningDebris;
 use voxel_world::{
     DroppedItem, PickTarget, ReadVoxels, VoxelReader, VoxelWorld,
 };

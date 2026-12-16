@@ -1,0 +1,66 @@
+name: Headless CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Keep Bevy's test binaries and dependency cache within the runner's disk budget.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check source files and documentation
+        run: |
+          python3 -m pip install --disable-pip-version-check ruff==0.17.7 pre-commit==4.7.0
+          ruff check tools/
+          python3 tools/check_docs_index.py
+          pre-commit run wesl-only --all-files
+          python3 crates/voxel-render/tests/test_setup_wesl.py
+          cargo fmt --all --check
+      - name: Verify both texture generations against the checkout
+        run: |
+          for pass in 1 2; do
+            echo "Texture generation $pass"
+            python3 tools/texgen/texgen.py
+            git diff --exit-code -- assets
+            test -z "$(git ls-files --others --exclude-standard -- assets)"
+          done
+      - name: Install Bevy build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ pkg-config libasound2-dev libudev-dev libwayland-dev \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check isolated feature sets
+        # Separate invocations keep the full client from supplying missing Bevy features.
+        run: |
+          cargo check --locked --all-targets -p voxel-server
+          cargo check --locked --all-targets -p voxel-assets --no-default-features
+          cargo check --locked --all-targets -p voxel-assets
+          cargo check --locked --all-targets -p voxel-audio
+      - name: Lint all Rust targets
+        run: cargo clippy --locked --workspace --all-targets -- -Dwarnings
+      - name: Run workspace tests
+        # GPU readback and interactive workloads retain their opt-in test attributes.
+        run: cargo test --locked --workspace

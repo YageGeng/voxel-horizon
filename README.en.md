@@ -194,13 +194,27 @@ Current project facts live in this file, [README.md](README.md) (Chinese), the c
 
 ## Development and verification
 
+[Headless CI](.github/workflows/headless.yml) checks isolated crate features, workspace tests, WESL, the documentation index and Python tools on Linux. It regenerates textures and models twice and compares each run with the checked-in assets. GPU readback and stress tests remain opt-in.
+
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -Dwarnings
 cargo test --workspace
+ruff check tools/
+python3 tools/check_docs_index.py
 ```
 
-Common focused checks and benchmarks:
+The `simulation` suite covers chests, connection propagation, furnaces and saves. The `worldgen_stats` suite checks spawn sites and terrain distributions. Set `VOXEL_WORLDGEN_SEED` to replay a single recorded seed.
+
+```sh
+cargo test -p voxel-world --test simulation
+cargo test -p voxel-world --test worldgen_stats
+VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- --nocapture
+```
+
+The [terrain baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Each survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts logs, rock and ores in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint. Nearest distances use three-dimensional Manhattan distance within the sample. Each digest records the full names of block states and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves the digest unchanged. To investigate drift, run the printed replay command and review the terrain revision and generated cells before updating the affected record.
+
+### Other focused checks and benchmarks
 
 ```sh
 # World generation (regions, seams, biomes, erosion conservation)
@@ -266,7 +280,7 @@ The current policy is **exact match and explicit failure**: old saves are not mi
 - No HTTP health endpoint or Prometheus metrics; troubleshooting relies on logs and F3.
 
 **Delivery and platforms**
-- No license file, CI, automated test pipeline or release packaging scripts yet.
+- No license file or release packaging scripts yet.
 - Default asset paths for the client and dedicated server point at the source tree's `assets/` at compile time; copying the binaries elsewhere will not find content. Distribution needs configurable/executable-relative paths.
 - UI and built-in content ship only Simplified Chinese and English, without translation coverage checks or plural/placeholder support.
 - Development and verification currently target Linux; other platforms may compile and run but have no support matrix or prebuilt packages.

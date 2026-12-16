@@ -869,7 +869,19 @@ fn underwater_placement_preserves_water_ticks_and_replays_atomically() {
     peer.insert_resource(blocks);
     let index = local.index() as u16;
     let mut remote = RemoteChunks(&mut peer);
-    remote.install_snapshot(pos, ChunkRevision(0), initial);
+    // An invalid batch must not dirty the bordering mesh or detach the shared baseline.
+    let west = ChunkPos(pos.0 - IVec3::X);
+    remote.install_snapshot(
+        west,
+        ChunkRevision(0),
+        Arc::new(Chunk::Uniform(BlockId::AIR)),
+    );
+    remote.install_snapshot(pos, ChunkRevision(0), Arc::clone(&initial));
+    let neighbor = remote.0.resource::<ChunkMap>().0[&west];
+    let mirrored = remote.0.resource::<ChunkMap>().0[&pos];
+    for entity in [mirrored, neighbor] {
+        remote.0.entity_mut(entity).remove::<NeedsMesh>();
+    }
     let bad = [
         (0, CellEdit::Set(stone)),
         (index, CellEdit::SetOverlay(flower)),
@@ -886,6 +898,27 @@ fn underwater_placement_preserves_water_ticks_and_replays_atomically() {
         ChunkRevision(1),
         &duplicate
     ));
+    for invalid in [
+        [(index, CellEdit::Set(stone)), (0, CellEdit::Set(stone))],
+        [(0, CellEdit::Set(stone)), (u16::MAX, CellEdit::Set(stone))],
+    ] {
+        assert!(!remote.apply_delta(
+            pos,
+            ChunkRevision(0),
+            ChunkRevision(1),
+            &invalid
+        ));
+    }
+    assert_eq!(
+        remote.0.get::<ChunkRevision>(mirrored),
+        Some(&ChunkRevision(0))
+    );
+    assert!(Arc::ptr_eq(
+        &remote.0.get::<ChunkData>(mirrored).unwrap().0,
+        &initial
+    ));
+    assert!(remote.0.get::<NeedsMesh>(mirrored).is_none());
+    assert!(remote.0.get::<NeedsMesh>(neighbor).is_none());
     let change = [(index, CellEdit::SetOverlay(seagrass))];
     assert!(remote.apply_delta(
         pos,
@@ -899,7 +932,10 @@ fn underwater_placement_preserves_water_ticks_and_replays_atomically() {
         ChunkRevision(1),
         &change
     ));
-    let mirrored = peer.resource::<ChunkMap>().0[&pos];
+    // A real cover update still reaches the neighbor despite identical host states.
+    assert!(peer.get::<NeedsMesh>(neighbor).is_some());
+    peer.entity_mut(neighbor).remove::<NeedsMesh>();
+    let planted = Arc::clone(&peer.get::<ChunkData>(mirrored).unwrap().0);
     assert_eq!(
         peer.get::<ChunkData>(mirrored).unwrap().0,
         world.get::<ChunkData>(entity).unwrap().0
@@ -934,10 +970,15 @@ fn underwater_placement_preserves_water_ticks_and_replays_atomically() {
         ChunkRevision(2),
         &[(index, CellEdit::RemoveOverlay)]
     ));
+    assert!(peer.get::<NeedsMesh>(neighbor).is_some());
     assert_eq!(
         peer.get::<ChunkData>(mirrored).unwrap().0,
         world.get::<ChunkData>(entity).unwrap().0
     );
+    // A newer full snapshot can restore only the sparse plane at the same seam.
+    peer.entity_mut(neighbor).remove::<NeedsMesh>();
+    RemoteChunks(&mut peer).install_snapshot(pos, ChunkRevision(3), planted);
+    assert!(peer.get::<NeedsMesh>(neighbor).is_some());
 }
 
 /// Snapshot rows that the mesher skips must neither mask a solid block nor make water pickable.

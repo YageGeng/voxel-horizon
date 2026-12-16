@@ -91,6 +91,39 @@ impl Chunk {
         }
     }
 
+    /// Yield changed cells in storage order with their old and new primary states.
+    /// Equal states indicate an overlay-only difference, which still affects meshing.
+    pub fn changes_from(
+        &self,
+        baseline: &Self,
+    ) -> impl Iterator<Item = (LocalPos, BlockId, BlockId)> {
+        // A shared snapshot or an equal uniform layer has no cells to compare.
+        let identical = std::ptr::eq(self, baseline)
+            || matches!((self, baseline), (Self::Uniform(a), Self::Uniform(b)) if a == b);
+        let len = if identical { 0 } else { Self::VOLUME };
+        let (old, new) = (baseline.visuals(), self.visuals());
+        let check_covers = !identical && old != new;
+        let mut old =
+            old.into_iter().flat_map(VisualStorage::entries).peekable();
+        let mut new =
+            new.into_iter().flat_map(VisualStorage::entries).peekable();
+        (0..len).filter_map(move |index| {
+            let before = baseline.at_index(index);
+            let after = self.at_index(index);
+            // Advance both sparse cursors even on a primary change, so a removed
+            // cover cannot hide a later difference. No per-cell binary search.
+            let here = |&(i, _): &(u16, BlockId)| usize::from(i) == index;
+            let cover = check_covers && old.next_if(here) != new.next_if(here);
+            (before != after || cover).then(|| {
+                (
+                    LocalPos::from_index(index).expect("in-chunk cell"),
+                    before,
+                    after,
+                )
+            })
+        })
+    }
+
     /// State at `p`.
     #[must_use]
     pub fn get(&self, p: LocalPos) -> BlockId {
@@ -430,6 +463,35 @@ mod tests {
     use super::*;
     use crate::LocalPos;
     use voxel_block::BlockId;
+
+    /// A host replacement consumes its old cover before later cover-only changes.
+    #[test]
+    fn snapshot_diff_tracks_both_sparse_planes_in_order() {
+        let host = BlockId(1);
+        let plant = BlockId(2);
+        let [first, removed, added, retained, last] =
+            [0, 1, 33, 42, Chunk::VOLUME - 1]
+                .map(|i| LocalPos::from_index(i).unwrap());
+        let mut before = Chunk::Uniform(host);
+        for p in [first, removed, retained, last] {
+            before.apply_edit(p, CellEdit::SetOverlay(plant));
+        }
+        let mut after = before.clone();
+        after.set(first, BlockId::AIR);
+        after.apply_edit(removed, CellEdit::RemoveOverlay);
+        after.apply_edit(added, CellEdit::SetOverlay(plant));
+        after.apply_edit(last, CellEdit::SetOverlay(BlockId(3)));
+        assert!(after.changes_from(&after).next().is_none());
+        assert_eq!(
+            after.changes_from(&before).collect::<Vec<_>>(),
+            [
+                (first, host, BlockId::AIR),
+                (removed, host, host),
+                (added, host, host),
+                (last, host, host),
+            ]
+        );
+    }
 
     /// The first hit is the lowest y, with z then x breaking ties in every storage width.
     #[test]

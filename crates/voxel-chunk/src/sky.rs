@@ -95,13 +95,6 @@ impl SkyScan<'_> {
     fn height(&self, row: usize) -> (Ray, usize) {
         let mut work = 0;
         let mut roof = None;
-        let catches_rain = |id| {
-            let state = self.registry.state(id);
-            state.solid
-                || state.fluid.is_some()
-                || self.registry.block_of(id).view_medium
-                    == voxel_block::ViewMedium::Water
-        };
         let finish = |light: i32, roof: Option<i32>, work| {
             (
                 Ray {
@@ -134,7 +127,8 @@ impl SkyScan<'_> {
             previous = Some((chunk, above));
             if let Some(id) = chunk.uniform() {
                 work += 1;
-                if roof.is_none() && id != BlockId::AIR && catches_rain(id) {
+                // Incremental edits and full bakes share the same precipitation boundary.
+                if roof.is_none() && self.registry.catches_rain(id) {
                     roof = Some(top);
                 }
                 if blocked(above, id) {
@@ -151,8 +145,7 @@ impl SkyScan<'_> {
                         row + y.cast_unsigned() as usize * SkyHeights::AREA,
                     );
                     let surface = top - Chunk::SIZE + y + 1;
-                    if roof.is_none() && id != BlockId::AIR && catches_rain(id)
-                    {
+                    if roof.is_none() && self.registry.catches_rain(id) {
                         roof = Some(surface);
                     }
                     if blocked(above, id) {

@@ -1,9 +1,6 @@
 //! Single-chest world editing, streaming and instance ownership.
-#[allow(
-    dead_code,
-    reason = "the streaming helpers are shared with other integration targets"
-)]
-mod common;
+
+use crate::common;
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use std::sync::Arc;
@@ -45,7 +42,9 @@ fn set(
 /// Builds loaded stone chunks so a test can choose the only available escape route.
 fn stone_chunks(positions: &[ChunkPos]) -> (App, BlockId, BlockId) {
     let mut app = App::new();
-    let registry = common::registry_with_storage(true);
+    // Use matching shipped block and item registries even in the manually loaded world.
+    let rules = common::rules();
+    let registry = &rules.blocks.0;
     let stone = registry.default_state(
         registry
             .block_by_name("stone")
@@ -56,7 +55,8 @@ fn stone_chunks(positions: &[ChunkPos]) -> (App, BlockId, BlockId) {
             .block_by_name("chest")
             .expect("fixture includes chest"),
     );
-    app.insert_resource(Blocks(Arc::new(registry)))
+    app.insert_resource(rules.blocks.clone())
+        .insert_resource(rules.items.clone())
         .init_resource::<Chests>()
         .init_resource::<ChunkMap>();
     for &pos in positions {
@@ -184,8 +184,7 @@ fn deferred_spill_can_escape_across_a_chunk_boundary_only_once() {
 /// Unloading a chunk preserves the contents and identity of its placed chests.
 #[test]
 fn chest_inventory_survives_a_chunk_round_trip() {
-    let mut app =
-        common::test_app_with_registry(1, common::registry_with_storage(true));
+    let mut app = common::test_app(None);
     let cell = IVec3::new(2, 51, -2);
     let spawn_height =
         app.world().resource::<Generator>().0.surface_height(0, 0) + 1;
@@ -250,12 +249,9 @@ const BAG_AND_CHEST: &[Section] = &[
 #[test]
 fn pickaxe_round_trips_between_inventory_and_chest() {
     let (mut app, _, chest) = stone_chunks(&[ChunkPos::default()]);
-    let items = {
-        let blocks = &app.world().resource::<Blocks>().0;
-        common::pickaxe_items(blocks, voxel_block::ItemDisplay::default())
-    };
-    let name = |text: &str| items.by_name(&text.parse().unwrap()).unwrap();
-    let (pick, stone) = (name("stone_pickaxe"), name("stone"));
+    // Resolve the actual single-stack tool instead of a client-side item model.
+    let [pick, stone] =
+        ["stone_pickaxe", "stone"].map(|name| common::item(&app, name));
     let cell = IVec3::splat(5);
     set(&mut app, cell, chest).unwrap();
     let id = open(&mut app, cell).unwrap();

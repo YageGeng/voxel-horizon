@@ -65,12 +65,7 @@ pub const CUBE: &str = r#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
 
 /// Full-cube registry with one dummy texture.
 pub fn registry() -> BlockRegistry {
-    registry_with_storage(false)
-}
-
-/// Builds the streaming fixture with optional single chests and furnaces for world storage
-/// tests.
-pub fn registry_with_storage(chests: bool) -> BlockRegistry {
+    // Storage tests now use the shipped rules in the world crate.
     let id = |s: &str| s.parse::<ResourceLocation>().expect("test id");
     let names = NAMES
         .iter()
@@ -125,31 +120,6 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
         ))
         .expect("shipped torch data"),
     );
-    if chests {
-        states.insert(
-            id("chest"),
-            BlockStateFile::from_json(
-                r#"{"variants":{"":{"model":"block/cube"}}}"#,
-            )
-            .expect("chest state"),
-        );
-        data.insert(id("chest"), BlockDataFile::from_json(r#"{"solid":true,"render_layer":"opaque","properties":{"facing":["north","south","east","west"]},"behaviors":{"chest":true}}"#).expect("storage behavior"));
-        // The shipped furnace, which lights up while it burns.
-        states.insert(
-            id("furnace"),
-            BlockStateFile::from_json(
-                r#"{"variants":{"":{"model":"block/cube"}}}"#,
-            )
-            .expect("furnace state"),
-        );
-        data.insert(
-            id("furnace"),
-            BlockDataFile::from_json(include_str!(
-                "../../../../assets/content/data/horizon/block/furnace.json"
-            ))
-            .expect("shipped furnace data"),
-        );
-    }
     let models = HashMap::from([
         (id("block/cube"), ModelFile::from_json(CUBE).expect("cube")),
         (
@@ -175,11 +145,8 @@ pub fn registry_with_storage(chests: bool) -> BlockRegistry {
 
 /// A headless in-game app streaming around an anchor at the origin.
 pub fn test_app(radius: i32) -> App {
-    test_app_with_registry(radius, registry())
-}
-
-/// Compiles terrain against the exact registry used by chunk reads and edits.
-pub fn test_app_with_registry(radius: i32, registry: BlockRegistry) -> App {
+    // Only scene tests need the synthetic mesh and material resources.
+    let registry = registry();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()));
     app.init_asset::<Mesh>().init_asset::<VoxelMaterial>();
@@ -241,7 +208,7 @@ pub fn pickaxe_items(
 }
 
 /// The item called `name`: a block name or `stone_pickaxe`.
-#[allow(dead_code, reason = "only the stack and chest targets name items")]
+#[allow(dead_code, reason = "only the drop and edit targets name items")]
 pub fn item(app: &App, name: &str) -> Item {
     app.world()
         .resource::<Items>()

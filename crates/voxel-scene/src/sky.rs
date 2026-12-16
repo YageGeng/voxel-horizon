@@ -306,8 +306,16 @@ impl SkyColumns {
         mut commands: Commands<'_, '_>,
     ) {
         let mut dirty = EntityHashSet::default();
-        for &(cell, _, _) in &event.0 {
-            columns.edit(cell, &terrain, &mut dirty);
+        let blocks = &terrain.blocks.0;
+        for &(cell, before, after) in &event.0 {
+            // Replicated primary edits include material changes with identical optics.
+            let light_changed =
+                !blocks.state(before).same_light_shape(blocks.state(after));
+            if light_changed
+                || blocks.catches_rain(before) != blocks.catches_rain(after)
+            {
+                columns.edit(cell, light_changed, &terrain, &mut dirty);
+            }
         }
         for entity in dirty {
             commands.entity(entity).insert(NeedsMesh);
@@ -318,6 +326,7 @@ impl SkyColumns {
     fn edit(
         &mut self,
         cell: IVec3,
+        light_changed: bool,
         terrain: &SkyTerrain<'_, '_>,
         dirty: &mut EntityHashSet,
     ) {
@@ -333,11 +342,20 @@ impl SkyColumns {
         };
         let old = column.height(local);
         let mut new = old;
+        // A transparent change under an existing roof cannot affect either ray.
+        if !light_changed && cell.y < column.rain_height(local) - 1 {
+            return;
+        }
         // An edit strictly below the highest closed boundary cannot change the direct ray.
         if cell.y >= old - 1
             && let Some(scan) = terrain.scan(key)
         {
             new = column.rescan(local, &scan);
+        }
+        // A rescan sees every edit in the batch. Preserve a simultaneous change
+        // to the direct ray even if this particular cell only intercepts rain.
+        if !light_changed && old == new {
+            return;
         }
         // At a streaming edge, unpublished columns are open for this conservative bound.
         // No mesh can start there until its complete neighborhood is available.
@@ -529,6 +547,68 @@ mod tests {
             layers: [&air; SkyScan::LAYERS],
             registry: &registry,
         }))
+    }
+
+    /// Local and remote primary writes both update rain without blocking the light path.
+    #[test]
+    fn glass_roof_updates_rain_without_blocking_sky() {
+        use bevy::ecs::system::RunSystemOnce;
+        use voxel_block::BlockId;
+        use voxel_chunk::CellEdit;
+        use voxel_world::{ChunkRevision, RemoteChunks, VoxelWorld};
+
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let glass = rules.blocks.0.state_by_name("glass").unwrap();
+        let mut world = World::new();
+        world.insert_resource(rules.blocks);
+        world.init_resource::<ChunkMap>();
+        world.init_resource::<SkyColumns>();
+        world.add_observer(SkyColumns::update_edits);
+        let air = Arc::new(Chunk::Uniform(BlockId::AIR));
+        for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
+            RemoteChunks(&mut world).install_snapshot(
+                ChunkPos(IVec3::Y * y),
+                ChunkRevision(0),
+                Arc::clone(&air),
+            );
+        }
+        let open = open_sky();
+        let site = voxel_chunk::LocalPos::from_index(0).unwrap();
+        let ground = open.rain_height(site);
+        world
+            .resource_mut::<SkyColumns>()
+            .publish(IVec2::ZERO, open);
+        let pos = ChunkPos(IVec3::Y);
+        assert!(RemoteChunks(&mut world).apply_delta(
+            pos,
+            ChunkRevision(0),
+            ChunkRevision(1),
+            &[(0, CellEdit::Set(glass))],
+        ));
+        let sky = &world.resource::<SkyColumns>().ready[&IVec2::ZERO];
+        assert_eq!(sky.height(site), ground);
+        assert_eq!(sky.rain_height(site), Chunk::SIZE + 1);
+        RemoteChunks(&mut world).install_snapshot(pos, ChunkRevision(2), air);
+        assert_eq!(
+            world.resource::<SkyColumns>().rain_height(IVec2::ZERO),
+            Some(ground)
+        );
+        // The local editor filters shape notifications before they reach the scene.
+        for (id, rain) in [(glass, Chunk::SIZE + 1), (BlockId::AIR, ground)] {
+            world
+                .run_system_once(move |mut editor: VoxelWorld<'_, '_>| {
+                    editor.set_block(pos.origin(), id)
+                })
+                .unwrap()
+                .unwrap();
+            let sky = &world.resource::<SkyColumns>().ready[&IVec2::ZERO];
+            assert_eq!(sky.height(site), ground);
+            assert_eq!(sky.rain_height(site), rain);
+        }
     }
 
     /// A bake that read the chunks before they changed must not publish: the column is baked

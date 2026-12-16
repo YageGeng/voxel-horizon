@@ -1,9 +1,12 @@
 //! Installation of server-owned terrain into the presentation world.
 
-use bevy::prelude::*;
-use std::{collections::HashSet, sync::Arc};
-use voxel_chunk::{Chunk, ChunkPos, LocalPos};
+use bevy::{ecs::entity::EntityHashSet, prelude::*};
+use std::sync::Arc;
+use voxel_assets::Blocks;
+use voxel_block::BlockId;
+use voxel_chunk::{CellEdit, Chunk, ChunkPos, LocalPos};
 
+use crate::remesh::EditNeighborhood;
 use crate::{
     BlockShapesChanged, ChunkCoord, ChunkData, ChunkEntity, ChunkMap,
     ChunkPlanner, ChunkRevision, NeedsMesh,
@@ -58,30 +61,25 @@ impl RemoteChunks<'_> {
             {
                 return;
             }
-            // Replacing an existing baseline can change sky columns just like individual edits.
-            let changes = self
-                .0
-                .get::<ChunkData>(entity)
-                .map(|old| {
-                    (0..Chunk::VOLUME)
-                        .filter_map(LocalPos::from_index)
-                        .filter_map(|p| {
-                            let (before, after) = (old.0.get(p), chunk.get(p));
-                            (before != after).then(|| {
-                                (pos.origin() + p.as_ivec3(), before, after)
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            if let Some(old) = self.0.get::<ChunkData>(entity) {
+                // The chunk owns the storage-order diff, including sparse cover changes.
+                if let Some((dirty, shapes)) =
+                    self.mesh_changes(pos, chunk.changes_from(&old.0))
+                {
+                    self.0.entity_mut(entity).insert((ChunkData(chunk), rev));
+                    self.publish(dirty, shapes);
+                } else {
+                    // Keep any existing readers and the lazily compiled light index.
+                    self.0.entity_mut(entity).insert(rev);
+                }
+                return;
+            }
+            // A first installation has no previous cells to compare against.
             self.0.entity_mut(entity).insert((
                 ChunkData(chunk),
                 rev,
                 NeedsMesh,
             ));
-            if !changes.is_empty() {
-                self.0.trigger(BlockShapesChanged(changes));
-            }
             entity
         } else {
             self.0
@@ -96,7 +94,14 @@ impl RemoteChunks<'_> {
                 .id()
         };
         self.0.resource_mut::<ChunkMap>().0.insert(pos, entity);
-        self.mark(pos.neighbors().map(|(_, neighbor)| neighbor));
+        // Every existing neighbor can now sample a formerly unavailable chunk.
+        for (_, neighbor) in pos.neighbors() {
+            if let Some(&entity) =
+                self.0.resource::<ChunkMap>().0.get(&neighbor)
+            {
+                self.mark(entity);
+            }
+        }
     }
 
     /// Applies an entire validated revision atomically and reports whether the baseline matched.
@@ -105,7 +110,7 @@ impl RemoteChunks<'_> {
         pos: ChunkPos,
         base_rev: ChunkRevision,
         new_rev: ChunkRevision,
-        edits: &[(u16, voxel_chunk::CellEdit)],
+        edits: &[(u16, CellEdit)],
     ) -> bool {
         let Some(&entity) = self.0.resource::<ChunkMap>().0.get(&pos) else {
             return false;
@@ -119,60 +124,108 @@ impl RemoteChunks<'_> {
         {
             return false;
         }
-        // Validate overlay hosts against the current baseline before mutating any
-        // slot. A malformed revision must leave the whole shared snapshot intact.
-        if edits.iter().any(|&(i, edit)| {
-            let voxel_chunk::CellEdit::SetOverlay(plant) = edit else {
+        let Some(data) = self.0.get::<ChunkData>(entity) else {
+            return false;
+        };
+        // The bounds and strict ordering above make every host lookup valid
+        // against this one baseline, including in a mixed multi-cell revision.
+        let cells = edits.iter().map(|&(index, edit)| {
+            (
+                LocalPos::from_index(usize::from(index))
+                    .expect("validated index"),
+                edit,
+            )
+        });
+        let blocks = self.0.get_resource::<Blocks>();
+        if cells.clone().any(|(local, edit)| {
+            let CellEdit::SetOverlay(plant) = edit else {
                 return false;
             };
-            let Some(registry) = self.0.get_resource::<voxel_assets::Blocks>()
-            else {
-                return true;
-            };
-            let Some(data) = self.0.get::<ChunkData>(entity) else {
-                return true;
-            };
-            let Some(local) = LocalPos::from_index(usize::from(i)) else {
-                return true;
-            };
-            let host = data.0.get(local);
-            !registry.0.accepts_waterlogged(host, plant)
-                || data.0.visuals().and_then(|v| v.at(local)).is_some()
+            blocks.is_none_or(|registry| {
+                !registry.0.accepts_waterlogged(data.0.get(local), plant)
+            }) || data.0.visuals().and_then(|v| v.at(local)).is_some()
         }) {
             return false;
         }
-        let Some(mut data) = self.0.get_mut::<ChunkData>(entity) else {
-            return false;
+
+        // Cover changes only touch geometry. Repeated primary writes leave
+        // the host and its cover intact, but still advance the revision.
+        let changes = cells.clone().filter_map(|(local, edit)| {
+            let before = data.0.get(local);
+            let after = match edit {
+                CellEdit::Set(id) => (id != before).then_some(id)?,
+                CellEdit::SetOverlay(_) => before,
+                CellEdit::RemoveOverlay => {
+                    data.0.visuals()?.at(local)?;
+                    before
+                },
+            };
+            Some((local, before, after))
+        });
+        let Some((dirty, shapes)) = self.mesh_changes(pos, changes) else {
+            // A reader may still hold the baseline. Do not detach it for a no-op.
+            self.0.entity_mut(entity).insert(new_rev);
+            return true;
         };
+        // Apply the entire validated revision regardless of presentation demand.
+        let mut data = self
+            .0
+            .get_mut::<ChunkData>(entity)
+            .expect("validated baseline");
         let chunk = Arc::make_mut(&mut data.0);
-        let mut neighbors = HashSet::new();
-        let mut changes = Vec::new();
-        for &(i, edit) in edits {
-            if let Some(local) = LocalPos::from_index(usize::from(i)) {
-                // Overlay edits only invalidate meshes, never the underlying voxel shape.
-                let before = chunk.apply_edit(local, edit);
-                if let voxel_chunk::CellEdit::Set(after) = edit
-                    && before != after
-                {
-                    changes.push((
-                        pos.origin() + local.as_ivec3(),
-                        before,
-                        after,
-                    ));
-                }
-                neighbors.extend(
-                    local
-                        .border_offsets()
-                        .map(|offset| ChunkPos(pos.0 + offset)),
-                );
-            }
+        for (local, edit) in cells {
+            chunk.apply_edit(local, edit);
         }
-        self.0.entity_mut(entity).insert((new_rev, NeedsMesh));
-        self.mark(neighbors);
-        if !changes.is_empty() {
-            self.0.trigger(BlockShapesChanged(changes));
-        }
+        self.0.entity_mut(entity).insert(new_rev);
+        self.publish(dirty, shapes);
         true
+    }
+
+    /// Resolve both snapshot differences and deltas against the still-installed terrain.
+    fn mesh_changes(
+        &self,
+        pos: ChunkPos,
+        changes: impl Iterator<Item = (LocalPos, BlockId, BlockId)>,
+    ) -> Option<(EntityHashSet, BlockShapesChanged)> {
+        // Empty revisions advance without detaching a shared baseline or scheduling work.
+        let mut changes = changes.peekable();
+        changes.peek()?;
+        let mut shapes = Vec::new();
+        let dirty = EditNeighborhood {
+            map: self.0.resource::<ChunkMap>(),
+            registry: self
+                .0
+                .get_resource::<Blocks>()
+                .map(|blocks| blocks.0.as_ref()),
+            data: |entity| self.0.get::<ChunkData>(entity),
+        }
+        .affected(changes.map(|(local, before, after)| {
+            let change = (pos.origin() + local.as_ivec3(), before, after);
+            // Keep the remote notification contract for every primary write.
+            // Transparent roofs can change rain height without changing light paths.
+            if before != after {
+                shapes.push(change);
+            }
+            change
+        }));
+        Some((dirty, BlockShapesChanged(shapes)))
+    }
+
+    /// Avoid reinserting a marker when adjacent messages arrive in the same frame.
+    fn mark(&mut self, entity: Entity) {
+        if self.0.get::<NeedsMesh>(entity).is_none() {
+            self.0.entity_mut(entity).insert(NeedsMesh);
+        }
+    }
+
+    /// Observers must see the whole revision, including the new emitter index.
+    fn publish(&mut self, dirty: EntityHashSet, shapes: BlockShapesChanged) {
+        for entity in dirty {
+            self.mark(entity);
+        }
+        if !shapes.0.is_empty() {
+            self.0.trigger(shapes);
+        }
     }
 
     /// Removes departed baselines before their neighbors are considered for meshing.
@@ -194,21 +247,7 @@ impl RemoteChunks<'_> {
             .affected(removed.into_iter())
             .collect();
         for entity in dirty {
-            if self.0.get::<NeedsMesh>(entity).is_none() {
-                self.0.entity_mut(entity).insert(NeedsMesh);
-            }
-        }
-    }
-
-    /// Invalidates only installed entities, including edge and corner sampling neighbors.
-    fn mark(&mut self, positions: impl IntoIterator<Item = ChunkPos>) {
-        for pos in positions {
-            // Neighboring snapshots frequently arrive within the same frame.
-            if let Some(&entity) = self.0.resource::<ChunkMap>().0.get(&pos)
-                && self.0.get::<NeedsMesh>(entity).is_none()
-            {
-                self.0.entity_mut(entity).insert(NeedsMesh);
-            }
+            self.mark(entity);
         }
     }
 }

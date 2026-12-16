@@ -14,7 +14,6 @@ voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
-voxel-particles = { workspace = true }
 voxel-physics = { workspace = true }
 voxel-render = { workspace = true }
 voxel-scene = { workspace = true }
@@ -33,6 +32,8 @@ typed-builder = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
+# Mining integration tests also check the optional particle observer.
+voxel-particles = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 # Serialization

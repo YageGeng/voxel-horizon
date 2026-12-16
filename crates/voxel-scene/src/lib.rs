@@ -8,6 +8,7 @@ mod horizon;
 mod light_volume;
 mod lighting;
 mod mesh;
+mod mining;
 mod sky;
 mod stats;
 mod translucent;
@@ -30,6 +31,8 @@ pub use horizon::HorizonCoverage;
 pub use lighting::{ChunkIllumination, LightDemand};
 // Both water effects consume only worker results accepted by the scene.
 pub use mesh::{ChunkMeshes, MeshSeq, MeshTask, WaterFlows, WaterImpacts};
+// Players can request mining feedback without linking the GPU particle implementation.
+pub use mining::MiningDebris;
 pub use stats::StreamingQueues;
 pub use translucent::{SortTask, TranslucentQuads};
 pub use visibility::{

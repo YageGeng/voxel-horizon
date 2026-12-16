@@ -29,3 +29,8 @@ indexmap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Infrastructure
+# Hash sampled natural cells independently of their in-memory palette layout.
+blake3 = { workspace = true }

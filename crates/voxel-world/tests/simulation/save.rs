@@ -1,10 +1,7 @@
 //! Saving the world: chunks reach region files, come back in a new session and are written
 //! behind the game when they unload.
-#[allow(
-    dead_code,
-    reason = "the streaming helpers are shared with other integration targets"
-)]
-mod common;
+
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +12,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use voxel_assets::Blocks;
-use voxel_block::{BlockId, BlockRegistry};
+use voxel_block::BlockId;
 use voxel_chunk::ChunkPos;
 use voxel_core::{DayTime, GameState};
 use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
@@ -39,12 +36,8 @@ impl Folder {
 
     /// A streaming app playing the world in this folder, created on first use.
     fn app(&self) -> App {
-        self.app_with(common::registry())
-    }
-
-    /// The same with the blocks of `registry`.
-    fn app_with(&self, registry: BlockRegistry) -> App {
-        let mut app = common::test_app_with_registry(1, registry);
+        // All save sessions use the same bundled storage identities.
+        let mut app = common::test_app(None);
         let registry = Arc::clone(&app.world().resource::<Blocks>().0);
         let save = if self.0.join("level.json").exists() {
             WorldSave::open(self.0.clone(), registry)
@@ -76,7 +69,10 @@ fn rejects_other_world_formats() {
         std::fs::write(&path, serde_json::to_vec(&level).expect("level JSON"))
             .expect("write version fixture");
         assert!(matches!(
-            WorldSave::open(folder.0.clone(), Arc::new(common::registry())),
+            WorldSave::open(
+                folder.0.clone(),
+                Arc::clone(&common::rules().blocks.0)
+            ),
             Err(voxel_world::SaveError::Corrupt(_))
         ));
     }
@@ -88,7 +84,7 @@ fn incomplete_entities_prevent_opening_the_world() {
     let folder = Folder::new("incomplete-entities");
     drop(folder.app());
     let path = folder.0.join("entities.json");
-    let registry = Arc::new(common::registry());
+    let registry = Arc::clone(&common::rules().blocks.0);
     std::fs::write(&path, b"{}").unwrap();
     assert!(matches!(
         WorldSave::open(folder.0.clone(), Arc::clone(&registry)),
@@ -246,7 +242,7 @@ fn chests_stacks_and_fluid_ticks_come_back() {
     let (chest_cell, water_cell) = (IVec3::new(5, 60, 5), IVec3::new(3, 60, 5));
     let below = water_cell - IVec3::Y;
     {
-        let mut app = folder.app_with(common::registry_with_storage(true));
+        let mut app = folder.app();
         // Fluid ticks wait 250 ms; keep the clock from reaching them.
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_millis(1),
@@ -282,7 +278,7 @@ fn chests_stacks_and_fluid_ticks_come_back() {
         app.update();
         app.world_mut().trigger(SaveWorld { wait: true });
     }
-    let mut app = folder.app_with(common::registry_with_storage(true));
+    let mut app = folder.app();
     load(&mut app, origin);
     let id = app
         .world_mut()
@@ -343,7 +339,7 @@ fn furnaces_come_back_mid_burn() {
         ]
     };
     {
-        let mut app = folder.app_with(common::registry_with_storage(true));
+        let mut app = folder.app();
         load(&mut app, origin);
         let furnace = state(&app, "furnace");
         set(&mut app, cell, furnace);
@@ -355,7 +351,7 @@ fn furnaces_come_back_mid_burn() {
         saved.timers = timers;
         app.world_mut().trigger(SaveWorld { wait: true });
     }
-    let mut app = folder.app_with(common::registry_with_storage(true));
+    let mut app = folder.app();
     load(&mut app, origin);
     let id = open(&mut app);
     let furnace = app.world().resource::<Furnaces>().get(id).expect("furnace");

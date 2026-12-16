@@ -233,6 +233,19 @@ impl BlockRegistry {
             .unwrap_or(&AIR_STATE)
     }
 
+    /// Share the precipitation boundary between full sky scans and incremental edits.
+    /// Glass and water can intercept rain without closing a light path.
+    #[must_use]
+    pub fn catches_rain(&self, id: BlockId) -> bool {
+        if id == BlockId::AIR {
+            return false;
+        }
+        let state = self.state(id);
+        state.solid
+            || state.fluid.is_some()
+            || self.block(state.block).view_medium == ViewMedium::Water
+    }
+
     /// Resolve the same visible cover for meshing and picking. Delay the sparse
     /// lookup until a fluid host actually needs it, even in a decorated chunk.
     #[must_use]

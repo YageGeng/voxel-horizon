@@ -12,7 +12,8 @@ voxel-assets = { workspace = true, features = ["client"] }
 voxel-core = { workspace = true, features = ["runtime"] }
 
 # Engine
-bevy = { workspace = true, features = ["default"] }
+# Playback consumes audio assets independently of Bevy's window and UI plugins.
+bevy = { workspace = true, features = ["bevy_asset", "bevy_audio"] }
 rodio = { workspace = true }
 sofar = { workspace = true }
 
