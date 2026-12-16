@@ -22,8 +22,10 @@ use voxel_ui::theme::{
 pub(crate) use furnace::FurnaceGauge;
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
-pub(crate) use minimap::MinimapHud;
-pub use minimap::{ExploredMap, MapProjection};
+// Keep both projection and rendering available to standalone mirror clients.
+pub use minimap::{
+    ExploredMap, MapPixel, MapProjection, MapStats, MapSurface, MinimapHud,
+};
 pub(crate) use perspective::PerspectiveHud;
 pub(crate) use pickup::{PickupCaption, PickupFeed};
 pub(crate) use preview::{CarriedPreview, ItemTooltip};

@@ -9,13 +9,14 @@ use bevy::prelude::*;
 use voxel_assets::SoundBank;
 use voxel_core::GameState;
 
-// World effects can smoothly muffle a playing spatial voice without restarting it.
-pub use binaural::VoiceLowPass;
+// Allow custom sinks to read the same typed AudioPlayer assets as Bevy's device backend.
+pub use binaural::{BinauralSound, BinauralStream, VoiceLowPass};
 pub use playback::{
     AudioPlayback, PlaybackError, SoundBus, SoundMix, SoundPosition,
     SoundRequest, SoundSource, VoiceId, VoiceVolume,
 };
 use playback::{MusicTrack, Voice};
+pub use source::{DryCursor, DrySound};
 
 /// HRTF uses the camera transform. These 20 cm control points also keep native Rodio 0.22
 /// panning aligned with the screen for callers that use a plain Bevy spatial player.

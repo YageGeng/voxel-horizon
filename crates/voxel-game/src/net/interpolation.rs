@@ -35,7 +35,8 @@ impl RemoteInterpolator {
     }
 
     /// Feed the shared client timeline, retaining distinct times during stalled frames.
-    pub(crate) fn push(&mut self, time: f64, snapshot: PlayerSnapshot) {
+    /// A recorded session can use the same timeline without an active connection.
+    pub fn push(&mut self, time: f64, snapshot: PlayerSnapshot) {
         if self.0.back().is_some_and(|(last, _)| *last >= time) {
             self.0.pop_back();
         }
@@ -75,7 +76,8 @@ impl RemoteInterpolator {
     }
 
     /// Publish one coherent pose for animation, rendering and contact audio each frame.
-    pub(crate) fn update(
+    /// Schedule this directly when playing back snapshots outside the network plugin.
+    pub fn update(
         time: Res<'_, Time<Real>>,
         mut players: Query<
             '_,

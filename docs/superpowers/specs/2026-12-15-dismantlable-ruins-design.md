@@ -107,7 +107,7 @@
 
 ## 5. 可复验样本
 
-[常规测试](../../../crates/voxel-worldgen/src/regional/ruins/tests.rs)检查十种布局的真实地点、候选格数、四个朝向与镜像、支撑与空位、极端坐标、排重、真实树冠与挂藤、洞口和河岸负例，并把偏移后的完整体积与独立生成的八个分片逐格比较。两名客户端通过进程内和 QUIC 连接各拆一根断桩，拾取后用一根改建，卸载并重开后核对缺口、材料和库存。另测徒手拆除跨层过梁，仅掉落两节藤蔓。独立旧档负例覆盖修订 10、11 的拒绝与文件保全。
+[常规测试](../../../crates/voxel-worldgen/tests/regional/ruins.rs)检查十种布局的真实地点、候选格数、四个朝向与镜像、支撑与空位、极端坐标、排重、真实树冠与挂藤、洞口和河岸负例，并将无遗址地形叠加完整遗址后，与独立生成的八个分片逐格比较。两名客户端通过进程内和 QUIC 连接各拆一根断桩，拾取后用一根改建，卸载并重开后核对缺口、材料和库存。另测徒手拆除跨层过梁，仅掉落两节藤蔓。独立旧档负例覆盖修订 10、11 的拒绝与文件保全。
 
 | 种子 | 地点中心 `(X,H,Z)` | 复验重点 |
 | --- | --- | --- |
@@ -143,7 +143,7 @@
 ```sh
 cargo test --locked -p voxel-world --test worldgen_stats -- --nocapture
 cargo test --locked -p voxel-worldgen
-cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture
+cargo test --locked --release -p voxel-worldgen --test regional ruins:: -- --ignored --nocapture
 cargo test --locked -p voxel-server --test multiplayer ruins::
 cargo bench --locked -p voxel-worldgen --bench worldgen
 ```

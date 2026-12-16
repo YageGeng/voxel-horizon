@@ -49,30 +49,31 @@ impl AnimalKey {
     }
 }
 
-/// The only fields that survive hibernation, a checkpoint or server restart.
+/// Detached checkpoint data for importing or exporting a wildlife population.
+/// [`Animals::try_from`] validates all records and rebuilds occupancy before any life can wake.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AnimalRecord {
-    home: [i32; 2],
-    slot: u8,
-    kind: AnimalKind,
-    position: Vec3,
-    yaw: f32,
-    last_safe: Vec3,
-    roam_center: Vec3,
+pub struct AnimalRecord {
+    pub home: [i32; 2],
+    pub slot: u8,
+    pub kind: AnimalKind,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub last_safe: Vec3,
+    pub roam_center: Vec3,
     #[builder(default)]
-    retained: bool,
+    pub retained: bool,
     #[builder(default)]
-    feed_cooldown: u16,
+    pub feed_cooldown: u16,
     /// Only ordinary parked lives carry a rank. Active and retained lives are unranked.
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    parked_order: Option<u16>,
+    pub parked_order: Option<u16>,
 }
 
 impl AnimalRecord {
     /// Reconstruct the complete identity rather than a truncated hash of the home cell.
-    fn key(&self) -> AnimalKey {
+    pub fn key(&self) -> AnimalKey {
         AnimalKey {
             home: self.home,
             slot: self.slot,
@@ -93,6 +94,8 @@ impl AnimalRecord {
 
 /// A simulation lifetime. The server allocates a fresh network ID after every wake.
 #[derive(TypedBuilder)]
+// Import detached records through Animals so a live body cannot skip validation and admission.
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct Animal {
     record: AnimalRecord,
     // A parked record never owns a search frontier, route or awareness of a visitor.
@@ -115,6 +118,11 @@ pub struct Animal {
 }
 
 impl Animal {
+    /// Identify a mutable live body without exposing its record or relying on a transient network ID.
+    pub fn key(&self) -> AnimalKey {
+        self.record.key()
+    }
+
     /// Return the species shared by the physical body, diet and display rig.
     pub fn kind(&self) -> AnimalKind {
         self.record.kind
@@ -319,7 +327,8 @@ impl Animals {
     }
 
     /// Merge the two lifetimes once at the same checkpoint boundary as inventory settlement.
-    pub(crate) fn snapshot(&self) -> Result<Vec<AnimalRecord>, SaveError> {
+    /// Returns validated copies in birth-key order. Editing them cannot alter the live census.
+    pub fn snapshot(&self) -> Result<Vec<AnimalRecord>, SaveError> {
         // Validate before serialization so both direct saves and async checkpoints fail closed.
         let ordinary = self
             .active
@@ -452,6 +461,3 @@ impl TryFrom<Vec<AnimalRecord>> for Animals {
         Ok(result)
     }
 }
-
-#[cfg(test)]
-mod tests;

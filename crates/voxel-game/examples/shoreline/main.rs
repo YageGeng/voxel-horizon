@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bevy::app::ScheduleRunnerPlugin;
-use bevy::camera::RenderTarget;
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageFormat;
@@ -25,9 +24,9 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::VoxelAssetsPlugin;
 use voxel_core::{GameState, WorldSeed};
-use voxel_render::{CameraEnvironment, VoxelRenderPlugin};
+use voxel_render::VoxelRenderPlugin;
 use voxel_scene::{ChunkMeshes, VoxelScenePlugin};
-use voxel_world::{StreamingAnchor, StreamingConfig};
+use voxel_world::StreamingConfig;
 
 /// Runs the production render and streaming plugins with one offscreen camera.
 fn main() -> AppExit {
@@ -131,14 +130,8 @@ impl Scene {
         );
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target = images.add(image);
-        commands.spawn((
-            Camera3d::default(),
-            CameraEnvironment::bundle(),
-            StreamingAnchor,
-            RenderTarget::Image(target.clone().into()),
-            Transform::from_translation(Coast::EYE)
-                .looking_at(Coast::TARGET, Vec3::Y),
-        ));
+        // Keep camera framing and the terrain it must cover together.
+        commands.spawn(Coast::camera(target.clone()));
         commands.insert_resource(Self {
             target,
             captures: Captures {
@@ -350,6 +343,3 @@ impl Samples {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -199,9 +199,10 @@ impl Animal {
     /// Commit retention together with the successful transfer. A disconnect or save can
     /// otherwise release the leader before another fixed tick sees the new habitat cell.
     pub(super) fn relocate(&mut self, census: &mut Census, feet: Vec3) -> bool {
+        // Use the same birth identity for spatial transfers and external lifetime tracking.
         // A separation can otherwise push a valid animal above an edited ceiling.
         if !Self::fits_world(self.kind(), feet)
-            || !census.transfer(self.record.key(), self.position(), feet)
+            || !census.transfer(self.key(), self.position(), feet)
         {
             return false;
         }
@@ -535,10 +536,11 @@ impl Sightings {
                     && distance <= 81.
                     && terrain.sees(animal, visitor)
                 {
+                    // Arbitrate on the same stable identity used by the spatial index.
                     self.offers.push((
                         distance,
                         visitor.id,
-                        animal.record.key(),
+                        animal.key(),
                         visitor.position,
                     ));
                 }

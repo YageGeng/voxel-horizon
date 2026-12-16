@@ -7,7 +7,7 @@ use super::{
     palette::Palette, profile::Cover, surface::Surface, trees::Woodland,
 };
 use crate::{Biome, RuinKind, TerrainSurface, WaterBody, WorldgenConfig};
-use glam::I64Vec2;
+use glam::{I64Vec2, IVec2, IVec3};
 use layout::{Cell, Clearance, Layout};
 use std::collections::BTreeMap;
 use typed_builder::TypedBuilder;
@@ -38,6 +38,89 @@ const _: () = assert!(Chunk::SIZE as i64 + 2 * MARGIN < GRID);
 const _: () = assert!(RUIN_RADIUS <= MARGIN);
 const _: () =
     assert!(SEPARATION - 2 * MAX_SHIFT > 2 * RUIN_RADIUS && SEPARATION < GRID);
+
+/// Outcome of surveying one 64×64 cell, even when the chosen bank lies in a neighboring cell.
+#[derive(Debug)]
+pub struct RuinSurvey {
+    /// Original position before the river search and spacing decision.
+    pub anchor: IVec2,
+    /// The complete site or the first stage that ruled it out.
+    pub site: Result<RuinSite, RuinRejection>,
+}
+
+/// Reasons a candidate contributes no structure to the natural terrain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuinRejection {
+    /// A neighboring raw anchor has priority.
+    Spacing,
+    /// Density, habitat, terrain or support ruled out selection.
+    Unselected,
+    /// The selected footprint failed its final clearance check.
+    Obstructed,
+}
+
+/// A complete uncut structure for seed surveys and content previews, in world coordinates.
+#[derive(Debug, TypedBuilder)]
+pub struct RuinSite {
+    pub kind: RuinKind,
+    /// Horizontal center at the uphill datum, one block above the highest ground.
+    pub center: IVec3,
+    /// Local +Z and +X axes, including the selected reflection.
+    pub front: IVec2,
+    pub right: IVec2,
+    /// Lowest course before burial by the hillside.
+    pub floor: i32,
+    /// Actual building blocks and decorations, excluding empty openings and intact soil.
+    pub blocks: Vec<(IVec3, BlockId)>,
+}
+
+impl super::Terrain {
+    /// Use the anchor's region without populating the much larger near-field tile cache.
+    pub(crate) fn survey_ruin(&self, point: IVec2) -> Option<RuinSurvey> {
+        self.palette.ruins.as_ref()?;
+        let key = Region::key(point.x, point.y);
+        let region = self.regions.get(key, || Region::build(&self.config, key));
+        let survey = Survey::new(
+            &self.config,
+            &region,
+            &self.palette,
+            I64Vec2::ZERO,
+            &[],
+        )?;
+        let cell = point.as_i64vec2().div_euclid(I64Vec2::splat(GRID));
+        let anchor = survey.anchor(cell);
+        let site = survey.resolve(cell, anchor, |_| true).map(|site| {
+            // A centered tile contains the entire approved footprint, including shifted landings.
+            let plot = site.plot;
+            let origin =
+                plot.center - I64Vec2::splat(i64::from(Chunk::SIZE / 2));
+            let mut writes = Vec::new();
+            survey.emit(&site, origin, &mut writes);
+            let blocks = writes
+                .into_iter()
+                .map(|write| {
+                    let index = i32::from(write.column);
+                    let at = origin.as_ivec2()
+                        + IVec2::new(index % Chunk::SIZE, index / Chunk::SIZE);
+                    (IVec3::new(at.x, write.y, at.y), write.state)
+                })
+                .collect();
+            let center = plot.center.as_ivec2();
+            RuinSite::builder()
+                .kind(plot.layout.kind)
+                .center(IVec3::new(center.x, site.base, center.y))
+                .front(plot.front.as_ivec2())
+                .right(plot.right.as_ivec2())
+                .floor(site.floor)
+                .blocks(blocks)
+                .build()
+        });
+        Some(RuinSurvey {
+            anchor: anchor.as_ivec2(),
+            site,
+        })
+    }
+}
 
 /// Pre-resolved states live as long as the terrain palette.
 #[derive(TypedBuilder)]
@@ -110,7 +193,8 @@ impl TerrainSurface {
     }
 
     /// Require water two cells out and at least one wet flank, all on one gentle reach.
-    fn landing_level(self, ahead: Self, sides: [Self; 2]) -> Option<i32> {
+    /// Survey tools can use the same river reach criteria before planning a crossing.
+    pub fn landing_level(self, ahead: Self, sides: [Self; 2]) -> Option<i32> {
         let level = self.river_level()?;
         let next = ahead.river_level()?;
         let sides = sides.map(Self::river_level);
@@ -584,6 +668,27 @@ impl<'a> Survey<'a> {
         }
     }
 
+    /// Share selection and veto order with whole-site surveys. A slice can still skip the
+    /// expensive woodland check once the final footprint is known to miss its tile.
+    fn resolve(
+        &self,
+        cell: I64Vec2,
+        anchor: I64Vec2,
+        intersects: impl FnOnce(Plot<'_>) -> bool,
+    ) -> Result<Site<'a>, RuinRejection> {
+        if !self.wins(cell, anchor) {
+            return Err(RuinRejection::Spacing);
+        }
+        let site = self
+            .choose(cell, anchor)
+            .filter(|site| intersects(site.plot))
+            .ok_or(RuinRejection::Unselected)?;
+        if !self.clear(&site) {
+            return Err(RuinRejection::Obstructed);
+        }
+        Ok(site)
+    }
+
     /// At most four raw anchors can reach one tile. Resolve once, then retain
     /// the sparse writes in storage order for independent vertical slices.
     pub(super) fn writes(&self) -> Box<[Write]> {
@@ -600,10 +705,9 @@ impl<'a> Survey<'a> {
                 let distance =
                     |p: I64Vec2| (p - p.clamp(origin, end)).abs().max_element();
                 if distance(anchor) <= MARGIN
-                    && self.wins(cell, anchor)
-                    && let Some(site) = self.choose(cell, anchor)
-                    && distance(site.plot.center) <= site.plot.layout.radius
-                    && self.clear(&site)
+                    && let Ok(site) = self.resolve(cell, anchor, |plot| {
+                        distance(plot.center) <= plot.layout.radius
+                    })
                 {
                     // Clip after resolving the full footprint so every slice shares the same ruin.
                     self.emit(&site, origin, &mut writes);
@@ -615,6 +719,3 @@ impl<'a> Survey<'a> {
         writes.into_boxed_slice()
     }
 }
-
-#[cfg(test)]
-mod tests;

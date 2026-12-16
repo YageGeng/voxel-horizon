@@ -1,4 +1,6 @@
 //! Rules that must continue to hold across changes to regional terrain and decorations.
+mod ruins;
+
 use glam::IVec3;
 use std::path::Path;
 use voxel_assets::ContentRules;

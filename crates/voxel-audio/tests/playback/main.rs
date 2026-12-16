@@ -1,5 +1,7 @@
 //! Exercises gameplay requests against the real voice lifecycle without an output device.
 
+mod binaural;
+
 use std::sync::Arc;
 
 use bevy::ecs::system::RunSystemOnce;

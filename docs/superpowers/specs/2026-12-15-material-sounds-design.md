@@ -67,6 +67,6 @@
 ## 5. 播放预算与验收
 
 - 每帧最多暂存 32 个候选，按本人成功、本人落地、本人脚步、旁人落地、轻击、旁人脚步的次序选择。同档脚步优先较近者。距相机超过 16 格不新建声部，每帧最多新开 4 个，本功能同时至多 12 个。跟踪 `VoiceId`，成功开声后才替换较低优先级声部。静音时丢弃本帧候选，缺事件按键每个世界只报告一次，无设备由 `Voice::confirm_output` 回收。水声、音乐、模型声的声部预算独立。
-- `crates/voxel-game/src/material_sounds/tests.rs` 和 `gait.rs` 的单测覆盖 10、30、60、144 FPS 下的 16.5 格行走、冷却、停步、落水、落地、半砖、栅栏、区块边缘、位置修正、远端插值与播放上限。10 FPS 一帧含三个固定刻。用 `cargo test --release -p voxel-game --lib material_audio_cpu_cost -- --ignored --nocapture` 测 16 人的客户端系统，P95 目标为每帧 0.3 ms 以内。该测量包含选声和实体命令，不含物理、耳机卷积和设备线程。
+- `crates/voxel-game/tests/client/material_sounds.rs` 的集成测试和 `gait.rs` 的单元测试覆盖 10、30、60、144 FPS 下的 16.5 格行走、冷却、停步、落水、落地、半砖、栅栏、区块边缘、位置修正、远端插值与播放上限。10 FPS 一帧含三个固定刻。用 `cargo test --release -p voxel-game --test client material_audio_cpu_cost -- --ignored --nocapture` 测 16 人的客户端系统，P95 目标为每帧 0.3 ms 以内。该测量包含选声和实体命令，不含物理、耳机卷积和设备线程。
 - `net/session/block_receipts.rs` 和 `outbound.rs` 的单测覆盖可靠发送背压、超时、拒绝、相邻面放置、重复回执、断线和容量上限。双客户端 QUIC 用例验证另一位玩家只同步地形，独立应用用例验证水草采收与回种。模型播放成功、失败与去重另由 `voxel-avatar` 测试。
 - `voxel-assets` 的 `shipped_material_clips_match_the_manifest_and_envelopes` 逐个解码变体，检查采样率、声道、长度、峰值、直流偏移和尾部。自动窗口检查使用 `agent-desktop` 在私有运行目录、独立 D-Bus 和虚拟 KWin 中运行。以第一、第三人称拍摄四材质直道、跨区木桥、半砖落地、石块拆放和水草采建，结合立体声回环和事件时间检查。仪器读数不能代替主观听音。

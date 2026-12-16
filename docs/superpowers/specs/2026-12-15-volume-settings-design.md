@@ -59,6 +59,6 @@ muted = false
 ## 5. 验收与性能
 
 - `voxel-player/tests/inventory_input/settings.rs` 覆盖入口、两级 Esc、返回按钮、语言切换、无限帧率与滑杆互不干扰、静音时修改及指针恢复。`voxel-game/tests/settings_file.rs` 在私有配置目录验证旧 TOML、修复、连续调整、延迟保存和立即退出后重载。示例不会读写真实偏好。
-- `voxel-audio/tests/playback/main.rs` 在同一组声部上检查待播参数和已接入的 Rodio 播放器，`voxel-game/src/water/tests.rs` 检查水声的衰减、静音和回收。运行 `cargo run --release -p voxel-game --example soundcheck` 可验证环境、效果和配乐共用的输出设备。该示例手工控制混音，不加载本机偏好。
-- 只改语言等无关项不会重写混音。静止帧不因音量偏好新增声部遍历、写盘或重建页面。拖动一帧至多提交一次混音，重用现有一次 O(活动声部数) 更新。64 个声部下增量 CPU P95 目标为每帧 0.2 ms 以内。用 `cargo test --release -p voxel-game --lib saved_mix_cpu_cost -- --ignored --nocapture` 比较 64 个待播声部在空闲和连续调节下的完整 `PostUpdate`，设备缓冲延时另计。
+- `voxel-audio/tests/playback/main.rs` 在同一组声部上检查待播参数和已接入的 Rodio 播放器，`voxel-game/tests/client/water.rs` 检查水声的衰减、静音和回收。运行 `cargo run --release -p voxel-game --example soundcheck` 可验证环境、效果和配乐共用的输出设备。该示例手工控制混音，不加载本机偏好。
+- 只改语言等无关项不会重写混音。静止帧不因音量偏好新增声部遍历、写盘或重建页面。拖动一帧至多提交一次混音，重用现有一次 O(活动声部数) 更新。64 个声部下增量 CPU P95 目标为每帧 0.2 ms 以内。用 `cargo test --release -p voxel-game --test client saved_mix_cpu_cost -- --ignored --nocapture` 比较 64 个待播声部在空闲和连续调节下的完整 `PostUpdate`，设备缓冲延时另计。
 - 窗口验证使用 `agent-desktop`、私有运行目录、独立 D-Bus 和虚拟 KWin。1280×720 中文房主主页保留局域网按钮，1920×1080 英文声音页能显示四个数值和静音开关。固定河岸机位的隔离立体声回环中，环境声从 100% 调到 25%，静音再恢复后四个水声声部保持原 ID，播放时钟持续推进。截图只验证布局。

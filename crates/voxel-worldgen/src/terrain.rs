@@ -63,6 +63,14 @@ impl TerrainGenerator {
         self.0.surface(x, z).terrain
     }
 
+    /// Survey the ruin candidate in the 64×64 cell containing this world position.
+    /// Returns `None` for packs without ruins. The result includes the complete site even
+    /// when it straddles chunks, and does not request chunks or inspect player edits.
+    #[must_use]
+    pub fn survey_ruin(&self, x: i32, z: i32) -> Option<crate::RuinSurvey> {
+        self.0.survey_ruin(glam::IVec2::new(x, z))
+    }
+
     /// Read the ground excluding water and vegetation.
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
         self.surface_at(x, z).ground

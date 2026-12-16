@@ -16,7 +16,8 @@ use typed_builder::TypedBuilder;
 
 use crate::playback::{PendingOutput, SoundPosition};
 use crate::source::DrySound;
-use stream::BinauralStream;
+// Custom sinks can name the decoder while its device-side implementation stays private.
+pub use stream::BinauralStream;
 
 /// The measurement sample rate and the convolution partition size, in mono frames.
 const SAMPLE_RATE: u32 = 44_100;
@@ -167,9 +168,12 @@ struct Steering {
     publisher: Option<FilterPublisher>,
 }
 
-/// Each playing instance needs its own direction even if multiple voices use the same encoded clip.
+/// Spatial asset for one `AudioPlayer<BinauralSound>`. Use one decoder per instance.
+/// Creating a replacement decoder redirects live steering to the new stream.
 #[derive(Asset, TypePath, TypedBuilder)]
-pub(crate) struct BinauralSound {
+// Only the mixer can construct a voice with a matching filter and convolution plan.
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
+pub struct BinauralSound {
     emitter: SpatialEmitter,
     plan: RendererPlan,
     max_delay: f32,
@@ -280,6 +284,3 @@ impl Decodable for BinauralSound {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

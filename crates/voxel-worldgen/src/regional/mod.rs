@@ -11,7 +11,8 @@ mod landform;
 mod palette;
 mod profile;
 // Sites are resolved inside the owning region, before vertical slicing.
-mod ruins;
+// The public survey result lives beside the placement algorithm.
+pub(crate) mod ruins;
 mod surface;
 mod trees;
 mod weather;

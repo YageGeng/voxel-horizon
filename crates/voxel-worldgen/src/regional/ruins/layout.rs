@@ -18,7 +18,8 @@ pub(super) struct Layout {
 
 impl RuinKind {
     /// Share the canonical pack name with the decoder and pin each plan's probe bounds.
-    pub(crate) fn shape(self) -> (&'static str, i64, usize) {
+    /// Pack editors use the same name, horizontal radius and layer count as generation.
+    pub fn shape(self) -> (&'static str, i64, usize) {
         match self {
             Self::Cottage => ("cottage", 3, 3),
             Self::Bridgehead => ("bridgehead", BRIDGE_RADIUS, 3),

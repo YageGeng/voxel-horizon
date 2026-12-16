@@ -21,7 +21,22 @@ use voxel_chunk::{CellEdit, ChunkPos};
 use voxel_world::{ChunkData, ChunkMap};
 
 use crate::LocalPlayer;
-pub(crate) use view::MinimapHud;
+// Alternate map views consume only compressed samples, never the worker's voxel snapshots.
+pub use surface::{Pixel as MapPixel, Surface as MapSurface};
+pub use view::MinimapHud;
+
+/// Resident cache and work counts for client diagnostics. No worker handles are retained.
+#[derive(Clone, Copy, Debug, TypedBuilder)]
+pub struct MapStats {
+    /// Distinct columns with live or historical samples, including queued baselines.
+    pub tiles: usize,
+    /// Pending columns coalesced by key.
+    pub queued: usize,
+    /// Dispatched jobs that have not been collected yet.
+    pub running: usize,
+    /// Approximate cache bytes, budgeting a complete pixel array for every resident key.
+    pub cache_bytes: usize,
+}
 
 /// Subscription numbers restart on reconnect. A replacement snapshot also invalidates old work.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -131,6 +146,25 @@ impl ExploredMap {
     const DISPATCH: usize = 2;
     // The 96-pixel viewport spans six whole tiles plus partial edges and one spare ring.
     const NEAR: i32 = 4;
+
+    /// Estimate the session cache in constant time, excluding shared chunks and worker scratch.
+    pub fn stats(&self) -> MapStats {
+        // Account for the hash tables' control bytes and their spare buckets after churn.
+        let buckets = |capacity: usize, entry: usize| {
+            capacity.next_power_of_two() * (entry + 1)
+        };
+        let bytes = size_of::<Self>()
+            + self.tiles.len() * size_of::<[Pixel; surface::AREA]>()
+            + buckets(self.tiles.capacity(), size_of::<(IVec2, Tile)>())
+            + buckets(self.waiting.capacity(), size_of::<IVec2>())
+            + buckets(self.running.capacity(), size_of::<(IVec2, Job)>());
+        MapStats::builder()
+            .tiles(self.tiles.len())
+            .queued(self.waiting.len())
+            .running(self.running.len())
+            .cache_bytes(bytes)
+            .build()
+    }
 
     /// Release workers, history and the prior session's coordinates even on a cancelled join.
     pub fn clear(&mut self) {
@@ -272,7 +306,9 @@ impl ExploredMap {
     }
 
     /// Fetch a horizontal span with one cache lookup per tile, including unknown areas.
-    fn row(
+    /// `first` is in world-aligned 2×2 pixels. A known pixel is paired with its live
+    /// subscription status so callers can distinguish current terrain from history.
+    pub fn row(
         &self,
         first: IVec2,
         width: usize,
@@ -548,6 +584,3 @@ impl MapProjection<'_, '_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

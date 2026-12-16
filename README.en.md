@@ -238,7 +238,7 @@ VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- 
 
 The [terrain baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Each survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts logs, rock and ores in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint. Nearest distances use three-dimensional Manhattan distance within the sample. Each digest records the full names of block states and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves the digest unchanged. To investigate drift, run the printed replay command and review the terrain revision and generated cells before updating the affected record.
 
-The [ruin tests](crates/voxel-worldgen/src/regional/ruins/tests.rs) cover placement, support and seams across all ten layouts. The [specification](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md) lists replay coordinates and counts by layout. Run `cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
+The [ruin tests](crates/voxel-worldgen/tests/regional/ruins.rs) cover placement, support and seams across all ten layouts. The [specification](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md) lists replay coordinates and counts by layout. Run `cargo test --locked --release -p voxel-worldgen --test regional ruins:: -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
 
 ### Other focused checks and benchmarks
 
@@ -257,7 +257,7 @@ cargo test --release -p voxel-server --test multiplayer measured_wildlife -- --i
 
 # Pickup arbitration, minimap frame cost and offscreen HUD readback (the last requires a GPU)
 cargo test --release -p voxel-server --lib pickup_arbitration_pressure -- --ignored --nocapture
-cargo test --release -p voxel-player --lib minimap_frame_cost -- --ignored --nocapture
+cargo test --release -p voxel-player --test minimap minimap_frame_cost -- --ignored --nocapture
 cargo test -p voxel-player --test hud_gpu -- --ignored --nocapture
 
 # Headless stress test with 16 anchors teleporting simultaneously

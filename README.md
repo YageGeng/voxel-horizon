@@ -238,7 +238,7 @@ VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- 
 
 [地形采样基线](crates/voxel-world/tests/worldgen_stats/baseline.txt)覆盖 8 个固定种子。每个出生点周围按 32 格间距采样 17×17 个群系位置，并统计出生区块周围 3×3×3 个区块和同一水平范围内第 0 层的木材、岩石及矿物。最近距离是样本内的三维曼哈顿距离。每个种子的摘要按样本内首次出现顺序编码方块状态和水下覆盖物，并记录完整状态名。未参与生成的方块重新编号不会改变摘要。出现差异时，按测试打印的命令重放，核对地形修订和生成结果后再更新对应记录。
 
-[遗址测试](crates/voxel-worldgen/src/regional/ruins/tests.rs)覆盖十种布局的选址、承托和跨区接缝。[规格](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md)列出了复验坐标和各布局的分布。运行 `cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture` 可复测八个种子的 4096×4096 格分布与缓存淘汰重建。
+[遗址测试](crates/voxel-worldgen/tests/regional/ruins.rs)覆盖十种布局的选址、承托和跨区接缝。[规格](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md)列出了复验坐标和各布局的分布。运行 `cargo test --locked --release -p voxel-worldgen --test regional ruins:: -- --ignored --nocapture` 可复测八个种子的 4096×4096 格分布与缓存淘汰重建。
 
 ### 其他专项验证与性能复测
 
@@ -257,7 +257,7 @@ cargo test --release -p voxel-server --test multiplayer measured_wildlife -- --i
 
 # 拾取结算、小地图帧耗和离屏 HUD 读回（最后一项需要 GPU）
 cargo test --release -p voxel-server --lib pickup_arbitration_pressure -- --ignored --nocapture
-cargo test --release -p voxel-player --lib minimap_frame_cost -- --ignored --nocapture
+cargo test --release -p voxel-player --test minimap minimap_frame_cost -- --ignored --nocapture
 cargo test -p voxel-player --test hud_gpu -- --ignored --nocapture
 
 # 16 个加载点同时传送的无窗口压力测试

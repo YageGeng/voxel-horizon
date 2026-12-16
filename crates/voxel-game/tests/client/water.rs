@@ -1,87 +1,162 @@
 //! Exercise the spatial survey, replicated columns and real headless voice lifecycle.
 
 use std::{
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use bevy::{
-    ecs::system::RunSystemOnce,
-    image::{CompressedImageFormats, ImageLoader},
-    render::storage::ShaderBuffer,
-    state::app::StatesPlugin,
-};
-use voxel_assets::{Blocks, ContentRules, VoxelAssetsPlugin};
-use voxel_audio::{SoundMix, VoxelAudioPlugin};
+use bevy::prelude::*;
+use voxel_assets::{Blocks, SoundBank};
+use voxel_audio::{SoundMix, VoiceLowPass, VoiceVolume};
 use voxel_block::{BlockId, FluidLevel};
-use voxel_chunk::{Biome, CellEdit, Chunk, ChunkPos};
+use voxel_chunk::{Biome, BiomeTile, CellEdit, Chunk, ChunkPos};
+use voxel_core::GameState;
+use voxel_game::WaterAudioPlugin;
 use voxel_mesh::{WaterFlow, WaterImpact};
+use voxel_render::{CameraEnvironment, WeatherFrame};
 use voxel_scene::{WaterFlows, WaterImpacts};
 use voxel_world::{ChunkMap, ChunkRevision, RemoteChunks, RemoteWorld};
 
-use super::*;
+use super::audio_client;
+
+// Four targets can overlap with two outgoing loops during a crossfade.
+const TARGETS: usize = 4;
+const MAX_LIVE: usize = 6;
+
+/// Drive one survey and one full fade, then read the mixer's real, spatialized voices.
+fn settled(world: &mut World) -> Vec<(Vec3, f32, VoiceLowPass)> {
+    world
+        .resource_mut::<Time<Virtual>>()
+        .advance_by(Duration::from_secs(5));
+    // The first pass starts arrivals at zero. The second brings them to their target gain.
+    for _ in 0..2 {
+        world.run_schedule(PostUpdate);
+    }
+    world
+        .query::<(&Transform, &VoiceVolume, &VoiceLowPass)>()
+        .iter(world)
+        .map(|(transform, volume, filter)| {
+            (transform.translation, volume.0, *filter)
+        })
+        .collect()
+}
+
+/// Install accepted mesh samples at the corresponding chunk positions, including signed seams.
+fn flows(world: &mut World, samples: impl IntoIterator<Item = WaterFlow>) {
+    let mut chunks =
+        std::collections::HashMap::<ChunkPos, Vec<WaterFlow>>::new();
+    for flow in samples {
+        chunks
+            .entry(ChunkPos::from_world(flow.cell).0)
+            .or_default()
+            .push(flow);
+    }
+    for (pos, samples) in chunks {
+        let entity = world.spawn(WaterFlows::from(samples)).id();
+        world.resource_mut::<ChunkMap>().0.insert(pos, entity);
+    }
+}
+
+/// Remove a single packed clip to distinguish layers that share the same position.
+fn disable(world: &mut World, event: &str) {
+    let clip = world
+        .resource::<SoundBank>()
+        .select(&event.parse().expect("valid event ID"))
+        .expect("bundled water event")
+        .clip
+        .handle()
+        .id();
+    assert!(
+        world
+            .resource_mut::<Assets<AudioSource>>()
+            .remove(clip)
+            .is_some()
+    );
+}
 
 /// A flat, isolated source and a river can share a water level. Only
 /// connected samples from an actual river biome receive the quiet bed.
 #[test]
 fn level_sources_need_river_metadata_and_real_water() {
-    let mut field = SoundField::default();
-    let source = WaterFlow {
-        cell: IVec3::ZERO,
-        level: FluidLevel::SOURCE,
-        slope: 0.,
-    };
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
+    disable(world, "horizon:ambient.waterfall");
+    flows(
+        world,
+        [WaterFlow {
+            cell: IVec3::ZERO,
+            level: FluidLevel::SOURCE,
+            slope: 0.,
+        }],
+    );
+    assert!(settled(world).is_empty());
     for biome in [
-        None,
-        Some(Biome::Lake),
-        Some(Biome::DeepOcean),
-        Some(Biome::Plains),
+        Biome::Lake,
+        Biome::DeepOcean,
+        Biome::Plains,
+        Biome::RiverValley,
     ] {
-        field.flow(source, biome, 1.);
-        field.select(Vec3::ZERO, &HashSet::new());
-        assert!(field.selected.is_empty());
+        // The mirror accepts biome metadata only once per subscription.
+        let mut chunks = world.resource_mut::<ChunkMap>();
+        let entity = chunks.0.remove(&ChunkPos::default()).unwrap();
+        chunks.0.insert(ChunkPos::default(), entity);
+        chunks.0.set_biomes(
+            IVec2::ZERO,
+            Arc::new(BiomeTile {
+                cells: [biome; BiomeTile::CELLS],
+            }),
+        );
+        assert_eq!(
+            settled(world).len(),
+            if biome == Biome::RiverValley { 2 } else { 0 }
+        );
     }
-    field.flow(source, Some(Biome::RiverValley), 1.);
-    field.select(Vec3::ZERO, &HashSet::new());
-    assert_eq!(field.selected.len(), 2);
-    assert!(field.selected.iter().all(|e| e.site.cue != Cue::Waterfall));
-    field.select(Vec3::ZERO, &HashSet::new());
-    assert!(field.selected.is_empty());
+    world
+        .resource_mut::<ChunkMap>()
+        .0
+        .remove(&ChunkPos::default());
+    assert!(settled(world).is_empty());
 }
 
 /// Depth and speed both drive the rushing layer; a curtain without a foot
 /// remains audible and does not fabricate a heavy impact.
 #[test]
 fn depth_slope_and_distance_shape_runoff() {
-    let rush = |level, slope| {
-        let mut field = SoundField::default();
-        field.flow(
-            WaterFlow {
-                cell: IVec3::ZERO,
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
+    // Only the rushing layer should remain. A fabricated waterfall would add a second voice.
+    disable(world, "horizon:ambient.stream");
+    let mut rush = |level, slope, x: i32| {
+        // A 2x2x2 curtain is still above the mixer threshold at 24 blocks.
+        // Keep the shallow and deep runoff comparisons on a single surface cell.
+        let cells = if level == FluidLevel::FALLING { 8 } else { 1 };
+        flows(
+            world,
+            (0..cells).map(|i| WaterFlow {
+                cell: IVec3::new(
+                    (x - 1).max(0) + (i & 1),
+                    (i >> 1) & 1,
+                    i >> 2,
+                ),
                 level,
                 slope,
-            },
-            None,
-            1.,
+            }),
         );
-        field.select(Vec3::ZERO, &HashSet::new());
-        assert!(field.selected.iter().all(|e| e.site.cue != Cue::Waterfall));
-        field
-            .selected
-            .into_iter()
-            .find(|e| e.site.cue == Cue::River)
-            .unwrap()
+        let voices = settled(world);
+        if x == 30 {
+            assert!(voices.is_empty());
+            return 0.;
+        }
+        assert_eq!(voices.len(), 1);
+        voices[0].1
     };
-    let shallow = rush(FluidLevel::flowing(1), 0.06);
-    let deep = rush(FluidLevel::flowing(7), 0.06);
-    let steep = rush(FluidLevel::flowing(7), 0.45);
-    assert!(shallow.gain(shallow.point) < deep.gain(deep.point));
-    assert!(deep.gain(deep.point) < steep.gain(steep.point));
-    let curtain = rush(FluidLevel::FALLING, 1.);
-    let mut last = curtain.gain(curtain.point);
-    for distance in [3., 12., 24., 30.] {
-        let gain = curtain.gain(curtain.point + Vec3::X * distance);
+    let shallow = rush(FluidLevel::flowing(1), 0.06, 0);
+    let deep = rush(FluidLevel::flowing(7), 0.06, 0);
+    let steep = rush(FluidLevel::flowing(7), 0.45, 0);
+    assert!(shallow > 0. && shallow < deep && deep < steep);
+    let mut last = rush(FluidLevel::FALLING, 1., 0);
+    for distance in [3, 12, 24, 30] {
+        let gain = rush(FluidLevel::FALLING, 1., distance);
         assert!(gain < last);
         last = gain;
     }
@@ -98,30 +173,26 @@ fn clusters_are_stable_across_chunk_seams_and_limited_by_audibility() {
             .map(|v| v * 8),
     );
     let rank = |points: &[IVec3]| {
-        let mut field = SoundField::default();
-        for &cell in points {
-            field.flow(
-                WaterFlow {
-                    cell,
-                    level: FluidLevel::FALLING,
-                    slope: 1.,
-                },
-                None,
-                1.,
-            );
-        }
-        field.select(Vec3::splat(0.5), &HashSet::new());
-        assert_eq!(field.selected.len(), SoundField::LIMIT);
-        assert_eq!(field.selected[0].point.x, 0.);
-        assert!(
-            field.selected[0].gain(Vec3::ZERO)
-                > field.selected[1].gain(Vec3::ZERO)
+        let (mut app, _) = audio_client(WaterAudioPlugin, false);
+        let world = app.world_mut();
+        flows(
+            world,
+            points.iter().map(|&cell| WaterFlow {
+                cell,
+                level: FluidLevel::FALLING,
+                slope: 1.,
+            }),
         );
-        field
-            .selected
-            .into_iter()
-            .map(|e| e.site)
-            .collect::<Vec<_>>()
+        let mut voices = settled(world);
+        voices.sort_by(|a, b| {
+            b.1.total_cmp(&a.1).then_with(|| {
+                a.0.to_array().partial_cmp(&b.0.to_array()).unwrap()
+            })
+        });
+        assert_eq!(voices.len(), TARGETS);
+        assert_eq!(voices[0].0.x, 0.);
+        assert!(voices[0].1 > voices[1].1);
+        voices
     };
     let normal = rank(&points);
     points.reverse();
@@ -132,34 +203,59 @@ fn clusters_are_stable_across_chunk_seams_and_limited_by_audibility() {
 /// every impact point would outrank them on level alone.
 #[test]
 fn landings_share_the_budget_with_surface_flow() {
-    let mut field = SoundField::default();
-    for x in [-8., 0., 8., 16.] {
-        field.add(Cue::Waterfall, Vec3::X * x, 12.);
-    }
-    field.add(Cue::Stream, Vec3::X, 1.);
-    field.add(Cue::River, Vec3::X, 1.);
-    field.select(Vec3::ZERO, &HashSet::new());
-    assert_eq!(field.selected.len(), SoundField::LIMIT);
-    let count =
-        |cue| field.selected.iter().filter(|e| e.site.cue == cue).count();
-    assert_eq!(count(Cue::Waterfall), 2);
-    assert_eq!(count(Cue::Stream), 1);
-    assert_eq!(count(Cue::River), 1);
-    assert_eq!(field.selected[0].site.cue, Cue::Waterfall);
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
+    let blocks = &world.resource::<Blocks>().0;
+    let pool = blocks.default_state(blocks.block_by_name("water").unwrap());
+    let falling = blocks.with_property(pool, "level", "8").unwrap();
+    let mut chunk = Chunk::Uniform(BlockId::AIR);
+    let impacts = [0, 8, 16, 24].map(|x| {
+        let cell = IVec3::X * x;
+        for y in 0..12 {
+            chunk.set(ChunkPos::from_world(cell + IVec3::Y * y).1, falling);
+        }
+        WaterImpact {
+            cell,
+            offset: Vec3::ZERO,
+            light: default(),
+        }
+    });
+    RemoteChunks(world).install_snapshot(
+        ChunkPos::default(),
+        ChunkRevision(1),
+        Arc::new(chunk),
+    );
+    let entity = world.resource::<ChunkMap>().0[&ChunkPos::default()];
+    world.entity_mut(entity).insert((
+        WaterImpacts(impacts.to_vec()),
+        WaterFlows::from(vec![WaterFlow {
+            cell: IVec3::X,
+            level: FluidLevel::flowing(5),
+            slope: 0.1,
+        }]),
+    ));
+    let voices = settled(world);
+    assert_eq!(voices.len(), TARGETS);
+    // The two nearest falls win, leaving both stream and river voices over the runoff.
+    let mut positions = voices
+        .iter()
+        .map(|(point, _, _)| point.x)
+        .collect::<Vec<_>>();
+    positions.sort_by(f32::total_cmp);
+    assert_eq!(positions, [0.5, 1.5, 1.5, 8.5]);
+    let loudest = voices.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert_eq!(loudest.0.x, 0.5);
 }
 
 /// The same receiving site goes from a long fall to a short one and then
 /// silence as network changes arrive, even while its old mesh is still present.
 #[test]
 fn replicated_landing_tracks_height_across_seams_and_unload() {
-    let mut world = World::new();
-    world.init_resource::<ChunkMap>();
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
     world.insert_resource(RemoteWorld);
-    ContentRules::load_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
-    )
-    .unwrap()
-    .insert(&mut world);
+    disable(world, "horizon:ambient.stream");
+    disable(world, "horizon:ambient.river");
     let registry = &world.resource::<Blocks>().0;
     let pool = registry.default_state(registry.block_by_name("water").unwrap());
     let falling = registry.with_property(pool, "level", "8").unwrap();
@@ -172,12 +268,12 @@ fn replicated_landing_tracks_height_across_seams_and_unload() {
     for dy in 1..=24 {
         column.set(ChunkPos::from_world(cell + IVec3::Y * dy).1, falling);
     }
-    RemoteChunks(&mut world).install_snapshot(
+    RemoteChunks(world).install_snapshot(
         lower,
         ChunkRevision(1),
         Arc::new(bed),
     );
-    RemoteChunks(&mut world).install_snapshot(
+    RemoteChunks(world).install_snapshot(
         upper,
         ChunkRevision(1),
         Arc::new(column),
@@ -191,65 +287,68 @@ fn replicated_landing_tracks_height_across_seams_and_unload() {
             offset,
             light: default(),
         }]));
-    let eye = cell.as_vec3() + Vec3::splat(0.5) + offset;
-    let survey = |world: &mut World| {
-        world
-            .run_system_once(move |scene: WaterScene<'_, '_>| {
-                let mut field = SoundField::default();
-                scene.sample(eye, &mut field);
-                field.select(eye, &HashSet::new());
-                (scene.fall_height(cell), field.selected)
-            })
-            .unwrap()
+    let point = cell.as_vec3() + Vec3::splat(0.5) + offset;
+    // Infer the capped column height from the independent amplitude and rolloff contract.
+    let gain = |height: f32| {
+        let d = point.length_squared() / 44_f32.powi(2);
+        0.84 * (height / (height + 4.)).sqrt() * (1. - d).powi(2)
+            / (1. + 8. * d)
     };
-    let (height, tall) = survey(&mut world);
-    assert_eq!(height, 16);
+    let tall = settled(world);
     assert_eq!(tall.len(), 1);
-    assert_eq!(tall[0].site.cue, Cue::Waterfall);
-    assert_eq!(tall[0].point, eye);
+    assert_eq!(tall[0].0, point);
+    assert!((tall[0].1 - gain(16.)).abs() < 1e-6);
     let second = ChunkPos::from_world(cell + IVec3::Y * 2).1.index() as u16;
-    assert!(RemoteChunks(&mut world).apply_delta(
+    assert!(RemoteChunks(world).apply_delta(
         upper,
         ChunkRevision(1),
         ChunkRevision(2),
         &[(second, CellEdit::Set(BlockId::AIR))],
     ));
-    let (height, short) = survey(&mut world);
-    assert_eq!(height, 1);
-    assert!(tall[0].gain(eye) > short[0].gain(eye));
-    assert!(RemoteChunks(&mut world).apply_delta(
+    let short = settled(world);
+    assert_eq!(short.len(), 1);
+    assert!((short[0].1 - gain(1.)).abs() < 1e-6);
+    assert!(tall[0].1 > short[0].1);
+    assert!(RemoteChunks(world).apply_delta(
         upper,
         ChunkRevision(2),
         ChunkRevision(3),
         &[(first.index() as u16, CellEdit::Set(BlockId::AIR))],
     ));
-    assert!(survey(&mut world).1.is_empty());
+    assert!(settled(world).is_empty());
     // A ground hit counts the receiving cell itself as the first falling cell.
-    assert!(RemoteChunks(&mut world).apply_delta(
+    assert!(RemoteChunks(world).apply_delta(
         lower,
         ChunkRevision(1),
         ChunkRevision(2),
         &[(local.index() as u16, CellEdit::Set(falling))],
     ));
-    assert_eq!(survey(&mut world).0, 1);
-    RemoteChunks(&mut world).unload(&[lower, upper]);
-    assert!(survey(&mut world).1.is_empty());
+    assert!((settled(world)[0].1 - gain(1.)).abs() < 1e-6);
+    RemoteChunks(world).unload(&[lower, upper]);
+    assert!(settled(world).is_empty());
 }
 
 /// The outdoor, covered and underwater mixes retain progressively less direct sound.
 #[test]
 fn listener_cover_and_submersion_reduce_gain_and_filter_the_voice() {
-    // Resolve the real listener so the exposure always comes from its weather frame.
-    let mut world = World::new();
-    world.init_resource::<Time<Virtual>>();
-    world.init_resource::<WeatherFrame>();
+    let (mut app, camera) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
+    flows(
+        world,
+        [WaterFlow {
+            cell: IVec3::ZERO,
+            level: FluidLevel::FALLING,
+            slope: 1.,
+        }],
+    );
+    let reference = settled(world)[0].1;
+    assert!(reference > 0.);
     let mut damping = |env: CameraEnvironment, exposed| {
         world.resource_mut::<WeatherFrame>().exposed = exposed;
-        world
-            .run_system_once(move |listener: Listener<'_, '_>| {
-                listener.damping(&env)
-            })
-            .unwrap()
+        world.entity_mut(camera).insert(env);
+        let voices = settled(world);
+        assert_eq!(voices.len(), 1);
+        (voices[0].1 / reference, voices[0].2)
     };
     let mut env = CameraEnvironment::default();
     let outside = damping(env, true);
@@ -267,7 +366,8 @@ fn listener_cover_and_submersion_reduce_gain_and_filter_the_voice() {
 
     // Pin both coefficients at the old roof floor, above it and in open air.
     assert_eq!(outside.0, 1.);
-    assert_eq!(submerged, (0.23, VoiceLowPass::from_hz(760.)));
+    assert!((submerged.0 - 0.23).abs() < 1e-6);
+    assert_eq!(submerged.1, VoiceLowPass::from_hz(760.));
     for (exposed, depth, cover) in [
         (true, 0.25, 0.25_f32),
         (false, 0.25, 0.75),
@@ -276,61 +376,17 @@ fn listener_cover_and_submersion_reduce_gain_and_filter_the_voice() {
     ] {
         let env = CameraEnvironment::builder().cave(depth).build();
         let hz = 18_000. * (1. - cover).powi(2) + 2100.;
-        assert_eq!(
-            damping(env, exposed),
-            (1. - 0.62 * cover, VoiceLowPass::from_hz(hz))
-        );
+        let (gain, filter) = damping(env, exposed);
+        assert!((gain - (1. - 0.62 * cover)).abs() < 1e-6);
+        assert_eq!(filter, VoiceLowPass::from_hz(hz));
     }
-}
-
-/// Load production clips and a camera without a physical audio device or renderer.
-fn client() -> (App, Entity) {
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        AssetPlugin {
-            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")
-                .into(),
-            ..default()
-        },
-        ImagePlugin::default(),
-        StatesPlugin,
-        TransformPlugin,
-        VoxelAssetsPlugin,
-        VoxelAudioPlugin,
-        WaterAudioPlugin,
-    ))
-    .init_asset::<ShaderBuffer>()
-    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
-    .init_resource::<ChunkMap>()
-    .init_resource::<WeatherFrame>();
-    app.finish();
-    app.cleanup();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while *app.world().resource::<State<GameState>>().get() != GameState::InGame
-    {
-        assert!(Instant::now() < deadline, "loading water cues");
-        app.update();
-        std::thread::yield_now();
-    }
-
-    let world = app.world_mut();
-    world.resource_mut::<WeatherFrame>().exposed = true;
-    let camera = world
-        .spawn((
-            Camera::default(),
-            CameraEnvironment::default(),
-            voxel_audio::GAME_LISTENER,
-        ))
-        .id();
-    (app, camera)
 }
 
 /// PostUpdate exercises the complete spatial path. Running Last lets
 /// the real backend cleanup discard unstarted sinks at the end of the test.
 #[test]
 fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
-    let (mut app, camera) = client();
+    let (mut app, camera) = audio_client(WaterAudioPlugin, false);
     let world = app.world_mut();
     let curtain = |y| {
         WaterFlows::from(
@@ -358,11 +414,11 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
             .iter(world)
             .map(|(id, volume)| (id, volume.0))
             .collect::<Vec<_>>();
-        assert!(live.len() <= WaterMix::LIMIT);
+        assert!(live.len() <= MAX_LIVE);
         live
     };
     let start = advance(world, 210);
-    assert_eq!(start.len(), SoundField::LIMIT);
+    assert_eq!(start.len(), TARGETS);
     assert!(start.iter().all(|(_, gain)| *gain == 0.));
     // Track the entity through component insertions instead of relying on query order.
     let (id, _) = start[0];
@@ -410,13 +466,13 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
     // Replace all four sites simultaneously. Old voices must still be decaying.
     world.entity_mut(region).insert(curtain(8));
     let overlap = advance(world, 220);
-    assert_eq!(overlap.len(), WaterMix::LIMIT);
+    assert_eq!(overlap.len(), MAX_LIVE);
     assert!(world.get::<VoiceVolume>(id).unwrap().0 < settled);
     for _ in 0..20 {
         advance(world, 100);
     }
     assert!(world.get_entity(id).is_err());
-    assert_eq!(advance(world, 100).len(), SoundField::LIMIT);
+    assert_eq!(advance(world, 100).len(), TARGETS);
 
     world.get_mut::<Camera>(camera).unwrap().is_active = false;
     assert!(!advance(world, 50).is_empty());
@@ -425,7 +481,7 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
     }
     assert!(advance(world, 50).is_empty());
     world.get_mut::<Camera>(camera).unwrap().is_active = true;
-    assert_eq!(advance(world, 50).len(), SoundField::LIMIT);
+    assert_eq!(advance(world, 50).len(), TARGETS);
     world.run_schedule(Last);
     advance(world, 60);
     world.run_schedule(Last);
@@ -438,7 +494,7 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
         world.resource_mut::<NextState<GameState>>().set(game);
         world.run_schedule(StateTransition);
     }
-    assert_eq!(advance(world, 210).len(), SoundField::LIMIT);
+    assert_eq!(advance(world, 210).len(), TARGETS);
     world
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Title);
@@ -449,21 +505,19 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
 /// Two curtain cells on opposite sides of a bin edge form one rushing source.
 #[test]
 fn coincident_runs_merge_at_tile_boundaries() {
-    let mut field = SoundField::default();
-    for x in [3, 4] {
-        field.flow(
-            WaterFlow {
-                cell: IVec3::new(x, 0, 0),
-                level: FluidLevel::FALLING,
-                slope: 1.,
-            },
-            None,
-            1.,
-        );
-    }
-    field.select(Vec3::X * 4., &HashSet::new());
-    assert_eq!(field.selected.len(), 1);
-    assert_eq!(field.selected[0].point.x, 4.);
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
+    let world = app.world_mut();
+    flows(
+        world,
+        [3, 4].map(|x| WaterFlow {
+            cell: IVec3::new(x, 0, 0),
+            level: FluidLevel::FALLING,
+            slope: 1.,
+        }),
+    );
+    let voices = settled(world);
+    assert_eq!(voices.len(), 1);
+    assert_eq!(voices[0].0.x, 4.);
 }
 
 /// Measure just the game-side system in release mode. Keep a full river
@@ -471,27 +525,22 @@ fn coincident_runs_merge_at_tile_boundaries() {
 #[test]
 #[ignore = "wall-clock release measurement of the client water survey"]
 fn water_audio_cpu_cost() {
-    let (mut app, _) = client();
+    let (mut app, _) = audio_client(WaterAudioPlugin, true);
     let world = app.world_mut();
     let registry = &world.resource::<Blocks>().0;
     let pool = registry.default_state(registry.block_by_name("water").unwrap());
     let falling = registry.with_property(pool, "level", "8").unwrap();
-    let mut system = IntoSystem::into_system(WaterAudio::listen);
-    system.initialize(world);
-    let measure = |system: &mut dyn System<In = (), Out = ()>,
-                   world: &mut World,
-                   scene,
-                   elapsed| {
+    let measure = |world: &mut World, scene, elapsed| {
         world
             .resource_mut::<Time<Virtual>>()
             .advance_by(Duration::from_micros(elapsed));
         for _ in 0..256 {
-            system.run((), world).unwrap();
+            world.run_schedule(PostUpdate);
         }
         const UPDATES: u32 = 10_000;
         let start = Instant::now();
         for _ in 0..UPDATES {
-            system.run((), world).unwrap();
+            world.run_schedule(PostUpdate);
         }
         let micros =
             start.elapsed().as_secs_f64() * 1_000_000. / f64::from(UPDATES);
@@ -499,7 +548,7 @@ fn water_audio_cpu_cost() {
             "{scene} at {elapsed} us/frame: {micros:.3} us per water update"
         );
     };
-    measure(&mut system, world, "dry", 8_333);
+    measure(world, "dry", 8_333);
     let mut water = Chunk::Uniform(BlockId::AIR);
     let mut flows = Vec::new();
     let mut sites = Vec::new();
@@ -536,19 +585,16 @@ fn water_audio_cpu_cost() {
     world
         .entity_mut(entity)
         .insert((WaterFlows::from(flows), WaterImpacts(sites)));
-    measure(&mut system, world, "river and fall", 8_333);
-    measure(&mut system, world, "forced survey", 210_000);
-    assert_eq!(
-        world.query::<&VoiceVolume>().iter(world).count(),
-        SoundField::LIMIT
-    );
+    measure(world, "river and fall", 8_333);
+    measure(world, "forced survey", 210_000);
+    assert_eq!(world.query::<&VoiceVolume>().iter(world).count(), TARGETS);
 }
 
 /// A tiny spill next to a full lake must not be skipped by the sampling stride
 /// just because the moving cell happens to have an odd index in mesh order.
 #[test]
 fn dense_still_surfaces_cannot_hide_a_single_flowing_cell() {
-    let (mut app, _) = client();
+    let (mut app, _) = audio_client(WaterAudioPlugin, false);
     let world = app.world_mut();
     let mut samples: Vec<_> = (0..256)
         .map(|i| WaterFlow {
@@ -570,13 +616,10 @@ fn dense_still_surfaces_cannot_hide_a_single_flowing_cell() {
         .resource_mut::<ChunkMap>()
         .0
         .insert(ChunkPos::default(), region);
-    let audible = world
-        .run_system_once(|scene: WaterScene<'_, '_>| {
-            let mut field = SoundField::default();
-            scene.sample(Vec3::ZERO, &mut field);
-            field.select(Vec3::ZERO, &HashSet::new());
-            field.selected
-        })
-        .unwrap();
-    assert!(audible.iter().any(|e| e.site.cue == Cue::Stream));
+    // With other clips unavailable, only an actual stream can reach the mixer.
+    disable(world, "horizon:ambient.river");
+    disable(world, "horizon:ambient.waterfall");
+    let audible = settled(world);
+    assert_eq!(audible.len(), 1);
+    assert_eq!(audible[0].0.xz(), Vec2::splat(1.5));
 }

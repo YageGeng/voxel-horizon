@@ -21,7 +21,9 @@ const STEREO: NonZeroU16 = NonZeroU16::new(2).expect("stereo");
 
 /// Buffers one stereo partition and keeps the FIR history alive through the end of a one-shot.
 #[derive(TypedBuilder)]
-pub(crate) struct BinauralStream {
+// Decodable exposes the stream to sinks, but construction requires the live mixer controls.
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
+pub struct BinauralStream {
     input: UniformSourceIterator<Speed<DryCursor>>,
     renderer: RealtimeRenderer,
     tail: usize,

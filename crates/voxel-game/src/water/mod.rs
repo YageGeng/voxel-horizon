@@ -14,7 +14,8 @@ use voxel_render::{CameraEnvironment, CameraPose, RenderSet, WeatherFrame};
 use crate::weather::ListenerCover;
 use survey::{Cue, Emitter, Site, SoundField, WaterScene};
 
-pub(super) struct WaterAudioPlugin;
+/// Mix accepted water meshes for a client with the game audio and weather resources.
+pub struct WaterAudioPlugin;
 
 impl Plugin for WaterAudioPlugin {
     /// Follow the same active camera and shelter sample as wind and rain.
@@ -289,6 +290,3 @@ impl WaterAudio {
         mix.start(&targets, &mut audio);
     }
 }
-
-#[cfg(test)]
-mod tests;

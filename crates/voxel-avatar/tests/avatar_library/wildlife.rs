@@ -1,15 +1,41 @@
 //! Headless asset-lifetime and opt-in hardware readback checks for the shipped wildlife rigs.
 
-use super::*;
-use bevy::{mesh::skinning::SkinnedMesh, state::app::StatesPlugin};
+use bevy::{
+    mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+    prelude::*,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
+};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     time::{Duration, Instant},
 };
+use voxel_assets::Translations;
+use voxel_avatar::{AvatarPlugin, HandGrip, HidePlayerAvatar, WildlifeRig};
+use voxel_core::{AnimalAction, AnimalKind, GameState};
+use voxel_player::{
+    AnimalMotion, AnimalTarget, CameraMode, InventoryMenu, PlayerView,
+    ViewToRestore,
+};
+use voxel_ui::GameSettings;
+use voxel_ysm::{animation::NumericClips, geometry::Geometry, pose::Pose};
 
-/// Twenty-four independent roots must share exactly three complete GPU rigs and no grips.
-#[test]
-fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
+/// Install the public avatar pipeline with wearable models disabled, as in terrain captures.
+fn wildlife(app: &mut App) {
+    app.init_resource::<PlayerView>()
+        .init_resource::<ViewToRestore>()
+        .init_resource::<CameraMode>()
+        .init_resource::<InventoryMenu>()
+        .init_resource::<GameSettings>()
+        .init_resource::<Translations>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .insert_resource(HidePlayerAvatar)
+        .insert_state(GameState::InGame)
+        .add_plugins(AvatarPlugin);
+}
+
+/// Use deterministic frame intervals longer than the pose blend when measuring contacts.
+fn headless() -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -21,8 +47,160 @@ fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
     .init_asset::<Image>()
     .init_asset::<StandardMaterial>()
     .init_asset::<SkinnedMeshInverseBindposes>()
-    .insert_state(GameState::InGame)
-    .add_plugins(WildlifePlugin);
+    .insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(125),
+    ));
+    wildlife(&mut app);
+    app
+}
+
+/// The authored model and track data, loaded independently of the Bevy asset stores.
+struct AuthoredRig {
+    kind: AnimalKind,
+    geometry: Geometry,
+    clips: NumericClips,
+}
+
+impl AuthoredRig {
+    /// Load one reference per species, shared by all of its observed poses.
+    fn load(kind: AnimalKind) -> Self {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/wildlife")
+            .join(kind.name());
+        let geometry = Geometry::parse(
+            &std::fs::read(dir.join("body.geo.json"))
+                .expect("bundled geometry"),
+        )
+        .expect("valid body geometry");
+        let clips = NumericClips::parse(
+            &std::fs::read(dir.join("motion.animation.json"))
+                .expect("bundled animation"),
+            &geometry.skeleton,
+        )
+        .expect("valid motion clips");
+        Self {
+            kind,
+            geometry,
+            clips,
+        }
+    }
+
+    /// Physical stride per authored cycle, as specified for each supported gait.
+    fn strides(&self) -> &'static [(AnimalAction, f32)] {
+        use AnimalAction::{Flee, Follow, Wade, Walk};
+        match self.kind {
+            AnimalKind::Sailbuck => {
+                &[(Walk, 1.0284), (Follow, 1.1349), (Flee, 1.1349)]
+            },
+            AnimalKind::Hazelcurl => {
+                &[(Walk, 0.3975), (Follow, 0.4138), (Flee, 0.4219)]
+            },
+            AnimalKind::Reedheron => &[
+                (Walk, 0.7160),
+                (Follow, 0.9325),
+                (Flee, 1.1379),
+                (Wade, 0.6526),
+            ],
+        }
+    }
+
+    /// Compare displayed joints to the authored track, using action age or cyclic phase.
+    fn assert_pose(
+        &self,
+        world: &World,
+        root: Entity,
+        action: AnimalAction,
+        phase: f32,
+    ) {
+        let Self {
+            kind,
+            geometry,
+            clips,
+        } = self;
+        let mut pose = Pose::default();
+        let (length, _) = clips.timing(action.clip()).expect("authored clip");
+        let seconds = if action == AnimalAction::Eat {
+            phase
+        } else {
+            phase * length
+        };
+        clips.sample(action.clip(), seconds, &mut pose);
+        let skin = world.get::<SkinnedMesh>(root).expect("skinned animal");
+        assert_eq!(skin.joints.len(), geometry.skeleton.bones.len());
+        for (index, &joint) in skin.joints.iter().enumerate() {
+            let (offset, turn, scale) =
+                pose.local(&geometry.skeleton, index as u16);
+            let actual =
+                world.get::<Transform>(joint).expect("joint transform");
+            assert!(
+                actual.translation.abs_diff_eq(offset, 0.0001)
+                    && actual.rotation.abs_diff_eq(turn, 0.0001)
+                    && actual.scale.abs_diff_eq(scale, 0.0001),
+                "{kind:?} {action:?} joint {index}"
+            );
+        }
+    }
+
+    /// Warm up a cycle, then sample world-space joints through the entire next stride.
+    fn cycle(
+        &self,
+        app: &mut App,
+        root: Entity,
+        action: AnimalAction,
+        stride: f32,
+    ) -> Vec<Vec<GlobalTransform>> {
+        let joints = app
+            .world()
+            .get::<SkinnedMesh>(root)
+            .expect("loaded skin")
+            .joints
+            .clone();
+        app.world_mut().entity_mut(root).insert((
+            AnimalMotion {
+                action,
+                elapsed: 0.,
+                reset: true,
+            },
+            Transform::default(),
+        ));
+        app.update();
+        app.world_mut()
+            .get_mut::<AnimalMotion>(root)
+            .expect("motion")
+            .reset = false;
+        let mut frames = Vec::with_capacity(129);
+        for sample in 1..=256 {
+            app.world_mut()
+                .get_mut::<Transform>(root)
+                .expect("root")
+                .translation
+                .z = -stride * sample as f32 / 128.;
+            app.update();
+            // Detect a wrong gait even if its foot also happens to be planted.
+            if sample == 144 {
+                self.assert_pose(app.world(), root, action, 0.125);
+            }
+            if sample >= 128 {
+                frames.push(
+                    joints
+                        .iter()
+                        .map(|&joint| {
+                            *app.world()
+                                .get::<GlobalTransform>(joint)
+                                .expect("propagated joint")
+                        })
+                        .collect(),
+                );
+            }
+        }
+        frames
+    }
+}
+
+/// Twenty-four independent roots must share exactly three complete GPU rigs and no grips.
+#[test]
+fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
+    let mut app = headless();
     let mut roots = Vec::new();
     for (id, kind) in AnimalKind::ALL.into_iter().cycle().take(24).enumerate() {
         roots.push(
@@ -57,6 +235,10 @@ fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
         std::thread::yield_now();
     }
     let world = app.world_mut();
+    let models = AnimalKind::ALL
+        .into_iter()
+        .map(|kind| (kind, AuthoredRig::load(kind)))
+        .collect::<BTreeMap<_, _>>();
     let mut meshes = HashSet::new();
     let mut materials = HashSet::new();
     let mut binds = HashSet::new();
@@ -75,19 +257,14 @@ fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
         for &joint in &skin.joints {
             assert!(joints.insert(joint));
         }
-        assert_eq!(
-            world.get::<WildlifeRig>(entity).unwrap().clip,
-            AnimalAction::Eat
-        );
+        let kind = world.get::<AnimalTarget>(entity).unwrap().kind;
+        models[&kind].assert_pose(world, entity, AnimalAction::Eat, 0.2);
     }
     assert_eq!(
         (meshes.len(), materials.len(), binds.len(), joints.len()),
         (3, 3, 3, 8 * 46)
     );
-    assert_eq!(world.query::<&crate::HandGrip>().iter(world).count(), 0);
-    for model in world.resource::<WildlifeAssets>().ready.values() {
-        assert!(matches!(model, Model::Skinned { clips: Some(_), .. }));
-    }
+    assert_eq!(world.query::<&HandGrip>().iter(world).count(), 0);
     // A live toggle must keep the handles shared and restore PBR shading on return.
     for options in [
         voxel_render::ShaderOptions::classic(),
@@ -110,8 +287,26 @@ fn wildlife_rigs_share_assets_and_release_joint_hierarchies() {
     world
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Title);
-    app.update();
-    assert!(app.world().resource::<WildlifeAssets>().ready.is_empty());
+    // Allow the asset stores to process the last strong handles released on exit.
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(
+        meshes
+            .into_iter()
+            .all(|id| !world.resource::<Assets<Mesh>>().contains(id))
+    );
+    assert!(
+        materials.into_iter().all(|id| !world
+            .resource::<Assets<StandardMaterial>>()
+            .contains(id))
+    );
+    assert!(binds.into_iter().all(|id| {
+        !world
+            .resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .contains(id)
+    }));
 }
 
 /// Offscreen renderer with the same mesh, material and animation plugin as the game.
@@ -137,6 +332,11 @@ impl Studio {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
+                // AvatarPlugin also registers UI shaders from the workspace asset pack.
+                .set(AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: None,
                     exit_condition: ExitCondition::DontExit,
@@ -150,13 +350,12 @@ impl Studio {
                 .disable::<PipelinedRenderingPlugin>()
                 .disable::<bevy::audio::AudioPlugin>(),
         )
-        .insert_state(GameState::InGame)
-        .add_plugins(WildlifePlugin)
         .insert_resource(
             bevy::time::TimeUpdateStrategy::ManualDuration(
                 Duration::from_millis(4),
             ),
         );
+        wildlife(&mut app);
         let deadline = Instant::now() + Duration::from_secs(45);
         while app.plugins_state() == PluginsState::Adding {
             assert!(Instant::now() < deadline, "renderer startup");
@@ -315,6 +514,20 @@ fn wildlife_gpu_turnarounds_and_gait() {
         );
         // Move at a fixed physical speed; the runtime determines each species' stride.
         let distance = 0.08;
+        // Reset the per-life offset so the rendered joints have a known reference phase.
+        studio
+            .app
+            .world_mut()
+            .get_mut::<AnimalMotion>(root)
+            .unwrap()
+            .reset = true;
+        studio.app.update();
+        studio
+            .app
+            .world_mut()
+            .get_mut::<AnimalMotion>(root)
+            .unwrap()
+            .reset = false;
         studio
             .app
             .world_mut()
@@ -332,57 +545,31 @@ fn wildlife_gpu_turnarounds_and_gait() {
             let frame = studio.read();
             assert!(differences(&background, &frame).0 > 700);
         }
-        assert_eq!(
-            studio
-                .app
-                .world()
-                .get::<WildlifeRig>(root)
-                .expect("walking rig")
-                .clip,
-            AnimalAction::Walk
+        let rig = AuthoredRig::load(kind);
+        let (_, stride) = rig
+            .strides()
+            .iter()
+            .find(|(action, _)| *action == AnimalAction::Walk)
+            .unwrap();
+        rig.assert_pose(
+            studio.app.world(),
+            root,
+            AnimalAction::Walk,
+            (distance * 5. / stride).fract(),
         );
         studio.app.world_mut().despawn(root);
         assert_eq!(differences(&background, &studio.read()).0, 0);
     }
 }
 
-/// Track the same skinned vertex through its parent chain, in authored model units.
-fn foot_vertex(
-    geometry: &voxel_ysm::geometry::Geometry,
-    pose: &Pose,
-    index: usize,
-) -> Vec3 {
-    let skeleton = &geometry.skeleton;
-    let mut joint = geometry.mesh.joints[index];
-    let mut point = Vec3::from(geometry.mesh.positions[index])
-        - skeleton.bones[usize::from(joint)].pivot;
-    loop {
-        let (offset, turn, scale) = pose.local(skeleton, joint);
-        point = turn * (point * scale) + offset;
-        let Some(parent) = skeleton.bones[usize::from(joint)].parent else {
-            return point * 16.;
-        };
-        joint = parent;
-    }
-}
-
 /// A planted toe or heel must stay fixed as the actual distance-driven root advances.
 #[test]
 fn planted_feet_hold_their_horizontal_contact_through_each_stance() {
-    use voxel_ysm::geometry::Geometry;
+    let mut app = headless();
     let mut worst = 0_f32;
     for kind in AnimalKind::ALL {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/wildlife")
-            .join(kind.name());
-        let geometry =
-            Geometry::parse(&std::fs::read(dir.join("body.geo.json")).unwrap())
-                .unwrap();
-        let clips = NumericClips::parse(
-            &std::fs::read(dir.join("motion.animation.json")).unwrap(),
-            &geometry.skeleton,
-        )
-        .unwrap();
+        let rig = AuthoredRig::load(kind);
+        let geometry = &rig.geometry;
         let feet: &[&str] = match kind {
             AnimalKind::Sailbuck => {
                 &["fore_l_shin", "fore_r_shin", "hind_l_shin", "hind_r_shin"]
@@ -390,46 +577,38 @@ fn planted_feet_hold_their_horizontal_contact_through_each_stance() {
             AnimalKind::Hazelcurl => &["fore_l", "fore_r", "hind_l", "hind_r"],
             AnimalKind::Reedheron => &["shin_l", "shin_r"],
         };
-        let target = AnimalTarget {
-            id: 1,
-            kind,
-            full: false,
-        };
-        for action in [
-            AnimalAction::Walk,
-            AnimalAction::Follow,
-            AnimalAction::Flee,
-            AnimalAction::Wade,
-        ] {
-            let Some((duration, _)) = clips.timing(action.clip()) else {
-                continue;
+        let root = app
+            .world_mut()
+            .spawn((
+                AnimalTarget {
+                    id: 1,
+                    kind,
+                    full: false,
+                },
+                AnimalMotion::default(),
+                Transform::default(),
+                Visibility::Inherited,
+            ))
+            .id();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while app.world().get::<SkinnedMesh>(root).is_none() {
+            app.update();
+            assert!(Instant::now() < deadline, "missing {kind:?} skin");
+            std::thread::yield_now();
+        }
+        for &(action, stride) in rig.strides() {
+            let frames = rig.cycle(&mut app, root, action, stride);
+            let vertex = |frame: usize, index: usize| {
+                let joint = usize::from(geometry.mesh.joints[index]);
+                let local = Vec3::from(geometry.mesh.positions[index])
+                    - geometry.skeleton.bones[joint].pivot;
+                frames[frame][joint].transform_point(local) * 16.
             };
-            let motion = AnimalMotion {
-                action,
-                elapsed: 0.,
-                reset: false,
-            };
-            let mut rig = WildlifeRig::builder().last_feet(Vec3::ZERO).build();
-            // Measure the production phase response instead of copying its stride table.
-            assert_eq!(
-                rig.advance(&target, &motion, Vec3::NEG_Z * 0.125, 1.),
-                action
-            );
-            let stride = 0.125 / rig.phase;
-            let mut pose = Pose::default();
             let mut slips = Vec::new();
-            let mut travel = Vec::new();
             for &bone in feet {
                 let mut count = 0;
-                for quarter in 0..4 {
-                    // The foot rolls from heel to toe at mid-stance. Pick one vertex at
-                    // each contact interval's midpoint and never switch it between frames.
-                    let phase = quarter as f32 * 0.25;
-                    clips.sample(
-                        action.clip(),
-                        duration * (phase + 0.125),
-                        &mut pose,
-                    );
+                for start in [0, 32, 64, 96] {
+                    // Select one vertex at mid-stance and keep tracking it across the heel/toe roll.
                     let (index, low) = geometry
                         .mesh
                         .joints
@@ -439,7 +618,7 @@ fn planted_feet_hold_their_horizontal_contact_through_each_stance() {
                             geometry.skeleton.bones[usize::from(**j)].name
                                 == bone
                         })
-                        .map(|(i, _)| (i, foot_vertex(&geometry, &pose, i).y))
+                        .map(|(i, _)| (i, vertex(start + 16, i).y))
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .expect("bound foot");
                     if low > 0.08 {
@@ -448,28 +627,14 @@ fn planted_feet_hold_their_horizontal_contact_through_each_stance() {
                     count += 1;
                     let mut min = f32::INFINITY;
                     let mut max = f32::NEG_INFINITY;
-                    let mut origin = 0.;
-                    for sample in 0..=32 {
-                        let step = sample as f32 / 128.;
-                        clips.sample(
-                            action.clip(),
-                            duration * (phase + step),
-                            &mut pose,
-                        );
-                        let point = foot_vertex(&geometry, &pose, index);
+                    for sample in start..=start + 32 {
+                        let point = vertex(sample, index);
                         assert!(
                             point.y.abs() <= 0.1,
-                            "{kind:?}/{action:?} {bone} {phase} {step} {point}"
+                            "{kind:?}/{action:?} {bone} {sample} {point}"
                         );
-                        if sample == 0 {
-                            origin = point.z;
-                        }
-                        if sample == 32 {
-                            travel.push(point.z - origin);
-                        }
-                        let z = point.z - step * stride * 16.;
-                        min = min.min(z);
-                        max = max.max(z);
+                        min = min.min(point.z);
+                        max = max.max(point.z);
                     }
                     slips.push(max - min);
                     worst = worst.max(max - min);
@@ -477,9 +642,10 @@ fn planted_feet_hold_their_horizontal_contact_through_each_stance() {
                 assert_eq!(count, 2, "{kind:?}/{action:?} {bone}");
             }
             println!(
-                "{kind:?}/{action:?} stride={stride:.4}, travel={travel:.4?}, slip={slips:.4?}"
+                "{kind:?}/{action:?} stride={stride:.4}, slip={slips:.4?}"
             );
         }
+        app.world_mut().despawn(root);
     }
     assert!(
         worst <= 0.5,

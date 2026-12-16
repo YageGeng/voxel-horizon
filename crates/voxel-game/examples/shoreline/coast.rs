@@ -1,6 +1,9 @@
 //! The seeded shoreline and sediment visible to the capture camera.
-use bevy::{ecs::system::SystemParam, prelude::*};
-use voxel_world::{Generator, ReadVoxels, StreamingStats, VoxelReader};
+use bevy::{camera::RenderTarget, ecs::system::SystemParam, prelude::*};
+use voxel_render::CameraEnvironment;
+use voxel_world::{
+    Generator, ReadVoxels, StreamingAnchor, StreamingStats, VoxelReader,
+};
 
 /// Loaded terrain used to qualify the capture before its first GPU sample.
 #[derive(SystemParam)]
@@ -14,6 +17,18 @@ impl Coast<'_, '_> {
     pub(super) const EYE: Vec3 = Vec3::new(-1150., 71., -345.);
     pub(super) const TARGET: Vec3 = Vec3::new(-1141.5, 48., -305.5);
     pub(super) const SEED: i32 = 20261128;
+
+    /// Frame the validated transect with the streaming anchor on the offscreen camera.
+    pub(super) fn camera(target: Handle<Image>) -> impl Bundle {
+        (
+            Camera3d::default(),
+            CameraEnvironment::bundle(),
+            StreamingAnchor,
+            RenderTarget::Image(target.into()),
+            Transform::from_translation(Self::EYE)
+                .looking_at(Self::TARGET, Vec3::Y),
+        )
+    }
 
     /// Checks the resident blocks in the photographed transect, including the wet edge and dry beach.
     pub(super) fn validate(&self) -> Result<(), String> {

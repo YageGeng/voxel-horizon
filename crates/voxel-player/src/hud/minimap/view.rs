@@ -399,7 +399,8 @@ impl DisplayMap<'_, '_> {
     }
 }
 
-pub(crate) struct MinimapHud;
+/// Display an explored map independently of local player input and movement systems.
+pub struct MinimapHud;
 
 impl Plugin for MinimapHud {
     /// Only mirrored worlds get a map. Headless clients can run projection without image assets.

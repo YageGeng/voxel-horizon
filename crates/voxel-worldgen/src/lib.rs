@@ -18,6 +18,8 @@ pub use geography::{
 pub use regional::horizon::{
     Canopy, DistantPoint, DistantResolution, DistantTile, DistantTree,
 };
+// Expose world-space results without publishing regional caches or mutable placement rules.
+pub use regional::ruins::{RuinRejection, RuinSite, RuinSurvey};
 pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.

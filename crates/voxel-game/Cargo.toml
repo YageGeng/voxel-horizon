@@ -19,10 +19,6 @@ name = "meadow"
 test = true
 
 [[example]]
-name = "shoreline"
-test = true
-
-[[example]]
 name = "spawn"
 test = true
 

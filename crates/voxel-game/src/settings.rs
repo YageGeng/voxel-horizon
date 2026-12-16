@@ -49,7 +49,8 @@ impl SavedSettings {
     const APP_NAME: &str = "voxel-horizon";
 
     /// Gate the master without rewriting saved faders or restarting active loops.
-    pub(super) fn apply_audio(
+    /// Standalone clients can apply in-memory preferences without enabling file persistence.
+    pub fn apply_audio(
         settings: Res<'_, GameSettings>,
         mix: Option<ResMut<'_, SoundMix>>,
     ) {

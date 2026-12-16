@@ -29,7 +29,11 @@ pub use components::{
 use debug_hud::DebugHud;
 pub use hand::{Gesture, Hand, HandGesture, HandSwing};
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
-pub use hud::{ExploredMap, HotbarSelection, InventorySlot, MapProjection};
+// Clients may render explored terrain without owning physics or network demand.
+pub use hud::{
+    ExploredMap, HotbarSelection, InventorySlot, MapPixel, MapProjection,
+    MapStats, MapSurface, MinimapHud,
+};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
 // Expose confirmed edits separately from requests and the current selection.

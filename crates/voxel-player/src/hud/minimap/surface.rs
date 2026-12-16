@@ -83,10 +83,10 @@ impl std::ops::Not for Mask {
     }
 }
 
-/// Never encode ore identities, ground items, or special locations in a map pixel.
+/// Public map colors never encode ore identities, ground items, or special locations in a map pixel.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum Surface {
+pub enum Surface {
     #[default]
     Unknown,
     Empty,
@@ -102,9 +102,9 @@ pub(super) enum Surface {
     Other,
 }
 
-/// Four bytes persist per explored pixel, with enough height for every in-world layer.
+/// Map readers receive four bytes per explored pixel, with enough height for every in-world layer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Pixel {
+pub struct Pixel {
     pub height: i16,
     pub surface: Surface,
     pub biome: Biome,

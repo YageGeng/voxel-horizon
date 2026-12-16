@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use bevy::ecs::system::RunSystemOnce;
-use bevy::state::app::StatesPlugin;
+use bevy::{prelude::*, state::app::StatesPlugin};
+use rodio::Source;
 use voxel_assets::SoundClip;
+use voxel_audio::{
+    BinauralSound, BinauralStream, DrySound, GAME_LISTENER, SoundPosition,
+    SoundRequest, VoiceLowPass, VoxelAudioPlugin,
+};
 use voxel_core::GameState;
 
-use super::*;
-use crate::{
-    AudioPlayback, GAME_LISTENER, SoundPosition, SoundRequest, VoiceId,
-    VoxelAudioPlugin,
-};
+use super::{CHIME, play};
 
 /// A headless scene with transform propagation and encoded clips.
 struct Scene {
@@ -61,18 +61,7 @@ impl Scene {
             .pitch(pitch)
             .looping(looping)
             .build();
-        let voice: VoiceId = self
-            .app
-            .world_mut()
-            .run_system_once_with(
-                |In(request): In<SoundRequest>,
-                 mut audio: AudioPlayback<'_, '_>| {
-                    audio.play(request)
-                },
-                request,
-            )
-            .expect("playback system")
-            .expect("valid voice");
+        let voice = play(&mut self.app, request).expect("valid voice");
         self.app.world_mut().run_schedule(PostUpdate);
         let world = self.app.world();
         let handle = &world
@@ -108,9 +97,6 @@ fn ear_response(samples: &[f32], channel: usize) -> (f64, f64) {
 
 const WIND: &[u8] = include_bytes!(
     "../../../../assets/content/assets/horizon/sounds/ambient/wind.ogg"
-);
-const CHIME: &[u8] = include_bytes!(
-    "../../../../assets/content/assets/horizon/sounds/ui/chime.ogg"
 );
 
 /// Front/back and elevation change the spectrum even on the midline; distance changes gain.
@@ -221,36 +207,34 @@ fn moving_emitter_and_turning_listener_steer_the_existing_loop() {
 #[test]
 fn pitch_and_one_shot_tail_at_the_measurement_rate() {
     let mut scene = Scene::new(CHIME);
-    let tail = scene
-        .app
-        .world()
-        .resource::<HrtfProfile>()
-        .plan
-        .filter_len()
-        - 1;
-    let dry = scene
-        .app
-        .world()
-        .resource::<Assets<AudioSource>>()
-        .get(scene.clip.handle())
+    // Derive the expected tail from the shipped measurement, independently of the renderer.
+    let rate = std::num::NonZeroU32::new(44_100).unwrap();
+    let profile = sofar::reader::OpenOptions::new()
+        .sample_rate(rate.get() as f32)
+        .open_data(include_bytes!("../../data/MIT_KEMAR_normal_pinna.sofa"))
         .unwrap();
-    use rodio::Source;
-    // Keep one continuous dry span, matching the resampler's phase across all packet boundaries.
-    let dry = DrySound::new(&scene.clip, dry, false);
+    let tail = profile.filter_len() - 1;
+    let request = SoundRequest::builder().source(scene.clip.clone()).build();
+    let listener = play(&mut scene.app, request).unwrap();
+    let world = scene.app.world();
+    let player = world
+        .get::<AudioPlayer<DrySound>>(listener.entity())
+        .unwrap();
+    let dry = world.resource::<Assets<DrySound>>().get(&player.0).unwrap();
     let resampled = |pitch| {
         rodio::source::UniformSourceIterator::new(
             dry.decoder().speed(pitch),
             std::num::NonZeroU16::MIN,
-            stream::RATE,
+            rate,
         )
         .count()
     };
     let frames = resampled(1.);
     let doubled = resampled(2.);
-    let normal = scene
-        .play(SoundPosition::World(Vec3::ZERO), 1., false)
-        .count()
-        / 2;
+    let normal = scene.play(SoundPosition::World(Vec3::ZERO), 1., false);
+    assert_eq!(normal.sample_rate(), rate);
+    assert_eq!(normal.channels().get(), 2);
+    let normal = normal.count() / 2;
     let fast = scene
         .play(SoundPosition::World(Vec3::ZERO), 2., false)
         .count()
@@ -296,34 +280,23 @@ fn area_voices_keep_their_gain_and_apply_live_muffling() {
 /// A large radial move with sub-threshold rotation changes live gain while retaining the published direction.
 #[test]
 fn radial_motion_updates_only_the_distance_fader() {
-    let scene = Scene::new(CHIME);
-    let world = scene.app.world();
-    let clip = world
-        .resource::<Assets<AudioSource>>()
-        .get(scene.clip.handle())
-        .unwrap();
-    let emitter = SpatialEmitter {
-        dry: DrySound::new(&scene.clip, clip, true),
-        // This case exercises the ordinary point falloff, independent of area voices.
-        position: SoundPosition::World(Vec3::X),
-        pitch: 1.,
-    };
-    let profile = world.resource::<HrtfProfile>();
-    let mut moving = BinauralSound::new(
-        profile,
-        emitter.clone(),
-        Vec3::X,
-        VoiceLowPass::default(),
-    );
-    let mut actual = moving.decoder();
-    let reference =
-        BinauralSound::new(profile, emitter, Vec3::X, VoiceLowPass::default());
-    let mut expected = reference.decoder();
-    moving.steer(profile, Vec3::new(2., 0.001, 0.), VoiceLowPass::default());
-    assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::X);
-    // Past the gain ramp and filter tail, both voices must differ only by inverse-square gain.
-    let skip = 2 * (BLOCK + profile.plan.filter_len());
-    let gain = distance_gain(Vec3::new(2., 0.001, 0.));
+    let mut scene = Scene::new(CHIME);
+    let owner = scene
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(Vec3::X))
+        .id();
+    let mut actual = scene.play(SoundPosition::Attached(owner), 1., true);
+    let mut expected = scene.play(SoundPosition::World(Vec3::X), 1., true);
+    let above = scene.play(SoundPosition::World(Vec3::Y), 1., true);
+    // A 0.4-degree change stays below the half-degree steering threshold.
+    let offset = Vec3::new(2., 0.014, 0.);
+    let world = scene.app.world_mut();
+    world.get_mut::<Transform>(owner).unwrap().translation = offset;
+    world.run_schedule(PostUpdate);
+    // Compare samples after the ramp and filter history. Any steering would change the spectrum.
+    let skip = 4096;
+    let gain = offset.length_squared().recip();
     let mut energy = 0.;
     for (sample, dry) in actual
         .by_ref()
@@ -335,8 +308,24 @@ fn radial_motion_updates_only_the_distance_fader() {
         assert!((sample - dry * gain).abs() < 1e-5);
     }
     assert!(energy > 0.01);
-    moving.steer(profile, Vec3::Y, VoiceLowPass::default());
-    assert_eq!(moving.steering.get_mut().unwrap().direction, Vec3::Y);
+    // A large turn must then switch from right-biased playback to the overhead response.
+    world.get_mut::<Transform>(owner).unwrap().translation = Vec3::Y;
+    world.run_schedule(PostUpdate);
+    let overhead: Vec<_> = actual.skip(skip).take(4096).collect();
+    let reference: Vec<_> = expected.skip(skip).take(4096).collect();
+    assert!(ear_response(&reference, 1).0 > ear_response(&reference, 0).0);
+    // Match a time-aligned, stationary overhead source sample for sample. A merely
+    // centered pan or a front-facing filter would also balance the two ear energies.
+    let fixed: Vec<_> = above.skip(skip + 4096 + skip).take(4096).collect();
+    assert_eq!(overhead.len(), 4096);
+    assert_eq!(fixed.len(), overhead.len());
+    assert!(ear_response(&fixed, 0).0 > 0.);
+    assert!(
+        overhead
+            .iter()
+            .zip(fixed)
+            .all(|(a, b)| (a - b).abs() < 1e-5)
+    );
 }
 
 /// Both custom source types have an actual backend reader after plugin finalization in either order.

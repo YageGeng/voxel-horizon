@@ -1,7 +1,9 @@
 //! Avatars loaded from the model folder: the saved choice at startup, swapping models, and
 //! what happens when a model cannot be loaded.
 
+#[path = "../common/mod.rs"]
 mod common;
+mod wildlife;
 
 use std::fs;
 use std::path::Path;
@@ -207,7 +209,7 @@ fn model_sound_reaches_the_spatial_mixer() {
     fs::create_dir(&sounds).unwrap();
     fs::write(
         sounds.join("问候 A.ogg"),
-        include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+        include_bytes!("../../../voxel-assets/tests/fixtures/audio/tone.ogg"),
     )
     .unwrap();
     fs::write(sounds.join("broken.ogg"), b"bad").unwrap();
@@ -280,7 +282,7 @@ fn avatar_voice_budget_keeps_named_controls_working() {
     fs::create_dir(&sounds).unwrap();
     fs::write(
         sounds.join("tone.ogg"),
-        include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+        include_bytes!("../../../voxel-assets/tests/fixtures/audio/tone.ogg"),
     )
     .unwrap();
     let mut app = app(&dir, "copy");
@@ -324,7 +326,9 @@ fn movement_cues_are_shared_with_the_wearer_only_after_success() {
     for name in ["footstep_01", "land", "voice"] {
         fs::write(
             sounds.join(format!("{name}.ogg")),
-            include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+            include_bytes!(
+                "../../../voxel-assets/tests/fixtures/audio/tone.ogg"
+            ),
         )
         .unwrap();
     }

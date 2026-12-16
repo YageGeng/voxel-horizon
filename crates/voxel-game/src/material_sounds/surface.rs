@@ -20,7 +20,7 @@ enum Material {
 
 /// A compact state lookup shared by both paths. Event names are parsed only on content change.
 #[derive(Default, Resource)]
-pub(super) struct Materials {
+pub struct Materials {
     states: Vec<Option<Material>>,
     // The mixer can share an identifier across repeated steps without copying its strings.
     events: HashMap<(&'static str, Material), Arc<ResourceLocation>>,
@@ -104,7 +104,8 @@ impl Materials {
     }
 
     /// Missing and unknown states are silent even if the pack contains a default hard surface.
-    pub(super) fn event(
+    /// Use the same event ID for pack previews and gameplay contacts.
+    pub fn event(
         &self,
         state: BlockId,
         action: &'static str,

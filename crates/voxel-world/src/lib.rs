@@ -2,8 +2,10 @@
 
 // Only the authority advances wildlife, but both endpoints share its selection bounds.
 mod animals;
+// Detached records cross checkpoint boundaries without exposing the live spatial index.
 pub use animals::{
-    Animal, AnimalKey, AnimalTerrain, AnimalVisitor, Animals, WildlifeStats,
+    Animal, AnimalKey, AnimalRecord, AnimalTerrain, AnimalVisitor, Animals,
+    WildlifeStats,
 };
 mod biomes;
 mod block_entity;

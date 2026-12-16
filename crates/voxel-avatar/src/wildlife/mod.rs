@@ -329,6 +329,3 @@ impl WildlifeRig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

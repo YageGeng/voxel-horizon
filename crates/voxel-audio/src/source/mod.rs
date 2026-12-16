@@ -10,9 +10,10 @@ use voxel_assets::{PreparedSound, SoundClip};
 
 use stream::StreamedPcm;
 
+/// Listener-relative asset for a mixer voice. Read it through `AudioPlayer<DrySound>`.
 /// An instance retains either a cheap PCM cursor or the encoded bytes needed by a streaming worker.
 #[derive(Asset, TypePath, Clone)]
-pub(crate) struct DrySound {
+pub struct DrySound {
     clip: ClipData,
     looping: bool,
 }
@@ -70,8 +71,9 @@ impl Decodable for DrySound {
     }
 }
 
-/// Presents one continuous format so resamplers keep their phase and buffers across loop boundaries.
-pub(crate) struct DryCursor {
+/// Decoder for a [`DrySound`] asset. One continuous format preserves resampling phase
+/// and buffers across loop boundaries.
+pub struct DryCursor {
     samples: Box<dyn Iterator<Item = f32> + Send>,
     channels: ChannelCount,
     rate: SampleRate,

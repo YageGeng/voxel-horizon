@@ -11,6 +11,10 @@ mod weather;
 pub use launch::LaunchOptions;
 pub use settings::SavedSettings;
 
+// Capture and replay clients can install spatial sound without GamePlugin's window and renderer.
+pub use material_sounds::{MaterialAudioPlugin, MaterialSounds};
+pub use water::WaterAudioPlugin;
+
 use bevy::camera_controller::free_camera::FreeCameraPlugin;
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::log::LogPlugin;
@@ -67,7 +71,7 @@ impl Plugin for GamePlugin {
             VoxelScenePlugin,
             weather::WeatherAudioPlugin,
             // Only clients turn the replicated surface and spray sites into sound.
-            water::WaterAudioPlugin,
+            WaterAudioPlugin,
             voxel_particles::WorldParticlePlugin,
             SectionCulling::Cull,
             VoxelUiPlugin,
@@ -75,7 +79,7 @@ impl Plugin for GamePlugin {
             voxel_avatar::AvatarPlugin,
             ClientNetPlugin,
             // Resolve player contacts after animation and authoritative edit receipts.
-            material_sounds::MaterialAudioPlugin,
+            MaterialAudioPlugin,
         ))
         // Player edits land before streaming, so remesh requests start in
         // the same frame. Streaming reads the anchor's GlobalTransform,

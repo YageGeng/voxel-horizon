@@ -21,7 +21,11 @@ use voxel_scene::MiningDebris;
 
 use self::{gait::Gait, surface::Materials};
 
-pub(super) struct MaterialAudioPlugin;
+// Expose the compiled lookup for clients that preview pack events without playing them.
+pub use surface::Materials as MaterialSounds;
+
+/// Resolve player movement and confirmed edits on the client audio bus.
+pub struct MaterialAudioPlugin;
 
 impl Plugin for MaterialAudioPlugin {
     /// Sample around the normal physics systems only. PostUpdate runs after both remote
@@ -396,6 +400,3 @@ impl Playback<'_, '_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
