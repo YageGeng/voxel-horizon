@@ -227,3 +227,95 @@ fn preset_button_cycles_both_ways() {
     app.update();
     assert!(texts(&mut app).iter().any(|t| t == "Custom"));
 }
+
+/// The audio page keeps the original pointer owner and edits only the requested fader.
+#[test]
+fn audio_sliders_and_mute_survive_navigation() {
+    use bevy::ui_widgets::SliderValue;
+    use voxel_ui::Skin;
+
+    let (mut app, window) = captured_scene();
+    app.world_mut().resource_mut::<GameSettings>().audio.master = 0.425;
+    tap(&mut app, KeyCode::Escape);
+    press(&mut app, "AudioScreen setting");
+    assert!(named(&mut app, "Audio settings screen").is_some());
+    assert!(named(&mut app, "Settings screen").is_none());
+    let master = named(&mut app, "MasterVolume setting").unwrap();
+    let mute = named(&mut app, "MuteAll setting").unwrap();
+    assert_eq!(app.world().resource::<GameSettings>().max_fps, 0);
+    assert_eq!(
+        app.world().get::<SliderValue>(master).unwrap().0.to_bits(),
+        43f32.to_bits()
+    );
+    assert!(texts(&mut app).iter().any(|t| t == "43%"));
+    press(&mut app, "MuteAll setting");
+    assert_eq!(app.world().get::<Skin>(mute), Some(&Skin::Switch(true)));
+    app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
+    app.update();
+    let labels = texts(&mut app);
+    for expected in [
+        "声音",
+        "主音量",
+        "环境声",
+        "音效",
+        "音乐",
+        "全部静音",
+        "返回",
+    ] {
+        assert!(labels.iter().any(|t| t == expected), "{labels:?}");
+    }
+    let slide = |app: &mut App, name: &str, value: f32| {
+        let source = named(app, name).unwrap();
+        app.world_mut().trigger(ValueChange {
+            source,
+            value,
+            is_final: false,
+        });
+        app.update();
+    };
+    slide(&mut app, "AmbientVolume setting", 39.6);
+    slide(&mut app, "EffectsVolume setting", -10.);
+    slide(&mut app, "MusicVolume setting", 110.);
+    let audio = app.world().resource::<GameSettings>().audio;
+    assert!(audio.muted);
+    assert_eq!(audio.master.to_bits(), 0.425f32.to_bits());
+    assert_eq!(audio.ambient.to_bits(), 0.4f32.to_bits());
+    assert_eq!(audio.effects.to_bits(), 0f32.to_bits());
+    assert_eq!(audio.music.to_bits(), 1f32.to_bits());
+    // Sub-percent movements inside the same step do not restart a deferred save.
+    let changed = |app: &App| {
+        app.world()
+            .get_resource_ref::<GameSettings>()
+            .unwrap()
+            .last_changed()
+    };
+    let stamp = changed(&app);
+    slide(&mut app, "AmbientVolume setting", 40.1);
+    assert_eq!(stamp, changed(&app));
+    slide(&mut app, "MasterVolume setting", 0.);
+    press(&mut app, "MuteAll setting");
+    assert!(!app.world().resource::<GameSettings>().audio.muted);
+    assert_eq!(
+        app.world()
+            .resource::<GameSettings>()
+            .audio
+            .master
+            .to_bits(),
+        0f32.to_bits()
+    );
+
+    press(&mut app, "AudioBack setting");
+    assert!(named(&mut app, "Settings screen").is_some());
+    press(&mut app, "AudioScreen setting");
+    assert!(texts(&mut app).iter().any(|t| t == "40%"));
+    tap(&mut app, KeyCode::Escape);
+    assert!(named(&mut app, "Settings screen").is_some());
+    assert!(app.world().get::<CursorOptions>(window).unwrap().visible);
+    tap(&mut app, KeyCode::Escape);
+    assert!(named(&mut app, "Settings screen").is_none());
+    let cursor = app.world().get::<CursorOptions>(window).unwrap();
+    assert_eq!(
+        (cursor.visible, cursor.grab_mode),
+        (false, CursorGrabMode::Locked)
+    );
+}

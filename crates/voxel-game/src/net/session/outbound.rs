@@ -32,6 +32,8 @@ impl NetSession {
         while let Some(action) = self.pending_controls.front() {
             match self.client.send_control_ref(action) {
                 Ok(()) => {
+                    // A full transport may revisit this head many times before accepting it.
+                    self.block_receipts.sent(action);
                     self.pending_controls.pop_front();
                 },
                 Err(NetError::Full) => break,
@@ -154,6 +156,68 @@ mod tests {
             .add_message::<voxel_player::RemoteContainerAction>()
             .add_systems(Update, NetSession::forward_actions);
         (app, server)
+    }
+
+    /// A retried finish occupies one FIFO position, and a closed connection loses the tail.
+    #[test]
+    fn block_receipts_follow_successful_sends_under_backpressure() {
+        use std::time::Instant;
+        use voxel_block::BlockId;
+        use voxel_player::BlockCommitted;
+
+        let (mut app, mut server) = connected();
+        let cell = IVec3::ZERO;
+        let state = BlockId(9);
+        for action in [
+            RemoteBlockAction::StartMining {
+                cell,
+                expected: state,
+                slot: 0,
+            },
+            RemoteBlockAction::FinishMining {
+                cell,
+                expected: state,
+            },
+            RemoteBlockAction::FinishMining {
+                cell: IVec3::Y,
+                expected: state,
+            },
+        ] {
+            app.world_mut().write_message(action);
+        }
+        for remaining in [2, 1, 0] {
+            for _ in 0..3 {
+                app.update();
+            }
+            assert_eq!(
+                app.world().resource::<NetSession>().pending_controls.len(),
+                remaining
+            );
+            server.poll_events(&mut Vec::new());
+        }
+        {
+            let mut session = app.world_mut().resource_mut::<NetSession>();
+            let receipts = &mut session.block_receipts;
+            assert_eq!(receipts.receive(cell, true, Instant::now()), None);
+            assert_eq!(
+                receipts.receive(cell, true, Instant::now()),
+                Some(BlockCommitted::Break { cell, state })
+            );
+            assert_eq!(
+                receipts.receive(IVec3::Y, true, Instant::now()),
+                Some(BlockCommitted::Break {
+                    cell: IVec3::Y,
+                    state
+                })
+            );
+            session.forward_controls([ControlC2S::FinishMining {
+                cell: [0; 3],
+                expected_state: state.0,
+            }]);
+        }
+        app.init_resource::<voxel_ui::MultiplayerMenu>();
+        NetSession::close(app.world_mut());
+        assert!(!app.world().contains_resource::<NetSession>());
     }
 
     /// A stalled connection must fail explicitly instead of losing an ordered action.

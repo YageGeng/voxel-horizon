@@ -385,6 +385,27 @@ fn playing_water_fades_reuses_voices_and_obeys_the_hard_limit() {
     );
     assert!(world.get::<VoiceVolume>(id).unwrap().0 > 0.);
     world.resource_mut::<SoundMix>().ambient = 1.;
+    // Muting the master must preserve both the running loop and its own fade.
+    world.resource_mut::<SoundMix>().master = 0.;
+    advance(world, 25);
+    assert_eq!(
+        world
+            .get::<PlaybackSettings>(id)
+            .unwrap()
+            .volume
+            .to_linear(),
+        0.
+    );
+    world.resource_mut::<SoundMix>().master = 0.5;
+    world.resource_mut::<SoundMix>().effects = 0.;
+    advance(world, 25);
+    let level = world.get::<VoiceVolume>(id).unwrap().0;
+    let restored = world
+        .get::<PlaybackSettings>(id)
+        .unwrap()
+        .volume
+        .to_linear();
+    assert!(level > 0. && (restored - 0.5 * level).abs() < 1e-6);
 
     // Replace all four sites simultaneously. Old voices must still be decaying.
     world.entity_mut(region).insert(curtain(8));

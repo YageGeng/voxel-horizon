@@ -3,6 +3,7 @@
 use bevy::audio::{AudioSinkPlayback, Volume};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use std::sync::Arc;
 use typed_builder::TypedBuilder;
 use voxel_assets::{SoundBank, SoundClip};
 use voxel_core::ResourceLocation;
@@ -20,7 +21,8 @@ pub enum SoundBus {
 }
 
 /// Unit-range linear faders, multiplied with the per-voice gain.
-#[derive(Resource, Clone, Debug, TypedBuilder)]
+// A preference change outside audio must not trigger a full live remix.
+#[derive(Resource, Clone, Debug, PartialEq, TypedBuilder)]
 pub struct SoundMix {
     #[builder(default = 1.)]
     pub master: f32,
@@ -62,6 +64,8 @@ impl SoundMix {
 #[derive(Clone, Debug)]
 pub enum SoundSource {
     Event(ResourceLocation),
+    /// Repeated cues can reuse a parsed event while rolling a fresh variant each time.
+    SharedEvent(Arc<ResourceLocation>),
     Clip(SoundClip),
 }
 
@@ -71,6 +75,14 @@ impl From<ResourceLocation> for SoundSource {
         Self::Event(id)
     }
 }
+
+impl From<Arc<ResourceLocation>> for SoundSource {
+    /// Preserve shared event identity without allocating new namespace or path strings.
+    fn from(id: Arc<ResourceLocation>) -> Self {
+        Self::SharedEvent(id)
+    }
+}
+
 impl From<SoundClip> for SoundSource {
     /// Uses a validated clip directly, including clips owned by future asset types.
     fn from(clip: SoundClip) -> Self {
@@ -141,7 +153,7 @@ pub enum PlaybackError {
 }
 
 /// Playback entry point for gameplay and background audio.
-#[derive(SystemParam)]
+#[derive(SystemParam, TypedBuilder)]
 pub struct AudioPlayback<'w, 's> {
     commands: Commands<'w, 's>,
     bank: Res<'w, SoundBank>,
@@ -155,14 +167,25 @@ impl AudioPlayback<'_, '_> {
         &mut self,
         request: SoundRequest,
     ) -> Result<VoiceId, PlaybackError> {
-        let (clip, gain, speed) = match &request.source {
-            SoundSource::Event(id) => {
-                let variant = self.bank.select(id).ok_or_else(|| {
+        // Shared and one-off IDs use the same weighted selection and error path.
+        let select = |id: &ResourceLocation| {
+            self.bank
+                .select(id)
+                .map(|variant| {
+                    (
+                        &variant.clip,
+                        variant.volume,
+                        variant.pitch * request.pitch,
+                    )
+                })
+                .ok_or_else(|| {
                     tracing::warn!("unknown sound event {id}");
                     PlaybackError::UnknownEvent(id.clone())
-                })?;
-                (&variant.clip, variant.volume, variant.pitch * request.pitch)
-            },
+                })
+        };
+        let (clip, gain, speed) = match &request.source {
+            SoundSource::Event(id) => select(id)?,
+            SoundSource::SharedEvent(id) => select(id)?,
             SoundSource::Clip(clip) => (clip, 1., request.pitch),
         };
         let Some(source) = self.sources.get(clip.handle()) else {

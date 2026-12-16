@@ -13,6 +13,8 @@ pub enum SettingsPage {
     Main,
     /// The shader settings.
     Shaders,
+    /// Local volume and mute share the settings screen's pointer capture.
+    Audio,
 }
 
 /// Opens the player model picker from settings or a keyboard shortcut.

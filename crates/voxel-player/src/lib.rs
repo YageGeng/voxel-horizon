@@ -22,8 +22,9 @@ use voxel_world::{DropStep, DroppedItem, Generator};
 
 pub use components::{
     CameraMode, InWater, LocalIdentity, LocalPlayer, Look, MoveIntent,
-    OnGround, PhysicsPos, Player, PlayerCamera, PlayerIdentity, PlayerView,
-    SpectatorCamera, Velocity, ViewToRestore, VisualOffset,
+    MovementCue, MovementSounds, OnGround, PhysicsPos, Player, PlayerCamera,
+    PlayerIdentity, PlayerView, SpectatorCamera, Velocity, ViewToRestore,
+    VisualOffset,
 };
 use debug_hud::DebugHud;
 pub use hand::{Gesture, Hand, HandGesture, HandSwing};
@@ -31,8 +32,8 @@ use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
 pub use hud::{HotbarSelection, InventorySlot};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
-// Expose the hit geometry together with its resolved model identity.
-pub use interaction::{RemoteBlockAction, Target, TargetHit};
+// Expose confirmed edits separately from requests and the current selection.
+pub use interaction::{BlockCommitted, RemoteBlockAction, Target, TargetHit};
 pub use inventory::Inventory;
 use menu::{InventoryInput, InventoryPointer};
 pub use menu::{

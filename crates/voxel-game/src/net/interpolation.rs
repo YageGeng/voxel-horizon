@@ -19,8 +19,23 @@ impl RemoteInterpolator {
     /// Playback delay in seconds to absorb irregular network delivery.
     const PLAYBACK_DELAY: f64 = 0.10;
 
-    /// Keeps distinct sample times and bounds memory during stalled render frames.
-    pub(super) fn push(&mut self, time: f64, snapshot: PlayerSnapshot) {
+    /// Movement effects must not interpret interpolation across a packet gap
+    /// or a horizontal teleport as a sequence of short, plausible footsteps.
+    pub(crate) fn continuous(&self) -> bool {
+        let Some((start, a)) = self.0.front() else {
+            return false;
+        };
+        self.0.get(1).is_none_or(|(end, b)| {
+            let dt = (end - start) as f32;
+            let travel = Vec3::from(a.position)
+                .xz()
+                .distance_squared(Vec3::from(b.position).xz());
+            dt <= 0.25 && travel <= (6. * dt + 0.25).powi(2)
+        })
+    }
+
+    /// Feed the shared client timeline, retaining distinct times during stalled frames.
+    pub(crate) fn push(&mut self, time: f64, snapshot: PlayerSnapshot) {
         if self.0.back().is_some_and(|(last, _)| *last >= time) {
             self.0.pop_back();
         }
@@ -59,8 +74,8 @@ impl RemoteInterpolator {
         ))
     }
 
-    /// Publishes a single coherent pose to the renderer and animation components each frame.
-    pub(super) fn update(
+    /// Publish one coherent pose for animation, rendering and contact audio each frame.
+    pub(crate) fn update(
         time: Res<'_, Time<Real>>,
         mut players: Query<
             '_,

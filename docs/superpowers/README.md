@@ -1,6 +1,6 @@
 # superpowers 文档状态索引
 
-> 最后更新：2026-12-15（采集外观、放置、水下选取与回种）。
+> 最后更新：2026-12-15（分组音量与材质动作声）。
 >
 > 当前可运行行为以代码、测试和根 `README.md` / `README.en.md` 为准；本索引只说明 `docs/superpowers/` 中各文档的生命周期、取代关系和可信范围。
 
@@ -20,6 +20,7 @@
 
 - **时钟**：30 TPS，物理预测与权威更新共用同一 30 Hz 步长；一天 54,000 刻 / 1,800 秒。
 - **水声**：客户端按近处水流、水帘和落点播放空间环境声，复用现有流体、群系和水花数据。
+- **声音设置与材质反馈**　四项本机音量与独立静音开关。木、石、草土、雪各有脚步、落地、轻击、拆除和放置两套变体。采建成功声只跟随本人的确认结果。
 - **格式版本**：存档格式 `5`，地形修订 `10`，联机协议 `18`。
 - **内容规模**：24 种群系、17 种树、89 条配方；默认玩法为木 → 石 → 铁。
 - **多人**：QUIC 权威服 + 进程内集成服，协议 18；旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
@@ -61,7 +62,7 @@
 | `specs/2026-12-02-player-avatar-design.md` | 已被取代 | 初代空手模型/背后视角；先后被 12-07 骨骼和 12-09 YSM 取代。 |
 | `specs/2026-12-03-meadow-generation.md` | 历史 | 草花生成阶段记录；植被生成已由 12-13 重构，仅作背景。 |
 | `specs/2026-12-03-mining-debris-design.md` | 已被取代 | 挖掘碎屑实现已迁移到 `specs/2026-12-08-hanabi-particles-design.md`。 |
-| `specs/2026-12-03-settings-i18n-design.md` | 部分现行 | 设置与多语言基础仍在；两档画质及部分设置页被之后的设置/光影规格扩展或取代。 |
+| `specs/2026-12-03-settings-i18n-design.md` | 部分现行 | 多语言基础保留。画质见 `specs/2026-12-08-shader-settings-postprocess-design.md`，声音子页与本机音量见 `specs/2026-12-15-volume-settings-design.md`。 |
 | `specs/2026-12-03-stone-pickaxe-item-design.md` | 部分现行 | 物品注册表和石镐仍有效；“正常开局发石镐”已被 12-08/12-13 的开局流程取代，也与同名 plan 冲突。 |
 | `specs/2026-12-03-tool-mining-design.md` | 现行 | 工具速度与采收规则；工具等级由 12-06 补充。 |
 | `specs/2026-12-03-vegetation-habitats-design.md` | 历史 | 平原/林下/淡水岸植被阶段记录；植被生成已由 12-13 重构。 |
@@ -99,13 +100,15 @@
 | `specs/2026-12-10-ysm-physics-design.md` | 现行 | YSM 一阶/二阶物理。 |
 | `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。协议 18、权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-11-ysm-community-compat-design.md` | 现行 | YSM 社区模型兼容。 |
-| `specs/2026-12-11-ysm-controllers-design.md` | 现行 | YSM 自定义动画控制器；子项目编号说明有误（声音应从原子项目 4 顺延到 6）。 |
+| `specs/2026-12-11-ysm-controllers-design.md` | 部分现行 | 控制器与声音事件顺序保留。脚步、落地在播放层与默认音效去重，见 `specs/2026-12-15-material-sounds-design.md`。模型声音属子项目 6。 |
 | `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干映射、树材采收及版本基线（地形 10、协议 18、存档 5）见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-14-distant-weather-design.md` | 部分现行 | 11×11 天气窗口实际使用协议 17，地标已占用 16。协议 18 新增的水下覆盖写入见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-14-sharper-horizon-design.md` | 现行 | 地形修订 9 已被 12-14 树木挂饰升到 10。 |
 | `specs/2026-12-14-tree-hangings-design.md` | 现行 | 树冠挂饰；地形修订 10。 |
 | `specs/2026-12-14-water-surface-polish-design.md` | 部分现行 | 急流、水帘与落水点仍有效；环境声范围由 `specs/2026-12-15-water-audio-design.md` 扩展。 |
 | `specs/2026-12-15-harvested-block-appearance-design.md` | 现行 | 第 2 节为旧版审计。按所在地染色、三种顶饰、17 种带皮木与树叶模型、代表株型与放置方向。第 6 节规定按可见模型选取、单独采收水草、标记物种回种及同格联机采收计时失效规则。地形 10、协议 18、存档 5。 |
+| `specs/2026-12-15-material-sounds-design.md` | 现行 | 四类材质、五种动作、模型去重与本人的可靠采建回执。 |
+| `specs/2026-12-15-volume-settings-design.md` | 现行 | 本机声音子页、四项线性音量、静音与实时混音。偏好独立于协议、存档与地形版本。 |
 | `specs/2026-12-15-water-audio-design.md` | 现行 | 溪流、河道、水帘和瀑布落点的客户端空间环境声。 |
 
 ## 实施计划（plans）

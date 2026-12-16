@@ -1,6 +1,7 @@
 //! Player and camera components.
 
 use bevy::prelude::*;
+use std::time::Duration;
 use voxel_core::PlayerId;
 
 use crate::{HandGesture, HandSwing, HotbarSelection, Inventory, Mining};
@@ -19,9 +20,44 @@ use crate::{HandGesture, HandSwing, HotbarSelection, Inventory, Mining};
     HotbarSelection,
     HandSwing,
     HandGesture,
+    // The model and the fallback material sound refer to this same wearer.
+    MovementSounds,
     Mining
 )]
 pub struct Player;
+
+/// The two kinds of contact a model can supply instead of the material system.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovementCue {
+    Step,
+    Land,
+}
+
+/// Successful playback times on one wearer. Despawning the player retires both clocks.
+#[derive(Component, Default)]
+pub struct MovementSounds {
+    step: Option<Duration>,
+    land: Option<Duration>,
+}
+
+impl MovementSounds {
+    /// Check one contact independently of the other, on the common presentation clock.
+    pub fn recent(&self, cue: MovementCue, now: Duration) -> bool {
+        let last = match cue {
+            MovementCue::Step => self.step,
+            MovementCue::Land => self.land,
+        };
+        last.is_some_and(|t| now.saturating_sub(t) < Duration::from_millis(120))
+    }
+
+    /// Reserve the short deduplication window only once a voice has actually started.
+    pub fn record(&mut self, cue: MovementCue, now: Duration) {
+        match cue {
+            MovementCue::Step => self.step = Some(now),
+            MovementCue::Land => self.land = Some(now),
+        }
+    }
+}
 
 /// The client-controlled player that owns input, the camera and the HUD.
 #[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]

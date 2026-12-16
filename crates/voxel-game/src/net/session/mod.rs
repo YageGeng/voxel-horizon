@@ -1,6 +1,7 @@
 //! Applies a single server connection to the client ECS world.
 
 mod avatars;
+mod block_receipts;
 mod containers;
 mod membership;
 mod outbound;
@@ -40,6 +41,9 @@ pub struct NetSession {
     pub(super) authority: Option<PlayerSnapshot>,
     #[builder(default)]
     pending_controls: VecDeque<ControlC2S>,
+    /// Only this connection may match its ordered block acknowledgements.
+    #[builder(default, setter(skip))]
+    block_receipts: block_receipts::BlockReceipts,
     #[builder(default)]
     last_tick: Option<Tick>,
     /// Independent bulk streams can arrive before the ordered Welcome.
@@ -174,11 +178,21 @@ impl NetSession {
             {
                 self.possessions.control(world, control)?;
             },
-            ControlS2C::BlockActionAck {
-                cell,
-                accepted: false,
-            } => {
-                tracing::debug!("server rejected block action at {:?}", cell);
+            ControlS2C::BlockActionAck { cell, accepted } => {
+                // Even a rejection consumes exactly one request on the reliable stream.
+                if !accepted {
+                    tracing::debug!(
+                        "server rejected block action at {:?}",
+                        cell
+                    );
+                }
+                if let Some(edit) = self.block_receipts.receive(
+                    cell.into(),
+                    accepted,
+                    std::time::Instant::now(),
+                ) {
+                    world.trigger(edit);
+                }
             },
             ControlS2C::WeatherSync { server_tick, grid }
                 if self.epoch.is_some() =>

@@ -7,12 +7,23 @@ use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use voxel_block::BlockId;
-use voxel_player::Item;
+use voxel_player::{BlockCommitted, Item};
 use voxel_player::{
     Gesture, Hand, HandGesture, HotbarSelection, Inventory, ItemStack, Look,
     Player, Target,
 };
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
+
+/// Record only edits the standalone interaction path actually committed.
+#[derive(Default, Resource)]
+struct Confirmations(Vec<BlockCommitted>);
+
+impl Confirmations {
+    /// Observe the same presentation signal as the audio plugin without requiring a device.
+    fn observe(event: On<'_, '_, BlockCommitted>, mut log: ResMut<'_, Self>) {
+        log.0.push(*event);
+    }
+}
 
 fn look(app: &mut App, yaw: f32, pitch: f32) {
     let world = app.world_mut();
@@ -353,6 +364,9 @@ fn waterlogging_requires_a_marker_even_with_the_legacy_replaceable_tag() {
 #[test]
 fn only_marked_species_can_be_placed_in_a_water_cell() {
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    // Rejected attempts, including the repeat, must not announce a placement.
+    app.init_resource::<Confirmations>()
+        .add_observer(Confirmations::observe);
     common::load_floor(&mut app);
     standing(&mut app, Vec3::new(5.5, 0., 2.5));
     let cell = IVec3::new(3, 0, 2);
@@ -405,6 +419,13 @@ fn only_marked_species_can_be_placed_in_a_water_cell() {
             assert_eq!(cover, Some(planted));
             click(&mut app, MouseButton::Right);
             assert_eq!(
+                app.world().resource::<Confirmations>().0,
+                [BlockCommitted::Place {
+                    cell,
+                    state: planted
+                },]
+            );
+            assert_eq!(
                 common::inventory(&app).stack(0),
                 Some(ItemStack::new(held, 1))
             );
@@ -446,7 +467,10 @@ fn submerged_seagrass() -> (App, IVec3, BlockId, BlockId) {
 #[test]
 fn submerged_plant_is_picked_and_mined_without_draining_its_cell() {
     use voxel_world::DroppedItem;
-    let (mut app, cell, water, _) = submerged_seagrass();
+    // The water host remains present, but only the harvested plant makes a sound.
+    let (mut app, cell, water, plant) = submerged_seagrass();
+    app.init_resource::<Confirmations>()
+        .add_observer(Confirmations::observe);
     let floor = cell - IVec3::Y;
     let sand = common::id(&app, "sand");
     let item = common::item(&app, "veloren_flora/seagrass");
@@ -454,6 +478,10 @@ fn submerged_plant_is_picked_and_mined_without_draining_its_cell() {
     assert_eq!(hit.cell, cell);
     assert!(hit.point.y > 0.);
     click(&mut app, MouseButton::Left);
+    assert_eq!(
+        app.world().resource::<Confirmations>().0,
+        [BlockCommitted::Break { cell, state: plant },]
+    );
     assert_eq!(app.world().resource::<Target>().0.unwrap().cell, floor);
     assert_eq!(block(&mut app, cell), Some(water));
     assert_eq!(block(&mut app, floor), Some(sand));
@@ -499,8 +527,12 @@ fn submerged_harvest_follows_the_next_target_while_held() {
 fn submerged_mining_intents_name_the_plant_and_leave_the_mirror_untouched() {
     use voxel_player::RemoteBlockAction;
     let (mut app, cell, water, plant) = submerged_seagrass();
+    // Sending requests alone is silent until a server receipt arrives.
+    app.init_resource::<Confirmations>()
+        .add_observer(Confirmations::observe);
     app.insert_resource(voxel_world::RemoteWorld);
     click(&mut app, MouseButton::Left);
+    assert!(app.world().resource::<Confirmations>().0.is_empty());
     let actions: Vec<_> = app
         .world_mut()
         .resource_mut::<Messages<RemoteBlockAction>>()

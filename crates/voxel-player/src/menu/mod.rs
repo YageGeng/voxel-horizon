@@ -232,6 +232,10 @@ impl InventoryMenu {
             (Screen::Settings(SettingsPage::Shaders), None) => {
                 ShaderPanel::spawn(&mut controls.commands)
             },
+            // Replacing the existing panel keeps the original cursor restoration state.
+            (Screen::Settings(SettingsPage::Audio), None) => {
+                SettingsPanel::audio(&mut controls.commands)
+            },
             (_, None) => SettingsPanel::spawn(
                 &mut controls.commands,
                 controls.save.is_some() || controls.remote.is_some(),
@@ -354,8 +358,10 @@ impl InventoryMenu {
         let escape = keys.just_pressed(KeyCode::Escape);
         let inventory = keys.just_pressed(KeyCode::KeyE);
         match menu.open.as_ref().map(|open| open.screen) {
-            // The shader page steps back to the main settings first.
-            Some(Screen::Settings(SettingsPage::Shaders)) if escape => {
+            // Subpages step back to the main settings before releasing input to play.
+            Some(Screen::Settings(
+                SettingsPage::Shaders | SettingsPage::Audio,
+            )) if escape => {
                 controls.commands.trigger(SettingsPage::Main);
             },
             Some(Screen::Settings(SettingsPage::Main) | Screen::Modal(_))

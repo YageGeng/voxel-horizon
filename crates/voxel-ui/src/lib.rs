@@ -12,8 +12,8 @@ use bevy::ui_render::RenderUiSystems;
 
 pub use modal::{CloseScreen, OpenAvatarScreen, SettingsPage};
 pub use settings::{
-    AvatarSettings, CycleClick, GameSettings, LocalizedText, SettingsPanel,
-    SettingsUi, ShaderPanel, ShaderPreset, ShaderSettings, Skin,
+    AudioSettings, AvatarSettings, CycleClick, GameSettings, LocalizedText,
+    SettingsPanel, SettingsUi, ShaderPanel, ShaderPreset, ShaderSettings, Skin,
 };
 // Dispatch a pending connection before the title builds its next frame.
 pub use title::{TitleContent, TitlePlugin};

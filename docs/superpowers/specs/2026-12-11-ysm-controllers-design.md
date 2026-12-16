@@ -1,5 +1,7 @@
 # YSM 自定义动画控制器（子项目 5）
 
+> 部分现行。声音事件仍按原顺序派发，脚步与落地在播放层按[材质动作声](2026-12-15-material-sounds-design.md)的同玩家、同类规则去重。
+
 让模型自带的动画控制器按 YSM 2.6.5 的语义生效：`ysm.json` 的 `animation_controllers` 列出的 Bedrock 控制器文件，以及 `functions/…@player_ctrl_<槽位>.molang` 代码式控制器。25 个公开许可的社区模型中有 11 个用到它们：10 个用 Bedrock 文件，3 个用代码式（花嫁、圣女、K螺诺亚）。K螺诺亚和战术酒狐的 `walk` 是空动画，走路完全靠控制器，所以现在走路时腿不动。原路线图的子项目 5（声音、语言文件、预览）顺延为子项目 6。
 
 语义来源：官方仓库 `YesSteveModel/YesSteveModel` 的 3.0 源码（`PlayerControllerCollection`、`MultiControllerDiscovery`、`ParallelControllerDiscovery`、`HybridAnimationController`、`BedrockAnimationController`、`CodedAnimationController`、`ControllerActionBuiltins`、`ControllerPredicateBuiltins`、`AnimationPlayer`），以及 YSM 维基的 2.6.3 控制器更新说明和“自定义函数 · 动画控制”。动态槽位、`ysm-builtin`、空状态连续跳转、子控制器在 2.6.3 引入，2.6.5 都有。

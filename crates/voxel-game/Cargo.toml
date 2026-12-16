@@ -37,6 +37,8 @@ trace = ["bevy/trace_tracy"]
 voxel-assets = { workspace = true, features = ["client"] }
 voxel-audio = { workspace = true }
 voxel-avatar = { workspace = true }
+# The client compiles material cues from the existing registry and collision boxes.
+voxel-block = { workspace = true }
 voxel-chunk = { workspace = true }
 voxel-core = { workspace = true, features = ["runtime"] }
 voxel-inventory = { workspace = true }
@@ -71,7 +73,6 @@ typed-builder = { workspace = true }
 
 [dev-dependencies]
 # Internal crates
-voxel-block = { workspace = true }
 voxel-worldgen = { workspace = true }
 
 # Engine

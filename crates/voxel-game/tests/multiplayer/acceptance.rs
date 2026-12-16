@@ -435,7 +435,23 @@ fn impaired_movement_and_reconciliation() {
 /// Early mining and an occupied placement are rejected before valid edits reach both mirrors.
 #[test]
 fn authoritative_mining_and_placement() {
+    use voxel_player::BlockCommitted;
+    #[derive(Default, Resource)]
+    struct Confirmations(Vec<BlockCommitted>);
+
     let mut g = Game::new();
+    // Observe both clients through real QUIC traffic, including the rejected attempts.
+    for peer in [&mut g.a, &mut g.b] {
+        peer.client
+            .app
+            .init_resource::<Confirmations>()
+            .add_observer(
+                |event: On<'_, '_, BlockCommitted>,
+                 mut log: ResMut<'_, Confirmations>| {
+                    log.0.push(*event);
+                },
+            );
+    }
     let cell = IVec3::new(5, 240, 4);
     let dirt = g.state("dirt");
     g.place(cell, dirt, false);
@@ -487,6 +503,25 @@ fn authoritative_mining_and_placement() {
     g.position(&id, Game::B + 2. * Vec3::X);
     g.place(occupied, dirt, true);
     g.until(|g| g.a.observed(occupied, dirt) && g.b.observed(occupied, dirt));
+    assert_eq!(
+        g.a.client.app.world().resource::<Confirmations>().0,
+        [
+            BlockCommitted::Place { cell, state: dirt },
+            BlockCommitted::Break { cell, state: dirt },
+            BlockCommitted::Place {
+                cell: occupied,
+                state: dirt
+            },
+        ]
+    );
+    assert!(
+        g.b.client
+            .app
+            .world()
+            .resource::<Confirmations>()
+            .0
+            .is_empty()
+    );
 }
 
 /// Server fluid ticks reach both mirrors, whose clocks adopt the same fresh reliable sync.

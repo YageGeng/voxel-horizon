@@ -328,6 +328,72 @@ impl SoundBank {
 mod tests {
     use super::*;
 
+    /// Decode every material variant through the game cache, independently of random selection.
+    #[test]
+    fn shipped_material_clips_match_the_manifest_and_envelopes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/content/assets/horizon");
+        let manifest: SoundFile = serde_json::from_slice(
+            &std::fs::read(root.join("sounds.json")).unwrap(),
+        )
+        .unwrap();
+        let mut assets = Assets::<AudioSource>::default();
+        let mut count = 0;
+        for (action, ms, gain) in [
+            ("step", 155, 0.42),
+            ("land", 245, 0.62),
+            ("hit", 105, 0.30),
+            ("break", 285, 0.68),
+            ("place", 175, 0.53),
+        ] {
+            for material in ["wood", "stone", "earth", "snow"] {
+                let event = format!("material.{action}.{material}");
+                let files = &manifest.get(&event).expect(&event).sounds;
+                assert_eq!(files.len(), 2);
+                for (index, file) in files.iter().enumerate() {
+                    let VariantFile::Clip(variant) = file else {
+                        unreachable!("material events require explicit gains")
+                    };
+                    let name = format!(
+                        "material/{material}/{action}_{:02}",
+                        index + 1
+                    );
+                    assert_eq!(variant.name, name);
+                    assert_eq!(variant.weight.get(), 1);
+                    assert!((variant.volume - gain).abs() < f32::EPSILON);
+                    assert!((variant.pitch - 1.).abs() < f32::EPSILON);
+                    let bytes =
+                        std::fs::read(root.join(format!("sounds/{name}.ogg")))
+                            .unwrap();
+                    let clip =
+                        SoundClip::from_bytes(Arc::from(bytes), &mut assets)
+                            .unwrap();
+                    let cached = clip
+                        .cached_samples(assets.get(clip.handle()).unwrap())
+                        .unwrap();
+                    assert_eq!(cached.channels().get(), 1);
+                    assert_eq!(cached.sample_rate().get(), 24_000);
+                    let samples: Vec<_> = cached.clone().collect();
+                    assert_eq!(samples.len(), ms * 24, "{name}");
+                    let peak =
+                        samples.iter().map(|s| s.abs()).fold(0., f32::max);
+                    assert!((0.1..1.).contains(&peak), "{name} peak {peak}");
+                    assert!(
+                        samples.iter().sum::<f32>().abs()
+                            / (samples.len() as f32)
+                            < 0.01
+                    );
+                    assert!(
+                        samples.last().unwrap().abs() < 0.01,
+                        "{name} has an abrupt tail"
+                    );
+                    count += samples.len();
+                }
+            }
+        }
+        assert_eq!(count, 185_280);
+    }
+
     /// Local names inherit the manifest namespace and explicit names cross namespaces.
     #[test]
     fn variants_resolve_names_weights_and_defaults() {

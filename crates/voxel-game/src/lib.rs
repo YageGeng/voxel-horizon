@@ -1,6 +1,7 @@
 //! Voxel Horizon: assembles the engine plugins into one game.
 
 mod launch;
+mod material_sounds;
 pub mod net;
 pub use net::ClientNetPlugin;
 mod settings;
@@ -73,6 +74,8 @@ impl Plugin for GamePlugin {
             VoxelPlayerPlugin,
             voxel_avatar::AvatarPlugin,
             ClientNetPlugin,
+            // Resolve player contacts after animation and authoritative edit receipts.
+            material_sounds::MaterialAudioPlugin,
         ))
         // Player edits land before streaming, so remesh requests start in
         // the same frame. Streaming reads the anchor's GlobalTransform,

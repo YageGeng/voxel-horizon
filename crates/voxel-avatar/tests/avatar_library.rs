@@ -311,3 +311,76 @@ fn avatar_voice_budget_keeps_named_controls_working() {
     expected[1] = 0.75;
     assert_eq!(gains, expected);
 }
+
+/// The first successful contact owns its cue for 120 ms, in both playback directions.
+#[test]
+fn movement_cues_are_shared_with_the_wearer_only_after_success() {
+    use voxel_player::{MovementCue, MovementSounds};
+    use voxel_ysm::molang::Program;
+
+    let dir = common::avatar_models("movement-sound");
+    let sounds = dir.join("copy/sounds");
+    fs::create_dir(&sounds).unwrap();
+    for name in ["footstep_01", "land", "voice"] {
+        fs::write(
+            sounds.join(format!("{name}.ogg")),
+            include_bytes!("../../voxel-assets/tests/fixtures/audio/tone.ogg"),
+        )
+        .unwrap();
+    }
+    let mut app = app(&dir, "copy");
+    app.init_asset::<AudioSource>()
+        .add_plugins(voxel_audio::VoxelAudioPlugin);
+    app.finish();
+    app.cleanup();
+    settle(&mut app);
+    let play = |app: &mut App, text: &str| {
+        let world = app.world_mut();
+        let mut root =
+            world.query::<&mut AvatarRoot>().single_mut(world).unwrap();
+        let program = Program::compile(
+            text,
+            &mut root.pack().layout.clone(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        root.animator_mut().run(&program);
+        app.update();
+    };
+    // The missing clip must leave the default effect eligible on the same frame.
+    play(&mut app, "ysm.play_sound(0,'step');");
+    let world = app.world_mut();
+    let now = world.resource::<Time<Real>>().elapsed();
+    let mut wearer = world
+        .query::<&mut MovementSounds>()
+        .single_mut(world)
+        .unwrap();
+    assert!(!wearer.recent(MovementCue::Step, now));
+    wearer.record(MovementCue::Step, now);
+    play(
+        &mut app,
+        "ysm.play_sound(0,'footstep_01'); ysm.play_sound(0,'land'); ysm.play_sound(0,'voice');",
+    );
+    let world = app.world_mut();
+    assert_eq!(world.query::<&PlaybackSettings>().iter(world).count(), 2);
+    let now = world.resource::<Time<Real>>().elapsed();
+    let wearer = world.query::<&MovementSounds>().single(world).unwrap();
+    assert!(wearer.recent(MovementCue::Land, now));
+    assert!(!wearer.recent(
+        MovementCue::Land,
+        now + std::time::Duration::from_millis(120)
+    ));
+    for _ in 0..8 {
+        app.update();
+    }
+    play(&mut app, "ysm.play_sound(0,'footstep_01');");
+    let world = app.world_mut();
+    let now = world.resource::<Time<Real>>().elapsed();
+    assert!(
+        world
+            .query::<&MovementSounds>()
+            .single(world)
+            .unwrap()
+            .recent(MovementCue::Step, now)
+    );
+}

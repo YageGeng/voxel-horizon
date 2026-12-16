@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthesize original weather and water cues. Only the Vorbis encoder needs ffmpeg."""
+"""Synthesize original weather, water and material cues with the same Vorbis encoder."""
 import random
 import subprocess
 import sys
@@ -11,19 +11,22 @@ RATE = 24000
 OUT = Path(__file__).resolve().parents[1] / "assets/content/assets/horizon/sounds/ambient"
 
 
-def encode(name, samples):
+def encode(name, samples, directory=OUT):
     """Normalize peaks and hold the Ogg stream identifier fixed for reproducible assets."""
     peak = max(map(abs, samples))
     data = array("f", (value * .82 / peak for value in samples))
     if sys.byteorder != "little":
         data.byteswap()
+    # One packet per page gives Lewton an exact preceding granule for trimming
+    # each short effect's last packet. Keep the long ambience streams unchanged.
+    paging = ["-page_duration", "1"] if len(samples) < RATE else []
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE),
         "-ac", "1", "-i", "pipe:0", "-map_metadata", "-1", "-c:a", "libvorbis",
         "-q:a", "3", "-fflags", "+bitexact", "-flags:a", "+bitexact",
-        str(OUT / f"{name}.ogg"),
+        *paging, str(directory / f"{name}.ogg"),
     ], input=data.tobytes(), check=True)
-    print(f"wrote {name}.ogg ({len(data) / RATE:.1f} s)")
+    print(f"wrote {directory.name}/{name}.ogg ({len(data) / RATE:.3f} s)")
 
 
 def rain(rng):
@@ -143,6 +146,70 @@ def water(seed, seconds, bands, eddies):
     return samples
 
 
+# Order is part of the seed contract. Each surface has two modes, a noise band and a tone mix.
+MATERIALS = {
+    "wood": (185, 425, 240, 2600, .58),
+    "stone": (380, 1060, 620, 5400, .36),
+    "earth": (105, 175, 170, 1850, .18),
+    "snow": (130, 220, 850, 4800, .06),
+}
+# Duration, attack and decay in milliseconds, pitch ratio, then secondary impacts (ms, gain).
+ACTIONS = {
+    "step": (155, 3, 34, .94, [(42, .45)]),
+    "land": (245, 2, 58, .73, [(24, .65), (77, .30)]),
+    "hit": (105, 1, 22, 1.22, [(17, .16)]),
+    "break": (285, 1, 46, 1.08, [(26, .73), (64, .50), (114, .24)]),
+    "place": (175, 2, 38, .82, [(33, .40)]),
+}
+
+
+def impact(rng, material, action, variant):
+    """Mix independently enveloped resonances and filtered grains into one dry impact."""
+    first, second, low, high, share = MATERIALS[material]
+    duration, attack, decay, pitch, echoes = ACTIONS[action]
+    per_ms = RATE // 1000
+    samples = [0.] * (duration * per_ms)
+    pitch *= (.97, 1.03)[variant]
+    lp = 1. - exp(-tau * low / RATE)
+    hp = 1. - exp(-tau * high / RATE)
+    for pulse, (delay, gain) in enumerate([(0, 1.), *echoes]):
+        # Stagger only the second pulse so the two files have distinct contact rhythms.
+        if pulse == 1 and variant:
+            delay *= 1.12
+        start = round(delay * per_ms)
+        count = len(samples) - start
+        slow = fast = 0.
+        grain, tone = [], []
+        for i in range(count):
+            white = rng.uniform(-1., 1.)
+            slow += lp * (white - slow)
+            fast += hp * (white - fast)
+            grain.append(fast - slow)
+            phase = tau * pitch * i / RATE
+            tone.append(sin(first * phase) + .45 * sin(second * phase))
+        # Match RMS before blending so changing the band cannot overpower the resonance.
+        tone_scale = share * sqrt(count / sum(x*x for x in tone))
+        grain_scale = (1. - share) * sqrt(count / sum(x*x for x in grain))
+        for i in range(count):
+            t = i / per_ms
+            envelope = gain * min(1., t / attack) * exp(-t / decay)
+            noise = grain[i] * grain_scale
+            if material == "snow":
+                noise *= .4 + .6 * sin(.5 * tau * 7 * i / count)**2
+            samples[start+i] += envelope * (tone[i] * tone_scale + noise)
+
+    # Finish at zero even when the last fragment still has energy at the cut.
+    fade = 8 * per_ms
+    for i in range(fade):
+        samples[-1-i] *= .5 - .5 * cos(.5 * tau * i / (fade - 1))
+    if material == "snow":
+        # Preserve the brittle crests but lower the dense grain bed relative to
+        # them before peak normalization. Vorbis otherwise overshoots on snow.
+        peak = max(map(abs, samples))
+        samples = [x * (1. + .4 * (x / peak)**4) for x in samples]
+    return samples
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     encode("rain", rain(random.Random(42391)))
@@ -158,3 +225,11 @@ if __name__ == "__main__":
         (40, 174, .147, 14), (125, 470, .145, 36),
         (430, 1450, .059, 64), (1900, 6900, .031, 120),
     ], [(23, 120, 550, .45), (28, 1050, 3200, .09)]))
+    # Independent seeds keep each action stable when unrelated loops change.
+    for a, action in enumerate(ACTIONS):
+        for m, material in enumerate(MATERIALS):
+            directory = OUT.parent / "material" / material
+            directory.mkdir(parents=True, exist_ok=True)
+            for v in range(2):
+                rng = random.Random(640000 + 100*m + 10*a + v)
+                encode(f"{action}_{v+1:02}", impact(rng, material, action, v), directory)

@@ -6,5 +6,85 @@
   "ambient.thunder": { "sounds": ["ambient/thunder"] },
   "ambient.waterfall": { "sounds": ["ambient/waterfall"] },
   "ambient.wind": { "sounds": ["ambient/wind"] },
-  "music.dusk": { "sounds": ["music/dusk"] }
+  "music.dusk": { "sounds": ["music/dusk"] },
+  "material.step.wood": { "sounds": [
+    {"name": "material/wood/step_01", "weight": 1, "volume": 0.42, "pitch": 1.0},
+    {"name": "material/wood/step_02", "weight": 1, "volume": 0.42, "pitch": 1.0}
+  ] },
+  "material.step.stone": { "sounds": [
+    {"name": "material/stone/step_01", "weight": 1, "volume": 0.42, "pitch": 1.0},
+    {"name": "material/stone/step_02", "weight": 1, "volume": 0.42, "pitch": 1.0}
+  ] },
+  "material.step.earth": { "sounds": [
+    {"name": "material/earth/step_01", "weight": 1, "volume": 0.42, "pitch": 1.0},
+    {"name": "material/earth/step_02", "weight": 1, "volume": 0.42, "pitch": 1.0}
+  ] },
+  "material.step.snow": { "sounds": [
+    {"name": "material/snow/step_01", "weight": 1, "volume": 0.42, "pitch": 1.0},
+    {"name": "material/snow/step_02", "weight": 1, "volume": 0.42, "pitch": 1.0}
+  ] },
+  "material.land.wood": { "sounds": [
+    {"name": "material/wood/land_01", "weight": 1, "volume": 0.62, "pitch": 1.0},
+    {"name": "material/wood/land_02", "weight": 1, "volume": 0.62, "pitch": 1.0}
+  ] },
+  "material.land.stone": { "sounds": [
+    {"name": "material/stone/land_01", "weight": 1, "volume": 0.62, "pitch": 1.0},
+    {"name": "material/stone/land_02", "weight": 1, "volume": 0.62, "pitch": 1.0}
+  ] },
+  "material.land.earth": { "sounds": [
+    {"name": "material/earth/land_01", "weight": 1, "volume": 0.62, "pitch": 1.0},
+    {"name": "material/earth/land_02", "weight": 1, "volume": 0.62, "pitch": 1.0}
+  ] },
+  "material.land.snow": { "sounds": [
+    {"name": "material/snow/land_01", "weight": 1, "volume": 0.62, "pitch": 1.0},
+    {"name": "material/snow/land_02", "weight": 1, "volume": 0.62, "pitch": 1.0}
+  ] },
+  "material.hit.wood": { "sounds": [
+    {"name": "material/wood/hit_01", "weight": 1, "volume": 0.3, "pitch": 1.0},
+    {"name": "material/wood/hit_02", "weight": 1, "volume": 0.3, "pitch": 1.0}
+  ] },
+  "material.hit.stone": { "sounds": [
+    {"name": "material/stone/hit_01", "weight": 1, "volume": 0.3, "pitch": 1.0},
+    {"name": "material/stone/hit_02", "weight": 1, "volume": 0.3, "pitch": 1.0}
+  ] },
+  "material.hit.earth": { "sounds": [
+    {"name": "material/earth/hit_01", "weight": 1, "volume": 0.3, "pitch": 1.0},
+    {"name": "material/earth/hit_02", "weight": 1, "volume": 0.3, "pitch": 1.0}
+  ] },
+  "material.hit.snow": { "sounds": [
+    {"name": "material/snow/hit_01", "weight": 1, "volume": 0.3, "pitch": 1.0},
+    {"name": "material/snow/hit_02", "weight": 1, "volume": 0.3, "pitch": 1.0}
+  ] },
+  "material.break.wood": { "sounds": [
+    {"name": "material/wood/break_01", "weight": 1, "volume": 0.68, "pitch": 1.0},
+    {"name": "material/wood/break_02", "weight": 1, "volume": 0.68, "pitch": 1.0}
+  ] },
+  "material.break.stone": { "sounds": [
+    {"name": "material/stone/break_01", "weight": 1, "volume": 0.68, "pitch": 1.0},
+    {"name": "material/stone/break_02", "weight": 1, "volume": 0.68, "pitch": 1.0}
+  ] },
+  "material.break.earth": { "sounds": [
+    {"name": "material/earth/break_01", "weight": 1, "volume": 0.68, "pitch": 1.0},
+    {"name": "material/earth/break_02", "weight": 1, "volume": 0.68, "pitch": 1.0}
+  ] },
+  "material.break.snow": { "sounds": [
+    {"name": "material/snow/break_01", "weight": 1, "volume": 0.68, "pitch": 1.0},
+    {"name": "material/snow/break_02", "weight": 1, "volume": 0.68, "pitch": 1.0}
+  ] },
+  "material.place.wood": { "sounds": [
+    {"name": "material/wood/place_01", "weight": 1, "volume": 0.53, "pitch": 1.0},
+    {"name": "material/wood/place_02", "weight": 1, "volume": 0.53, "pitch": 1.0}
+  ] },
+  "material.place.stone": { "sounds": [
+    {"name": "material/stone/place_01", "weight": 1, "volume": 0.53, "pitch": 1.0},
+    {"name": "material/stone/place_02", "weight": 1, "volume": 0.53, "pitch": 1.0}
+  ] },
+  "material.place.earth": { "sounds": [
+    {"name": "material/earth/place_01", "weight": 1, "volume": 0.53, "pitch": 1.0},
+    {"name": "material/earth/place_02", "weight": 1, "volume": 0.53, "pitch": 1.0}
+  ] },
+  "material.place.snow": { "sounds": [
+    {"name": "material/snow/place_01", "weight": 1, "volume": 0.53, "pitch": 1.0},
+    {"name": "material/snow/place_02", "weight": 1, "volume": 0.53, "pitch": 1.0}
+  ] }
 }

@@ -19,6 +19,14 @@ use crate::{
     CameraMode, HotbarSelection, LocalPlayer, Look, PhysicsPos, Player,
 };
 
+/// A local player's confirmed edit, whether committed here or acknowledged by the server.
+/// Keep the actual material even if the chunk delta has already replaced it with water or air.
+#[derive(Clone, Copy, Debug, Eq, Event, PartialEq)]
+pub enum BlockCommitted {
+    Break { cell: IVec3, state: BlockId },
+    Place { cell: IVec3, state: BlockId },
+}
+
 /// Player intent awaiting reliable delivery to the authoritative world.
 #[derive(Message, Clone, Copy, Debug)]
 pub enum RemoteBlockAction {
@@ -288,6 +296,11 @@ impl Target {
         match world.place_if(placement, |cell, state| view.accepts(cell, state))
         {
             Ok(true) => {
+                // A placement gesture can also mean use. Only a real edit is a placement.
+                commands.trigger(BlockCommitted::Place {
+                    cell: placement.cell,
+                    state: placement.state,
+                });
                 let slot = Inventory::hand_slot(hand, &held.selection);
                 let removed = held.inventory.slots.take_one(slot);
                 debug_assert_eq!(removed, Some(item));

@@ -228,3 +228,55 @@ fn listener_pans_to_the_visible_side() {
         }
     }
 }
+
+/// Pending and attached voices share one linear mix; only the sink includes GlobalVolume.
+#[test]
+fn live_mix_keeps_each_bus_and_voice_across_mute() {
+    use bevy::audio::{AudioSinkPlayback, Volume};
+
+    let (mut app, clip) = setup();
+    app.insert_resource(GlobalVolume::new(Volume::Linear(0.5)));
+    let voices =
+        [SoundBus::Ambient, SoundBus::Effects, SoundBus::Music].map(|bus| {
+            let request = SoundRequest::builder()
+                .source(clip.clone())
+                .bus(bus)
+                .looping(true)
+                .volume(0.8)
+                .build();
+            play(&mut app, request).unwrap().entity()
+        });
+    let world = app.world_mut();
+    for (attached, master) in
+        [(false, 0.5), (true, 0.5), (true, 0.), (true, 0.5)]
+    {
+        for entity in voices {
+            if attached && world.get::<AudioSink>(entity).is_none() {
+                // A real Rodio player exposes the sink gain without opening a system device.
+                world
+                    .entity_mut(entity)
+                    .insert(AudioSink::new(rodio::Player::new().0));
+            }
+        }
+        world.insert_resource(
+            SoundMix::builder()
+                .master(master)
+                .ambient(0.4)
+                .effects(0.6)
+                .music(0.25)
+                .build(),
+        );
+        world.run_schedule(PostUpdate);
+        for (entity, group) in voices.into_iter().zip([0.4, 0.6, 0.25]) {
+            let expected = master * group * 0.8;
+            let pending = world.get::<PlaybackSettings>(entity).unwrap();
+            assert!((pending.volume.to_linear() - expected).abs() < 1e-6);
+            if attached {
+                let sink = world.get::<AudioSink>(entity).unwrap();
+                assert!(
+                    (sink.volume().to_linear() - expected * 0.5).abs() < 1e-6
+                );
+            }
+        }
+    }
+}

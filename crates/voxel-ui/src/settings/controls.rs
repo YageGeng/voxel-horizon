@@ -23,6 +23,14 @@ pub(super) enum SettingControl {
     ShaderScreen,
     Language,
     Font,
+    /// Audio has its own page to leave room for hosting controls on short screens.
+    AudioScreen,
+    MasterVolume,
+    AmbientVolume,
+    EffectsVolume,
+    MusicVolume,
+    MuteAll,
+    AudioBack,
     /// Opens the player model screen.
     AvatarScreen,
     Done,
@@ -47,7 +55,12 @@ impl SettingControl {
         ),
         (
             "settings.section.interface",
-            &[Self::Language, Self::Font, Self::AvatarScreen],
+            &[
+                Self::Language,
+                Self::Font,
+                Self::AudioScreen,
+                Self::AvatarScreen,
+            ],
         ),
     ];
 
@@ -63,6 +76,13 @@ impl SettingControl {
             Self::ShaderScreen => "settings.shader.screen",
             Self::Language => "settings.language",
             Self::Font => "settings.font",
+            Self::AudioScreen => "settings.audio.screen",
+            Self::MasterVolume => "settings.audio.master",
+            Self::AmbientVolume => "settings.audio.ambient",
+            Self::EffectsVolume => "settings.audio.effects",
+            Self::MusicVolume => "settings.audio.music",
+            Self::MuteAll => "settings.audio.muted",
+            Self::AudioBack => "settings.audio.back",
             Self::AvatarScreen => "settings.avatar",
             Self::Done => "settings.done",
             Self::Leave => "settings.leave",
@@ -84,6 +104,11 @@ impl SettingControl {
             Self::FrameLimit => {
                 Some((*fps.start() as f32, (*fps.end() + 10) as f32, 10.))
             },
+            // The UI uses integer percentages; the saved mix keeps linear gain.
+            Self::MasterVolume
+            | Self::AmbientVolume
+            | Self::EffectsVolume
+            | Self::MusicVolume => Some((0., 100., 1.)),
             _ => None,
         }
     }
@@ -93,8 +118,18 @@ impl SettingControl {
         match (self, self.range()) {
             (Self::Fov, _) => settings.fov,
             (Self::RenderDistance, _) => settings.render_distance as f32,
-            (_, Some((_, unlimited, _))) if settings.max_fps == 0 => unlimited,
-            _ => settings.max_fps as f32,
+            // Only the frame cap has a sentinel. It must never move a volume slider.
+            (Self::FrameLimit, Some((_, unlimited, _)))
+                if settings.max_fps == 0 =>
+            {
+                unlimited
+            },
+            (Self::FrameLimit, _) => settings.max_fps as f32,
+            (Self::MasterVolume, _) => (settings.audio.master * 100.).round(),
+            (Self::AmbientVolume, _) => (settings.audio.ambient * 100.).round(),
+            (Self::EffectsVolume, _) => (settings.audio.effects * 100.).round(),
+            (Self::MusicVolume, _) => (settings.audio.music * 100.).round(),
+            _ => 0.,
         }
     }
 
@@ -126,16 +161,17 @@ impl SettingControl {
                 start..=end,
                 step,
             ),
-            (Self::Vsync | Self::Shaders, None) => {
+            (Self::Vsync | Self::Shaders | Self::MuteAll, None) => {
                 Skin::switch(commands, (self, name))
             },
             (Self::ShaderPreset, None) => {
                 Skin::cycle(commands, (self, name), ValueLabel(self))
             },
-            (Self::ShaderScreen | Self::AvatarScreen, None) => {
-                self.open(commands, name)
-            },
-            (Self::Done, None) => {
+            (
+                Self::ShaderScreen | Self::AvatarScreen | Self::AudioScreen,
+                None,
+            ) => self.open(commands, name),
+            (Self::Done | Self::AudioBack, None) => {
                 Skin::button(commands, self.key()).insert((self, name)).id()
             },
             (Self::Leave, None) => {
@@ -157,10 +193,10 @@ impl SettingControl {
                 Skin::Field,
                 Skin::field(),
                 children![(
-                    LocalizedText(if self == Self::AvatarScreen {
-                        "settings.avatar.open"
-                    } else {
-                        "settings.shader.open"
+                    LocalizedText(match self {
+                        Self::AvatarScreen => "settings.avatar.open",
+                        Self::AudioScreen => "settings.audio.open",
+                        _ => "settings.shader.open",
                     }),
                     TextFont::from_font_size(14.),
                     TextColor(TEXT_BRIGHT),

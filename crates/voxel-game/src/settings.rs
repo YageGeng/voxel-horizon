@@ -1,11 +1,11 @@
-//! The player's saved preferences: loaded at launch, applied to the window, frame pacing and
-//! shader options, and written back after changes.
+//! Local preferences applied to the window, audio, frame pacing, shaders and streaming.
 
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::settings::{SaveSettingsDeferred, SaveSettingsSync, SettingsPlugin};
 use bevy::window::{PresentMode, PrimaryWindow};
+use voxel_audio::{MixVoices, SoundMix};
 use voxel_render::{AutoProfile, ShaderOptions};
 use voxel_ui::GameSettings;
 use voxel_world::StreamingConfig;
@@ -18,6 +18,7 @@ use voxel_world::StreamingConfig;
 pub struct SavedSettings;
 
 impl Plugin for SavedSettings {
+    /// Load local preferences once and apply changes before the corresponding consumers.
     fn build(&self, app: &mut App) {
         // Loading happens while the plugin builds, after the player plugin registered the type.
         app.add_plugins(SettingsPlugin::new(Self::APP_NAME));
@@ -32,6 +33,13 @@ impl Plugin for SavedSettings {
             )
                 .run_if(resource_changed::<GameSettings>),
         )
+        // Only the production preferences plugin owns the mix. Examples keep manual faders.
+        .add_systems(
+            PostUpdate,
+            Self::apply_audio
+                .before(MixVoices)
+                .run_if(resource_changed::<GameSettings>),
+        )
         .add_systems(Last, (Self::save_on_exit, FrameLimiter::wait).chain());
     }
 }
@@ -39,6 +47,24 @@ impl Plugin for SavedSettings {
 impl SavedSettings {
     /// Directory name of the settings file.
     const APP_NAME: &str = "voxel-horizon";
+
+    /// Gate the master without rewriting saved faders or restarting active loops.
+    pub(super) fn apply_audio(
+        settings: Res<'_, GameSettings>,
+        mix: Option<ResMut<'_, SoundMix>>,
+    ) {
+        if let Some(mut mix) = mix {
+            let audio = settings.audio;
+            mix.set_if_neq(
+                SoundMix::builder()
+                    .master(if audio.muted { 0. } else { audio.master })
+                    .ambient(audio.ambient)
+                    .effects(audio.effects)
+                    .music(audio.music)
+                    .build(),
+            );
+        }
+    }
 
     /// Presents with or without waiting for the display refresh, as chosen.
     fn apply_vsync(

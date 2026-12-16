@@ -33,6 +33,7 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
 - **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
 - **Spatial water sounds** change with the depth and slope of a stream. A waterfall's low roar comes from where the water lands. Turn your head or walk along a river to hear its direction change. Going underwater or taking shelter muffles the sound. Still lakes and oceans stay quiet.
+- **Material sounds** distinguish wood, stone, earth and snow underfoot. You can hear your own and nearby players’ footsteps and landings. Mining makes light taps as you work. Only your own confirmed breaks and placements play completion sounds, with the server confirming edits in both single-player and multiplayer.
 - **Distant LOD and distant weather**: terrain beyond the editable chunk radius uses 256-block slices. Near full chunks it samples the surface every 2 blocks and gradually switches to every 4 blocks farther out. Distant crowns reuse the near trees' species, roots and heights but simplify to a few voxels, blending into full chunks through fog. The server sends clients an 11×11 window of weather cells with current values, next-step forecasts and lightning; distant clouds, cloud shadows, fog and rain curtains sample by world position and time, while nearby precipitation still checks each column's roof height.
 - **Player builds visible from afar**: new solid blocks and light emitters above the original surface or water in edited chunks are replicated as sparse landmark summaries (one occupancy/light mask per 2×2×2 cell). They update on edits, demolition, leaving range and reconnect, but are display-only: no collision, interaction or real light, and no underground structures, dug-out terrain or gaps from felled natural trees.
 - **Shared multiplayer building**: single-player launches an independent authoritative server in the same process, and the two sides communicate only through `voxel-protocol` messages. The same logic powers “Open to LAN” and the standalone `voxel-server`. Up to 16 players by default; movement, mining/placing, containers and furnaces, drops, day/night, weather, landmarks, player models and actions are synchronized.
@@ -126,7 +127,7 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Place / interact | Right mouse button (place a block, or open a chest, furnace or crafting table) |
 | Select hotbar slot | `1`–`9` |
 | Inventory / close UI | `E` / `Esc` |
-| Open settings / close | `Esc` |
+| Open settings / go back one page / return to play | `Esc` |
 | Drop one / whole stack | `Q` / `Ctrl+Q` |
 | Swap main hand and off hand | `F` (in gameplay swaps the selected hotbar slot with the off hand; in a menu swaps the hovered slot) |
 | Quick-transfer items | `Shift` + click in a menu |
@@ -138,6 +139,8 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Cycle triangle debug view | `F6` |
 
 `Esc` opens settings for language, font, field of view, frame cap, VSync, render distance (4–16 chunks), shader presets/custom options, player model, and **Open to LAN** in an integrated single-player world.
+
+Under **Settings → Audio → Adjust…**, change master volume, ambience, sound effects and music in 1% steps. Changes take effect immediately. Lower ambience to soften wind, rain, thunder and running water while keeping footsteps and mining audible. **Mute all** keeps the four levels and lets loops continue silently. The `[game.audio]` section of the local `settings.toml` applies to every world. The music slider controls an existing track. Entering a world does not start one automatically.
 
 ## Progression
 

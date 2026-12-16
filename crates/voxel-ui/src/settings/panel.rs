@@ -89,6 +89,13 @@ impl SettingsView<'_> {
                 self.text("settings.frame_limit.unlimited")
             },
             SettingControl::FrameLimit => settings.max_fps.to_string(),
+            // Show the same rounded percentage as the thumb without quantizing the file.
+            SettingControl::MasterVolume
+            | SettingControl::AmbientVolume
+            | SettingControl::EffectsVolume
+            | SettingControl::MusicVolume => {
+                format!("{:.0}%", control.slider_value(settings))
+            },
             SettingControl::Language
                 if self.translations.offers(&settings.language) =>
             {
@@ -107,6 +114,9 @@ impl SettingsView<'_> {
             SettingControl::Vsync
             | SettingControl::Shaders
             | SettingControl::ShaderScreen
+            | SettingControl::AudioScreen
+            | SettingControl::AudioBack
+            | SettingControl::MuteAll
             | SettingControl::AvatarScreen
             | SettingControl::Done
             | SettingControl::Leave => String::new(),
@@ -189,11 +199,20 @@ impl SettingsPanel {
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
+                    // Leave room for the hint to wrap beside longer translated actions.
+                    column_gap: px(10),
                     ..default()
                 },
                 ChildOf(screen.panel),
                 children![(
                     LocalizedText("settings.hint"),
+                    Node {
+                        // Allocate all space left by the actions, not just the longest word.
+                        flex_basis: px(0),
+                        flex_grow: 1.,
+                        min_width: px(0),
+                        ..default()
+                    },
                     TextFont::from_font_size(13.),
                     TextColor(TEXT_DIM),
                 )],
@@ -202,6 +221,8 @@ impl SettingsPanel {
         let buttons = commands
             .spawn((
                 Node {
+                    // An integrated host also has Open to LAN. Keep Done inside the panel.
+                    flex_shrink: 0.,
                     column_gap: px(10),
                     ..default()
                 },
@@ -231,6 +252,51 @@ impl SettingsPanel {
             let button = control.spawn(commands);
             commands.entity(buttons).add_child(button);
         }
+        screen.overlay
+    }
+
+    /// Builds the audio subpage using the same columns and skins as the main settings.
+    pub fn audio(commands: &mut Commands<'_, '_>) -> Entity {
+        let screen = GlassScreen::spawn(
+            commands,
+            "Audio settings screen",
+            "settings.audio.screen",
+            px(620),
+        );
+        // Space adjacent tracks apart so their thumbs stay easy to target on a short screen.
+        let rows = commands
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(8),
+                    ..default()
+                },
+                ChildOf(screen.panel),
+            ))
+            .id();
+        for control in [
+            SettingControl::MasterVolume,
+            SettingControl::AmbientVolume,
+            SettingControl::EffectsVolume,
+            SettingControl::MusicVolume,
+            SettingControl::MuteAll,
+        ] {
+            Self::row(commands, rows, control);
+        }
+        let back = SettingControl::AudioBack.spawn(commands);
+        commands
+            .spawn((
+                Node {
+                    justify_content: JustifyContent::FlexEnd,
+                    border: UiRect::top(px(1)),
+                    margin: UiRect::top(px(8)),
+                    padding: UiRect::top(px(12)),
+                    ..default()
+                },
+                BorderColor::all(DIVIDER),
+                ChildOf(screen.panel),
+            ))
+            .add_child(back);
         screen.overlay
     }
 
@@ -295,6 +361,16 @@ impl SettingsPanel {
             return;
         };
         match control {
+            // Muting changes only the effective master, leaving all four sliders editable.
+            SettingControl::MuteAll => {
+                settings.audio.muted = !settings.audio.muted
+            },
+            SettingControl::AudioScreen => {
+                lists.commands.trigger(SettingsPage::Audio)
+            },
+            SettingControl::AudioBack => {
+                lists.commands.trigger(SettingsPage::Main)
+            },
             SettingControl::Vsync => {
                 settings.vsync = !settings.vsync;
                 tracing::info!("settings: vsync {}", settings.vsync);
@@ -322,6 +398,10 @@ impl SettingsPanel {
                 lists.commands.set_state(GameState::Title);
             },
             SettingControl::Fov
+            | SettingControl::MasterVolume
+            | SettingControl::AmbientVolume
+            | SettingControl::EffectsVolume
+            | SettingControl::MusicVolume
             | SettingControl::RenderDistance
             | SettingControl::FrameLimit
             | SettingControl::ShaderPreset => {},
@@ -360,22 +440,43 @@ impl SettingsPanel {
         controls: Query<'_, '_, &SettingControl>,
         mut settings: ResMut<'_, GameSettings>,
     ) {
-        match controls.get(event.source) {
-            Ok(SettingControl::Fov) => settings.fov = event.value,
-            Ok(SettingControl::RenderDistance) => {
-                settings.render_distance = event.value.round() as i32;
+        let Ok(&control) = controls.get(event.source) else {
+            return;
+        };
+        // A non-finite input cannot be represented by a slider or a saved gain.
+        if !event.value.is_finite() {
+            return;
+        }
+        // Only the selected field participates in change detection. Repeated
+        // events within a step must not restart the save timer or log every drag.
+        let mut level = match control {
+            SettingControl::MasterVolume => {
+                settings.map_unchanged(|s| &mut s.audio.master)
             },
-            Ok(SettingControl::FrameLimit) => {
+            SettingControl::AmbientVolume => {
+                settings.map_unchanged(|s| &mut s.audio.ambient)
+            },
+            SettingControl::EffectsVolume => {
+                settings.map_unchanged(|s| &mut s.audio.effects)
+            },
+            SettingControl::MusicVolume => {
+                settings.map_unchanged(|s| &mut s.audio.music)
+            },
+            SettingControl::Fov => {
+                settings.fov = event.value;
+                return;
+            },
+            SettingControl::RenderDistance => {
+                settings.render_distance = event.value.round() as i32;
+                return;
+            },
+            SettingControl::FrameLimit => {
                 settings.max_fps = SettingControl::frame_cap(event.value);
+                return;
             },
             _ => return,
-        }
-        tracing::debug!(
-            "settings: field of view {}, render distance {}, frame cap {}",
-            settings.fov,
-            settings.render_distance,
-            settings.max_fps
-        );
+        };
+        level.set_if_neq(event.value.round().clamp(0., 100.) / 100.);
     }
 
     /// Shows current values on the sliders and switches, on whichever screen they appear:
@@ -399,6 +500,9 @@ impl SettingsPanel {
         }
         for (control, mut skin) in &mut switches {
             match control {
+                SettingControl::MuteAll => {
+                    skin.set_if_neq(Skin::Switch(settings.audio.muted));
+                },
                 SettingControl::Vsync => {
                     skin.set_if_neq(Skin::Switch(settings.vsync));
                 },

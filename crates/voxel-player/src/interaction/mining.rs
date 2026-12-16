@@ -129,6 +129,11 @@ impl MinedBlock {
                 if registry.block(kind).hardness != Hardness::ZERO {
                     held.wear_tool();
                 }
+                // A confirmed removal is independent of both drops and optional debris.
+                commands.trigger(super::BlockCommitted::Break {
+                    state,
+                    cell: hit.cell,
+                });
                 commands.trigger(MiningDebris::Break {
                     // Debris belongs to the removed plant even though the host is still water.
                     state,

@@ -1,5 +1,5 @@
 //! Player preferences and the interface text they shape: language, font, field of view and
-//! shader options.
+//! shader options, plus the local audio mix.
 
 mod controls;
 mod options;
@@ -49,6 +49,9 @@ pub struct GameSettings {
     /// Shader preset and options.
     #[builder(default)]
     pub shaders: ShaderSettings,
+    /// Linear levels stay independent of mute so toggling it never loses a setting.
+    #[builder(default)]
+    pub audio: AudioSettings,
     /// Locale code such as `zh_cn`; a code the content pack does not offer follows the system.
     #[builder(default)]
     pub language: String,
@@ -58,6 +61,29 @@ pub struct GameSettings {
     /// The player model and its options.
     #[builder(default)]
     pub avatar: AvatarSettings,
+}
+
+/// Local preferences stored under `[game.audio]`, also usable without an audio backend.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, TypedBuilder)]
+#[reflect(Default)]
+pub struct AudioSettings {
+    #[builder(default = 1.)]
+    pub master: f32,
+    #[builder(default = 1.)]
+    pub ambient: f32,
+    #[builder(default = 1.)]
+    pub effects: f32,
+    #[builder(default = 1.)]
+    pub music: f32,
+    #[builder(default)]
+    pub muted: bool,
+}
+
+impl Default for AudioSettings {
+    /// Keep the original unity gain when older files omit any or all channels.
+    fn default() -> Self {
+        Self::builder().build()
+    }
 }
 
 /// The player model saved under `[game.avatar]`. Field names are part of the file format.
@@ -144,6 +170,20 @@ impl GameSettings {
         }
         // Options are only read back while custom; a fixed preset overwrites them anyway.
         self.shaders.options.repair();
+        // Match the mixer's non-finite fallback while preserving hand-edited fractions.
+        let audio = &mut self.audio;
+        for gain in [
+            &mut audio.master,
+            &mut audio.ambient,
+            &mut audio.effects,
+            &mut audio.music,
+        ] {
+            *gain = if gain.is_finite() {
+                gain.clamp(0., 1.)
+            } else {
+                0.
+            };
+        }
     }
 
     /// Shortest time between frames, or `None` without a cap.
