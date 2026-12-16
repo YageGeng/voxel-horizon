@@ -1,6 +1,6 @@
 # Voxel Horizon 多人游戏定稿设计规格书（Master Spec）
 
-> 部分现行。多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。协议 18、权威放置和覆盖增量见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。
+> 部分现行。多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。权威放置和覆盖增量见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。协议 19 和私有入包事件见[拾取回执](2026-12-15-pickup-receipts-design.md)。
 
 > 基于两份独立调研（Antigravity + Codex `gpt-6.2-astra` High）与已确认的产品决策整理，作为 M0–M4 实施的唯一权威基准。
 

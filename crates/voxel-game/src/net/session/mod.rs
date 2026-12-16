@@ -171,6 +171,8 @@ impl NetSession {
                 self.menu_event(world, control)?
             },
             ControlS2C::InventorySync { .. }
+            // A receipt belongs to the admitted connection, independent of drop visibility.
+            | ControlS2C::PickupReceipt { .. }
             | ControlS2C::DropSpawned { .. }
             | ControlS2C::DropUpdated { .. }
             | ControlS2C::DropDespawned { .. }
@@ -274,6 +276,12 @@ impl NetSession {
         }
         // ChunkMap::leave owns terrain and landmark teardown, including a
         // cancelled or failed handshake that already received Welcome.
+        // Drop map jobs and history here too, even if the HUD was never spawned.
+        if let Some(mut map) =
+            world.get_resource_mut::<voxel_player::ExploredMap>()
+        {
+            map.clear();
+        }
         world.remove_resource::<Forecast>();
         world.remove_resource::<RemoteWorld>();
         world.remove_resource::<RemoteSpawn>();

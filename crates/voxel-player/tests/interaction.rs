@@ -852,9 +852,18 @@ fn partially_collected_stack_keeps_the_remainder() {
     )
     .unwrap();
     let id = drop.spawn(&mut app.world_mut().commands());
+    // A partial transfer and repeated retries against a full bag display only the fitted amount.
+    let mut received = Vec::new();
     for _ in 0..90 {
         app.update();
+        received.extend(
+            app.world_mut()
+                .resource_mut::<Messages<voxel_player::Pickup>>()
+                .drain()
+                .map(|p| p.count),
+        );
     }
+    assert_eq!(received, [1]);
     assert_eq!(common::inventory(&app).stack(0).unwrap().count, 64);
     assert_eq!(
         app.world()
@@ -869,7 +878,14 @@ fn partially_collected_stack_keeps_the_remainder() {
     }
     for _ in 0..40 {
         app.update();
+        received.extend(
+            app.world_mut()
+                .resource_mut::<Messages<voxel_player::Pickup>>()
+                .drain()
+                .map(|p| p.count),
+        );
     }
+    assert_eq!(received, [1, 7]);
     assert!(app.world().get::<voxel_world::DroppedItem>(id).is_none());
     assert_eq!(common::inventory(&app).stack(0).unwrap().count, 64);
 }

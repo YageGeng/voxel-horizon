@@ -608,6 +608,9 @@ fn thrown_stack_crosses_clients() {
             && g.b.drop_center().is_none()
     });
     assert_eq!(g.a.count(), 1);
+    // A moving drop disappears for both peers. Only the actual collector sees its receipt.
+    assert!(g.a.wire.lock().unwrap().pickups.is_empty());
+    assert_eq!(g.b.wire.lock().unwrap().pickups, [1]);
 }
 
 impl Peer {
@@ -684,6 +687,10 @@ fn simultaneous_chest_transfers_conserve_the_item() {
         .flat_map(|p| p.inventory.as_ref().iter().flatten())
         .collect();
     assert!(matches!(owners.as_slice(),[s] if s.item==coal && s.count==1));
+    // A chest quick move changes ownership without picking anything up from the ground.
+    for peer in [game.a, game.b] {
+        assert!(peer.wire.lock().unwrap().pickups.is_empty());
+    }
 }
 
 /// A table uses all nine private cells and returns its inputs when the owner walks away.

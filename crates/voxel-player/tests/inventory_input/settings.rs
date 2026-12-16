@@ -319,3 +319,87 @@ fn audio_sliders_and_mute_survive_navigation() {
         (false, CursorGrabMode::Locked)
     );
 }
+
+/// The same toast relocalizes in place, fades on real time and expires under an open menu.
+#[test]
+fn pickup_rows_follow_language_mode_and_real_time() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    use voxel_player::{CameraMode, ItemStack, Pickup};
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
+    let item = common::item(&app, "oak_wood");
+    app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
+    let root = named(&mut app, "Pickup receipts").unwrap();
+    let pickup = Pickup::from((ItemStack::new(item, 1), 150));
+    app.world_mut().write_message(pickup);
+    app.update();
+    app.world_mut().write_message(pickup);
+    app.update();
+    let world = app.world_mut();
+    let mut labels = world.query::<(Entity, &Name, &Text)>();
+    let (entity, _, _) = labels
+        .iter(world)
+        .find(|(_, name, text)| {
+            name.as_str() == "Pickup text" && text.0 == "+300 橡树带皮木"
+        })
+        .unwrap();
+    assert_eq!(
+        labels
+            .iter(world)
+            .filter(|(_, name, _)| name.as_str() == "Pickup text")
+            .count(),
+        4
+    );
+    // Dragging an audio slider should not repaint a perfectly steady receipt.
+    let painted = world
+        .entity(entity)
+        .get_ref::<TextColor>()
+        .unwrap()
+        .last_changed();
+    // Keep preference-only frames at one instant so the fade test has a fixed origin.
+    world.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    world.resource_mut::<GameSettings>().audio.effects = 0.5;
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .entity(entity)
+            .get_ref::<TextColor>()
+            .unwrap()
+            .last_changed(),
+        painted
+    );
+    world.resource_mut::<GameSettings>().language = "en_us".into();
+    world.insert_resource(CameraMode::Spectator);
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Hidden)
+    );
+    assert_eq!(app.world().get::<Text>(entity).unwrap().0, "+300 Oak Wood");
+    app.insert_resource(CameraMode::Player);
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(2500),
+    ));
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Inherited)
+    );
+    let alpha = app.world().get::<TextColor>(entity).unwrap().0.alpha();
+    assert!((alpha - 0.5).abs() < 0.01, "{alpha}");
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(100),
+    ));
+    tap(&mut app, KeyCode::KeyE);
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Hidden)
+    );
+    tap(&mut app, KeyCode::KeyE);
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Hidden)
+    );
+}

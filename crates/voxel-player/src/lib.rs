@@ -29,12 +29,12 @@ pub use components::{
 use debug_hud::DebugHud;
 pub use hand::{Gesture, Hand, HandGesture, HandSwing};
 use hud::{CarriedPreview, FullNotice, InventoryHud, ItemTooltip};
-pub use hud::{HotbarSelection, InventorySlot};
+pub use hud::{ExploredMap, HotbarSelection, InventorySlot, MapProjection};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
 // Expose confirmed edits separately from requests and the current selection.
 pub use interaction::{BlockCommitted, RemoteBlockAction, Target, TargetHit};
-pub use inventory::Inventory;
+pub use inventory::{Inventory, Pickup};
 use menu::{InventoryInput, InventoryPointer};
 pub use menu::{
     InventoryMenu, MenuBlock, MenuControls, RemoteContainerAction,
@@ -77,11 +77,14 @@ impl Plugin for VoxelPlayerPlugin {
             .init_resource::<LocalIdentity>()
             .init_resource::<ViewToRestore>()
             .init_resource::<Target>()
-            .add_plugins(hud::PerspectiveHud)
+            // Only the network mirror can publish explored terrain to this HUD.
+            .add_plugins((hud::PerspectiveHud, hud::MinimapHud))
             .add_observer(MinedBlock::commit)
             .add_observer(save::SavedPlayer::save)
             .init_resource::<voxel_render::MiningCracks>()
             .add_message::<inventory::InventoryFull>()
+            // Standalone collection and authoritative delivery share one local HUD stream.
+            .add_message::<Pickup>()
             .init_resource::<InventoryMenu>()
             .init_resource::<hud::InventoryTint>()
             // Initialize storage idempotently for headless tests without VoxelWorldPlugin.
@@ -104,6 +107,13 @@ impl Plugin for VoxelPlayerPlugin {
                     .run_if(resource_exists::<voxel_assets::Items>)
                     .run_if(resource_exists::<voxel_assets::Blocks>)
                     .run_if(any_with_component::<LocalPlayer>),
+            )
+            .add_systems(
+                PostUpdate,
+                // The chosen font has to be shaped before the available name width is known.
+                hud::PickupCaption::fit
+                    .after(bevy::ui::UiSystems::PostLayout)
+                    .run_if(in_game.clone()),
             )
             .add_systems(
                 PostUpdate,
@@ -249,6 +259,8 @@ impl Plugin for VoxelPlayerPlugin {
                     CarriedPreview::refresh,
                     ItemTooltip::refresh.after(InventorySlot::refresh),
                     FullNotice::update,
+                    // Use the same biome sample as the hotbar on this frame.
+                    hud::PickupFeed::update.after(hud::InventoryTint::track),
                 )
                     .after(PlayerSet::Interact)
                     .run_if(in_game.clone()),

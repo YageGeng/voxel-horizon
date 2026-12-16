@@ -10,6 +10,47 @@ pub(super) struct Subscriptions {
 }
 
 impl Subscriptions {
+    /// Resolve shared columns and repair snapshots through the same ordered authority.
+    pub(super) fn current(&self, key: IVec2) -> Option<u64> {
+        self.active.get(&key).copied()
+    }
+
+    /// A partial column or an absent first-fragment biome tile cannot reveal terrain.
+    pub(super) fn installed(&self, world: &mut World, key: IVec2) {
+        let chunks = &world.resource::<ChunkMap>().0;
+        if let Some(subscription) = self.current(key)
+            && chunks.ready(key)
+            && chunks.biomes(key).is_some()
+            && let Some(mut map) = world.get_resource_mut::<ExploredMap>()
+        {
+            map.install(key, subscription);
+        }
+    }
+
+    /// Both immediate and delayed edits notify the map only after atomic mirror validation.
+    pub(super) fn commit_delta(
+        &self,
+        world: &mut World,
+        pos: ChunkPos,
+        delta: &ChunkDelta,
+    ) -> bool {
+        if !RemoteChunks(world).apply_delta(
+            pos,
+            ChunkRevision(delta.base_rev),
+            ChunkRevision(delta.new_rev),
+            &delta.edits,
+        ) {
+            return false;
+        }
+        let key = pos.0.xz();
+        if let Some(subscription) = self.current(key)
+            && let Some(mut map) = world.get_resource_mut::<ExploredMap>()
+        {
+            map.edit(key, subscription, &delta.edits);
+        }
+        true
+    }
+
     /// Read the lifetime on every independent wire path, including split baselines.
     fn identity(stream: &StreamS2C) -> Option<(ChunkEpoch, IVec2, u64)> {
         match stream {

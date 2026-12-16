@@ -1,6 +1,6 @@
 # 生存背包与九格快捷栏
 
-> 部分现行。36 格与九格快捷栏仍有效。掉落物拾取、跨群系预览和无数量变化时的图标刷新见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。
+> 部分现行。36 格与九格快捷栏仍有效。跨群系预览见[采集外观与放置朝向](2026-12-15-harvested-block-appearance-design.md)。地面拾取的数量与提示见[拾取回执](2026-12-15-pickup-receipts-design.md)。
 
 ## 玩家体验
 

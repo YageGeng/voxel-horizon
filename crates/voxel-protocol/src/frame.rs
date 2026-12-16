@@ -58,6 +58,28 @@ impl WireMessage for ControlS2C {
         {
             return Err(ProtocolError::InvalidChunk("invalid landmark"));
         }
+        // Each key needs at least one non-offhand slot. The negotiated registry
+        // tightens this upper bound on the client, before any line is displayed.
+        if let Self::PickupReceipt { entries, .. } = self {
+            const SLOTS: usize = voxel_inventory::OFFHAND;
+            if !(1..=SLOTS).contains(&entries.len()) {
+                return Err(ProtocolError::InvalidPickup);
+            }
+            let mut total = 0;
+            for (index, line) in entries.iter().enumerate() {
+                total += usize::from(line.count);
+                if line.item == 0
+                    || line.count == 0
+                    || total > SLOTS * usize::from(u8::MAX)
+                    // The small fixed limit makes an allocation-free scan sufficient.
+                    || entries.iter().take(index).any(|old| {
+                        (old.item, old.durability) == (line.item, line.durability)
+                    })
+                {
+                    return Err(ProtocolError::InvalidPickup);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -178,6 +200,8 @@ pub enum ProtocolError {
     FrameTooLarge,
     #[error("too many input frames")]
     InputBatchTooLarge,
+    #[error("invalid pickup receipt")]
+    InvalidPickup,
     #[error("frame length does not match its contents")]
     InvalidFrameLength,
     #[error("unsupported protocol version {0}")]

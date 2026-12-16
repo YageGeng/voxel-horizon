@@ -2,13 +2,14 @@
 
 use crate::{ServerPlayer, ServerTransport, sessions::ServerSessions};
 use bevy::{ecs::system::SystemParam, prelude::*};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use typed_builder::TypedBuilder;
 use voxel_chunk::ChunkPos;
 use voxel_inventory::PLAYER_INVENTORY_SLOTS;
 use voxel_net::{ConnectionId, EncodedDatagram, NetError, NetServer};
 use voxel_protocol::{
-    ControlS2C, DatagramS2C, DropPose, MAX_DATAGRAM_BYTES, NetEntityId, Tick,
+    ControlS2C, DatagramS2C, DropPose, MAX_DATAGRAM_BYTES, NetEntityId,
+    PickupLine, Tick, WireItemStack,
 };
 use voxel_world::DroppedItem;
 
@@ -47,6 +48,37 @@ impl NextNetEntityId {
     }
 }
 
+/// Reuse the recipient table across ticks, moving only completed lines into the FIFO.
+#[derive(Default)]
+pub(crate) struct PickupBatch(HashMap<(ConnectionId, Entity), Vec<PickupLine>>);
+
+impl PickupBatch {
+    /// Preserve first encounter order and the same component identity as stack merging.
+    fn record(
+        &mut self,
+        recipient: (ConnectionId, Entity),
+        stack: WireItemStack,
+        moved: u8,
+    ) {
+        let entries = self.0.entry(recipient).or_default();
+        if let Some(line) = entries.iter_mut().find(|line| {
+            (line.item, line.durability) == (stack.item, stack.durability)
+        }) {
+            // Nothing removes items during arbitration, so even all 36 slots fit in u16.
+            line.count = line
+                .count
+                .checked_add(u16::from(moved))
+                .expect("pickup exceeds storage");
+        } else {
+            entries.push(PickupLine {
+                item: stack.item,
+                durability: stack.durability,
+                count: u16::from(moved),
+            });
+        }
+    }
+}
+
 #[derive(SystemParam, TypedBuilder)]
 pub(crate) struct DropPickup<'w, 's> {
     sessions: ResMut<'w, ServerSessions>,
@@ -63,7 +95,7 @@ impl DropPickup<'_, '_> {
     pub(crate) fn resolve(
         mut ctx: DropPickup<'_, '_>,
         mut peers: Local<'_, Vec<(ConnectionId, Entity)>>,
-        mut changed: Local<'_, HashSet<(ConnectionId, Entity)>>,
+        mut collected: Local<'_, PickupBatch>,
     ) {
         if ctx.drops.is_empty() {
             return;
@@ -101,12 +133,13 @@ impl DropPickup<'_, '_> {
                 {
                     continue;
                 }
-                if drop.collect_within(
+                // Only this transfer knows how many items fit, even for a partial pickup.
+                let moved = drop.collect_within(
                     &mut player.inventory,
                     0..PLAYER_INVENTORY_SLOTS - 1,
-                ) > 0
-                {
-                    changed.insert((conn, anchor));
+                );
+                if moved > 0 {
+                    collected.record((conn, anchor), stack.into(), moved);
                     if drop.stack().count == 0 {
                         ctx.commands.entity(entity).despawn();
                     }
@@ -114,11 +147,18 @@ impl DropPickup<'_, '_> {
                 }
             }
         }
-        for (conn, anchor) in changed.drain() {
+        // Bind both reliable frames to the original session, never to observers of the drop.
+        let server_tick = Tick(ctx.sessions.tick);
+        for ((conn, anchor), entries) in collected.0.drain() {
             if let Some(peer) = ctx.sessions.peers.get_mut(&conn)
+                && peer.session.as_ref().is_some_and(|s| s.anchor == anchor)
                 && let Ok(player) = ctx.players.get(anchor)
             {
                 peer.controls.push_back(player.inventory_sync());
+                peer.controls.push_back(ControlS2C::PickupReceipt {
+                    server_tick,
+                    entries,
+                });
             }
         }
     }

@@ -29,7 +29,12 @@ impl Replica {
     }
 
     /// Send one baseline so a title join can be observed before its whole sky is available.
-    fn join(mut client: Client) -> Self {
+    fn join(client: Client) -> Self {
+        Self::with_radius(client, 1)
+    }
+
+    /// Negotiate a larger ring for tests that must observe real view demand beyond the spawn halo.
+    fn with_radius(mut client: Client, view_radius: u8) -> Self {
         let (mut server, endpoint) = local_pair(64);
         client
             .app
@@ -47,7 +52,7 @@ impl Replica {
                     day_time: 0,
                     advance_time: false,
                     spawn: [8., 8., 8.],
-                    view_radius: 1,
+                    view_radius,
                     server_tick: Tick(0),
                     chunk_epoch: ChunkEpoch(1),
                 },
@@ -1113,4 +1118,518 @@ fn landmark_replacements_obey_session_epoch_and_reconnect_cleanup() {
             .chunks()
             .is_empty()
     );
+}
+
+impl Replica {
+    /// Deliver a reliable event without running the next client poll yet.
+    fn receipt(&mut self, tick: u64, entries: Vec<PickupLine>) {
+        self.server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::PickupReceipt {
+                    server_tick: Tick(tick),
+                    entries,
+                },
+            )
+            .expect("structurally valid receipt");
+    }
+
+    /// Drain exactly the display messages available without a renderer or icon registry.
+    fn pickups(&mut self) -> Vec<voxel_player::Pickup> {
+        self.client
+            .app
+            .world_mut()
+            .resource_mut::<Messages<voxel_player::Pickup>>()
+            .drain()
+            .collect()
+    }
+}
+
+/// Snapshots can overwrite inventory but cannot swallow receipts, even behind faster datagrams.
+#[test]
+fn pickup_delivery_uses_its_own_tick_and_never_changes_inventory() {
+    let mut replica = Replica::new();
+    let item = replica
+        .client
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"horizon:oak_wood".parse().unwrap())
+        .unwrap();
+    replica.correct(100, Vec3::splat(8.), Vec3::ZERO);
+    for (tick, count) in [(3, 256), (3, 1), (2, 2), (4, 7)] {
+        replica
+            .server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::InventorySync {
+                    hotbar: 0,
+                    slots: vec![(
+                        0,
+                        voxel_inventory::ItemStack::new(item, tick as u8)
+                            .into(),
+                    )],
+                    carried: None,
+                },
+            )
+            .unwrap();
+        replica.receipt(
+            tick,
+            vec![PickupLine {
+                item: item.id(),
+                count,
+                durability: None,
+            }],
+        );
+    }
+    replica.client.app.update();
+    assert_eq!(
+        replica
+            .pickups()
+            .iter()
+            .map(|p| p.count)
+            .collect::<Vec<_>>(),
+        [256, 7]
+    );
+    let world = replica.client.app.world_mut();
+    let bag = world
+        .query_filtered::<&voxel_player::Inventory, With<LocalPlayer>>()
+        .single(world)
+        .unwrap();
+    assert_eq!(bag.stack(0), Some(voxel_inventory::ItemStack::new(item, 4)));
+    assert_eq!(bag.stack(1), None);
+}
+
+/// Slot counts and damage semantics depend on the negotiated registry, not just the wire schema.
+#[test]
+fn pickup_invalid_components_reject_whole_receipt() {
+    for case in 0..5 {
+        let mut replica = Replica::new();
+        let items = &replica
+            .client
+            .app
+            .world()
+            .resource::<voxel_assets::Items>()
+            .0;
+        let [tool, log, coal] =
+            ["iron_pickaxe", "oak_log", "coal"].map(|name| {
+                items
+                    .by_name(&format!("horizon:{name}").parse().unwrap())
+                    .unwrap()
+            });
+        let (item, durability, count) = match case {
+            0 => (tool.id(), None, 1),
+            1 => (tool.id(), tool.max_damage(), 1),
+            2 => (log.id(), Some(0), 1),
+            3 => (u16::MAX, None, 1),
+            _ => (tool.id(), Some(0), 36),
+        };
+        replica.receipt(
+            1,
+            vec![
+                PickupLine {
+                    item: coal.id(),
+                    count: 1,
+                    durability: None,
+                },
+                PickupLine {
+                    item,
+                    count,
+                    durability,
+                },
+            ],
+        );
+        replica.client.app.update();
+        assert!(replica.pickups().is_empty());
+        assert!(
+            replica
+                .client
+                .app
+                .world()
+                .resource::<voxel_ui::MultiplayerMenu>()
+                .notice
+                .as_deref()
+                .is_some_and(
+                    |reason| reason.contains("invalid replicated stack")
+                )
+        );
+    }
+}
+
+/// A partial join has no player yet. Retain only recent keys and reset the watermark on cancel.
+#[test]
+fn pickup_loading_queue_is_bounded_expires_and_resets() {
+    let mut client = Client::new();
+    client
+        .app
+        .insert_resource(voxel_ui::ConnectionStatus::Server(
+            ([127, 0, 0, 1], 25565).into(),
+        ));
+    let mut replica = Replica::join(client);
+    let tool = replica
+        .client
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"horizon:iron_pickaxe".parse().unwrap())
+        .unwrap();
+    let line = |damage| PickupLine {
+        item: tool.id(),
+        durability: Some(damage),
+        count: 1,
+    };
+    // Reuse the same key later so an expired entry cannot be masked by size eviction.
+    replica.receipt(1, vec![line(1)]);
+    replica.client.app.update();
+    replica
+        .client
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs(4),
+        ));
+    replica.client.app.update();
+    replica
+        .client
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    replica.receipt(2, (0..17).map(line).collect());
+    replica.receipt(3, vec![line(1)]);
+    replica.client.app.update();
+    assert!(replica.pickups().is_empty());
+    replica
+        .client
+        .app
+        .world_mut()
+        .remove_resource::<voxel_ui::ConnectionStatus>();
+    replica.client.app.update();
+    replica.client.app.update();
+    let pickups = replica.pickups();
+    assert_eq!(pickups.len(), 16);
+    assert_eq!(pickups.first().unwrap().components.damage, 2);
+    assert_eq!(pickups.last().unwrap().components.damage, 1);
+    assert_eq!(pickups.last().unwrap().count, 2);
+
+    // Leaving and joining the same world must accept a new session starting at a lower tick.
+    replica
+        .client
+        .app
+        .world_mut()
+        .resource_mut::<NextState<voxel_core::GameState>>()
+        .set(voxel_core::GameState::Title);
+    replica.client.app.update();
+    replica
+        .client
+        .app
+        .insert_resource(voxel_ui::ConnectionStatus::Server(
+            ([127, 0, 0, 1], 25565).into(),
+        ));
+    let mut joining = Replica::join(replica.client);
+    joining.receipt(99, vec![line(4)]);
+    joining.client.app.update();
+    joining.client.press("title.cancel");
+    let mut fresh = Replica::join(joining.client);
+    assert!(fresh.pickups().is_empty());
+    fresh.receipt(1, vec![line(0)]);
+    fresh.client.app.update();
+    assert_eq!(fresh.pickups().len(), 1);
+}
+
+impl Replica {
+    /// Run the normal player HUD and image assets without a display server or GPU.
+    fn mapped() -> Self {
+        let client = Client::configured(|app| {
+            app.add_plugins((
+                bevy::input::InputPlugin,
+                AssetPlugin::default(),
+                TransformPlugin,
+                voxel_scene::DroppedItemPlugin,
+                voxel_ui::SettingsUi,
+                voxel_player::VoxelPlayerPlugin,
+            ))
+            .init_asset::<Image>();
+        });
+        let mut replica = Self::join(client);
+        // Keep the camera exactly over the Welcome spawn while the real-time upload clock advances.
+        replica
+            .client
+            .app
+            .world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .pause();
+        replica
+            .client
+            .app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(70),
+            ));
+        replica
+    }
+
+    /// Read the rendered map input for world footprint (0,0), four pixels northwest of spawn.
+    fn map_color(&mut self) -> [u8; 3] {
+        let world = self.client.app.world_mut();
+        let node = world
+            .query::<(&Name, &ImageNode)>()
+            .iter(world)
+            .find(|(name, _)| name.as_str() == "Explored surface")
+            .expect("map node")
+            .1;
+        let texture = world
+            .resource::<Assets<Image>>()
+            .get(&node.image)
+            .expect("surface image");
+        let offset = (45 * 98 + 45) * 4;
+        texture
+            .data
+            .as_ref()
+            .and_then(|data| data.get(offset..offset + 3))
+            .expect("map texel")
+            .try_into()
+            .expect("RGB")
+    }
+
+    /// Poll the real asynchronous decoder, projection and HUD until the requested pixel is visible.
+    fn wait_map(&mut self, expected: [u8; 3]) {
+        let limit = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            self.client.app.update();
+            let color = self.map_color();
+            if color == expected {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < limit,
+                "wanted {expected:?}, got {color:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// Shared and encoded columns must publish the same complete surface and honor subscription identity.
+#[test]
+fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
+    use std::sync::Arc;
+    use voxel_chunk::{Biome, BiomeTile};
+    let mut replica = Replica::mapped();
+    let conn = ConnectionId(0);
+    let epoch = ChunkEpoch(1);
+    let unknown = [23, 31, 36];
+    let gray = [135, 131, 124];
+    let brown = [179, 133, 85];
+    let snow = [219, 227, 220];
+    let blocks = &replica
+        .client
+        .app
+        .world()
+        .resource::<voxel_assets::Blocks>()
+        .0;
+    let [stone, wood, white] = ["stone", "oak_planks", "snow"]
+        .map(|name| blocks.default_state(blocks.block_by_name(name).unwrap()));
+    let biomes = Arc::new(BiomeTile {
+        cells: [Biome::Plains; BiomeTile::CELLS],
+    });
+    let column = |start, end, ground| {
+        ColumnData::builder()
+            .key([0, 0])
+            .start(start)
+            .layers(
+                (start..end)
+                    .map(|y| {
+                        (
+                            0,
+                            Arc::new(Chunk::Uniform(if y < 0 {
+                                ground
+                            } else {
+                                BlockId::AIR
+                            })),
+                        )
+                    })
+                    .collect(),
+            )
+            .build()
+    };
+    // The upper fragment arrives first. Even all 116 layers are unknown until metadata is installed.
+    for part in [
+        column(1, ChunkPos::MAX_Y, stone),
+        column(ChunkPos::MIN_Y, 0, stone),
+    ] {
+        replica
+            .server
+            .send_shared_column(conn, epoch, part)
+            .unwrap();
+        replica.client.app.update();
+        assert_eq!(replica.map_color(), unknown);
+    }
+    assert!(
+        replica
+            .client
+            .app
+            .world()
+            .resource::<ChunkMap>()
+            .0
+            .ready(IVec2::ZERO)
+    );
+    let mut metadata = column(ChunkPos::MIN_Y, ChunkPos::MIN_Y + 1, stone);
+    metadata.biomes = Some(Arc::clone(&biomes));
+    replica
+        .server
+        .send_shared_column(conn, epoch, metadata)
+        .unwrap();
+    replica.wait_map(gray);
+
+    let edit = |base, state| {
+        StreamS2C::ChunkDelta(
+            ChunkDelta::builder()
+                .epoch(epoch)
+                .pos([0; 3])
+                .base_rev(base)
+                .new_rev(base + 1)
+                .edits(
+                    [0, 1, 32, 33]
+                        .map(|i| (i, voxel_chunk::CellEdit::Set(state)))
+                        .to_vec(),
+                )
+                .build(),
+        )
+    };
+    replica.server.send_stream(conn, edit(1, wood)).unwrap();
+    replica.wait_map(brown);
+    // A gap cannot reveal the new roof. A predecessor allows the suffix to replay on this same poll.
+    replica.server.send_stream(conn, edit(3, white)).unwrap();
+    replica.client.app.update();
+    assert_eq!(replica.map_color(), brown);
+    replica
+        .server
+        .send_stream(conn, edit(2, BlockId::AIR))
+        .unwrap();
+    replica.wait_map(snow);
+    let repair = |rev, state| {
+        StreamS2C::ChunkSnapshot(
+            ChunkSnapshot::encode(epoch, [0; 3], rev, &Chunk::Uniform(state))
+                .unwrap(),
+        )
+    };
+    replica
+        .server
+        .send_stream(conn, repair(5, BlockId::AIR))
+        .unwrap();
+    replica.wait_map(gray);
+    replica.server.send_stream(conn, repair(4, white)).unwrap();
+    for _ in 0..8 {
+        replica.client.app.update();
+        assert_eq!(replica.map_color(), gray);
+    }
+
+    replica
+        .server
+        .send_control(
+            conn,
+            ControlS2C::UnloadColumns {
+                epoch,
+                keys: vec![[0, 0]],
+            },
+        )
+        .unwrap();
+    replica.client.app.update();
+    let old = replica.map_color();
+    assert_ne!(old, unknown);
+    assert!(old.iter().all(|&c| c < 100));
+    replica
+        .server
+        .send_control(
+            conn,
+            ControlS2C::OpenColumn {
+                epoch,
+                key: [0, 0],
+                subscription: 1,
+            },
+        )
+        .unwrap();
+    replica.server.send_stream(conn, repair(99, white)).unwrap();
+    replica.client.app.update();
+    assert_eq!(replica.map_color(), old);
+    // The new lifetime restarts at revision zero, this time through compressed wire decoding.
+    let mut fresh = column(ChunkPos::MIN_Y, ChunkPos::MAX_Y, stone);
+    fresh.biomes = Some(biomes);
+    for packet in fresh.encode_for(epoch, 1).unwrap() {
+        replica.server.send_stream(conn, packet).unwrap();
+    }
+    replica.wait_map(gray);
+    replica
+        .client
+        .app
+        .world_mut()
+        .resource_mut::<NextState<voxel_core::GameState>>()
+        .set(voxel_core::GameState::Title);
+    replica.client.app.update();
+    let mut joined = Replica::join(replica.client);
+    joined.client.app.update();
+    assert_eq!(joined.map_color(), unknown);
+}
+
+/// Neither projecting a real column nor invalidating it changes view demand or repair traffic.
+#[test]
+fn minimap_does_not_request_terrain() {
+    use std::sync::Arc;
+    use voxel_chunk::{Biome, BiomeTile, SkyScan};
+    let demand = |enabled| {
+        let mut client = Client::new();
+        if enabled {
+            client.app.init_resource::<voxel_player::ExploredMap>();
+        }
+        let mut replica = Replica::with_radius(client, 4);
+        let sky = Arc::new(Chunk::Uniform(BlockId::AIR));
+        let stack = ColumnData::builder()
+            .key([0, 0])
+            .start(ChunkPos::MIN_Y)
+            .layers(
+                (0..SkyScan::LAYERS)
+                    .map(|_| (0, Arc::clone(&sky)))
+                    .collect(),
+            )
+            .biomes(Some(Arc::new(BiomeTile {
+                cells: [Biome::Forest; BiomeTile::CELLS],
+            })))
+            .build();
+        replica
+            .server
+            .send_shared_column(ConnectionId(0), ChunkEpoch(1), stack)
+            .unwrap();
+        replica.client.app.update();
+        replica.delta(1, 2, 1);
+        replica.delta(5, 6, 1);
+        for _ in 0..6 {
+            replica.client.app.update();
+        }
+        replica
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                ServerEvent::Control {
+                    message:
+                        message @ (ControlC2S::RequestColumns { .. }
+                        | ControlC2S::RequestChunkResync { .. }),
+                    ..
+                } => Some(message),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let baseline = demand(false);
+    assert!(
+        baseline
+            .iter()
+            .any(|m| matches!(m, ControlC2S::RequestColumns { .. }))
+    );
+    assert_eq!(
+        baseline
+            .iter()
+            .filter(|m| matches!(m, ControlC2S::RequestChunkResync { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(demand(true), baseline);
 }

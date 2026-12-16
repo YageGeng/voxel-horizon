@@ -3,7 +3,33 @@ use bevy::prelude::*;
 use voxel_world::DroppedItem;
 
 use crate::{CameraMode, LocalPlayer, PhysicsPos, Player};
-use voxel_inventory::{Container, Item, ItemStack};
+use voxel_inventory::{Container, Item, ItemComponents, ItemStack};
+
+/// Local display event for a successful ground transfer, possibly spanning several slots.
+#[derive(Message, Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Pickup {
+    pub item: Item,
+    pub components: ItemComponents,
+    pub count: u32,
+}
+
+impl From<(ItemStack, u16)> for Pickup {
+    /// Keep the pre-transfer identity and only the quantity that actually fit.
+    fn from((stack, moved): (ItemStack, u16)) -> Self {
+        Self {
+            item: stack.item,
+            components: stack.components,
+            count: moved.into(),
+        }
+    }
+}
+
+impl Pickup {
+    /// Match the same stack components in the loading buffer and the live HUD.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        self.item == other.item && self.components == other.components
+    }
+}
 
 /// The first nine cells form the hotbar and precede main storage in pickup order; the last
 /// cell is the off hand, which only the player fills.
@@ -95,6 +121,7 @@ impl Inventory {
         >,
         mut drops: Query<'_, '_, (Entity, &mut DroppedItem)>,
         mut full: MessageWriter<'_, InventoryFull>,
+        mut pickups: MessageWriter<'_, Pickup>,
     ) {
         for (pos, mut inventory, local) in &mut players {
             if local && *mode != CameraMode::Player {
@@ -110,12 +137,17 @@ impl Inventory {
                 {
                     continue;
                 }
-                if item.collect_within(
+                // Remote worlds bypass this system. Only a local winner gets feedback.
+                let stack = item.stack();
+                let moved = item.collect_within(
                     &mut inventory.bypass_change_detection().slots,
                     Self::STORAGE,
-                ) > 0
-                {
+                );
+                if moved > 0 {
                     inventory.set_changed();
+                    if local {
+                        pickups.write((stack, u16::from(moved)).into());
+                    }
                 }
                 if item.stack().count == 0 {
                     commands.entity(entity).despawn();

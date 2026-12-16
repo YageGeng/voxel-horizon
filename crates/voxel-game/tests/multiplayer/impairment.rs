@@ -17,6 +17,9 @@ pub(super) struct Traffic {
     pub acks: VecDeque<([i32; 3], bool)>,
     #[builder(default)]
     pub clock: Option<u64>,
+    // Keep reliable evidence across polls even when a later despawn takes more than two frames.
+    #[builder(default)]
+    pub pickups: Vec<u16>,
     #[builder(default)]
     pub model_requests: usize,
     #[builder(default)]
@@ -114,6 +117,14 @@ impl NetClient for ImpairedClient {
             let (_, event) = self.incoming.pop_front().expect("due read");
             let mut traffic = self.traffic.lock().expect("traffic");
             match &event {
+                ClientEvent::Control(ControlS2C::PickupReceipt {
+                    entries,
+                    ..
+                }) => {
+                    traffic
+                        .pickups
+                        .extend(entries.iter().map(|entry| entry.count));
+                },
                 ClientEvent::Control(ControlS2C::BlockActionAck {
                     cell,
                     accepted,

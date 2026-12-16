@@ -42,15 +42,15 @@ impl RemoteSpawn {
 pub struct RemoteChunks<'a>(pub &'a mut World);
 
 impl RemoteChunks<'_> {
-    /// Installs an authoritative baseline and invalidates neighboring meshes that sample it.
+    /// Report actual installs so presentation caches can ignore stale repair snapshots.
     pub fn install_snapshot(
         &mut self,
         pos: ChunkPos,
         rev: ChunkRevision,
         chunk: Arc<Chunk>,
-    ) {
+    ) -> bool {
         if !pos.in_world() {
-            return;
+            return false;
         }
         let previous = self.0.resource::<ChunkMap>().0.get(&pos).copied();
         let entity = if let Some(entity) = previous {
@@ -59,7 +59,7 @@ impl RemoteChunks<'_> {
                 .get::<ChunkRevision>(entity)
                 .is_some_and(|old| old.0 >= rev.0)
             {
-                return;
+                return false;
             }
             if let Some(old) = self.0.get::<ChunkData>(entity) {
                 // The chunk owns the storage-order diff, including sparse cover changes.
@@ -72,7 +72,7 @@ impl RemoteChunks<'_> {
                     // Keep any existing readers and the lazily compiled light index.
                     self.0.entity_mut(entity).insert(rev);
                 }
-                return;
+                return true;
             }
             // A first installation has no previous cells to compare against.
             self.0.entity_mut(entity).insert((
@@ -102,6 +102,7 @@ impl RemoteChunks<'_> {
                 self.mark(entity);
             }
         }
+        true
     }
 
     /// Applies an entire validated revision atomically and reports whether the baseline matched.

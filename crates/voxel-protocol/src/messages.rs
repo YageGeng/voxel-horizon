@@ -43,6 +43,15 @@ impl WireItemStack {
     }
 }
 
+/// One pickup key across all storage slots. Its count can exceed a single stack.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PickupLine {
+    pub item: u16,
+    /// Accumulated damage, present only for durable items.
+    pub durability: Option<u16>,
+    pub count: u16,
+}
+
 pub use voxel_inventory::{ContainerKind, ContainerOp, ContainerSlot};
 
 #[derive(
@@ -232,6 +241,11 @@ pub enum ControlS2C {
         epoch: ChunkEpoch,
         pos: [i32; 3],
         cells: Vec<voxel_chunk::LandmarkCell>,
+    },
+    /// Private event following the collector's inventory snapshot for this tick.
+    PickupReceipt {
+        server_tick: Tick,
+        entries: Vec<PickupLine>,
     },
 }
 

@@ -15,10 +15,10 @@ fn roundtrip<T: WireMessage + std::fmt::Debug + PartialEq>(message: T) {
     );
 }
 
-/// A v17 peer has no overlay write. Reject its greeting before payload decoding.
+/// Reject peers missing private pickups or overlay writes before decoding their greetings.
 #[test]
-fn overlay_protocol_requires_version_eighteen() {
-    assert_eq!(PROTOCOL_VERSION, 18);
+fn pickup_protocol_requires_version_nineteen() {
+    assert_eq!(PROTOCOL_VERSION, 19);
     let hello = ControlC2S::Hello {
         content_digest: ContentDigest([0; 32]),
         player_id: PlayerId::local(),
@@ -27,11 +27,73 @@ fn overlay_protocol_requires_version_eighteen() {
     };
     let mut frame = encode_frame(&hello).expect("greeting");
     assert_eq!(decode_frame::<ControlC2S>(&frame).unwrap(), hello);
-    *frame.get_mut(4).expect("one-byte envelope version") = 17;
-    assert!(matches!(
-        decode_frame::<ControlC2S>(&frame),
-        Err(ProtocolError::VersionMismatch(17))
-    ));
+    for old in [17, 18] {
+        *frame.get_mut(4).expect("one-byte envelope version") = old;
+        assert!(matches!(
+            decode_frame::<ControlC2S>(&frame),
+            Err(ProtocolError::VersionMismatch(v)) if v == u32::from(old)
+        ));
+    }
+}
+
+/// Receipts span multiple stacks but never exceed the storage filled in one tick.
+#[test]
+fn pickup_limits_apply_to_both_wire_directions() {
+    let receipt = |entries| ControlS2C::PickupReceipt {
+        server_tick: Tick(u64::MAX),
+        entries,
+    };
+    let line = PickupLine {
+        item: u16::MAX,
+        durability: None,
+        count: 256,
+    };
+    roundtrip(receipt(vec![line]));
+    let full: Vec<_> = (0..36)
+        .map(|i| PickupLine {
+            durability: Some(u16::MAX - i),
+            count: 255,
+            ..line
+        })
+        .collect();
+    let frame = receipt(full.clone());
+    assert!(encode_frame(&frame).expect("largest receipt").len() < 512);
+    roundtrip(frame);
+    let mut extra = full;
+    extra.push(PickupLine { count: 1, ..line });
+    for entries in [
+        vec![],
+        extra,
+        vec![PickupLine { count: 0, ..line }],
+        vec![PickupLine { item: 0, ..line }],
+        vec![line, PickupLine { count: 1, ..line }],
+        vec![
+            line,
+            PickupLine {
+                item: 1,
+                count: 9180 - 255,
+                ..line
+            },
+        ],
+    ] {
+        let payload = receipt(entries);
+        assert!(matches!(
+            encode_frame(&payload),
+            Err(ProtocolError::InvalidPickup)
+        ));
+        // Bypass send validation to cover a malformed peer on the receiving side.
+        let body = postcard::to_allocvec(&Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            payload,
+        })
+        .expect("raw receipt");
+        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+        bytes.extend(body);
+        assert!(matches!(
+            decode_frame::<ControlS2C>(&bytes),
+            Err(ProtocolError::InvalidPickup)
+        ));
+    }
 }
 
 /// Exercises every message and rejection reason.

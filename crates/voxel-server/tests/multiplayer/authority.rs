@@ -1195,6 +1195,12 @@ fn live_furnace_and_personal_crafting() {
         .send_control(ControlC2S::CloseContainer)
         .expect("close");
     sim.host.take(||sim.app.update(), |e|matches!(e,ClientEvent::Control(ControlS2C::InventorySync{slots,carried:None,..}) if matches!(slots.as_slice(),[(0,s)] if s.item==planks.id() && s.count==4)));
+    // Login, quick moves, the furnace and crafting all change inventory without a ground transfer.
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    assert!(!sim.host.inbox.iter().any(|e| matches!(
+        e,
+        ClientEvent::Control(ControlS2C::PickupReceipt { .. })
+    )));
 }
 
 /// Disconnecting with a full bag spills each transient stack once at the player's feet.
@@ -2479,4 +2485,164 @@ fn distant_landmark_replaces_lamps_and_retracts_demolished_walls() {
             .take(|| sim.app.update(), |event| sees(event, state));
     }
     assert!(!sim.guest.inbox.iter().any(|event|matches!(event,ClientEvent::Stream(StreamS2C::ChunkDelta(delta)) if delta.pos==pos.0.to_array())));
+}
+
+/// One partially fitting stack belongs to the first eligible body, then to the next after cooldown.
+#[test]
+fn partial_pickup_is_private_and_conserves_the_remainder() {
+    use voxel_inventory::{ItemStack, OFFHAND};
+    let mut sim = Simulation::new();
+    sim.locate("observer", [3.5, 240., 4.5]);
+    let world = sim.app.world_mut();
+    let item = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_name(&"horizon:oak_log".parse().unwrap())
+        .unwrap();
+    let full = item.max_stack_size();
+    let mut actor = world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "actor")
+        .unwrap();
+    actor.inventory = (0..OFFHAND)
+        .map(|i| {
+            (
+                i,
+                ItemStack::new(item, if i == 0 { full - 3 } else { full }),
+            )
+        })
+        .collect();
+    let entity = world
+        .spawn(
+            DroppedItem::new(
+                ItemStack::new(item, 8),
+                Vec3::new(3.5, 240.5, 4.5),
+                Vec3::ZERO,
+            )
+            .unwrap(),
+        )
+        .id();
+    let receipt = |event: &ClientEvent| {
+        matches!(
+            event,
+            ClientEvent::Control(ControlS2C::PickupReceipt { .. })
+        )
+    };
+    let host = sim.host.take(|| sim.app.update(), receipt);
+    assert!(
+        matches!(host, ClientEvent::Control(ControlS2C::PickupReceipt { entries, .. })
+        if entries == [PickupLine { item: item.id(), count: 3, durability: None }])
+    );
+    assert_eq!(
+        sim.app
+            .world()
+            .get::<DroppedItem>(entity)
+            .unwrap()
+            .stack()
+            .count,
+        5
+    );
+    // Holding the rest on the ground until the next retry prevents double winners in one tick.
+    let guest = sim.guest.take(|| sim.app.update(), receipt);
+    assert!(
+        matches!(guest, ClientEvent::Control(ControlS2C::PickupReceipt { entries, .. })
+        if entries == [PickupLine { item: item.id(), count: 5, durability: None }])
+    );
+    let world = sim.app.world_mut();
+    assert!(world.get::<DroppedItem>(entity).is_none());
+    for p in world.query::<&voxel_server::ServerPlayer>().iter(world) {
+        let count: usize = p
+            .inventory
+            .as_ref()
+            .iter()
+            .flatten()
+            .filter(|s| s.item == item)
+            .map(|s| usize::from(s.count))
+            .sum();
+        assert_eq!(
+            count,
+            if p.id.as_str() == "actor" {
+                OFFHAND * usize::from(full)
+            } else {
+                5
+            }
+        );
+        assert!(p.inventory.stack(OFFHAND).is_none());
+    }
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    assert!(!sim.host.inbox.iter().chain(&sim.guest.inbox).any(receipt));
+}
+
+/// Multiple stacks span storage cells in a single private event, with wear kept as a key.
+#[test]
+fn same_tick_pickup_batches_per_recipient_after_inventory() {
+    use voxel_inventory::ItemStack;
+    let mut sim = Simulation::new();
+    let world = sim.app.world_mut();
+    let [log, pick, coal] = ["oak_log", "iron_pickaxe", "coal"].map(|name| {
+        world
+            .resource::<voxel_assets::Items>()
+            .0
+            .by_name(&format!("horizon:{name}").parse().unwrap())
+            .unwrap()
+    });
+    for stack in std::iter::repeat_n(ItemStack::new(log, 64), 4).chain([
+        ItemStack::new(pick, 1),
+        ItemStack::new(pick, 1).worn(3).unwrap(),
+    ]) {
+        world.spawn(
+            DroppedItem::new(stack, Vec3::new(3.5, 240.5, 4.5), Vec3::ZERO)
+                .unwrap(),
+        );
+    }
+    world.spawn(
+        DroppedItem::new(
+            ItemStack::new(coal, 2),
+            Vec3::new(9.5, 240.5, 4.5),
+            Vec3::ZERO,
+        )
+        .unwrap(),
+    );
+    let receipt = |e: &ClientEvent| {
+        matches!(e, ClientEvent::Control(ControlS2C::PickupReceipt { .. }))
+    };
+    let host = sim.host.take(|| sim.app.update(), receipt);
+    let guest = sim.guest.take(|| sim.app.update(), receipt);
+    let ClientEvent::Control(ControlS2C::PickupReceipt {
+        server_tick,
+        entries,
+    }) = host
+    else {
+        unreachable!()
+    };
+    assert_eq!(entries.len(), 3);
+    for (item, count, durability) in
+        [(log, 256, None), (pick, 1, Some(0)), (pick, 1, Some(3))]
+    {
+        assert!(entries.contains(&PickupLine {
+            item: item.id(),
+            count,
+            durability
+        }));
+    }
+    assert!(
+        matches!(guest, ClientEvent::Control(ControlS2C::PickupReceipt { server_tick: tick, entries })
+        if tick == server_tick && entries == [PickupLine { item: coal.id(), count: 2, durability: None }])
+    );
+    // The preceding full sync must have been delivered on both links before either receipt.
+    for (events, expected) in [(&sim.host.inbox, 258), (&sim.guest.inbox, 2)] {
+        assert_eq!(events.iter().filter(|e| matches!(e, ClientEvent::Control(
+            ControlS2C::InventorySync { slots, .. }) if slots.iter().map(|(_, s)| usize::from(s.count)).sum::<usize>() == expected
+        )).count(), 1);
+        assert!(!events.iter().any(receipt));
+    }
+    assert_eq!(
+        sim.app
+            .world_mut()
+            .query::<&DroppedItem>()
+            .iter(sim.app.world())
+            .count(),
+        0
+    );
 }

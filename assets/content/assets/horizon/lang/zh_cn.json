@@ -486,6 +486,7 @@
   "block.horizon.veloren_misc": "自然杂岩",
   "block.horizon.water": "水",
   "hud.inventory_full": "背包已满",
+  "hud.pickup": "+%s %s",
   "item.horizon.charcoal": "木炭",
   "item.horizon.coal": "煤炭",
   "item.horizon.iron_axe": "铁斧",

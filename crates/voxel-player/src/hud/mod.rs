@@ -1,7 +1,9 @@
 //! Crosshair, persistent nine-cell hotbar and the modal storage grid.
 mod furnace;
 mod hotbar;
+mod minimap;
 mod perspective;
+mod pickup;
 mod preview;
 mod slot;
 
@@ -20,7 +22,10 @@ use voxel_ui::theme::{
 pub(crate) use furnace::FurnaceGauge;
 pub(crate) use hotbar::HotbarControls;
 pub use hotbar::HotbarSelection;
+pub(crate) use minimap::MinimapHud;
+pub use minimap::{ExploredMap, MapProjection};
 pub(crate) use perspective::PerspectiveHud;
+pub(crate) use pickup::{PickupCaption, PickupFeed};
 pub(crate) use preview::{CarriedPreview, ItemTooltip};
 pub use slot::InventorySlot;
 pub(crate) use slot::InventoryTint;
@@ -77,6 +82,8 @@ impl InventoryHud {
 
     /// Spawns the permanent HUD once per game.
     pub(crate) fn spawn(mut commands: Commands<'_, '_>) {
+        // Keep transient receipts scoped to the same world as the inventory widgets.
+        PickupFeed::spawn(&mut commands);
         let root = commands
             .spawn((
                 Name::new("Survival hotbar"),

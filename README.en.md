@@ -31,6 +31,7 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
 - **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
+- **Pickup notices and the minimap** appear automatically. Only the collector sees how many items went into their bag. The north-up minimap shows the surface explored during this connection and your own heading. It updates as you build bridges, remove roofs or fell trees.
 - **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
 - **Spatial water sounds** change with the depth and slope of a stream. A waterfall's low roar comes from where the water lands. Turn your head or walk along a river to hear its direction change. Going underwater or taking shelter muffles the sound. Still lakes and oceans stay quiet.
 - **Material sounds** distinguish wood, stone, earth and snow underfoot. You can hear your own and nearby players’ footsteps and landings. Mining makes light taps as you work. Only your own confirmed breaks and placements play completion sounds, with the server confirming edits in both single-player and multiplayer.
@@ -40,7 +41,7 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Player models**: a built-in YSM 2.6.5-format default voxel player model (`assets/ysm/default`) supports installing extra packs, switching textures, an extra-animation roulette, first-person arms and multiplayer appearance sync. Models are presentation-only and never affect physics.
 - **Saving**: region files are zlib-compressed; players, entities and chunks are published together through generation checkpoints and a writer lock, with autosave and a blocking save on key exits.
 
-This version has **no** health/hunger/damage/death loop, animals or NPCs, quests, trading, chat, parties, map/waypoints or land claims. See [Current limitations and known issues](#current-limitations-and-known-issues) for the full list.
+This version has **no** health/hunger/damage/death loop, animals or NPCs, quests, trading, chat, parties, waypoints or land claims. See [Current limitations and known issues](#current-limitations-and-known-issues) for the full list.
 
 ## Quick start
 
@@ -125,6 +126,7 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Look | Mouse |
 | Mine | Hold left mouse button (aim at a block; some blocks need a suitable tool or tool tier to drop) |
 | Place / interact | Right mouse button (place a block, or open a chest, furnace or crafting table) |
+| Pick up dropped items | Walk close to collect them automatically |
 | Select hotbar slot | `1`–`9` |
 | Inventory / close UI | `E` / `Esc` |
 | Open settings / go back one page / return to play | `Esc` |
@@ -137,6 +139,10 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Toggle spectator/free camera | `F4` |
 | Toggle first-person / rear view | `F5` |
 | Cycle triangle debug view | `F6` |
+
+**Pickup notices** in the lower right count only ground items that fit in your inventory or hotbar. If you can take three logs from a stack of eight, you see “+3 Oak Log” and five stay on the ground. Pickups of the same item with the same wear merge within 0.8 seconds. Up to four rows appear at once. Crafting, chest transfers and restoring your inventory at login produce no notices.
+
+**The minimap** in the upper right covers about 192×192 blocks. North stays up and the arrow follows your heading. Switching views with `F5` keeps the map centered on you. Unexplored areas stay blank until their full near-terrain data arrives. Previously explored areas outside the loaded range appear dimmed and hatched. History is bounded and clears when you leave or reconnect. Menus and the `F4` free camera hide both overlays while pickup notices continue to expire.
 
 `Esc` opens settings for language, font, field of view, frame cap, VSync, render distance (4–16 chunks), shader presets/custom options, player model, and **Open to LAN** in an integrated single-player world.
 
@@ -227,6 +233,11 @@ cargo test -p voxel-worldgen
 cargo test -p voxel-game --test multiplayer
 cargo test -p voxel-server --test multiplayer
 
+# Pickup arbitration, minimap frame cost and offscreen HUD readback (the last requires a GPU)
+cargo test --release -p voxel-server --lib pickup_arbitration_pressure -- --ignored --nocapture
+cargo test --release -p voxel-player --lib minimap_frame_cost -- --ignored --nocapture
+cargo test -p voxel-player --test hud_gpu -- --ignored --nocapture
+
 # Headless stress test with 16 anchors teleporting simultaneously
 cargo test --release -p voxel-world --test streaming_pressure -- --ignored --nocapture
 
@@ -260,9 +271,9 @@ These version numbers are taken from the code constants and document this snapsh
 |---|---:|---|---|
 | Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
 | Terrain rules `TERRAIN_REVISION` | 10 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
-| Network protocol `PROTOCOL_VERSION` | 18 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+| Network protocol `PROTOCOL_VERSION` | 19 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-Protocol 18 adds `SetOverlay` for aquatic plants. Upgrade both sides of a protocol 17 connection. Regional terrain still generates natural trunks as `*_log[axis=natural]` under revision 10. Existing format 5 saves with that revision remain readable. Older versions may reject saves containing new item or placement names.
+Protocol 19 adds a reliable `PickupReceipt` for the collector. Upgrade clients and servers together. The minimap uses the near terrain already replicated to the client. Aquatic plants still use `SetOverlay` from protocol 18. Regional terrain still generates natural trunks as `*_log[axis=natural]` under revision 10. Existing format 5 saves with that revision remain readable. Older versions may reject saves containing new item or placement names.
 
 The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
 
@@ -271,7 +282,7 @@ The current policy is **exact match and explicit failure**: old saves are not mi
 **Gameplay**
 - No health, hunger, damage, death, respawn or downed/rescue loop; `voxel-ysm` Molang queries such as `q.health`/`q.food_level` currently return full-value placeholders.
 - No animals, monsters, NPCs, quests, trading or combat; the only dynamic entities in the world are players and dropped items.
-- No chat, parties, friends, player trading, map, waypoints or shared markers; multiplayer coordination relies on external voice/text and coordinates.
+- No chat, parties, friends, player trading, full-world map, waypoints or shared markers. The minimap does not mark other players, drops or ore deposits.
 - No claims, permission roles or block protection; every connected player has full build/break access.
 - No recipe discovery, skill trees, farming, cooking or dedicated tool actions; tools mainly gate harvesting and affect speed and durability.
 

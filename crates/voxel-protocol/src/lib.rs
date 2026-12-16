@@ -21,7 +21,8 @@ use voxel_block::{BlockId, BlockRegistry};
 /// Version sixteen adds ordered, server-owned landmark replacements outside column interest.
 /// Version seventeen expands the fixed WeatherSync payload from 5×5 to 11×11 cells.
 /// Version eighteen adds SetOverlay for replanting aquatic species into existing water.
-pub const PROTOCOL_VERSION: u32 = 18;
+/// Version nineteen delivers private ground pickup receipts after inventory sync.
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

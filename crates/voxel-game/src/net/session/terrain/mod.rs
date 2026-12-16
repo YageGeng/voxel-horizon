@@ -13,7 +13,7 @@ use std::{
 use typed_builder::TypedBuilder;
 use voxel_assets::Blocks;
 use voxel_chunk::{Chunk, ChunkPos};
-use voxel_player::{LocalPlayer, Look, PhysicsPos};
+use voxel_player::{ExploredMap, LocalPlayer, Look, MapProjection, PhysicsPos};
 use voxel_protocol::*;
 use voxel_world::{
     ChunkMap, ChunkPlanner, ChunkRevision, RemoteChunks, RemoteSpawn,
@@ -45,6 +45,20 @@ pub(super) struct TerrainInbox {
 }
 
 impl NetSession {
+    /// Revisit resident stacks using the ordered subscription, never a guessed packet lifetime.
+    pub(in crate::net) fn project_minimap(
+        session: Res<'_, Self>,
+        mut projection: MapProjection<'_, '_>,
+    ) {
+        let terrain = &session.terrain;
+        projection.advance(|key| {
+            if terrain.retiring.contains(&key) {
+                return None;
+            }
+            terrain.subscriptions.current(key)
+        });
+    }
+
     /// Release packets which overtook the ordered control, still checking the current lifetime.
     pub(super) fn open_column(
         &mut self,
@@ -162,12 +176,7 @@ impl NetSession {
             // A newer snapshot subsumes earlier deltas. A missing predecessor can
             // still arrive independently, so retain the suffix while requesting repair.
             if revision.0 >= delta.new_rev
-                || RemoteChunks(world).apply_delta(
-                    pos,
-                    ChunkRevision(delta.base_rev),
-                    ChunkRevision(delta.new_rev),
-                    &delta.edits,
-                )
+                || inbox.subscriptions.commit_delta(world, pos, delta)
             {
                 // Replaying and superseding a delta both release its payload budget.
                 inbox.deferred_edits -= delta.edits.len();
@@ -202,12 +211,7 @@ impl TerrainInbox {
     ) -> bool {
         // Never let a returning subscription edit an old entity awaiting retirement.
         if !self.retiring.contains(&pos.0.xz())
-            && RemoteChunks(world).apply_delta(
-                pos,
-                ChunkRevision(delta.base_rev),
-                ChunkRevision(delta.new_rev),
-                &delta.edits,
-            )
+            && self.subscriptions.commit_delta(world, pos, &delta)
         {
             return true;
         }
@@ -262,9 +266,11 @@ impl TerrainInbox {
             };
             let [x, z] = data.key;
             let key = IVec2::new(x, z);
+            // One whole-column notification suffices even for a packet with 116 layers.
+            let mut changed = false;
             for (y, (rev, chunk)) in (data.start..).zip(data.layers) {
                 let pos = ChunkPos(IVec3::new(x, y, z));
-                RemoteChunks(world).install_snapshot(
+                changed |= RemoteChunks(world).install_snapshot(
                     pos,
                     ChunkRevision(rev),
                     chunk,
@@ -272,7 +278,11 @@ impl TerrainInbox {
             }
             // A split baseline can arrive in either order. Later fragments retain its metadata.
             if let Some(tile) = data.biomes {
+                changed |= world.resource::<ChunkMap>().0.biomes(key).is_none();
                 world.resource_mut::<ChunkMap>().0.set_biomes(key, tile);
+            }
+            if changed {
+                self.subscriptions.installed(world, key);
             }
             // Dense columns can arrive in several packets in arbitrary order.
             let map = world.resource::<ChunkMap>();
@@ -289,11 +299,15 @@ impl TerrainInbox {
             match check_ready(task) {
                 None => return true,
                 // The mirror checks its installed revision, including any intervening deltas.
-                Some(Ok(chunk)) => RemoteChunks(world).install_snapshot(
-                    pos,
-                    *rev,
-                    Arc::new(chunk),
-                ),
+                Some(Ok(chunk)) => {
+                    if RemoteChunks(world).install_snapshot(
+                        pos,
+                        *rev,
+                        Arc::new(chunk),
+                    ) {
+                        self.subscriptions.installed(world, pos.0.xz());
+                    }
+                },
                 Some(Err(error)) => result = Err(error.to_string()),
             }
             false
@@ -309,6 +323,12 @@ impl TerrainInbox {
         self.decoding.retain(|(key, _)| !keys.contains(key));
         self.ready
             .retain(|column| !keys.contains(&IVec2::from_array(column.key)));
+        // The mirror can linger for several retirement frames. Its map lifetime ends now.
+        if let Some(mut map) = world.get_resource_mut::<ExploredMap>() {
+            for &key in &keys {
+                map.retire(key);
+            }
+        }
         let chunks = &world.resource::<ChunkMap>().0;
         for key in &keys {
             // Queue only live columns, so duplicate or empty unloads use no extra space.

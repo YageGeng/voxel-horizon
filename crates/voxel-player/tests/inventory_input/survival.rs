@@ -37,7 +37,25 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
         .clone();
     let stack = ItemStack::new(grass, 5);
     common::inventory_mut(&mut app).slots = [(0, stack)].into_iter().collect();
+    // The retained pickup icon must follow exactly the same palette, even under the panel.
+    app.world_mut()
+        .write_message(voxel_player::Pickup::from((stack, 5)));
     app.update();
+    let toast = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query::<(&Name, &ImageNode)>()
+            .iter(world)
+            .find(|(name, image)| {
+                name.as_str() == "Pickup icon"
+                    && image.color != Color::NONE
+                    && image.image != Handle::default()
+            })
+            .expect("active pickup icon")
+            .1
+            .image
+            .clone()
+    };
     let image = |app: &mut App, label: &str| {
         let e = named(app, label).expect("inventory cell");
         let w = app.world();
@@ -64,6 +82,7 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
     app.update();
     let dry = image(&mut app, "Hotbar slot 1");
     assert_ne!(dry, fixed);
+    assert_eq!(toast(&mut app), dry);
     tap(&mut app, KeyCode::KeyE);
     assert_eq!(image(&mut app, "Inventory slot 1"), dry);
     let stamp = common::inventory_ref(&app).last_changed();
@@ -71,6 +90,7 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
     app.update();
     let wet = image(&mut app, "Inventory slot 1");
     assert_ne!(wet, dry);
+    assert_eq!(toast(&mut app), wet);
     assert_eq!(image(&mut app, "Hotbar slot 1"), wet);
     common::place_player(&mut app, Vec3::new(2.5, 0., 2.5));
     app.update();
@@ -79,6 +99,7 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
     app.update();
     assert_eq!(image(&mut app, "Hotbar slot 1"), fixed);
     assert_eq!(image(&mut app, "Inventory slot 1"), fixed);
+    assert_eq!(toast(&mut app), fixed);
     assert_eq!(common::inventory_ref(&app).last_changed(), stamp);
     assert_eq!(common::inventory(&app).stack(0), Some(stack));
 }

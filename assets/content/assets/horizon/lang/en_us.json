@@ -486,6 +486,7 @@
   "block.horizon.veloren_misc": "Misc",
   "block.horizon.water": "Water",
   "hud.inventory_full": "Inventory full",
+  "hud.pickup": "+%s %s",
   "item.horizon.charcoal": "Charcoal",
   "item.horizon.coal": "Coal",
   "item.horizon.iron_axe": "Iron Axe",

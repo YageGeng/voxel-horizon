@@ -54,6 +54,8 @@ impl Plugin for ClientNetPlugin {
     /// Polls connections before presentation and shuts down the server on world exit.
     fn build(&self, app: &mut App) {
         app.register_required_components::<LocalPlayer, PredictionBuffer>()
+            // A headless client also consumes private receipts without installing HUD assets.
+            .add_message::<voxel_player::Pickup>()
             .add_message::<RemoteBlockAction>()
             .add_message::<voxel_player::RemoteContainerAction>()
             .init_resource::<voxel_player::InventoryMenu>()
@@ -107,6 +109,17 @@ impl Plugin for ClientNetPlugin {
                     .before(PlayerSet::Camera)
                     .run_if(resource_exists::<RemoteWorld>)
                     .run_if(resource_exists::<NetSession>),
+            )
+            .add_systems(
+                Update,
+                // A map never participates in terrain demand. Project only after this poll's
+                // committed baselines, replayed edits and final player pose are available.
+                NetSession::project_minimap
+                    .after(NetSession::poll)
+                    .after(PlayerSet::Camera)
+                    .run_if(resource_exists::<NetSession>)
+                    .run_if(resource_exists::<voxel_player::ExploredMap>)
+                    .run_if(in_state(GameState::InGame)),
             )
             .add_systems(
                 Update,
