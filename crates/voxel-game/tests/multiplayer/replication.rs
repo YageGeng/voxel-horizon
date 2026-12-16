@@ -1342,13 +1342,24 @@ impl Replica {
         let client = Client::configured(|app| {
             app.add_plugins((
                 bevy::input::InputPlugin,
-                AssetPlugin::default(),
+                // Use the shipped minimap art even when the network client runs without a GPU.
+                AssetPlugin {
+                    file_path: concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets"
+                    )
+                    .into(),
+                    ..default()
+                },
                 TransformPlugin,
                 voxel_scene::DroppedItemPlugin,
                 voxel_ui::SettingsUi,
                 voxel_player::VoxelPlayerPlugin,
             ))
-            .init_asset::<Image>();
+            .init_asset::<Image>()
+            .register_asset_loader(bevy::image::ImageLoader::new(
+                bevy::image::CompressedImageFormats::empty(),
+            ));
         });
         let mut replica = Self::join(client);
         // Keep the camera exactly over the Welcome spawn while the real-time upload clock advances.
@@ -1632,6 +1643,125 @@ fn minimap_does_not_request_terrain() {
         1
     );
     assert_eq!(demand(true), baseline);
+}
+
+/// Recycle the same HUD entities across full sets of reliable arrivals and departures.
+#[test]
+fn minimap_reuses_one_slot_per_replicated_animal() {
+    use std::sync::Arc;
+    use voxel_core::{AnimalAction, AnimalKind};
+
+    let mut replica = Replica::mapped();
+    let conn = ConnectionId(0);
+    let world = replica.client.app.world_mut();
+    let clip = world
+        .query::<(&Name, &ChildOf)>()
+        .iter(world)
+        .find(|(name, _)| name.as_str() == "Explored surface")
+        .expect("terrain clip")
+        .1
+        .parent();
+    // Child order determines which species is on top when neighboring icons overlap.
+    let icons = |world: &World| {
+        let mut slots = Vec::new();
+        let mut shown = Vec::new();
+        for id in world.get::<Children>(clip).unwrap().iter() {
+            let node = world.entity(id);
+            if node.get::<Name>().unwrap().as_str() != "Minimap animal" {
+                continue;
+            }
+            slots.push(id);
+            if *node.get::<Visibility>().unwrap() != Visibility::Hidden {
+                let image = node.get::<ImageNode>().unwrap().image.id();
+                let pose = node.get::<UiTransform>().unwrap().translation;
+                shown.push((id, image, pose));
+            }
+        }
+        (slots, shown)
+    };
+    let (pool, shown) = icons(world);
+    assert_eq!(pool.len(), AnimalPose::MAX_VISIBLE);
+    assert!(shown.is_empty());
+    for round in 0..AnimalKind::ALL.len() {
+        // Rotate species across rounds to exercise both overlap order and texture reuse.
+        for (index, kind) in AnimalKind::ALL
+            .into_iter()
+            .cycle()
+            .skip(round)
+            .take(AnimalPose::MAX_VISIBLE)
+            .enumerate()
+        {
+            let id = index as u64 + 1;
+            let pose = AnimalPose::builder()
+                .id(NetEntityId(id))
+                .position([id as f32, 8., 8.])
+                .velocity([0; 3])
+                .yaw(0)
+                .action(AnimalAction::Idle)
+                .started(Tick(1))
+                .build();
+            replica
+                .server
+                .send_control(
+                    conn,
+                    ControlS2C::AnimalSpawned {
+                        server_tick: Tick(1),
+                        kind,
+                        pose,
+                        feed_cooldown: 0,
+                    },
+                )
+                .unwrap();
+        }
+        replica.client.app.update();
+        if round == 0 {
+            // Reliable lifetimes can precede bulk terrain. Do not show their raw spawn poses.
+            assert!(icons(replica.client.app.world()).1.is_empty());
+            let air = Arc::new(Chunk::Uniform(BlockId::AIR));
+            let column = ColumnData::builder()
+                .key([0, 0])
+                .start(ChunkPos::MIN_Y)
+                .layers(vec![(2, air); voxel_chunk::SkyScan::LAYERS])
+                .build();
+            replica
+                .server
+                .send_shared_column(conn, ChunkEpoch(1), column)
+                .unwrap();
+            replica.client.app.update();
+        }
+        let (live, mut shown) = icons(replica.client.app.world());
+        assert_eq!(live, pool);
+        assert_eq!(shown.len(), AnimalPose::MAX_VISIBLE);
+        // The first replica starts seven blocks west of the stationary player.
+        shown.retain(|(_, _, pose)| *pose != Val2::px(-7., 0.));
+        assert_eq!(shown.len(), AnimalPose::MAX_VISIBLE - 1);
+        for id in 1..=AnimalPose::MAX_VISIBLE as u64 {
+            replica
+                .server
+                .send_control(
+                    conn,
+                    ControlS2C::AnimalDespawned {
+                        id: NetEntityId(id),
+                    },
+                )
+                .unwrap();
+            if id == 1 {
+                // A single reliable departure must not move the remaining icons between slots.
+                replica.client.app.update();
+                assert_eq!(icons(replica.client.app.world()).1, shown);
+            }
+        }
+        replica.client.app.update();
+        let (empty, shown) = icons(replica.client.app.world());
+        assert_eq!(empty, pool);
+        assert!(shown.is_empty());
+    }
+    // The pool belongs to this connection's HUD, not to a global list of past animals.
+    replica.server.disconnect(conn, "leave map".into());
+    replica.client.app.update();
+    replica.client.app.update();
+    let world = replica.client.app.world();
+    assert!(pool.into_iter().all(|slot| world.get_entity(slot).is_err()));
 }
 
 /// Delayed columns, late packets, split updates and duplicate meals share no global watermark.

@@ -1,14 +1,15 @@
-//! North-up composition, subpixel scrolling and the independent player heading marker.
+//! North-up terrain, upright wildlife icons and an independent player heading marker.
 
 use super::{
     ExploredMap,
     surface::{Pixel, Surface},
 };
-use crate::{CameraMode, InventoryMenu, LocalPlayer, Look};
+use crate::{AnimalTarget, CameraMode, InventoryMenu, LocalPlayer, Look};
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
-    image::ImageSampler,
+    image::{ImageLoaderSettings, ImageSampler},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -16,7 +17,7 @@ use bevy::{
 use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxel_chunk::Biome;
-use voxel_core::GameState;
+use voxel_core::{AnimalKind, GameState};
 use voxel_render::ShaderOptions;
 use voxel_ui::theme::{EDGE_STRONG, RAIL, SHADOW_BAR};
 use voxel_world::{Generator, RemoteWorld};
@@ -25,6 +26,8 @@ const VIEW: i32 = 96;
 pub(super) const HALF: i32 = VIEW / 2 + 1;
 const EDGE: usize = (2 * HALF) as usize;
 const UNKNOWN: [u8; 3] = [0x17, 0x1f, 0x24];
+// The game replication test checks this against AnimalPose::MAX_VISIBLE without a wire dependency.
+const ANIMAL_SLOTS: usize = 24;
 
 /// Convert biome swatches once per palette change, outside the viewport pixel loop.
 #[derive(Default)]
@@ -127,11 +130,17 @@ impl Colors {
     }
 }
 
-/// The world-scoped HUD owns its CPU scratch, palette and both texture handles.
+/// Only the clipped content has a fixed extent. The frame sizes itself around that content.
+#[derive(Component)]
+struct MapClip;
+
+/// The world-scoped HUD keeps the species textures alive even while all slots are hidden.
 #[derive(Component, TypedBuilder)]
 struct View {
     terrain: Entity,
     arrow: Entity,
+    #[builder(default)]
+    icons: Option<[Handle<Image>; AnimalKind::ALL.len()]>,
     #[builder(default)]
     composed: Option<Duration>,
     #[builder(default)]
@@ -195,9 +204,10 @@ impl View {
         Self::image(16, bytes)
     }
 
-    /// Put the cropped image and marker in the same frame without adding a camera or input target.
+    /// Keep every marker in the terrain clip so it inherits the map's visibility and input policy.
     fn spawn(
         mut commands: Commands<'_, '_>,
+        assets: Option<Res<'_, AssetServer>>,
         mut images: ResMut<'_, Assets<Image>>,
     ) {
         let frame = commands
@@ -223,9 +233,13 @@ impl View {
             .spawn((
                 ChildOf(frame),
                 Pickable::IGNORE,
+                MapClip,
+                // Keep the overscan, arrow and icons in one unrounded coordinate system.
+                LayoutConfig {
+                    use_rounding: false,
+                },
                 Node {
-                    width: percent(100),
-                    height: percent(100),
+                    flex_shrink: 0.,
                     overflow: Overflow::clip(),
                     ..default()
                 },
@@ -252,26 +266,42 @@ impl View {
                 ImageNode::new(images.add(texture)),
             ))
             .id();
+        // Shared centered anchors keep layout fixed. Sibling order puts the player on top.
+        let marker = Node {
+            position_type: PositionType::Absolute,
+            top: percent(50),
+            left: percent(50),
+            margin: UiRect::all(px(-8)),
+            width: px(16),
+            height: px(16),
+            ..default()
+        };
+        // A bare image store can still render the generated terrain and heading.
+        let icons = assets.map(|assets| {
+            AnimalIcon::spawn_pool(
+                &mut commands,
+                clip,
+                &marker,
+                &assets,
+                &mut images,
+            )
+        });
         let arrow = commands
             .spawn((
                 Name::new("Player heading"),
                 ChildOf(clip),
                 Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: percent(50),
-                    left: percent(50),
-                    margin: UiRect::all(px(-8)),
-                    width: px(16),
-                    height: px(16),
-                    ..default()
-                },
+                marker,
                 ImageNode::new(images.add(Self::arrow())),
             ))
             .id();
-        commands
-            .entity(frame)
-            .insert(Self::builder().terrain(terrain).arrow(arrow).build());
+        commands.entity(frame).insert(
+            Self::builder()
+                .terrain(terrain)
+                .arrow(arrow)
+                .icons(icons)
+                .build(),
+        );
     }
 
     /// Even changed columns can have identical visible colors. Swap storage only when
@@ -297,6 +327,118 @@ impl View {
     }
 }
 
+/// Retain the replica's generation as well as its index until the replica leaves the mirror.
+#[derive(Component, PartialEq)]
+struct AnimalIcon(Option<Entity>);
+
+impl AnimalIcon {
+    /// Create the fixed sibling order and pin all species images for the lifetime of this map.
+    fn spawn_pool(
+        commands: &mut Commands<'_, '_>,
+        clip: Entity,
+        marker: &Node,
+        assets: &AssetServer,
+        images: &mut Assets<Image>,
+    ) -> [Handle<Image>; AnimalKind::ALL.len()] {
+        for _ in 0..ANIMAL_SLOTS {
+            commands.spawn((
+                Self(None),
+                Name::new("Minimap animal"),
+                ChildOf(clip),
+                Pickable::IGNORE,
+                Visibility::Hidden,
+                marker.clone(),
+                ImageNode::default(),
+            ));
+        }
+        AnimalKind::ALL.map(|kind| {
+            let path = format!(
+                "content/assets/horizon/textures/gui/minimap/{}.png",
+                kind.name()
+            );
+            let icon = assets
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.sampler = ImageSampler::nearest();
+                })
+                .load(path);
+            // Folder loading may already have decoded the pack with its default linear sampler.
+            if let Some(mut image) = images.get_mut(&icon) {
+                image.sampler = ImageSampler::nearest();
+            }
+            icon
+        })
+    }
+}
+
+type AnimalBody<'a> = (Entity, &'a AnimalTarget, &'a Transform, &'a Visibility);
+
+/// Read the same presentation roots as interaction, including animals outside the camera frustum.
+#[derive(SystemParam)]
+struct Wildlife<'w, 's> {
+    bodies: Query<
+        'w,
+        's,
+        AnimalBody<'static>,
+        (Without<View>, Without<AnimalIcon>),
+    >,
+    slots: Query<
+        'w,
+        's,
+        (
+            &'static mut AnimalIcon,
+            &'static mut ImageNode,
+            &'static mut UiTransform,
+            &'static mut Visibility,
+        ),
+    >,
+}
+
+impl Wildlife<'_, '_> {
+    /// Preserve sibling draw order across removals and reuse only unclaimed slots.
+    fn draw(&mut self, view: &View, center: Vec2, scale: f32) {
+        let Some(icons) = &view.icons else { return };
+        // A later slot may already own the first body in query order after a swap removal.
+        let mut owners = [None; ANIMAL_SLOTS];
+        for (owner, (slot, ..)) in owners.iter_mut().zip(&self.slots) {
+            *owner = slot.0;
+        }
+        let mut arrivals = self
+            .bodies
+            .iter()
+            .filter(|(id, ..)| !owners.contains(&Some(*id)));
+        let half = Vec2::splat(VIEW as f32 * 0.5);
+        for (mut slot, mut image, mut pose, mut visibility) in &mut self.slots {
+            let body = slot
+                .0
+                .and_then(|id| self.bodies.get(id).ok())
+                .or_else(|| arrivals.next());
+            slot.set_if_neq(AnimalIcon(body.map(|(id, ..)| id)));
+            // Keep the binding while terrain or interpolation is pending, or the center is clipped.
+            let Some((kind, position)) =
+                body.and_then(|(_, target, body, visible)| {
+                    let delta = body.translation.xz() * 0.5 - center;
+                    (*visible != Visibility::Hidden
+                        && delta.cmpge(-half).all()
+                        && delta.cmplt(half).all())
+                    .then_some((target.kind, delta * scale))
+                })
+            else {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            let icon = icons.get(kind as usize).expect("registered species");
+            if image.image != *icon {
+                image.image = icon.clone();
+            }
+            pose.set_if_neq(UiTransform::from_translation(Val2::px(
+                position.x, position.y,
+            )));
+            visibility.set_if_neq(Visibility::Inherited);
+        }
+    }
+}
+
 /// All view state is independent of the asynchronous task queue and input routing.
 #[derive(SystemParam, TypedBuilder)]
 struct DisplayMap<'w, 's> {
@@ -307,13 +449,17 @@ struct DisplayMap<'w, 's> {
     frame: Single<
         'w,
         's,
-        (
-            &'static mut View,
-            &'static mut Visibility,
-            &'static mut Node,
-        ),
+        (&'static mut View, &'static mut Visibility),
+        Without<AnimalIcon>,
     >,
-    parts: Query<'w, 's, (&'static ImageNode, &'static mut UiTransform)>,
+    clip: Single<'w, 's, &'static mut Node, With<MapClip>>,
+    parts: Query<
+        'w,
+        's,
+        (&'static ImageNode, &'static mut UiTransform),
+        Without<AnimalIcon>,
+    >,
+    wildlife: Wildlife<'w, 's>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     #[builder(default)]
     scale: Option<Res<'w, UiScale>>,
@@ -331,7 +477,7 @@ impl DisplayMap<'_, '_> {
         mode: Res<'_, CameraMode>,
         time: Res<'_, Time<Real>>,
     ) {
-        let (mut view, mut visibility, mut frame) = ctx.frame.into_inner();
+        let (mut view, mut visibility) = ctx.frame.into_inner();
         // A hidden view can wait many frames for its first upload. Initialize its
         // palette once and continue to track changes while the menu is open.
         if view.is_added()
@@ -364,9 +510,10 @@ impl DisplayMap<'_, '_> {
                 < 720.
         });
         let size = if small { 144. } else { 192. };
-        if frame.width != px(size + 6.) {
-            frame.width = px(size + 6.);
-            frame.height = px(size + 6.);
+        // A percentage of the frame would inherit its rounded border and padding at fractional DPI.
+        if ctx.clip.width != px(size) {
+            ctx.clip.width = px(size);
+            ctx.clip.height = px(size);
         }
         let Ok([(image, mut scroll), (_, mut arrow)]) =
             ctx.parts.get_many_mut([view.terrain, view.arrow])
@@ -381,14 +528,18 @@ impl DisplayMap<'_, '_> {
             view.redraw(&mut ctx.map, center, now, image, &mut ctx.images);
         }
         // Keep the one-pixel overscan covered between uploads. Never show a previous teleport site.
-        let offset = ctx.map.window.unwrap_or(center).as_vec2() - point;
+        let window = ctx.map.window.unwrap_or(center).as_vec2();
+        let offset = window - point;
         if offset.abs().max_element() > 2. {
             visibility.set_if_neq(Visibility::Hidden);
             return;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        let shift =
-            offset.clamp(Vec2::NEG_ONE, Vec2::ONE) * (size / VIEW as f32);
+        // Match even a temporarily clamped scroll between two terrain uploads.
+        let scale = size / VIEW as f32;
+        let offset = offset.clamp(Vec2::NEG_ONE, Vec2::ONE);
+        let shift = offset * scale;
+        ctx.wildlife.draw(&view, window - offset, scale);
         scroll.set_if_neq(UiTransform::from_translation(Val2::px(
             shift.x, shift.y,
         )));
@@ -416,6 +567,8 @@ impl Plugin for MinimapHud {
                 PostUpdate,
                 DisplayMap::draw
                     .before(bevy::ui::UiSystems::Prepare)
+                    // A hidden slot must disappear with its frame before this render extraction.
+                    .before(VisibilitySystems::VisibilityPropagate)
                     .run_if(any_with_component::<View>)
                     .run_if(resource_exists::<Assets<Image>>),
             );

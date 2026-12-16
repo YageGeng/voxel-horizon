@@ -11,6 +11,7 @@ import os
 import foliage
 import highlands
 import materials
+import minimap
 import models
 import plants
 import props
@@ -42,6 +43,7 @@ def main():
         "particle": {"water_spray": sky.water_spray()},
         "item": materials.items(),
         "environment": sky.lights(),
+        "gui/minimap": minimap.textures(),
     }
     for folder, images in folders.items():
         os.makedirs(os.path.join(ROOT, folder), exist_ok=True)

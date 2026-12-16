@@ -23,16 +23,94 @@ use std::{
 use voxel_assets::{Blocks, Items, VoxelAssetsPlugin};
 use voxel_block::BlockId;
 use voxel_chunk::{Biome, BiomeTile, Chunk, ChunkPos};
-use voxel_core::GameState;
+use voxel_core::{AnimalKind, GameState};
 use voxel_player::{
-    ExploredMap, Inventory, ItemStack, LocalPlayer, MapProjection, Pickup,
-    Player, VoxelPlayerPlugin,
+    AnimalTarget, ExploredMap, Inventory, ItemStack, LocalPlayer,
+    MapProjection, Pickup, Player, VoxelPlayerPlugin,
 };
 use voxel_world::{ChunkData, ChunkMap, RemoteWorld};
 
 struct Hud {
     app: App,
     target: Handle<Image>,
+}
+
+/// Reference texels and two GPU frames with identical layout, with and without the icons.
+struct IconReadback<'a> {
+    source: &'a Image,
+    frame: &'a Image,
+    background: &'a Image,
+}
+
+impl IconReadback<'_> {
+    /// At an exact nearest-neighbor tie, accept a clear texel only over the measured background.
+    fn matches(&self, pixel: UVec2, lo: UVec2, hi: UVec2) -> bool {
+        let got = self.frame.get_color_at(pixel.x, pixel.y).expect("GPU icon");
+        for u in lo.x..=hi.x {
+            for v in lo.y..=hi.y {
+                let expected = self
+                    .source
+                    .get_color_at(u, v)
+                    .expect("icon texel")
+                    .to_srgba();
+                if expected.alpha == 0. {
+                    if got
+                        == self
+                            .background
+                            .get_color_at(pixel.x, pixel.y)
+                            .expect("widget background")
+                    {
+                        return true;
+                    }
+                } else if expected.alpha >= 0.98 {
+                    let delta = expected.to_vec3() - got.to_srgba().to_vec3();
+                    if delta.abs().max_element() < 0.035 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Keep the reference coverage fixed and check that a one-pixel shift still fails.
+    fn check(&self, size: Vec2, center: Vec2) -> f32 {
+        let origin = (center - size * 0.5).round().as_uvec2();
+        let mut matched = 0;
+        let mut shifted = 0;
+        let mut opaque = 0;
+        for y in 0..size.as_uvec2().y {
+            for x in 0..size.as_uvec2().x {
+                let point = UVec2::new(x, y);
+                let uv = (point.as_vec2() + 0.5) / size
+                    * self.source.size().as_vec2();
+                // The canonical upper texel defines the same sample set on every adapter.
+                let hi = uv.as_uvec2();
+                if self
+                    .source
+                    .get_color_at(hi.x, hi.y)
+                    .expect("icon texel")
+                    .alpha()
+                    < 0.98
+                {
+                    continue;
+                }
+                // Only exact boundaries admit a second texel on the corresponding axis.
+                let lo = uv.map(f32::next_down).as_uvec2();
+                let pixel = origin + point;
+                opaque += 1;
+                matched += usize::from(self.matches(pixel, lo, hi));
+                shifted += usize::from(self.matches(pixel + UVec2::X, lo, hi));
+            }
+        }
+        eprintln!(
+            "GPU icon size={size:?} matching opaque pixels={matched}/{opaque} shifted={shifted}/{opaque}"
+        );
+        let passes = |count: usize| count as f32 / opaque as f32 > 0.8;
+        assert!(passes(matched));
+        assert!(!passes(shifted), "a one-pixel displacement went undetected");
+        opaque as f32 / (size.x * size.y)
+    }
 }
 
 impl Hud {
@@ -204,17 +282,19 @@ impl Hud {
         }
     }
 
-    /// Count opaque icon colors in both widgets instead of assuming that shared handles prove rendering.
+    /// Compare the rendered icons with their texels and the actual background at transparent ties.
     fn check_icons(&mut self, frame: &Image) {
         let world = self.app.world_mut();
         let mut widgets = Vec::new();
-        for (image, node, pose, parent, name) in world
+        for (id, image, node, pose, parent, name, visibility) in world
             .query::<(
+                Entity,
                 &ImageNode,
                 &ComputedNode,
                 &UiGlobalTransform,
                 &ChildOf,
                 Option<&Name>,
+                &Visibility,
             )>()
             .iter(world)
         {
@@ -228,54 +308,107 @@ impl Hud {
                     image.image.clone(),
                     node.size(),
                     pose.translation,
+                    id,
+                    *visibility,
                 ));
             }
         }
-        let [first, second]: [_; 2] =
-            widgets.try_into().expect("one icon per widget");
-        assert_eq!(first.0, second.0);
-        let source = world
-            .resource::<Assets<Image>>()
-            .get(&first.0)
-            .expect("icon");
-        let [a, b] = [first, second].map(|(_, size, center)| {
-            let origin = (center - size * 0.5).round().as_uvec2();
-            let mut matched = 0;
-            let mut opaque = 0;
-            for y in 0..size.as_uvec2().y {
-                for x in 0..size.as_uvec2().x {
-                    let point = UVec2::new(x, y);
-                    let uv = ((point.as_vec2() + 0.5) / size
-                        * source.size().as_vec2())
-                    .as_uvec2();
-                    let expected = source
-                        .get_color_at(uv.x, uv.y)
-                        .expect("icon texel")
-                        .to_srgba();
-                    if expected.alpha < 0.98 {
-                        continue;
-                    }
-                    let pixel = origin + point;
-                    let got = frame
-                        .get_color_at(pixel.x, pixel.y)
-                        .expect("GPU icon")
-                        .to_srgba();
-                    opaque += 1;
-                    if (expected.to_vec3() - got.to_vec3()).abs().max_element()
-                        < 0.035
-                    {
-                        matched += 1;
-                    }
+        let widgets: [_; 2] = widgets.try_into().expect("one icon per widget");
+        let [(first, ..), (second, ..)] = &widgets;
+        assert_eq!(first, second);
+        // Visibility keeps the widget geometry intact for the background readback.
+        for &(_, _, _, id, _) in &widgets {
+            world.entity_mut(id).insert(Visibility::Hidden);
+        }
+        let background = self.capture();
+        let world = self.app.world_mut();
+        for &(_, _, _, id, visibility) in &widgets {
+            world.entity_mut(id).insert(visibility);
+        }
+        let readback = IconReadback {
+            source: world.resource::<Assets<Image>>().get(first).expect("icon"),
+            frame,
+            background: &background,
+        };
+        let [a, b] =
+            widgets.map(|(_, size, center, ..)| readback.check(size, center));
+        assert!((a - b).abs() < 0.08);
+    }
+
+    /// Check edge clipping, player priority and stable overlap after a remote animal leaves.
+    fn check_wildlife(&mut self, bare: &Image) {
+        let [edge, center_animal, fox, heron] = [
+            (1, AnimalKind::Hazelcurl, -96., 0.),
+            (2, AnimalKind::Sailbuck, 0., 0.),
+            (3, AnimalKind::Hazelcurl, 18., 18.),
+            (4, AnimalKind::Reedheron, 19., 18.),
+        ]
+        .map(|(id, kind, x, z)| {
+            self.app
+                .world_mut()
+                .spawn((
+                    AnimalTarget {
+                        id,
+                        kind,
+                        full: false,
+                    },
+                    Transform::from_xyz(x, 0., z),
+                    Visibility::Inherited,
+                ))
+                .id()
+        });
+        let marked = self.capture();
+        let changed = |x, y| {
+            bare.get_color_at(x, y).expect("bare map pixel")
+                != marked.get_color_at(x, y).expect("marked map pixel")
+        };
+        let mut inside = 0;
+        let mut center = 0;
+        for y in 107..123 {
+            for x in 741..757 {
+                if changed(x, y) {
+                    assert!(x >= 749, "icon escaped its clip at {x},{y}");
+                    inside += 1;
+                }
+                // The same 16-pixel footprint at the map center includes an opaque arrow.
+                let cx = x + 96;
+                if changed(cx, y) {
+                    assert!(
+                        !(844..846).contains(&cx) || !(114..116).contains(&y),
+                        "animal occluded the player dot"
+                    );
+                    center += 1;
                 }
             }
-            let fraction = matched as f32 / opaque as f32;
-            eprintln!(
-                "GPU icon size={size:?} matching opaque pixels={matched}/{opaque}"
-            );
-            assert!(fraction > 0.8);
-            opaque as f32 / (size.x * size.y)
-        });
-        assert!((a - b).abs() < 0.08);
+        }
+        assert!(
+            inside > 8 && center > 8,
+            "missing wildlife pixels: {inside}, {center}"
+        );
+        eprintln!(
+            "GPU wildlife changed pixels at clipped edge={inside}, behind arrow={center}"
+        );
+        // The first departure may move the last replica in the ECS query, never on the map.
+        self.app.world_mut().despawn(edge);
+        let fewer = self.capture();
+        let mut overlap = 0;
+        for y in 125..141 {
+            for x in 855..872 {
+                overlap += usize::from(changed(x, y));
+                assert_eq!(
+                    marked.get_color_at(x, y).expect("original overlap"),
+                    fewer.get_color_at(x, y).expect("surviving overlap"),
+                    "overlap changed at {x},{y}"
+                );
+            }
+        }
+        assert!(overlap > 8, "overlapping icons were not rendered");
+        eprintln!(
+            "GPU wildlife overlap pixels={overlap} unchanged after departure"
+        );
+        for animal in [center_animal, fox, heron] {
+            self.app.world_mut().despawn(animal);
+        }
     }
 
     /// Compare UI pass timestamps with just the map subtree toggled, excluding warm-up.
@@ -324,6 +457,32 @@ impl Hud {
     }
 }
 
+/// Even without a GPU, distinguish a valid transparent tie from a missing or miscolored icon.
+#[test]
+fn transparent_tie_requires_the_exact_widget_background() {
+    // A transparent texel borders an opaque white one above a black widget.
+    let mut source =
+        Image::new_target_texture(2, 1, TextureFormat::Rgba8UnormSrgb, None);
+    source.set_color_at(1, 0, Color::WHITE).unwrap();
+    let mut background = Image::default();
+    background.set_color_at(0, 0, Color::BLACK).unwrap();
+    let matches = |frame: &Image, lo| {
+        IconReadback {
+            source: &source,
+            frame,
+            background: &background,
+        }
+        .matches(UVec2::ZERO, lo, UVec2::X)
+    };
+    assert!(matches(&background, UVec2::ZERO));
+    assert!(!matches(&background, UVec2::X));
+    let mut frame = Image::default();
+    assert!(matches(&frame, UVec2::ZERO));
+    // A single channel step is inside the opaque tolerance but must fail the background check.
+    frame.set_color_at(0, 0, Color::srgb_u8(1, 0, 0)).unwrap();
+    assert!(!matches(&frame, UVec2::ZERO));
+}
+
 /// Compare all four edge colors and the actual icon readbacks at native UI scale.
 #[test]
 #[ignore = "requires an offscreen graphics adapter"]
@@ -347,7 +506,14 @@ fn pickup_icons_and_north_up_map() {
             "wrong map corner at {x},{z}: {r},{g},{b}"
         );
     }
+    // Extra readbacks must not expire the pickup's merge window or fade the reference scene.
+    let clock = std::mem::replace(
+        &mut *hud.app.world_mut().resource_mut::<TimeUpdateStrategy>(),
+        TimeUpdateStrategy::ManualDuration(Duration::ZERO),
+    );
     hud.check_icons(&image);
+    hud.check_wildlife(&image);
+    hud.app.insert_resource(clock);
     // A pack can supply arbitrarily long names. Keep the count and shorten only whole glyphs.
     let world = hud.app.world_mut();
     world.resource_mut::<voxel_assets::Translations>().merge(

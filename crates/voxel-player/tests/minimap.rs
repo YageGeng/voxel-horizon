@@ -6,7 +6,10 @@ use std::{
 };
 
 use bevy::{
+    camera::visibility::VisibilityPlugin,
     ecs::system::RunSystemOnce,
+    image::{CompressedImageFormats, ImageLoader},
+    mesh::skinning::SkinnedMeshInverseBindposes,
     prelude::*,
     state::app::StatesPlugin,
     tasks::{AsyncComputeTaskPool, TaskPoolBuilder},
@@ -15,9 +18,11 @@ use bevy::{
 use voxel_assets::{Blocks, ContentRules};
 use voxel_block::BlockId;
 use voxel_chunk::{Biome, BiomeTile, CellEdit, Chunk, ChunkPos, LocalPos};
+use voxel_core::AnimalKind;
 use voxel_player::{
-    CameraMode, ExploredMap, InventoryMenu, LocalPlayer, Look, MapPixel,
-    MapProjection, MapSurface as Surface, MinimapHud,
+    AnimalTarget, CameraMode, ExploredMap, InventoryMenu, LocalPlayer, Look,
+    MapPixel, MapProjection, MapSurface as Surface, MenuControls, MinimapHud,
+    Screen,
 };
 use voxel_world::{ChunkData, ChunkMap, ChunkRevision, RemoteChunks};
 
@@ -648,11 +653,27 @@ fn overlapping_revisions_publish_other_pixels_and_rescue_the_hot_one() {
     assert!(map.row(key, 1).next().flatten().is_none());
 }
 
-/// Install the HUD with a real image asset store, while leaving the window backend absent.
-fn hud() -> App {
-    let Mirror { mut app, player } = Mirror::new();
-    app.add_plugins((AssetPlugin::default(), StatesPlugin, MinimapHud))
+impl Mirror {
+    /// Allow individual tests to install real layout systems before the HUD starts.
+    fn into_hud(mut self) -> App {
+        let app = &mut self.app;
+        // Load actual species icons and let Bevy propagate the frame's visibility to the pool.
+        app.add_plugins((
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")
+                    .into(),
+                ..default()
+            },
+            StatesPlugin,
+            VisibilityPlugin,
+            MinimapHud,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<Image>()
+        .register_asset_loader(
+            ImageLoader::new(CompressedImageFormats::empty()),
+        )
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_millis(17),
         ))
@@ -660,38 +681,448 @@ fn hud() -> App {
         .init_resource::<InventoryMenu>()
         .insert_resource(voxel_world::RemoteWorld)
         .insert_state(voxel_core::GameState::InGame);
-    app.world_mut().entity_mut(player).insert(Look::default());
-    app.finish();
-    app.cleanup();
-    let mut mirror = Mirror { app, player };
-    mirror.settle();
-    // Wait out the 15 Hz redraw throttle and confirm that the map texture contains water.
-    for _ in 0..6 {
-        mirror.app.update();
+        app.world_mut()
+            .entity_mut(self.player)
+            .insert(Look::default());
+        app.finish();
+        app.cleanup();
+        self.settle();
+        // Wait out the 15 Hz redraw throttle and confirm that the map texture contains water.
+        for _ in 0..6 {
+            self.app.update();
+        }
+        let world = self.app.world_mut();
+        let image = world
+            .query::<(&Name, &ImageNode)>()
+            .iter(world)
+            .find(|(name, _)| name.as_str() == "Explored surface")
+            .expect("map node")
+            .1;
+        let bytes = world
+            .resource::<Assets<Image>>()
+            .get(&image.image)
+            .expect("map image")
+            .data
+            .as_ref()
+            .expect("CPU map pixels");
+        assert!(bytes.as_chunks::<4>().0.contains(&[0x48, 0x7f, 0x9b, 0xff]));
+        self.app
     }
-    let world = mirror.app.world_mut();
-    let image = world
-        .query::<(&Name, &ImageNode)>()
+}
+
+/// Give the mirror a nonzero yaw so inheriting the body's rotation cannot pass unnoticed.
+fn animal(id: u64, kind: AnimalKind) -> impl Bundle {
+    (
+        AnimalTarget {
+            id,
+            kind,
+            full: false,
+        },
+        Transform::from_rotation(Quat::from_rotation_y(1.3)),
+        Visibility::Inherited,
+    )
+}
+
+/// Locate the one displayed icon through the real visibility hierarchy, independent of slot order.
+fn animal_icon(app: &mut App) -> Option<Entity> {
+    let world = app.world_mut();
+    let mut query = world.query::<(Entity, &Name, &InheritedVisibility)>();
+    let mut shown = query.iter(world).filter_map(|(id, name, visibility)| {
+        (name.as_str() == "Minimap animal" && visibility.get()).then_some(id)
+    });
+    let first = shown.next();
+    assert!(shown.next().is_none(), "a stale icon survived slot reuse");
+    first
+}
+
+/// Clients with only an image store must still get the generated map and heading on entry.
+#[test]
+fn minimap_without_asset_server_keeps_surface_and_heading() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin, MinimapHud))
+        .init_resource::<Assets<Image>>()
+        .init_resource::<CameraMode>()
+        .init_resource::<InventoryMenu>()
+        .insert_resource(voxel_world::RemoteWorld)
+        .insert_state(voxel_core::GameState::InGame);
+    let look = Look {
+        yaw: 0.75,
+        pitch: 0.,
+    };
+    app.world_mut()
+        .spawn((LocalPlayer, Transform::default(), look));
+    app.world_mut().spawn(animal(1, AnimalKind::Sailbuck));
+    app.update();
+
+    let world = app.world_mut();
+    let mut nodes = world.query::<(&Name, &ImageNode, &UiTransform)>();
+    let images = world.resource::<Assets<Image>>();
+    let mut parts = nodes
         .iter(world)
-        .find(|(name, _)| name.as_str() == "Explored surface")
-        .expect("map node")
-        .1;
-    let bytes = world
-        .resource::<Assets<Image>>()
-        .get(&image.image)
-        .expect("map image")
-        .data
-        .as_ref()
-        .expect("CPU map pixels");
-    assert!(bytes.as_chunks::<4>().0.contains(&[0x48, 0x7f, 0x9b, 0xff]));
-    mirror.app
+        .map(|(name, image, transform)| {
+            (
+                name.as_str(),
+                images.get(&image.image).unwrap().size(),
+                transform.rotation,
+            )
+        })
+        .collect::<Vec<_>>();
+    parts.sort_by_key(|part| part.0);
+    assert_eq!(
+        parts,
+        [
+            ("Explored surface", UVec2::splat(98), Rot2::IDENTITY),
+            ("Player heading", UVec2::splat(16), Rot2::radians(-0.75)),
+        ]
+    );
+}
+
+/// A hidden or clipped replica must not rewrite any other slot in a full, mixed herd.
+#[test]
+fn animal_visibility_changes_only_its_own_slot() {
+    let mut app = Mirror::new().into_hud();
+    let world = app.world_mut();
+    let herd: [Entity; 24] = std::array::from_fn(|i| {
+        let kind = AnimalKind::ALL[i % AnimalKind::ALL.len()];
+        world
+            .spawn(animal(i as u64 + 1, kind))
+            .insert(Transform::from_xyz(i as f32, 0., 0.))
+            .id()
+    });
+    app.update();
+    let world = app.world_mut();
+    // Compare ticks by slot identity to catch even a write that restores the same value.
+    let slots = world
+        .query::<(Entity, &Name)>()
+        .iter(world)
+        .filter(|(_, name)| name.as_str() == "Minimap animal")
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    assert_eq!(slots.len(), herd.len());
+    let ticks = |world: &World, id: Entity| {
+        let slot = world.entity(id);
+        [
+            slot.get_ref::<Node>().unwrap().last_changed(),
+            slot.get_ref::<ImageNode>().unwrap().last_changed(),
+            slot.get_ref::<UiTransform>().unwrap().last_changed(),
+            slot.get_ref::<Visibility>().unwrap().last_changed(),
+        ]
+    };
+    let before = slots
+        .iter()
+        .map(|&id| (id, ticks(world, id)))
+        .collect::<Vec<_>>();
+    let [affected, vacant] = [0., 1.].map(|x| {
+        *slots
+            .iter()
+            .find(|&&id| {
+                world.get::<UiTransform>(id).unwrap().translation
+                    == Val2::px(x, 0.)
+            })
+            .unwrap()
+    });
+    for (visibility, x, hidden) in [
+        (Visibility::Hidden, 0., true),
+        (Visibility::Inherited, 0., false),
+        (Visibility::Inherited, 96., true),
+        (Visibility::Inherited, 0., false),
+    ] {
+        let mut body = app.world_mut().entity_mut(herd[0]);
+        body.insert(visibility);
+        body.get_mut::<Transform>().unwrap().translation.x = x;
+        app.update();
+        let world = app.world();
+        for &(id, initial) in &before {
+            let current = ticks(world, id);
+            assert_eq!(current[..3], initial[..3], "rewrite of slot {id}");
+            assert_eq!(current[3] != initial[3], id == affected);
+            assert_eq!(
+                *world.get::<Visibility>(id).unwrap() == Visibility::Hidden,
+                hidden && id == affected
+            );
+        }
+    }
+
+    // Only the departed body's slot can accept a same-frame arrival while its neighbor is hidden.
+    let world = app.world_mut();
+    world.entity_mut(herd[0]).insert(Visibility::Hidden);
+    world.despawn(herd[1]);
+    world
+        .spawn(animal(25, AnimalKind::Reedheron))
+        .insert(Transform::from_xyz(30., 0., 0.));
+    app.update();
+    assert_eq!(
+        *app.world().get::<Visibility>(affected).unwrap(),
+        Visibility::Hidden
+    );
+    assert_eq!(
+        app.world().get::<UiTransform>(vacant).unwrap().translation,
+        Val2::px(30., 0.)
+    );
+}
+
+/// Each species reuses the same centered node between the clipped surface and the arrow.
+#[test]
+fn animal_species_choose_distinct_upright_images() {
+    let mut app = Mirror::new().into_hud();
+    let mut previous = None;
+    for (kind, file) in [
+        (AnimalKind::Sailbuck, "sailbuck.png"),
+        (AnimalKind::Hazelcurl, "hazelcurl.png"),
+        (AnimalKind::Reedheron, "reedheron.png"),
+    ] {
+        let animal = app.world_mut().spawn(animal(1, kind)).id();
+        app.update();
+        let slot = animal_icon(&mut app).expect("one visible animal");
+        assert_eq!(*previous.get_or_insert(slot), slot);
+        let world = app.world();
+        let image = world.get::<ImageNode>(slot).unwrap().image.clone();
+        let path =
+            format!("content/assets/horizon/textures/gui/minimap/{file}");
+        assert_eq!(image.path().unwrap().path(), std::path::Path::new(&path));
+        assert_eq!(
+            *world.get::<UiTransform>(slot).unwrap(),
+            UiTransform::IDENTITY
+        );
+        let clip = world.get::<ChildOf>(slot).unwrap().parent();
+        assert_eq!(world.get::<Node>(clip).unwrap().overflow, Overflow::clip());
+        let siblings = world.get::<Children>(clip).unwrap();
+        assert_eq!(
+            world
+                .get::<Name>(*siblings.first().unwrap())
+                .unwrap()
+                .as_str(),
+            "Explored surface"
+        );
+        assert_eq!(
+            world
+                .get::<Name>(*siblings.last().unwrap())
+                .unwrap()
+                .as_str(),
+            "Player heading"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(sprite) =
+                app.world().resource::<Assets<Image>>().get(&image)
+            {
+                assert_eq!(sprite.size(), UVec2::splat(16));
+                break;
+            }
+            assert!(Instant::now() < deadline, "failed to load {path}");
+            app.update();
+            std::thread::yield_now();
+        }
+        app.world_mut().despawn(animal);
+        app.update();
+        assert_eq!(animal_icon(&mut app), None);
+    }
+}
+
+/// The full and compact map share a half-open world window even at fractional negative feet.
+#[test]
+fn animal_centers_scroll_and_clip_at_the_visible_edges() {
+    let mut app = Mirror::new().into_hud();
+    let feet = Vec3::new(-0.75, 4., -0.5);
+    let world = app.world_mut();
+    world
+        .query_filtered::<&mut Transform, With<LocalPlayer>>()
+        .single_mut(world)
+        .unwrap()
+        .translation = feet;
+    let animal = world.spawn(animal(1, AnimalKind::Reedheron)).id();
+    for scale in [1., 0.75] {
+        if scale < 1. {
+            let mut window = Window::default();
+            window.resolution.set_physical_resolution(960, 540);
+            app.world_mut().spawn((window, bevy::window::PrimaryWindow));
+        }
+        for (x, z, inside) in [
+            (-12.25, 7.5, true),
+            (-96., -96., true),
+            (95.75, 95.75, true),
+            (-96.25, 0., false),
+            (96., 0., false),
+            (0., -96.25, false),
+            (0., 96., false),
+        ] {
+            app.world_mut()
+                .get_mut::<Transform>(animal)
+                .unwrap()
+                .translation = feet + Vec3::new(x, 30., z);
+            app.update();
+            let icon = animal_icon(&mut app);
+            assert_eq!(icon.is_some(), inside, "{x}, {z} at {scale}");
+            if let Some(icon) = icon {
+                let pose = app.world().get::<UiTransform>(icon).unwrap();
+                assert_eq!(pose.translation, Val2::px(x * scale, z * scale));
+            }
+        }
+    }
+}
+
+/// Measure actual physical pixels after layout so independent rounding cannot hide behind UI values.
+#[test]
+fn fractional_scale_keeps_animal_centers_on_the_surface() {
+    use bevy::{
+        app::{HierarchyPropagatePlugin, PropagateSet},
+        camera::{ComputedCameraValues, RenderTargetInfo},
+        text::FontCx,
+        ui::{
+            UiSystems, ui_layout_system, ui_surface::UiSurface,
+            update::propagate_ui_target_cameras,
+        },
+        window::PrimaryWindow,
+    };
+
+    let mut mirror = Mirror::new();
+    // Run Bevy's target propagation and layout without starting a renderer or a window backend.
+    mirror
+        .app
+        .add_plugins(
+            HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(
+                PostUpdate,
+            ),
+        )
+        .init_resource::<UiSurface>()
+        .init_resource::<UiScale>()
+        .init_resource::<FontCx>()
+        .init_resource::<RemSize>()
+        .add_systems(
+            PostUpdate,
+            (
+                propagate_ui_target_cameras.in_set(UiSystems::Prepare),
+                ui_layout_system,
+            ),
+        )
+        .configure_sets(
+            PostUpdate,
+            PropagateSet::<ComputedUiRenderTargetInfo>::default()
+                .after(propagate_ui_target_cameras)
+                .before(ui_layout_system),
+        );
+    let mut app = mirror.into_hud();
+    let world = app.world_mut();
+    let window = world.spawn((Window::default(), PrimaryWindow)).id();
+    let camera = world.spawn((Camera::default(), IsDefaultUiCamera)).id();
+    let feet = Vec2::new(40.25, -18.5);
+    world
+        .spawn(animal(1, AnimalKind::Reedheron))
+        .insert(Transform::from_xyz(feet.x, 0., feet.y));
+    let mut worst = 0_f32;
+    for (width, height) in [(960, 720), (1920, 1600)] {
+        let world = app.world_mut();
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(width, height);
+        world.get_mut::<Camera>(camera).unwrap().computed =
+            ComputedCameraValues {
+                target_info: Some(RenderTargetInfo {
+                    physical_size: UVec2::new(width, height),
+                    scale_factor: 1.,
+                }),
+                ..default()
+            };
+        for scale in [1.75, 1., 1.125, 1.25, 1.5, 2.] {
+            app.world_mut().resource_mut::<UiScale>().0 = scale;
+            app.update();
+            let icon = animal_icon(&mut app).unwrap();
+            let world = app.world();
+            let clip = world.get::<ChildOf>(icon).unwrap().parent();
+            let children = world.get::<Children>(clip).unwrap();
+            let terrain = *children.first().unwrap();
+            let arrow = *children.last().unwrap();
+            let center =
+                |e| world.get::<UiGlobalTransform>(e).unwrap().translation;
+            let size = |e| world.get::<ComputedNode>(e).unwrap().size();
+            // The full texture spans 196 blocks including the two-block overscan on each edge.
+            let expected = center(terrain) + feet * (size(terrain) / 196.);
+            let error = (center(icon) - expected).abs().max_element();
+            worst = worst.max(error);
+            assert!(error < 0.001, "{width}x{height} at {scale}: {error}px");
+            assert!(center(arrow).abs_diff_eq(center(terrain), 0.001));
+            let edge = if height as f32 / scale < 720. {
+                144.
+            } else {
+                192.
+            };
+            assert!(size(clip).abs_diff_eq(Vec2::splat(edge * scale), 0.001));
+        }
+    }
+    eprintln!("Largest minimap projection error per axis: {worst}px");
+}
+
+/// Between terrain uploads the last overscan pixel limits scrolling, then hides a stale site.
+#[test]
+fn animal_icons_follow_clamped_scroll_and_teleport_recovery() {
+    let mut app = Mirror::new().into_hud();
+    let world = app.world_mut();
+    world.spawn(animal(1, AnimalKind::Sailbuck));
+    let player = world
+        .query_filtered::<Entity, With<LocalPlayer>>()
+        .single(world)
+        .unwrap();
+    let mut frame = |x, millis| {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(millis),
+        ));
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation
+            .x = x;
+        app.update();
+        animal_icon(&mut app).map(|slot| {
+            app.world().get::<UiTransform>(slot).unwrap().translation
+        })
+    };
+    assert_eq!(frame(10., 80), Some(Val2::px(-10., 0.)));
+    assert_eq!(frame(13.5, 0), Some(Val2::px(-12., 0.)));
+    assert_eq!(frame(15., 0), None);
+    assert_eq!(frame(15., 80), Some(Val2::px(-15., 0.)));
+}
+
+/// The overlay follows the minimap in the same frame when menu or camera ownership changes.
+#[test]
+fn animal_icons_inherit_menu_and_spectator_visibility() {
+    let mut app = Mirror::new().into_hud();
+    app.world_mut().spawn(animal(1, AnimalKind::Hazelcurl));
+    app.update();
+    let slot = animal_icon(&mut app).expect("initial icon");
+    let panel = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .run_system_once(
+            move |mut menu: ResMut<'_, InventoryMenu>,
+                  mut controls: MenuControls<'_, '_>| {
+                menu.open_with(&mut controls, Screen::Modal("test"), panel);
+            },
+        )
+        .unwrap();
+    app.update();
+    assert_eq!(animal_icon(&mut app), None);
+    app.world_mut()
+        .run_system_once(
+            |mut menu: ResMut<'_, InventoryMenu>,
+             mut controls: MenuControls<'_, '_>| {
+                menu.close(&mut controls);
+            },
+        )
+        .unwrap();
+    app.update();
+    assert_eq!(animal_icon(&mut app), Some(slot));
+    app.insert_resource(CameraMode::Spectator).update();
+    assert_eq!(animal_icon(&mut app), None);
+    app.insert_resource(CameraMode::Player).update();
+    assert_eq!(animal_icon(&mut app), Some(slot));
 }
 
 /// Heading is independent of pitch and the map image, even across vertical camera directions.
 #[test]
 fn turning_three_hundred_frames_never_uploads_terrain() {
     use std::f32::consts::{FRAC_PI_2, PI};
-    let mut app = hud();
+    let mut app = Mirror::new().into_hud();
     let world = app.world_mut();
     let marker = world
         .query::<(Entity, &Name)>()
@@ -735,7 +1166,7 @@ fn turning_three_hundred_frames_never_uploads_terrain() {
 #[test]
 #[ignore = "release minimap frame measurement"]
 fn minimap_frame_cost() {
-    let mut app = hud();
+    let mut app = Mirror::new().into_hud();
     let world = app.world_mut();
     let player = world
         .query_filtered::<Entity, With<LocalPlayer>>()
@@ -779,12 +1210,26 @@ fn minimap_frame_cost() {
         blocks.default_state(blocks.block_by_name("oak_planks").unwrap());
     let mut rev = 0;
     let mut latency = Vec::new();
-    for stage in ["baseline", "turn", "walk", "edit"] {
+    for stage in ["baseline", "turn", "wildlife", "walk", "edit"] {
+        // Fill every retained slot just for the moving-wildlife stage.
+        let mut herd = Vec::new();
         // Removing only the anchor skips projection and paint on the identical app schedule.
         if stage == "baseline" {
             app.world_mut().entity_mut(player).remove::<LocalPlayer>();
         } else if stage == "turn" {
             app.world_mut().entity_mut(player).insert(LocalPlayer);
+        } else if stage == "wildlife" {
+            let world = app.world_mut();
+            let slots = world
+                .query::<&Name>()
+                .iter(world)
+                .filter(|n| n.as_str() == "Minimap animal")
+                .count();
+            for (i, kind) in
+                AnimalKind::ALL.into_iter().cycle().take(slots).enumerate()
+            {
+                herd.push(world.spawn(animal(i as u64 + 1, kind)).id());
+            }
         }
         let mut samples = Vec::new();
         let mut uploads = 0;
@@ -796,6 +1241,15 @@ fn minimap_frame_cost() {
         for frame in 0..1260 {
             let world = app.world_mut();
             world.get_mut::<Look>(player).unwrap().yaw += 0.01;
+            // Feed new poses outside the timer, just like the player's motion below.
+            for (i, &entity) in herd.iter().enumerate() {
+                world.get_mut::<Transform>(entity).unwrap().translation =
+                    Vec3::new(
+                        (i % 6) as f32 * 16. - 44. + (frame % 80) as f32 * 0.1,
+                        0.,
+                        (i / 6) as f32 * 16. - 24.,
+                    );
+            }
             if stage == "walk" {
                 world.get_mut::<Transform>(player).unwrap().translation.x =
                     (frame % 160) as f32 * 0.125;
@@ -844,8 +1298,24 @@ fn minimap_frame_cost() {
             samples[1139],
             samples[1187]
         );
-        if matches!(stage, "baseline" | "turn") {
+        if matches!(stage, "baseline" | "turn" | "wildlife") {
             assert_eq!(uploads, 0);
+        }
+        if stage == "wildlife" {
+            // A missing or invisible pool must not turn the measurement into another idle run.
+            let world = app.world_mut();
+            let shown = world
+                .query::<(&Name, &InheritedVisibility)>()
+                .iter(world)
+                .filter(|(name, visible)| {
+                    name.as_str() == "Minimap animal" && visible.get()
+                })
+                .count();
+            assert!(shown > 0 && shown == herd.len());
+            eprintln!("map moving wildlife: {shown} visible icons");
+        }
+        for entity in herd {
+            app.world_mut().despawn(entity);
         }
     }
     latency.sort_unstable();

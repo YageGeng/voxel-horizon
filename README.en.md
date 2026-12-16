@@ -35,7 +35,7 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Wildlife** roams, forages and flees. Look for sailbucks in meadows and savannas, hazelcurls in forests and mixed forests, and reed herons along rivers and lakes. Hold the right food to lead them or right-click to feed one.
 - **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
-- **Pickup notices and the minimap** appear automatically. Only the collector sees how many items went into their bag. The north-up minimap shows the surface explored during this connection and your own heading. It updates as you build bridges, remove roofs or fell trees.
+- **Pickup notices and the minimap** appear automatically. Only the collector sees how many items went into their bag. The north-up minimap shows the surface explored during this connection, your heading and a distinct icon for each nearby animal species. It updates as you build bridges, remove roofs or fell trees.
 - **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
 - **Spatial water sounds** change with the depth and slope of a stream. A waterfall's low roar comes from where the water lands. Turn your head or walk along a river to hear its direction change. Going underwater or taking shelter muffles the sound. Still lakes and oceans stay quiet.
 - **Material sounds** distinguish wood, stone, earth and snow underfoot. You can hear your own and nearby players’ footsteps and landings. Mining makes light taps as you work. Only your own confirmed breaks and placements play completion sounds, with the server confirming edits in both single-player and multiplayer.
@@ -162,11 +162,13 @@ Dedicated and integrated servers log a `server ticks` summary about every 10 sec
 | Hazelcurl | Wild Flax, Lingonberry, Blueberry |
 | Reed Heron | Wild Reed, Wild Long Grass, Reed |
 
-An animal stays in the save after you feed it or lead it at least eight blocks from its starting point or across a 64-block habitat cell boundary. The world also keeps the latest 256 ordinary dormant records. Distant animals stop moving and no animals appear on the minimap.
+An animal stays in the save after you feed it or lead it at least eight blocks from its starting point or across a 64-block habitat cell boundary. The world also keeps the latest 256 ordinary dormant records. Distant animals stop moving.
 
 **Pickup notices** in the lower right count only ground items that fit in your inventory or hotbar. If you can take three logs from a stack of eight, you see “+3 Oak Log” and five stay on the ground. Pickups of the same item with the same wear merge within 0.8 seconds. Up to four rows appear at once. Crafting, chest transfers and restoring your inventory at login produce no notices.
 
-**The minimap** in the upper right covers about 192×192 blocks. North stays up and the arrow follows your heading. Switching views with `F5` keeps the map centered on you. Unexplored areas stay blank until their full near-terrain data arrives. Previously explored areas outside the loaded range appear dimmed and hatched. History is bounded and clears when you leave or reconnect. Menus and the `F4` free camera hide both overlays while pickup notices continue to expire.
+**The minimap** in the upper right covers about 192×192 blocks. North stays up and the arrow follows your heading. Switching views with `F5` keeps the map centered on you. Sailbucks, Hazelcurls and Reed Herons each have a distinct upright icon. Only nearby animals synced by the server appear, and their icons disappear when they leave that range.
+
+Unexplored areas stay blank until their full near-terrain data arrives. Previously explored areas outside the loaded range appear dimmed and hatched. History is bounded and clears when you leave or reconnect. Menus and the `F4` free camera hide both overlays while pickup notices continue to expire.
 
 `Esc` opens settings for language, font, field of view, frame cap, VSync, render distance (4–16 chunks), shader presets/custom options, player model, and **Open to LAN** in an integrated single-player world.
 
@@ -308,7 +310,7 @@ These version numbers are taken from the code constants and document this snapsh
 
 Protocol 20 adds feeding, animal visibility and pose updates. Both peers must use the same food tags. Omitting `tags/item/animal_food/<species>.json` disables that species in a custom pack and prevents opening saves that contain it. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`; the other eight layouts are optional.
 
-Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
+Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain and animal positions. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 
 The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
 

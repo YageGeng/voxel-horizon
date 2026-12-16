@@ -14,6 +14,35 @@ TEX_H = 128
 TEXELS_PER_UNIT = 2
 FACES = ("north", "south", "east", "west", "up", "down")
 
+# Shared species palettes used by both the 3D skins and the 16x16 minimap icons.
+SAILBUCK_BODY_RAMP = Ramp("#553929", "#935B38", "#BC8652", "#DEC18C")
+SAILBUCK_MANE_RAMP = Ramp("#4A2B24", "#643B31", "#9B6440", "#D9AF77")
+SAILBUCK_HOOF_RAMP = Ramp("#38251C", "#4C3224", "#644432", "#7C5840")
+SAILBUCK_HORN_RAMP = Ramp("#2B1F1B", "#46332A", "#644B3C", "#846854")
+SAILBUCK_BELLY = hexc("#E5CFA0")
+SAILBUCK_INNER_EAR = hexc("#7A4336")
+SAILBUCK_EYE_DARK = hexc("#2B1E18")
+SAILBUCK_EYE_GLINT = hexc("#F2DEC0")
+
+HAZELCURL_BODY_RAMP = Ramp("#462F29", "#74422E", "#A95F3B", "#D69A61")
+HAZELCURL_PAW_RAMP = Ramp("#34211D", "#462F29", "#5C3A30", "#74422E")
+HAZELCURL_APRICOT = hexc("#E4B67B")
+HAZELCURL_TAIL_CREAM = hexc("#F0C991")
+HAZELCURL_BAND_DARK = hexc("#462F29")
+HAZELCURL_EYE_DARK = hexc("#241917")
+HAZELCURL_EYE_GLINT = hexc("#F7E4C4")
+HAZELCURL_NOSE_DARK = hexc("#392420")
+
+REEDHERON_BODY_RAMP = Ramp("#344956", "#587785", "#92A8A2", "#DDD9BB")
+REEDHERON_CREST_RAMP = Ramp("#24524D", "#37776F", "#4D9489", "#72B4A6")
+REEDHERON_LEG_RAMP = Ramp("#352820", "#4D3B2F", "#664F3F", "#7D6451")
+REEDHERON_BILL_BASE = hexc("#BC773D")
+REEDHERON_BILL_TIP = hexc("#DEB05D")
+REEDHERON_CHEST_CREAM = hexc("#DDD9BB")
+REEDHERON_EYE_DARK = hexc("#1E2830")
+REEDHERON_EYE_GLINT = hexc("#F4F0D8")
+REEDHERON_CHEEK_SPOT = hexc("#F0ECD8")
+
 
 @dataclass(frozen=True)
 class CubeSpec:
@@ -474,14 +503,14 @@ def _paint_sailbuck(
     """Paints the 256x128 skin for Sailbuck (seed 36101)."""
     rng = random.Random(spec.seed)
     img = Image(TEX_W, TEX_H, CLEAR)
-    body_ramp = Ramp("#553929", "#935B38", "#BC8652", "#DEC18C")
-    mane_ramp = Ramp("#4A2B24", "#643B31", "#9B6440", "#D9AF77")
-    hoof_ramp = Ramp("#38251C", "#4C3224", "#644432", "#7C5840")
-    horn_ramp = Ramp("#2B1F1B", "#46332A", "#644B3C", "#846854")
-    belly = hexc("#E5CFA0")
-    inner_ear = hexc("#7A4336")
-    eye_dark = hexc("#2B1E18")
-    eye_glint = hexc("#F2DEC0")
+    body_ramp = SAILBUCK_BODY_RAMP
+    mane_ramp = SAILBUCK_MANE_RAMP
+    hoof_ramp = SAILBUCK_HOOF_RAMP
+    horn_ramp = SAILBUCK_HORN_RAMP
+    belly = SAILBUCK_BELLY
+    inner_ear = SAILBUCK_INNER_EAR
+    eye_dark = SAILBUCK_EYE_DARK
+    eye_glint = SAILBUCK_EYE_GLINT
 
     for b_idx, bone in enumerate(spec.bones):
         for c_idx, cube in enumerate(bone.cubes):
@@ -675,14 +704,14 @@ def _paint_hazelcurl(
     """Paints the 256x128 skin for Hazelcurl (seed 36102)."""
     rng = random.Random(spec.seed)
     img = Image(TEX_W, TEX_H, CLEAR)
-    body_ramp = Ramp("#462F29", "#74422E", "#A95F3B", "#D69A61")
-    paw_ramp = Ramp("#34211D", "#462F29", "#5C3A30", "#74422E")
-    apricot = hexc("#E4B67B")
-    tail_cream = hexc("#F0C991")
-    band_dark = hexc("#462F29")
-    eye_dark = hexc("#241917")
-    eye_glint = hexc("#F7E4C4")
-    nose_dark = hexc("#392420")
+    body_ramp = HAZELCURL_BODY_RAMP
+    paw_ramp = HAZELCURL_PAW_RAMP
+    apricot = HAZELCURL_APRICOT
+    tail_cream = HAZELCURL_TAIL_CREAM
+    band_dark = HAZELCURL_BAND_DARK
+    eye_dark = HAZELCURL_EYE_DARK
+    eye_glint = HAZELCURL_EYE_GLINT
+    nose_dark = HAZELCURL_NOSE_DARK
 
     for b_idx, bone in enumerate(spec.bones):
         for c_idx, cube in enumerate(bone.cubes):
@@ -853,15 +882,15 @@ def _paint_reedheron(
     """Paints the 256x128 skin for Reed Heron (seed 36103)."""
     rng = random.Random(spec.seed)
     img = Image(TEX_W, TEX_H, CLEAR)
-    body_ramp = Ramp("#344956", "#587785", "#92A8A2", "#DDD9BB")
-    crest_ramp = Ramp("#24524D", "#37776F", "#4D9489", "#72B4A6")
-    leg_ramp = Ramp("#352820", "#4D3B2F", "#664F3F", "#7D6451")
-    bill_base = hexc("#BC773D")
-    bill_tip = hexc("#DEB05D")
-    chest_cream = hexc("#DDD9BB")
-    eye_dark = hexc("#1E2830")
-    eye_glint = hexc("#F4F0D8")
-    cheek_spot = hexc("#F0ECD8")
+    body_ramp = REEDHERON_BODY_RAMP
+    crest_ramp = REEDHERON_CREST_RAMP
+    leg_ramp = REEDHERON_LEG_RAMP
+    bill_base = REEDHERON_BILL_BASE
+    bill_tip = REEDHERON_BILL_TIP
+    chest_cream = REEDHERON_CHEST_CREAM
+    eye_dark = REEDHERON_EYE_DARK
+    eye_glint = REEDHERON_EYE_GLINT
+    cheek_spot = REEDHERON_CHEEK_SPOT
 
     for b_idx, bone in enumerate(spec.bones):
         for c_idx, cube in enumerate(bone.cubes):
