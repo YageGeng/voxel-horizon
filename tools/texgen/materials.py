@@ -31,11 +31,12 @@ def natural():
     """Use sparse neutral marks inside the larger world-space patches of pigment."""
     chalk = Ramp("#c4c4c4", "#d7d7d7", "#e9e9e9", "#f7f7f7", "#ffffff")
     out = {}
-    # A few contiguous pixels describe one stone chip, bark ridge or cluster of needles.
+    # A few contiguous pixels describe one stone chip or cluster of needles.
     # Dense alpha pinholes alias at the silhouette and break shadows over the forest floor.
-    for seed, (name, marks, width, height) in enumerate((
-            ("veloren", 8, 4, 3), ("strata", 11, 7, 2), ("turf", 9, 4, 2),
-            ("bark", 13, 2, 9), ("canopy", 15, 5, 4)), 130):
+    # Keep explicit seeds so removing bark from this table preserves all other textures.
+    for seed, name, marks, width, height in (
+            (130, "veloren", 8, 4, 3), (131, "strata", 11, 7, 2),
+            (132, "turf", 9, 4, 2), (134, "canopy", 15, 5, 4)):
         rng = random.Random(seed)
         image = Image.from_fn(lambda x, y: chalk.at(.58))
         for _ in range(marks):

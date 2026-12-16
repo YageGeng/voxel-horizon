@@ -1,9 +1,10 @@
 """Bake each species into distinct, placeable blocks with matching inventory and crafting IDs."""
 import json
 import math
+import random
 from pathlib import Path
 
-from canvas import Image, Ramp
+from canvas import EDGE, Field, Image, Ramp, clamp01, smoothstep
 from materials import grain
 
 # Bark, sawn timber, leaves. Each column is a separate sRGB swatch.
@@ -31,8 +32,89 @@ SWATCHES = {
 LEAF_TEXTURES = {name: f"horizon:block/{name}_leaves" for name in SWATCHES}
 
 
+def bark_texture(seed=613):
+    """Neutral grey bark with staggered vertical ridges, soft furrows, and upper-left lighting."""
+    rng = random.Random(seed)
+    # Soft 6-stop neutral ramp matching endgrain's value floor so furrows never read as heavy cracks.
+    ramp = Ramp("#868686", "#a2a2a2", "#bebebe", "#d6d6d6", "#eaeaea", "#fafafa")
+    # Vertically stretched fiber grain adds subtle woody texture across ridge crowns.
+    fiber = Field(rng, [(16, 4, .55), (8, 4, .30), (16, 8, .15)])
+    # Broad height modulation varies ridge prominence so the surface never looks striped.
+    macro = Field(rng, [(4, 3, .60), (8, 4, .40)])
+
+    # Six unevenly spaced vertical furrows (~5.3 px apart) that gently wander and taper out.
+    furrow_bases = (2.0, 7.6, 13.2, 18.0, 23.6, 28.9)
+    furrows = []
+    for base_x in furrow_bases:
+        p1 = rng.uniform(0.0, math.tau)
+        p2 = rng.uniform(0.0, math.tau)
+        p3 = rng.uniform(0.0, math.tau)
+        p4 = rng.uniform(0.0, math.tau)
+        amp1 = rng.uniform(.40, .70)
+        amp2 = rng.uniform(.20, .40)
+        furrows.append((base_x, p1, p2, p3, p4, amp1, amp2))
+
+    # Assign 2-3 staggered vertical bark plates per ridge column for subtle scale steps.
+    plate_steps = []
+    for _ in furrow_bases:
+        cuts = sorted(rng.sample(range(EDGE), 3))
+        levels = [rng.uniform(-.14, .14) for _ in range(3)]
+        plate_steps.append((cuts, levels))
+
+    # Build a tileable relief height map with broad rounded ridges and discontinuous furrows.
+    height = [[0.0] * EDGE for _ in range(EDGE)]
+    for y in range(EDGE):
+        ang = math.tau * y / EDGE
+        # All texels nearest the same furrow on this row share its plate elevation and bevel.
+        row_furrows = []
+        for furrow, (cuts, levels) in zip(furrows, plate_steps, strict=True):
+            base_x, p1, p2, p3, p4, amp1, amp2 = furrow
+            fx = (base_x + amp1 * math.sin(ang + p1) + amp2 * math.sin(2.0 * ang + p2)) % EDGE
+            # Pinch furrows down to shallow bridges so grooves start and stop organically.
+            pinch = .56 + .34 * math.sin(ang + p3) + .22 * math.sin(2.0 * ang + p4)
+            depth = clamp01(pinch)
+            # Wrap the staggered plates and their soft bevel across the vertical seam.
+            seg = 0 if y < cuts[0] or y >= cuts[2] else 1 if y < cuts[1] else 2
+            near_cut = min(abs((y - c + EDGE * .5) % EDGE - EDGE * .5) for c in cuts)
+            cut_dip = .18 * (1.0 - smoothstep(clamp01(near_cut / 1.4)))
+            row_furrows.append((fx, depth, levels[seg], cut_dip))
+
+        for x in range(EDGE):
+            # Distance to the nearest vertical furrow carves a soft rounded bark ridge.
+            carve = 0.0
+            best_dist = math.inf
+            plate_offset = cut_dip = 0.0
+            for fx, depth, offset, dip in row_furrows:
+                dx = abs((x - fx + EDGE * .5) % EDGE - EDGE * .5)
+                if dx < best_dist:
+                    best_dist = dx
+                    plate_offset, cut_dip = offset, dip
+                # Furrow half-width ~1.65 px gives 1-2 px grooves and 3-4 px lit ridges.
+                groove = (1.0 - smoothstep(clamp01(dx / 1.65))) * depth
+                carve = max(carve, groove)
+
+            # Preserve the addition order so the cached relief produces identical texels.
+            ridge = 1.0 - carve
+            macro_mod = (macro.at(x, y) - .5) * .24
+            height[y][x] = clamp01(ridge + plate_offset + macro_mod - cut_dip)
+
+    # Shade each texel using relief height, upper-left directional slope, and woody fiber grain.
+    img = Image()
+    for y in range(EDGE):
+        for x in range(EDGE):
+            h = height[y][x]
+            # Upper-left light brightens rising left/top ridge edges and shades right/bottom flanks.
+            slope_x = h - height[y][(x - 1) % EDGE]
+            slope_y = h - height[(y - 1) % EDGE][x]
+            lit = slope_x * .85 + slope_y * .32
+            grain_mod = (fiber.at(x, y) - .5) * .18 + rng.uniform(-.025, .025)
+            tone = .08 + h * .72 + lit * .75 + grain_mod
+            img.set(x, y, ramp.at(tone))
+    return img
+
+
 def textures():
-    """Produce neutral boards and cut ends so tinting never needs a new atlas per species."""
+    """Produce neutral bark, boards and cut ends so tinting never needs a new atlas per species."""
     chalk = Ramp("#818181", "#b4b4b4", "#d5d5d5", "#e6e6e6", "#f3f3f3", "#ffffff")
     boards = grain(611, chalk, (3, 12), .9)
     for y in range(32):
@@ -51,7 +133,7 @@ def textures():
             return chalk.at(.08)
         return chalk.at(.39 + .12 * band)
 
-    return {"sawn": boards, "endgrain": Image.from_fn(end),
+    return {"bark": bark_texture(), "sawn": boards, "endgrain": Image.from_fn(end),
             # Narrow beams keep the grain continuous across a post or hinge.
             "beam": grain(612, chalk, (4, 15), .85)}
 
