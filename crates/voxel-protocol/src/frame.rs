@@ -228,6 +228,18 @@ impl crate::DropPose {
     }
 }
 
+impl StreamS2C {
+    /// Measure the full length-prefixed envelope for worker diagnostics without allocating it.
+    pub fn frame_len(&self) -> Result<usize, ProtocolError> {
+        let envelope = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            payload: self,
+        };
+        Ok(size_of::<u32>()
+            + postcard::experimental::serialized_size(&envelope)?)
+    }
+}
+
 impl DatagramS2C {
     /// Measures the fixed portion of a drop frame using the actual envelope schema.
     pub fn drops_header_size(

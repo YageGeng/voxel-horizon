@@ -15,7 +15,10 @@ pub(crate) fn simulate(
     terrain: AnimalTerrain<'_, '_>,
     mut animals: ResMut<'_, Animals>,
     mut ids: ResMut<'_, crate::drops::NextNetEntityId>,
+    mut metrics: ResMut<'_, crate::metrics::ServerTickMetrics>,
 ) {
+    // This set begins only after physics, pickup and terrain have all settled.
+    let began = std::time::Instant::now();
     let mut visitors: Vec<_> = sessions
         .peers
         .iter()
@@ -42,4 +45,5 @@ pub(crate) fn simulate(
     {
         life.replication_id = ids.allocate().map(|id| id.0);
     }
+    metrics.wildlife(began);
 }

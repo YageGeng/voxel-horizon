@@ -11,7 +11,11 @@ use voxel_physics::{
 use voxel_protocol::{InputSeq, PlayerId, PlayerInputFrame, PlayerSnapshot};
 use voxel_world::{ReadVoxels, VoxelReader};
 
-use crate::{actions::MiningSession, sessions::ServerSessions};
+use crate::{
+    actions::MiningSession,
+    metrics::{Phase, ServerTickMetrics},
+    sessions::ServerSessions,
+};
 
 /// Authoritative movement and block interaction state attached to the streaming anchor.
 #[derive(Component, TypedBuilder)]
@@ -129,7 +133,10 @@ impl ServerPlayer {
         reader: VoxelReader<'_, '_>,
         mut players: Query<'_, '_, (&mut Self, &mut Transform)>,
         mut sessions: ResMut<'_, ServerSessions>,
+        mut metrics: ResMut<'_, ServerTickMetrics>,
     ) {
+        // Time just movement inside the concurrent terrain/drop simulation interval.
+        let started = std::time::Instant::now();
         sessions.tick = sessions.tick.wrapping_add(1);
         let view = reader.view();
         let collider = VoxelCollider::new(&view);
@@ -163,6 +170,7 @@ impl ServerPlayer {
             );
             anchor.translation = player.motion.position;
         }
+        metrics.record(Phase::Players, started.elapsed());
     }
 
     /// Captures movement and its input acknowledgement at the same simulation boundary.

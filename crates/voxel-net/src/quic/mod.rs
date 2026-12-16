@@ -128,6 +128,9 @@ pub struct QuicServer {
     addr: SocketAddr,
     incoming: mpsc::Receiver<(ConnectionId, Remote)>,
     peers: HashMap<ConnectionId, Remote>,
+    // Keep only a scalar when a connection leaves between reporting windows.
+    #[builder(default)]
+    retired_losses: u64,
 }
 
 impl QuicServer {
@@ -169,6 +172,19 @@ impl QuicServer {
 }
 
 impl NetServer for QuicServer {
+    /// Sample Quinn only at report time; its path statistics expose losses but not retransmits.
+    fn lost_packets(&self) -> Option<u64> {
+        Some(
+            self.peers
+                .values()
+                .fold(self.retired_losses, |sum, remote| {
+                    sum.saturating_add(
+                        remote.peer.connection.stats().path.lost_packets,
+                    )
+                }),
+        )
+    }
+
     /// Publishes accepts first, then drains each peer's queue through terminal closure.
     fn poll_events(&mut self, out: &mut Vec<ServerEvent>) {
         while let Ok((id, remote)) = self.incoming.try_recv() {
@@ -177,6 +193,10 @@ impl NetServer for QuicServer {
         }
         self.peers.retain(|id, remote| {
             if let Some(reason) = remote.peer.poll(out) {
+                // Retire the cumulative count with its peer to avoid a negative window delta.
+                self.retired_losses = self.retired_losses.saturating_add(
+                    remote.peer.connection.stats().path.lost_packets,
+                );
                 out.push(ServerEvent::Disconnected { conn: *id, reason });
                 false
             } else {

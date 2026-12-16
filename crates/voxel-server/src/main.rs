@@ -90,7 +90,11 @@ impl Cli {
         let bound = server.local_addr();
         let mut app =
             config.into_app(rules, ServerTransport::Dedicated(server))?;
-        app.add_plugins(TerminalCtrlCHandlerPlugin);
+        // MinimalPlugins has no tracing subscriber. Integrated servers share the client's logger.
+        app.add_plugins((
+            bevy::log::LogPlugin::default(),
+            TerminalCtrlCHandlerPlugin,
+        ));
         println!("Listening on {bound}");
         // Preserve Bevy's process exit code, including the standard SIGINT status of 130.
         Ok(app.run())

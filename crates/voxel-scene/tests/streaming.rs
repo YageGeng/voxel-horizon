@@ -341,7 +341,8 @@ fn finished_generation_refills_its_slot_in_the_same_frame() {
     app.world_mut()
         .resource_mut::<StreamingConfig>()
         .max_in_flight = 1;
-    let task = TaskOutcome::spawn(tracing::Span::none(), || {
+    // This fixture injects a real generation result, including its worker queue delay.
+    let task = TaskOutcome::spawn_with_wait(tracing::Span::none(), || {
         (voxel_chunk::Chunk::Uniform(BlockId::AIR), Vec::new())
     });
     let deadline =

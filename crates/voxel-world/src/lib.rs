@@ -68,11 +68,13 @@ pub use map::{ChunkIndex, ChunkMap, EditedChunks, WorldFloor};
 pub use planner::ChunkPlanner;
 pub use remote::{RemoteChunks, RemoteSpawn, RemoteWorld};
 pub use save::{
-    CheckpointReady, ItemNames, Level, SaveError, SaveRoot, SaveWorld,
-    SavedComponents, SavedSlot, SavedStack, Unsaved, WorldEntities, WorldSave,
+    CheckpointReady, CheckpointTiming, CheckpointWriteFailed, ItemNames, Level,
+    SaveError, SaveRoot, SaveWorld, SavedComponents, SavedSlot, SavedStack,
+    Unsaved, WorldEntities, WorldSave,
 };
 pub use stats::StreamingStats;
-pub use task::TaskOutcome;
+// Expose queue timing only to workers that opt into it.
+pub use task::{QueuedOutcome, TaskOutcome};
 // Terrain is native. Cancellation only coordinates the integrated server and UI.
 pub use generate::WorldPreparation;
 // Use the same terrain identity for save compatibility and both handshake endpoints.

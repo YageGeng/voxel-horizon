@@ -298,6 +298,20 @@ impl Default for WildlifeStats {
     }
 }
 
+impl WildlifeStats {
+    /// Keep independent high-water marks for each budget across a server or benchmark window.
+    pub fn observe(&mut self, tick: Self) {
+        self.candidates = self.candidates.max(tick.candidates);
+        self.probe_reads = self.probe_reads.max(tick.probe_reads);
+        self.perceptions = self.perceptions.max(tick.perceptions);
+        self.expansions = self.expansions.max(tick.expansions);
+        self.neighbors = self.neighbors.max(tick.neighbors);
+        self.jumps = self.jumps.max(tick.jumps);
+        self.waiting = self.waiting.max(tick.waiting);
+        self.searches = self.searches.max(tick.searches);
+    }
+}
+
 impl Default for Animals {
     /// Build fresh, disjoint ownership maps on both Bevy initialization and world exit.
     fn default() -> Self {

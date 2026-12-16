@@ -1,6 +1,6 @@
 //! Authoritative ground-item identity, pickup arbitration and interest replication.
 
-use crate::{ServerPlayer, ServerTransport, sessions::ServerSessions};
+use crate::{ServerPlayer, metrics::ServerIo, sessions::ServerSessions};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::collections::{HashMap, HashSet};
 use typed_builder::TypedBuilder;
@@ -173,7 +173,8 @@ impl DropPickup<'_, '_> {
 #[derive(SystemParam, TypedBuilder)]
 pub(crate) struct DropReplication<'w, 's> {
     sessions: ResMut<'w, ServerSessions>,
-    transport: ResMut<'w, ServerTransport>,
+    // Meter each recipient while keeping a single shared encoded datagram.
+    transport: ServerIo<'w>,
     players: Query<'w, 's, &'static ServerPlayer>,
     drops: Query<'w, 's, (&'static ReplicatedDrop, &'static DroppedItem)>,
 }
@@ -308,7 +309,7 @@ impl DropReplication<'_, '_> {
             poses.sort_unstable_by_key(|(mask, _)| *mask);
             for group in poses.chunk_by(|a, b| a.0 == b.0) {
                 if let Err(error) =
-                    Self::send(ctx.transport.host(), tick, batch, group)
+                    Self::send(&mut ctx.transport, tick, batch, group)
                 {
                     tracing::warn!(
                         "could not publish ground item poses: {}",

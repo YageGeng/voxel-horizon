@@ -141,7 +141,8 @@ impl SessionContext<'_, '_> {
                     });
                 }
             }
-            if let Err(error) = peer.flush(self.transport.host(), conn) {
+            // An unsent head counts as backpressure on each actual retry.
+            if let Err(error) = peer.flush(&mut self.transport, conn) {
                 tracing::warn!(
                     "closing connection {} after control send failed: {error}",
                     conn.0
@@ -150,9 +151,7 @@ impl SessionContext<'_, '_> {
             }
         }
         for conn in closed {
-            self.transport
-                .host()
-                .disconnect(conn, "session closed".into());
+            self.transport.disconnect(conn, "session closed".into());
             self.leave(conn);
         }
     }

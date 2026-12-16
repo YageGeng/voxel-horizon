@@ -20,7 +20,8 @@ voxel-world = { workspace = true }
 voxel-ysm = { workspace = true }
 
 # Engine
-bevy = { workspace = true }
+# The dedicated binary needs a subscriber for server diagnostics without the client plugins.
+bevy = { workspace = true, features = ["bevy_log"] }
 
 # Serialization
 serde = { workspace = true }

@@ -57,6 +57,11 @@ impl ServerMux {
 }
 
 impl NetServer for ServerMux {
+    /// Integrated traffic never traverses QUIC; only a live LAN endpoint has path losses.
+    fn lost_packets(&self) -> Option<u64> {
+        self.quic.as_ref().and_then(NetServer::lost_packets)
+    }
+
     /// A LAN listener must never inherit the in-process player's shared data path.
     fn shares_columns(&self, conn: ConnectionId) -> bool {
         !self.stopped && self.local.shares_columns(conn)

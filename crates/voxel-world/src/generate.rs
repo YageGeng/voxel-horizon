@@ -18,7 +18,7 @@ use voxel_worldgen::{
 
 use crate::connections::GeneratedConnections;
 use crate::streaming::Streaming;
-use crate::task::TaskOutcome;
+use crate::task::{QueuedOutcome, TaskOutcome};
 use crate::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Edited, GenTask, NeedsMesh,
     Retries, StreamingStats, Unsaved,
@@ -144,7 +144,8 @@ impl GenTask {
     fn spawn(generator: &Generator, pos: ChunkPos) -> Self {
         let generator = Arc::clone(&generator.0);
         let span = tracing::debug_span!("generate", chunk = ?pos.0);
-        Self(TaskOutcome::spawn(span, move || {
+        // Generation and restore contribute to the same worker wait distribution.
+        Self(TaskOutcome::spawn_with_wait(span, move || {
             generator.generate_with_connections(pos)
         }))
     }
@@ -285,11 +286,12 @@ impl GenResults<'_, '_> {
         entity: Entity,
         pos: ChunkPos,
         retried: u8,
-        outcome: TaskOutcome<(Chunk, Vec<LocalPos>)>,
+        outcome: QueuedOutcome<(Chunk, Vec<LocalPos>)>,
     ) {
         match outcome.value {
-            Ok((chunk, connections)) => {
-                self.stats.record_gen(outcome.elapsed);
+            Ok((wait, (chunk, connections))) => {
+                // Polling latency must not inflate worker queue time.
+                self.stats.record_gen(outcome.elapsed, wait);
                 self.map.0.finish(pos);
                 if outcome.elapsed > StreamingStats::SLOW_TASK {
                     tracing::warn!(

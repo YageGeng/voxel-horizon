@@ -190,8 +190,14 @@ impl ChunkPlanner {
 
     /// Measure actual main-thread streaming work, including deferred ECS updates, not worker time.
     pub(crate) fn finish(mut planner: ResMut<'_, Self>) {
-        let elapsed = planner.budget.start.elapsed();
+        // Share the planner's timestamp without changing its adaptive budget boundary.
+        let elapsed = planner.streaming_elapsed();
         planner.budget.observe(elapsed);
+    }
+
+    /// Measure from the start of planning to the caller's streaming boundary.
+    pub fn streaming_elapsed(&self) -> std::time::Duration {
+        self.budget.start.elapsed()
     }
 
     /// Update load priorities only when the anchor set or view distance changes.

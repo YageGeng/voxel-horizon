@@ -1,6 +1,8 @@
 //! End-to-end coverage of authoritative sessions over the real pack and wire transports.
 
 mod authority;
+// Exercise the reporting clock without a renderer or a network driver.
+mod metrics;
 #[path = "../common/mod.rs"]
 mod models;
 // Exercise the shared authority against the shipped terrain, including checkpoint recovery.

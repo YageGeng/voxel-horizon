@@ -8,7 +8,7 @@ use bevy::tasks::Task;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
-use crate::task::TaskOutcome;
+use crate::task::QueuedOutcome;
 
 /// An entity whose position streaming loads chunks around.
 #[derive(Clone, Copy, Component, Debug, Default)]
@@ -108,9 +108,9 @@ pub struct ChunkEdited {
 #[derive(Debug, Event)]
 pub struct BlockShapesChanged(pub Vec<(IVec3, BlockId, BlockId)>);
 
-/// Terrain generation in progress, including the cells needing initial connections.
+/// Generation and restore share queue timing and the cells needing initial connections.
 #[derive(Component, Debug)]
-pub struct GenTask(pub Task<TaskOutcome<(Chunk, Vec<LocalPos>)>>);
+pub struct GenTask(pub Task<QueuedOutcome<(Chunk, Vec<LocalPos>)>>);
 
 /// The chunk's mesh is out of date.
 #[derive(Clone, Copy, Component, Debug, Default)]

@@ -5,11 +5,16 @@ mod jobs;
 mod landmarks;
 use jobs::ColumnJob;
 
-use crate::{ServerConfig, ServerTransport, sessions::ServerSessions};
-use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use crate::{
+    ServerConfig,
+    metrics::{Phase, ServerIo, ServerTickMetrics},
+    sessions::ServerSessions,
+};
+use bevy::tasks::{Task, futures::check_ready};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 use typed_builder::TypedBuilder;
@@ -51,6 +56,23 @@ pub(crate) struct ChunkReplicator {
 }
 
 impl ChunkReplicator {
+    /// Separate demand waiting for a slot, scheduled encodes and ready outbound messages.
+    pub(crate) fn backlog(&self) -> (usize, usize, usize) {
+        let mut active = 0;
+        let mut ready = self.deltas.len();
+        for job in self.jobs.values() {
+            match job.ready_frames() {
+                Some(count) => ready += count,
+                None => active += 1,
+            }
+        }
+        (
+            self.pending.len().saturating_sub(self.jobs.len()),
+            active,
+            ready,
+        )
+    }
+
     /// Bootstrap area plus a bounded set of speculative requests.
     const PENDING_LIMIT: usize = 48;
     /// Limit concurrent compression and leave QUIC streams for actions and avatar data.
@@ -86,7 +108,8 @@ impl ChunkReplicator {
                     index += 1;
                     continue;
                 }
-                let Some(column) = ctx.capture(key) else {
+                // Count baseline demand only after admission; blocked opens are not new jobs.
+                let Some((column, version)) = ctx.capture(key) else {
                     index += 1;
                     continue;
                 };
@@ -97,15 +120,18 @@ impl ChunkReplicator {
                 if local {
                     // No compression or byte buffers cross the integrated connection.
                     ctx.host.send_shared_column(ctx.conn, epoch, column)?;
+                    ctx.metrics.request(version, true);
                     self.installed.insert(key, revisions);
                     self.pending.remove(index);
                     sent += 1;
                     continue;
                 }
-                self.jobs.insert(
-                    key,
-                    ColumnJob::start(epoch, subscription, column, revisions),
-                );
+                ctx.metrics.request(version, false);
+                // Keep the same-update fast path for jobs submitted after the collection pass.
+                let mut job =
+                    ColumnJob::start(epoch, subscription, column, revisions);
+                job.collect(ctx.metrics)?;
+                self.jobs.insert(key, job);
             }
             if let Some(job) = self.jobs.get_mut(&key) {
                 match job.drain(&mut ctx) {
@@ -116,7 +142,7 @@ impl ChunkReplicator {
                     Ok(true) => {},
                     Err(NetError::Full) => return Err(NetError::Full),
                     Err(error) => {
-                        // A consumed encoding failure must never be polled again.
+                        // Only backpressure can safely retry a partially sent baseline.
                         self.jobs.remove(&key);
                         return Err(error);
                     },
@@ -148,38 +174,47 @@ struct ChunkDelivery<'a, 'w, 's> {
     map: &'a ChunkMap,
     landmarks: &'a Landmarks,
     chunks: &'a Loaded<'w, 's>,
+    // All consumers contribute to the same bounded set of column versions.
+    metrics: &'a mut ServerTickMetrics,
 }
 
 impl ChunkDelivery<'_, '_, '_> {
     /// Look up only a requested vertical stack. Never scan the player's entire resident world.
-    fn capture(&self, key: IVec2) -> Option<ColumnData> {
+    fn capture(&self, key: IVec2) -> Option<(ColumnData, u64)> {
         if !self.map.0.ready(key) {
             return None;
         }
         // A complete baseline includes the matching authoritative metadata.
         let biomes = self.map.0.biomes(key)?;
+        // Revisions restart on reload, so fingerprint the layer lifetimes as well.
+        // Do not include a peer's epoch or subscription in the shared version identity.
+        let mut version = DefaultHasher::new();
+        key.hash(&mut version);
         let mut layers = Vec::with_capacity(SkyScan::LAYERS);
         for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
             let pos = ChunkPos(IVec3::new(key.x, y, key.y));
-            let (data, revision) =
-                self.chunks.get(*self.map.0.get(&pos)?).ok()?;
+            let entity = *self.map.0.get(&pos)?;
+            let (data, revision) = self.chunks.get(entity).ok()?;
+            (entity, revision.0).hash(&mut version);
             layers.push((revision.0, Arc::clone(&data.0)));
         }
-        Some(
+        Some((
             ColumnData::builder()
                 .key(key.to_array())
                 .start(ChunkPos::MIN_Y)
                 .layers(layers)
                 .biomes(Some(Arc::clone(biomes)))
                 .build(),
-        )
+            version.finish(),
+        ))
     }
 }
 
 #[derive(SystemParam, TypedBuilder)]
 pub(crate) struct ChunkSyncContext<'w, 's> {
     sessions: ResMut<'w, ServerSessions>,
-    transport: ResMut<'w, ServerTransport>,
+    transport: ServerIo<'w>,
+    metrics: ResMut<'w, ServerTickMetrics>,
     config: Res<'w, ServerConfig>,
     edits: MessageReader<'w, 's, ChunkEdited>,
     map: Res<'w, ChunkMap>,
@@ -192,12 +227,30 @@ pub(crate) struct ChunkSyncContext<'w, 's> {
 impl ChunkSyncContext<'_, '_> {
     /// Share committed edits across players, keeping demand and congestion per connection.
     pub fn replicate(mut ctx: ChunkSyncContext<'_, '_>) {
+        // Reuse the planner clock from StreamingSet::Plan, after Collect has settled.
+        ctx.metrics
+            .record(Phase::Streaming, ctx.planner.streaming_elapsed());
+        let started = std::time::Instant::now();
         let edits: Vec<_> = ctx.edits.read().collect();
         for (&conn, peer) in &mut ctx.sessions.peers {
             let Some(session) = &mut peer.session else {
                 continue;
             };
             let chunks = &mut session.chunks;
+            // Poll every admitted worker before controls, edits or a full first frame
+            // can stop delivery. Removing a failed job leaves its key pending for recapture.
+            chunks.jobs.retain(|key, job| {
+                if let Err(error) = job.collect(&mut ctx.metrics) {
+                    tracing::warn!(
+                        "column {:?} encoding failed for connection {}: {}",
+                        key,
+                        conn.0,
+                        error
+                    );
+                    return false;
+                }
+                true
+            });
             for edit in &edits {
                 chunks.edited(edit);
             }
@@ -220,7 +273,8 @@ impl ChunkSyncContext<'_, '_> {
             let delivery = ChunkDelivery::builder()
                 .center(center)
                 .margin(ctx.config.unload_margin)
-                .host(ctx.transport.host())
+                .host(&mut ctx.transport)
+                .metrics(&mut ctx.metrics)
                 .conn(conn)
                 .map(&ctx.map)
                 .landmarks(&ctx.landmarks)
@@ -247,6 +301,7 @@ impl ChunkSyncContext<'_, '_> {
                     .filter(|key| !chunks.jobs.contains_key(key)),
             );
         }
+        ctx.metrics.columns(started);
     }
 }
 

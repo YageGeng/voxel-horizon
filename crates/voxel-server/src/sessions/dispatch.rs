@@ -7,9 +7,11 @@ use voxel_world::SaveWorld;
 impl SessionContext<'_, '_> {
     /// Drains input in delivery order, flushes reliable events, then publishes the tick.
     pub fn poll(mut ctx: SessionContext<'_, '_>) {
+        // One poll is one server Update even if no fixed steps ran.
+        let started = std::time::Instant::now();
         let mut events = std::mem::take(&mut *ctx.pending);
         // Buffered events precede newly arrived ones for the same connection.
-        ctx.transport.host().poll_events(&mut events);
+        ctx.transport.poll_events(&mut events);
         ctx.dispatch(events);
         ctx.broadcast_actions();
         ctx.flush_controls();
@@ -17,6 +19,7 @@ impl SessionContext<'_, '_> {
         if std::mem::take(&mut *ctx.disconnected) && ctx.save.is_some() {
             ctx.commands.trigger(SaveWorld { wait: true });
         }
+        ctx.metrics.sessions(started);
     }
 
     /// Dispatches ordered events while a newly spawned anchor awaits command application.
@@ -78,7 +81,7 @@ impl SessionContext<'_, '_> {
                 );
             },
             ControlC2S::Disconnect { reason } => {
-                self.transport.host().disconnect(conn, reason);
+                self.transport.disconnect(conn, reason);
                 self.leave(conn);
             },
             // An animal consumes its own sequence number and never a block receipt.

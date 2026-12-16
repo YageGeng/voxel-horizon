@@ -3,12 +3,16 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::save::SavedServerPlayer;
-use crate::{ServerConfig, ServerTransport, chunks::ChunkReplicator};
+use crate::{
+    ServerConfig,
+    chunks::ChunkReplicator,
+    metrics::{ServerIo, ServerTickMetrics},
+};
 use crate::{ServerPlayer, actions::BlockActions};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxel_core::{DayTime, PlayerId, WeatherKey};
-use voxel_net::{ConnectionId, ServerEvent};
+use voxel_net::{ConnectionId, NetServer, ServerEvent};
 use voxel_protocol::*;
 use voxel_world::{ForecastStamp, WeatherSimulation, WorldSave};
 
@@ -73,7 +77,9 @@ pub(crate) struct ServerSessions {
 pub(crate) struct SessionContext<'w, 's> {
     commands: Commands<'w, 's>,
     sessions: ResMut<'w, ServerSessions>,
-    transport: ResMut<'w, ServerTransport>,
+    // Session polling owns both action handling and reliable queue retries.
+    transport: ServerIo<'w>,
+    metrics: ResMut<'w, ServerTickMetrics>,
     #[builder(default)]
     save: Option<Res<'w, WorldSave>>,
     catalog: Res<'w, crate::ysm::YsmCatalogStore>,
@@ -96,6 +102,7 @@ pub(crate) struct SessionContext<'w, 's> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ServerTransport;
     use bevy::ecs::system::RunSystemOnce;
     use voxel_assets::ContentRules;
     use voxel_net::{NetClient, ServerMux, local_pair};

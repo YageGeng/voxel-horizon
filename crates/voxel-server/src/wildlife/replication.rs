@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::drops::DropReplication;
+use voxel_net::NetServer;
 use voxel_protocol::{AnimalPose, ControlS2C, DatagramS2C, NetEntityId, Tick};
 use voxel_world::Animal;
 
@@ -106,7 +107,8 @@ pub(crate) fn reconcile(
 /// Recheck current interest before sending, including during multiple fixed steps in one frame.
 pub(crate) fn broadcast(
     mut sessions: ResMut<'_, ServerSessions>,
-    mut transport: ResMut<'_, crate::ServerTransport>,
+    // Count a full lossy queue even when the snapshot is intentionally discarded.
+    mut transport: crate::metrics::ServerIo<'_>,
     players: Query<'_, '_, &ServerPlayer>,
     animals: Res<'_, Animals>,
 ) {
@@ -147,7 +149,7 @@ pub(crate) fn broadcast(
         // The worst-case complete 24-pose frame fits in one datagram. The shared
         // encoder still verifies both the envelope size and the per-entry domains.
         if !poses.is_empty()
-            && let Err(error) = transport.host().send_datagram(
+            && let Err(error) = transport.send_datagram(
                 connection,
                 DatagramS2C::AnimalsSnapshot {
                     server_tick: tick,

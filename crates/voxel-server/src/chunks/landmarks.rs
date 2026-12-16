@@ -63,11 +63,14 @@ mod tests {
         let map = ChunkMap::default();
         let (mut server, mut client) = local_pair(1);
         let mut interest = LandmarkInterest::default();
+        // Landmark-only sends also use the shared column delivery context.
+        let mut metrics = crate::metrics::ServerTickMetrics::default();
         let mut send = |landmarks: &Landmarks| {
             let mut ctx = ChunkDelivery::builder()
                 .center(ChunkPos::default())
                 .margin(0)
                 .host(&mut server)
+                .metrics(&mut metrics)
                 .conn(ConnectionId(0))
                 .map(&map)
                 .chunks(&chunks)

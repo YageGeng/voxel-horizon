@@ -1,6 +1,7 @@
 //! Feed a smoothed elapsed time into Bevy's fixed-step accumulator. The runner
 //! measures wall time independently of the deterministic physics step.
 
+use crate::metrics::ServerTickMetrics;
 use bevy::{
     prelude::*,
     time::{TimeSystems, TimeUpdateStrategy, time_system, update_virtual_time},
@@ -33,14 +34,17 @@ impl ServerClock {
 
     /// Bracket Bevy's real-time sample inside its own set, before the fixed loop.
     pub(crate) fn install(app: &mut App) {
-        app.init_resource::<Self>().add_systems(
-            First,
-            (
-                Self::prepare.before(time_system),
-                Self::pace.after(time_system),
-            )
-                .in_set(TimeSystems),
-        );
+        // The clock can also be installed without the rest of the server plugin.
+        app.init_resource::<Self>()
+            .init_resource::<ServerTickMetrics>()
+            .add_systems(
+                First,
+                (
+                    Self::prepare.before(time_system),
+                    Self::pace.after(time_system),
+                )
+                    .in_set(TimeSystems),
+            );
     }
 
     /// Let the time plugin sample the wall clock once. Defer automatic virtual
@@ -65,6 +69,7 @@ impl ServerClock {
         mut simulation: ResMut<'_, Time<Virtual>>,
         mut time: ResMut<'_, Time>,
         mut clock: ResMut<'_, Self>,
+        mut metrics: ResMut<'_, ServerTickMetrics>,
     ) {
         if !matches!(*strategy, TimeUpdateStrategy::Automatic)
             || simulation.is_paused()
@@ -73,7 +78,17 @@ impl ServerClock {
             *clock = Self::default();
             return;
         }
+        // Count the existing escalation events and actual repayment, ignoring rounding noise.
+        let previous = clock.reported_debt;
+        let behind = clock.debt >= DayTime::TICK.as_secs_f64();
         clock.advance(&real, &mut simulation, &mut time);
+        metrics.current.overloads += u64::from(clock.reported_debt > previous);
+        metrics.current.compensations +=
+            u64::from(behind && simulation.delta() > real.delta());
+        metrics.current.peak_debt = metrics
+            .current
+            .peak_debt
+            .max(std::time::Duration::from_secs_f64(clock.debt));
     }
 
     /// Charge only the step actually applied after duration rounding and Bevy's cap.
@@ -142,9 +157,23 @@ mod tests {
             let wall = world.resource::<Time<Real>>().delta_secs_f64();
             let step = world.resource::<Time<Virtual>>().delta();
             let debt = world.resource::<ServerClock>().debt;
+            // A single real stall produces one escalation no matter how many steps follow.
+            let report = world.resource::<ServerTickMetrics>().snapshot();
+            assert_eq!(report.overloads, 1);
+            assert!(report.peak_debt > Duration::from_millis(500));
             assert_eq!(step, world.resource::<Time>().delta());
             assert!(step <= Duration::from_millis(cap.min(200)));
             assert!((wall - step.as_secs_f64() - debt).abs() < 1e-8);
+            // Feed a known normal interval so the next repayment is independent of test load.
+            use bevy::ecs::system::RunSystemOnce;
+            let world = app.world_mut();
+            world
+                .resource_mut::<Time<Real>>()
+                .update_with_duration(DayTime::TICK);
+            world.run_system_once(ServerClock::pace).unwrap();
+            let report = world.resource::<ServerTickMetrics>().snapshot();
+            assert_eq!(report.overloads, 1);
+            assert_eq!(report.compensations, 1);
         }
     }
 

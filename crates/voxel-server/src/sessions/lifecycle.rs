@@ -131,8 +131,8 @@ impl SessionContext<'_, '_> {
                     "cannot restore player {}: {error}",
                     id.as_str()
                 );
+                // Use the same endpoint as the metered session sends.
                 self.transport
-                    .host()
                     .disconnect(conn, "cannot restore player save".into());
             },
         }

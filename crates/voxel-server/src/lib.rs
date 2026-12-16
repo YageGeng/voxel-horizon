@@ -6,6 +6,8 @@ mod clock;
 mod containers;
 mod drops;
 pub use drops::ReplicatedDrop;
+// Expose fixed-step and update reports to headless operators.
+pub mod metrics;
 mod player;
 mod runtime;
 mod save;
@@ -61,6 +63,15 @@ pub enum ServerTransport {
 }
 
 impl ServerTransport {
+    /// Inspect transport capabilities without reserving a send slot.
+    fn endpoint(&self) -> &dyn NetServer {
+        match self {
+            Self::Custom(host) => host.as_ref(),
+            Self::Dedicated(host) => host,
+            Self::Integrated(host) => host,
+        }
+    }
+
     /// Routes game traffic independently of the way the world was launched.
     fn host(&mut self) -> &mut dyn NetServer {
         match self {
@@ -176,6 +187,8 @@ pub struct VoxelServerPlugin;
 impl Plugin for VoxelServerPlugin {
     /// Applies poses before interest planning and sends only reconciled chunk data.
     fn build(&self, app: &mut App) {
+        // Report phases describe measured work and must not alter system ordering.
+        metrics::ServerTickMetrics::install(app);
         app.add_systems(
             Update,
             ysm::YsmCatalogStore::distribute

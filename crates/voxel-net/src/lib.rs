@@ -94,6 +94,11 @@ pub enum ClientEvent {
 
 /// Non-blocking server transport used by the simulation tick.
 pub trait NetServer: Send + Sync {
+    /// Cumulative QUIC path losses, including retired peers. This is not a retransmit count.
+    fn lost_packets(&self) -> Option<u64> {
+        None
+    }
+
     /// Only a transport that owns the local endpoint may opt into shared snapshots.
     fn shares_columns(&self, _conn: ConnectionId) -> bool {
         false

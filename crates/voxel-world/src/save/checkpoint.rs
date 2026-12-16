@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
     path::{Path, PathBuf},
+    time::{Instant, SystemTime},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -11,7 +12,8 @@ use typed_builder::TypedBuilder;
 use voxel_core::PlayerId;
 
 use super::{
-    EntitiesFile, Level, RegionStore, SaveError, WorldSave, replace_file,
+    CheckpointTiming, EntitiesFile, Level, RegionStore, SaveError, WorldSave,
+    replace_file,
 };
 
 #[derive(Clone, Deserialize, Serialize, TypedBuilder)]
@@ -159,8 +161,9 @@ impl WorldSave {
         players: &BTreeMap<PlayerId, Vec<u8>>,
     ) -> Result<u64, SaveError> {
         // Raw callers must satisfy exactly the loader's validation before writer setup.
+        let started = Instant::now();
         EntitiesFile::decode(entities_json)?;
-        self.commit_validated(level, entities_json, players)
+        self.commit_validated(level, entities_json, players, started)
     }
 
     /// Validate raw snapshots synchronously, before moving any queued chunks to the worker.
@@ -169,8 +172,10 @@ impl WorldSave {
         entities: Vec<u8>,
         players: BTreeMap<PlayerId, Vec<u8>>,
     ) -> Result<(), SaveError> {
+        // Charge validation to the submitting thread, never to the I/O worker.
+        let started = Instant::now();
         EntitiesFile::decode(&entities)?;
-        self.queue_validated(entities, players)
+        self.queue_validated(entities, players, started)
     }
 
     /// Capture checked simulation state inside the publication boundary. Keep the byte
@@ -181,13 +186,15 @@ impl WorldSave {
         names: &super::ItemNames<'_>,
         players: BTreeMap<PlayerId, Vec<u8>>,
         wait: bool,
+        started: Instant,
     ) -> Result<Option<u64>, SaveError> {
         let bytes = entities.checkpoint_bytes(names)?;
+        // The observer has already captured chunks and players on this same thread.
         if !wait {
-            self.queue_validated(bytes, players)?;
+            self.queue_validated(bytes, players, started)?;
             return Ok(None);
         }
-        self.commit_validated(&self.level.clone(), &bytes, &players)
+        self.commit_validated(&self.level.clone(), &bytes, &players, started)
             .map(Some)
     }
 
@@ -197,6 +204,7 @@ impl WorldSave {
         level: &Level,
         entities_json: &[u8],
         players: &BTreeMap<PlayerId, Vec<u8>>,
+        started: Instant,
     ) -> Result<u64, SaveError> {
         // A checkpoint may only link a stable set of region files after the chunk barrier.
         if self.writing.is_some() || !self.requested.is_empty() {
@@ -206,11 +214,18 @@ impl WorldSave {
         }
         self.enable_checkpoints()?;
         let writer = Publisher::from(&*self);
-        let manifest = writer.publish(level, entities_json, players)?;
+        let (manifest, finished) =
+            writer.publish(level, entities_json, players)?;
         let generation = manifest.generation;
         writer.prune(&manifest);
         self.checkpoint = Some(manifest);
         self.level.clone_from(level);
+        // Include synchronous cleanup since the simulation cannot resume until it returns.
+        self.last_checkpoint = Some(CheckpointTiming {
+            finished,
+            blocked: started.elapsed(),
+            background: false,
+        });
         Ok(generation)
     }
 
@@ -219,6 +234,7 @@ impl WorldSave {
         &mut self,
         entities: Vec<u8>,
         players: BTreeMap<PlayerId, Vec<u8>>,
+        started: Instant,
     ) -> Result<(), SaveError> {
         if self.writing.is_some() || self.regions.writer.is_none() {
             return Err(
@@ -229,6 +245,8 @@ impl WorldSave {
         let registry = std::sync::Arc::clone(&self.registry);
         let level = self.level.clone();
         let batch = std::mem::take(&mut self.requested);
+        // Queue delay and disk work do not block the caller of an asynchronous checkpoint.
+        let blocked = started.elapsed();
         self.writing = Some(bevy::tasks::IoTaskPool::get().spawn(async move {
             // The simulation may still read the previous manifest until collection. Reclaim
             // only generations older than that manifest while running asynchronously.
@@ -238,12 +256,20 @@ impl WorldSave {
             let chunks = Self::write(&writer.regions, &registry, batch);
             let manifest = if chunks.iter().all(|(_, ok)| *ok) {
                 match writer.publish(&level, &entities, &players) {
-                    Ok(m) => {
+                    Ok((m, finished)) => {
                         tracing::info!(
                             "published background checkpoint {}",
                             m.generation
                         );
-                        Some(m)
+                        // Never report a queued or failed generation as durable.
+                        Some((
+                            m,
+                            CheckpointTiming {
+                                finished,
+                                blocked,
+                                background: true,
+                            },
+                        ))
                     },
                     Err(e) => {
                         tracing::error!(
@@ -298,7 +324,7 @@ impl Publisher {
         level: &Level,
         entities_json: &[u8],
         players: &BTreeMap<PlayerId, Vec<u8>>,
-    ) -> Result<Checkpoint, SaveError> {
+    ) -> Result<(Checkpoint, SystemTime), SaveError> {
         let previous = self.previous.as_ref();
         let generation = previous
             .map_or(0, |c| c.generation)
@@ -337,6 +363,7 @@ impl Publisher {
             &serde_json::to_vec_pretty(&manifest)?,
         )?;
         // Rename is the publication point even if a later directory sync or cleanup fails.
+        let finished = SystemTime::now();
         if let Err(error) = File::open(&self.dir).and_then(|f| f.sync_all()) {
             tracing::warn!(
                 "checkpoint {} published but directory sync failed: {}",
@@ -352,6 +379,6 @@ impl Publisher {
                 error
             );
         }
-        Ok(manifest)
+        Ok((manifest, finished))
     }
 }

@@ -14,6 +14,7 @@ use typed_builder::TypedBuilder;
 use voxel_block::{BlockId, Face};
 use voxel_inventory::ItemStack;
 use voxel_server::ServerPlayer;
+use voxel_server::metrics::{Phase, ServerTickMetrics};
 use voxel_world::{ChunkMap, ChunkPlanner, ReadVoxels};
 
 const TICKS: u32 = 128;
@@ -313,6 +314,8 @@ impl<C: NetClient> StressHarness<C> {
                 .collect()
             })
             .collect();
+        // Sum actual received column frames, including their headers, independently of the server.
+        let mut baseline_bytes = 0;
         let deadline = Instant::now() + Duration::from_secs(180);
         while pending.iter().any(|p| !p.is_empty()) {
             self.app.update();
@@ -321,7 +324,13 @@ impl<C: NetClient> StressHarness<C> {
                 for event in client.inbox.drain(..) {
                     match event {
                         // The metered transport and QUIC both exercise the actual compressed wire.
-                        ClientEvent::Stream(StreamS2C::Column(packet)) => {
+                        ClientEvent::Stream(
+                            ref frame @ StreamS2C::Column(ref packet),
+                        ) => {
+                            baseline_bytes += encode_frame(frame)
+                                .expect("received column")
+                                .len()
+                                as u64;
                             let column =
                                 packet.decode(u16::MAX).expect("full terrain");
                             let [x, z] = column.key;
@@ -347,6 +356,31 @@ impl<C: NetClient> StressHarness<C> {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        // All baseline work here ran with the fixed clock stopped. Compare the same columns
+        // delivered to many builders with disjoint exploration routes, without a timing race.
+        let stats = self.app.world().resource::<ServerTickMetrics>().snapshot();
+        assert_eq!(stats[Phase::Fixed].count, 0);
+        assert!(stats[Phase::Streaming].count > 0);
+        assert!(stats.encoding.completed > 0);
+        assert!(stats.encoding.wait > Duration::ZERO);
+        assert!(stats.encoding.run > Duration::ZERO);
+        assert!(stats.encoding.in_flight_peak > 0);
+        assert!(baseline_bytes > 0);
+        if self.load == Load::QuicBuild {
+            // QUIC workers may have encoded an additional frame not yet delivered.
+            assert!(stats.columns.encoded_bytes >= baseline_bytes);
+        } else {
+            assert_eq!(stats.columns.encoded_bytes, baseline_bytes);
+        }
+        let duplicate =
+            stats.columns.duplicate_ratio().expect("bounded warm-up");
+        match self.load {
+            Load::Explore => assert!(duplicate < 0.1, "{stats}"),
+            Load::Build | Load::QuicBuild => {
+                assert!(duplicate > 0.8, "{stats}")
+            },
+        }
+        println!("{:?} warm {stats}", self.load);
         let count = self.clients.len();
         let load = self.load;
         self.app
@@ -517,6 +551,13 @@ impl<C: NetClient> StressHarness<C> {
             }
         }
         self.verify_traffic();
+        // Check the measured fixed distribution before draining any extra QUIC updates.
+        let stats = self.app.world().resource::<ServerTickMetrics>().snapshot();
+        assert_eq!(stats[Phase::Fixed].count, TICKS as usize);
+        assert_eq!(stats[Phase::Wildlife].count, TICKS as usize);
+        assert!(stats[Phase::Fixed].p95 >= stats[Phase::Wildlife].p95);
+        assert!(stats[Phase::Update].count > stats[Phase::Fixed].count);
+        println!("{:?} {stats}", self.load);
         // The measured window above is exactly TICKS long. QUIC transport
         // may deliver inputs after their poll, so drain at most one redundant
         // window, then require the *final* sequence from every connection.
@@ -836,6 +877,20 @@ fn sixteen_quic_builders() {
         None,
     );
     harness.run();
+
+    // Only window closure reads Quinn. Check the shipped listener after all gameplay
+    // assertions so this final update cannot change their measured step count.
+    harness.app.world_mut().write_message(AppExit::Success);
+    harness.app.update();
+    let report = harness
+        .app
+        .world()
+        .resource::<ServerTickMetrics>()
+        .last_report()
+        .expect("shutdown report");
+    assert!(report.network.lost_packets.is_some());
+    assert!(report.network.queued > report.columns.requests);
+    println!("QUIC close {report}");
 
     // Keep codec timing outside server tick samples and exclude the edited fixture elevation.
     let world = harness.app.world_mut();

@@ -40,10 +40,10 @@ impl ServerSessions {
     pub fn broadcast(
         sessions: Res<'_, Self>,
         players: Query<'_, '_, &ServerPlayer>,
-        mut transport: ResMut<'_, ServerTransport>,
+        // Observe each roster enqueue, including dropped best-effort frames.
+        mut transport: ServerIo<'_>,
     ) {
-        if let Err(error) =
-            sessions.broadcast_roster(&players, transport.host())
+        if let Err(error) = sessions.broadcast_roster(&players, &mut transport)
         {
             tracing::warn!("could not encode player roster: {}", error);
         }

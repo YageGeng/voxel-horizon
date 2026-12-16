@@ -9,14 +9,14 @@ use std::{
 };
 
 use bevy::prelude::*;
-use voxel_net::NetError;
+use voxel_net::{NetError, NetServer};
 use voxel_protocol::*;
 use voxel_ysm::{
     library::Library,
     pack::{Manifest, ModelRead},
 };
 
-use crate::{ServerTransport, sessions::ServerSessions};
+use crate::{metrics::ServerIo, sessions::ServerSessions};
 
 #[derive(Resource, Default)]
 pub(crate) struct YsmCatalogStore {
@@ -162,7 +162,8 @@ impl YsmCatalogStore {
     pub(crate) fn distribute(
         catalog: Res<'_, Self>,
         mut sessions: ResMut<'_, ServerSessions>,
-        mut transport: ResMut<'_, ServerTransport>,
+        // Archive slices compete for the same measured bulk queue as terrain.
+        mut transport: ServerIo<'_>,
     ) {
         for (&conn, peer) in &mut sessions.peers {
             let Some(session) = &mut peer.session else {
@@ -184,7 +185,7 @@ impl YsmCatalogStore {
                 total_len: bytes.len() as u32,
                 data: slice.to_vec(),
             };
-            match transport.host().send_stream_ref(conn, &message) {
+            match transport.send_stream_ref(conn, &message) {
                 Ok(()) if end < bytes.len() => *offset = end,
                 Ok(()) => {
                     session.transfers.pop_front();
@@ -196,9 +197,7 @@ impl YsmCatalogStore {
                         conn.0,
                         error
                     );
-                    transport
-                        .host()
-                        .disconnect(conn, "model transfer failed".into());
+                    transport.disconnect(conn, "model transfer failed".into());
                 },
             }
         }

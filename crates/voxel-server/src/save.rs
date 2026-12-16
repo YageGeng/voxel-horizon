@@ -90,6 +90,8 @@ pub(crate) struct ServerCheckpoint<'w, 's> {
     sessions: ResMut<'w, ServerSessions>,
     players: Query<'w, 's, &'static ServerPlayer>,
     items: Res<'w, Items>,
+    // Track attempts even when publication fails and the previous success stays current.
+    metrics: ResMut<'w, crate::metrics::ServerTickMetrics>,
 }
 
 impl ServerCheckpoint<'_, '_> {
@@ -98,7 +100,12 @@ impl ServerCheckpoint<'_, '_> {
         event: On<'_, '_, CheckpointReady>,
         mut ctx: ServerCheckpoint<'_, '_>,
     ) {
-        match ctx.commit(event.wait) {
+        // Exclude idle time between the chunk observer and this deferred command.
+        let started = event.resume();
+        let result = ctx.commit(event.wait, started);
+        ctx.metrics
+            .record(crate::metrics::Phase::Save, started.elapsed());
+        match result {
             Ok(None) => {},
             Ok(Some(generation)) => {
                 ctx.sessions.offline.clear();
@@ -111,7 +118,11 @@ impl ServerCheckpoint<'_, '_> {
     }
 
     /// Encodes dirty offline records and online records at the same simulation boundary.
-    fn commit(&mut self, wait: bool) -> Result<Option<u64>, SaveError> {
+    fn commit(
+        &mut self,
+        wait: bool,
+        started: std::time::Instant,
+    ) -> Result<Option<u64>, SaveError> {
         let names = ItemNames(&self.items.0);
         let mut records = BTreeMap::<PlayerId, Vec<u8>>::new();
         for (id, player) in &self.sessions.offline {
@@ -127,8 +138,13 @@ impl ServerCheckpoint<'_, '_> {
         }
         // Keep capture and publication together so validated snapshots never reparse their
         // own JSON. Only a completed synchronous generation releases offline ownership.
-        self.save
-            .publish_entities(&self.entities, &names, records, wait)
+        self.save.publish_entities(
+            &self.entities,
+            &names,
+            records,
+            wait,
+            started,
+        )
     }
 }
 

@@ -3,46 +3,58 @@
 //! for one paced pass with a ten-second warm-up and a one-minute sample per scene.
 
 use super::{authority::RecoveryFolder, stress::MeteredServer, *};
-use bevy::time::TimeUpdateStrategy;
+use bevy::{app::FixedMain, time::TimeUpdateStrategy};
 use std::{collections::BTreeMap, sync::Arc};
 use voxel_block::BlockId;
 use voxel_chunk::{Biome, BiomeTile, Chunk};
 use voxel_core::{AnimalKind, DayTime};
-use voxel_server::ServerPlayer;
+use voxel_server::{ServerPlayer, metrics::PhaseTiming};
 use voxel_world::{
     Animals, ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Level, SaveWorld,
     WorldSave,
 };
 
-/// Sample from the first fixed schedule through all physics and outgoing snapshots.
+/// Retain each fixed step across reporting windows only for this pressure fixture.
 #[derive(Resource, Default)]
 struct FixedSamples {
     start: Option<Instant>,
-    micros: Vec<f64>,
+    steps: Vec<Duration>,
 }
 
 impl FixedSamples {
-    /// Mark the actual fixed step independently of time spent in streaming and startup.
+    /// Keep the pressure timer on the fixed driver even when the outer update rate changes.
+    fn install(app: &mut App) {
+        app.init_resource::<Self>().add_systems(
+            FixedMain,
+            (
+                Self::begin.before(FixedMain::run_fixed_main),
+                Self::end.after(FixedMain::run_fixed_main),
+            ),
+        );
+    }
+
+    /// Begin before the fixed driver enters FixedFirst, independent of the outer update.
     fn begin(mut samples: ResMut<'_, Self>) {
         samples.start = Some(Instant::now());
     }
 
-    /// Exclude the pacing sleep and any render time from the fixed-step samples.
+    /// Include FixedLast and capture each catch-up step exactly once.
     fn end(mut samples: ResMut<'_, Self>) {
         let elapsed =
             samples.start.take().expect("start of fixed step").elapsed();
-        samples.micros.push(elapsed.as_secs_f64() * 1e6);
+        samples.steps.push(elapsed);
     }
+}
 
-    /// Calculate unrounded nearest-rank percentiles in microseconds.
-    fn report(&mut self) -> [f64; 3] {
-        self.micros.sort_by(f64::total_cmp);
-        [50, 95, 99].map(|p| {
-            *self
-                .micros
-                .get((self.micros.len() * p).div_ceil(100) - 1)
-                .expect("fixed samples")
-        })
+/// Per-update sampling would repeat an idle step and lose two of the three catch-up steps.
+#[test]
+fn pressure_sampler_counts_steps_across_idle_and_catch_up_updates() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, FixedSamples::install));
+    for (steps, count) in [(0, 0), (3, 3), (0, 3), (1, 4)] {
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(steps));
+        app.update();
+        assert_eq!(app.world().resource::<FixedSamples>().steps.len(), count);
     }
 }
 
@@ -276,10 +288,9 @@ impl Scenario {
             )
             .expect("server");
         self.install(app.world_mut());
+        // Bracket every fixed schedule, even if one update runs zero or several steps.
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-            .init_resource::<FixedSamples>()
-            .add_systems(FixedFirst, FixedSamples::begin)
-            .add_systems(FixedLast, FixedSamples::end);
+            .add_plugins(FixedSamples::install);
         app.update();
         app.update();
         let world = app.world_mut();
@@ -352,16 +363,18 @@ impl Scenario {
         let pace =
             !smoke && std::env::var_os("VOXEL_WILDLIFE_UNPACED").is_none();
         let mut peak_visible = 0;
-        let mut maxima = [0; 7];
+        // Share production work-counter aggregation across this longer measurement.
+        let mut peak = voxel_world::WildlifeStats::default();
         let mut burst = 0;
+        // Use an external timer as well so overhead in Update and reporting remains visible.
+        let mut updates = Vec::with_capacity(samples as usize);
         let mut last = Instant::now();
         let start = last;
         for step in 0..warm + samples {
             if step == warm {
-                app.world_mut()
-                    .resource_mut::<FixedSamples>()
-                    .micros
-                    .clear();
+                let mut fixed = app.world_mut().resource_mut::<FixedSamples>();
+                fixed.steps.clear();
+                fixed.steps.reserve(samples as usize);
                 last = Instant::now();
             }
             if self.block && step % 12 == 0 {
@@ -380,7 +393,11 @@ impl Scenario {
                     })
                     .expect("barrier system");
             }
+            let update_start = Instant::now();
             app.update();
+            if step >= warm {
+                updates.push(update_start.elapsed());
+            }
             for client in &mut clients {
                 let sent = client.receive(step >= warm);
                 peak_visible = peak_visible.max(client.live.len());
@@ -403,17 +420,7 @@ impl Scenario {
                         .collect::<Vec<_>>()
                 );
                 assert_eq!(animals.dormant_count(), 10000);
-                for (max, value) in maxima.iter_mut().zip([
-                    stats.expansions,
-                    stats.neighbors,
-                    stats.jumps,
-                    stats.waiting,
-                    stats.searches,
-                    stats.perceptions,
-                    stats.probe_reads,
-                ]) {
-                    *max = (*max).max(value);
-                }
+                peak.observe(stats);
             }
             if pace {
                 let next = start + DayTime::TICK * (step + 1);
@@ -425,9 +432,22 @@ impl Scenario {
         }
         assert_eq!(peak_visible, self.animals / self.players);
         let elapsed = last.elapsed().as_secs_f64();
+        // Report a single exact distribution across many normal reporting windows.
         let mut fixed = app.world_mut().resource_mut::<FixedSamples>();
-        assert_eq!(fixed.micros.len(), samples as usize);
-        let times = fixed.report();
+        assert_eq!(fixed.steps.len(), samples as usize);
+        let [times, full] = [&mut fixed.steps, &mut updates].map(|samples| {
+            let t = PhaseTiming::from(samples.as_mut_slice());
+            [t.p50, t.p95, t.p99].map(|v| v.as_secs_f64() * 1e6)
+        });
+        let maxima = [
+            peak.expansions,
+            peak.neighbors,
+            peak.jumps,
+            peak.waiting,
+            peak.searches,
+            peak.perceptions,
+            peak.probe_reads,
+        ];
         assert!(
             maxima
                 .into_iter()
@@ -438,8 +458,9 @@ impl Scenario {
             clients.iter().map(|peer| peer.bytes).max().unwrap_or(0);
         let bps = max_bytes * 30 / samples as usize;
         assert!(bps <= 12 * 1024);
+        // Report complete updates separately from fixed schedules for like-for-like comparisons.
         println!(
-            "C2 round={round} {self:?} warm={warm} n={samples} seconds={elapsed:.3} fixed_us={times:.3?} work={maxima:?} pose_Bps={bps} burst_B={burst} peak_visible={peak_visible}"
+            "C2 round={round} {self:?} warm={warm} n={samples} seconds={elapsed:.3} fixed_us={times:.3?} work={maxima:?} pose_Bps={bps} burst_B={burst} peak_visible={peak_visible} update_us={full:.3?}"
         );
     }
 }

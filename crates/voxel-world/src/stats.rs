@@ -16,6 +16,9 @@ pub struct StreamingStats {
     /// Total generation time.
     #[builder(default)]
     pub gen_time: Duration,
+    /// Total time completed generation and restore jobs spent waiting for a worker.
+    #[builder(default)]
+    pub gen_wait: Duration,
     /// Slowest generation.
     #[builder(default)]
     pub gen_max: Duration,
@@ -56,7 +59,9 @@ impl StreamingStats {
     pub const SLOW_TASK: Duration = Duration::from_millis(16);
 
     /// Records one finished generation.
-    pub(crate) fn record_gen(&mut self, elapsed: Duration) {
+    pub(crate) fn record_gen(&mut self, elapsed: Duration, wait: Duration) {
+        // Match the same successful jobs for queue and execution averages.
+        self.gen_wait += wait;
         self.generated += 1;
         self.gen_time += elapsed;
         self.gen_max = self.gen_max.max(elapsed);

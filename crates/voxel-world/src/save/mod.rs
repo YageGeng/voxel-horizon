@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
@@ -34,6 +34,31 @@ pub use entities::WorldEntities;
 pub struct CheckpointReady {
     /// Exit and disconnect barriers require publication before returning.
     pub wait: bool,
+    /// Carry only active work across deferred command delivery.
+    pub chunk_time: Duration,
+}
+
+impl CheckpointReady {
+    /// Resume the stopwatch at the accumulated chunk time, excluding time in the command queue.
+    pub fn resume(&self) -> Instant {
+        let now = Instant::now();
+        now.checked_sub(self.chunk_time).unwrap_or(now)
+    }
+}
+
+/// A synchronous chunk barrier failed before any entity capture or publication was allowed.
+#[derive(Event)]
+pub struct CheckpointWriteFailed {
+    pub blocked: Duration,
+}
+
+/// Only a successful publication replaces this in-memory observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointTiming {
+    /// Wall-clock time of the atomic root manifest replacement, before cleanup.
+    pub finished: SystemTime,
+    pub blocked: Duration,
+    pub background: bool,
 }
 pub use level::{ItemNames, Level, SavedComponents, SavedSlot, SavedStack};
 use region::{RegionPos, RegionStore};
@@ -117,7 +142,8 @@ type Written = Vec<(Snapshot, bool)>;
 /// Results are applied on the owning ECS thread after all disk operations have completed.
 struct CompletedWrite {
     chunks: Written,
-    manifest: Option<Checkpoint>,
+    // Carry the worker's completion time, independent of when the next update polls it.
+    manifest: Option<(Checkpoint, CheckpointTiming)>,
 }
 
 /// The played world's folder and its chunk store. Present only while a saved world is
@@ -128,6 +154,9 @@ pub struct WorldSave {
     dir: PathBuf,
     #[builder(default)]
     checkpoint: Option<Checkpoint>,
+    /// A failed save or a chunk-only flush must not advance the publication clock.
+    #[builder(default)]
+    last_checkpoint: Option<CheckpointTiming>,
     #[builder(default)]
     restored_entities: Option<EntitiesFile>,
     /// Validate and index wildlife before opening a writable generation.
@@ -155,6 +184,11 @@ pub struct WorldSave {
 }
 
 impl WorldSave {
+    /// Return the last successful publication observed by this writer, across reporting windows.
+    pub fn last_checkpoint(&self) -> Option<CheckpointTiming> {
+        self.last_checkpoint
+    }
+
     /// Vanilla autosave interval of 6000 game ticks.
     const AUTOSAVE: Duration = Duration::from_secs(300);
     /// Wait after a failed write, so that a full disk does not retry every frame.
@@ -408,7 +442,8 @@ impl WorldSave {
         let read = self.chunk_reader(pos);
         let generator = Arc::clone(&generator.0);
         let span = tracing::debug_span!("restore", chunk = ?pos.0);
-        GenTask(TaskOutcome::spawn(span, move || match read() {
+        // Restores occupy the same measured slots as fresh generation.
+        GenTask(TaskOutcome::spawn_with_wait(span, move || match read() {
             Ok(Some(chunk)) => (chunk, Vec::new()),
             Ok(None) => generator.generate_with_connections(pos),
             Err(error) => {
@@ -531,8 +566,10 @@ impl WorldSave {
         chunks: &Query<'_, '_, &ChunkData>,
         commands: &mut Commands<'_, '_>,
     ) {
-        if let Some(manifest) = result.manifest {
+        // Publish the timing only when switching to the corresponding successful manifest.
+        if let Some((manifest, timing)) = result.manifest {
             self.checkpoint = Some(manifest);
+            self.last_checkpoint = Some(timing);
         }
         self.finish(result.chunks, cache, chunks, commands);
     }
@@ -648,7 +685,11 @@ impl WorldSave {
             if save.regions.writer.is_some() {
                 // The server supplies player and entity bytes before dispatching this same batch.
                 save.requested = save.batch(&cache);
-                commands.trigger(CheckpointReady { wait: false });
+                // Restore the same clock when the deferred player/entity capture runs.
+                commands.trigger(CheckpointReady {
+                    wait: false,
+                    chunk_time: started.elapsed(),
+                });
             }
             return;
         }
@@ -661,8 +702,22 @@ impl WorldSave {
         let written = Self::write(&save.regions, &save.registry, batch);
         let complete = written.iter().all(|(_, ok)| *ok);
         save.finish(written, &mut cache, &chunks, &mut commands);
-        if save.regions.writer.is_some() && complete {
-            commands.trigger(CheckpointReady { wait: true });
+        if !complete {
+            // A failed barrier still blocked the simulation. Never invite publication
+            // of a partial generation, and keep the failed chunks dirty for retry.
+            if save.regions.writer.is_some() {
+                commands.trigger(CheckpointWriteFailed {
+                    blocked: started.elapsed(),
+                });
+            }
+            return;
+        }
+        if save.regions.writer.is_some() {
+            // Successful barriers are timed together with the deferred entity capture.
+            commands.trigger(CheckpointReady {
+                wait: true,
+                chunk_time: started.elapsed(),
+            });
         }
         tracing::info!(
             "saved world {}: wrote {} chunks in {} ms",

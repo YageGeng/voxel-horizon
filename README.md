@@ -115,6 +115,15 @@ cargo run --release -p voxel-game -- --connect 127.0.0.1:25565 --name Bob
 
 专用服与客户端必须使用**相同的协议版本和玩法内容摘要**才能连接；翻译、贴图和 JSON 键顺序不影响握手。
 
+### 服务端耗时
+
+专用服和单人内置服每约 10 秒及正常停服时输出一条 `server ticks` 摘要。可用 `RUST_LOG=voxel_server::metrics=info` 单独查看。窗口时长计至本轮更新结束。各阶段依次给出样本数、平均值、P50、P95、最大值，时间单位为毫秒。任一阶段达到 8,192 个样本时，窗口会在本轮结束时提前汇总。该阶段超出的样本不参与耗时分布，日志会按阶段注明省略数，如 `Save_omitted=3`。
+
+- **先看 `Fixed`**。每个 30 Hz 模拟步单独计时，`over_budget` 统计超过 33.33 ms 的步数。`Simulation` 包含地形模拟、掉落物和玩家移动，`Players` 是其中的移动耗时。随后是 `Wildlife` 和菜单、快照广播所在的 `Post`。
+- **再看 `Update`**。这是服务端从会话轮询到本轮结束的耗时，独立于客户端渲染。一轮可推进零到多个固定步，`catch_up` 统计首步以外的步数。`overloads` 对应时钟积压告警，`compensations` 统计积压至少一刻时实际偿还欠时的更新次数。`Sessions` 含输入和交互，`Streaming` 从规划到列复制开始，`Columns` 含列快照、任务提交和发送，`Tail` 含后续兴趣同步等工作。
+- **后台与网络**。`gen`、`encode` 分别给出生成或恢复区块、编码列的完成数，平均排队和执行时间，以及待办和在途峰值。待办列可能还在等地形。按接收方统计列基线 `requests`，按坐标、层生命周期和修订指纹估算 `distinct`。超过 8,192 个版本只报下界。重复率反映可合并的需求。`shared` 为直接共享的本地列，`encoded_B` 为已编码列帧的字节数，包含帧头。`queued` 为发送成功入队数，`full` 为队满次数，`backlog_peak` 为待发控制、增量和就绪列帧峰值。Quinn 只提供路径丢包 `quic_lost`，无法据此推算精确重传次数。
+- **保存**。`Save` 记录检查点尝试的主线程耗时，包含区块写入失败的等待，可能与 `Update` 重叠。`checkpoint` 保留本次运行最近成功替换根清单的时间（Unix 秒）及其主线程阻塞毫秒数。同步清理计入阻塞，异步写盘时间不计入。
+
 ### 数据位置
 
 - 世界存档：Linux 下 `$XDG_DATA_HOME/voxel-horizon/worlds`，未设置时为 `~/.local/share/voxel-horizon/worlds`；其他系统使用 Bevy 的用户偏好目录下的 `voxel-horizon/worlds`。
@@ -315,7 +324,7 @@ cargo run --release -p voxel-game --example landmarks -- target/horizon/tower
 **联机与运维**
 - `PlayerId` 由客户端本地生成并在 `Hello` 中直接声明，服务端不验证其归属；`PlayerId` 等同于存档与物品的持有凭证，只适合可信朋友环境。
 - QUIC 使用临时自签证书，客户端接受任意服务器证书：提供加密，但不认证服务器身份。
-- 专用服没有配置文件、白名单、封禁、踢人、管理员命令、控制台或运行指标；`max_players` 目前固定为代码中的默认值 16，未暴露为 CLI 参数。
+- 专用服没有配置文件、白名单、封禁、踢人、管理员命令或控制台；`max_players` 目前固定为代码中的默认值 16，未暴露为 CLI 参数。
 - 服务端只接受同协议、同玩法摘要的连接；不提供版本协商窗口或旧档迁移。
 - 没有专用服 Web/HTTP 健康检查或 Prometheus 指标；排障主要依赖日志与 F3。
 

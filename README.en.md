@@ -115,6 +115,15 @@ cargo run --release -p voxel-game -- --connect 127.0.0.1:25565 --name Bob
 
 The dedicated server and clients must agree on the **same protocol version and gameplay content digest**; translations, textures and JSON key order do not affect the handshake.
 
+### Server timings
+
+Dedicated and integrated servers log a `server ticks` summary about every 10 seconds and on graceful shutdown. Set `RUST_LOG=voxel_server::metrics=info` to isolate it. The window includes the final update. Each phase lists sample count, mean, P50, P95 and maximum, with times in milliseconds. When any phase reaches 8,192 samples, the window closes at the end of that update. The log reports further samples excluded from each phase's distribution, for example `Save_omitted=3`.
+
+- **Check `Fixed` first.** Each 30 Hz simulation step has its own sample. `over_budget` counts steps longer than 33.33 ms. `Simulation` covers terrain, drops and movement, with `Players` showing the movement portion. `Wildlife` follows, then menus and snapshot broadcasts in `Post`.
+- **Check `Update` separately.** This spans session polling through the end of the server update, independent of client rendering. An update can run zero or more fixed steps. `catch_up` counts steps beyond the first, `overloads` counts clock backlog warnings and `compensations` counts updates that pay down a backlog of at least one tick. `Sessions` includes input and actions, `Streaming` spans planning through the start of replication, `Columns` covers baseline capture, job submission and sends, and `Tail` includes subsequent interest updates.
+- **Workers and networking.** `gen` and `encode` show completed chunk generation or restore jobs and column encodes, mean queue and execution times, and peak pending and in-flight counts. Pending columns may still need terrain. Baseline `requests` count recipients. `distinct` estimates versions by fingerprinting coordinates, layer lifetimes and revisions, reporting a lower bound beyond 8,192 versions. The duplicate percentage shows potential reuse. `shared` counts local handoffs and `encoded_B` counts encoded column bytes including frame headers. `queued` counts accepted sends, `full` counts full-queue responses and `backlog_peak` covers unsent controls, deltas and ready column frames. Quinn exposes path losses as `quic_lost` and provides no exact retransmission count.
+- **Saving.** `Save` records time spent on checkpoint attempts on the simulation thread, including failed chunk writes, and can overlap `Update`. `checkpoint` retains the time of the latest successful root manifest replacement in this run (Unix seconds) and its main-thread blocking time in milliseconds. Blocking time includes synchronous cleanup and excludes background disk I/O.
+
 ### Data locations
 
 - World saves: `$XDG_DATA_HOME/voxel-horizon/worlds` on Linux, or `~/.local/share/voxel-horizon/worlds` if unset. Other platforms use Bevy's per-user preferences directory followed by `voxel-horizon/worlds`.
@@ -315,7 +324,7 @@ The current policy is **exact match and explicit failure**: old saves are not mi
 **Multiplayer and operations**
 - `PlayerId` is generated locally by the client and declared directly in `Hello`; the server does not verify ownership. Treat `PlayerId` as the credential for saves and items, suitable only for trusted friends.
 - QUIC uses an ephemeral self-signed certificate and clients accept any server certificate: traffic is encrypted but the server is not authenticated.
-- The dedicated server has no config file, allowlist, bans, kick, admin commands, console or runtime metrics; `max_players` is currently the code default of 16 and is not exposed as a CLI flag.
+- The dedicated server has no config file, allowlist, bans, kick, admin commands or console. `max_players` is currently the code default of 16 and is not exposed as a CLI flag.
 - The server accepts only identical protocol and gameplay digests: no compatibility window or save migration.
 - No HTTP health endpoint or Prometheus metrics; troubleshooting relies on logs and F3.
 
