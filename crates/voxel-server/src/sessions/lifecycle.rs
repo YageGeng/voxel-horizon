@@ -235,6 +235,10 @@ impl SessionContext<'_, '_> {
         else {
             return;
         };
+        // Clear temporary leadership even when the next join is in this same control batch.
+        for animal in self.animals.live_mut() {
+            animal.forget(conn.0, self.sessions.tick);
+        }
         // Disconnect settles private items before the anchor is removed.
         if let Ok((mut player, _)) = self.players.get_mut(session.anchor) {
             player.close_menu(&mut self.commands);

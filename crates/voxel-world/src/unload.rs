@@ -44,6 +44,8 @@ impl ChunkMap {
         // and cancelled joins after Welcome. Reset surveys with their results.
         world.insert_resource(crate::landmarks::LandmarkJobs::default());
         world.insert_resource(crate::Landmarks::default());
+        // Birth slots and long-term records belong only to the world being left.
+        world.insert_resource(crate::Animals::default());
         world.insert_resource(EditedChunks::default());
         world.insert_resource(ChunkPlanner::default());
         let save = world.remove_resource::<WorldSave>();

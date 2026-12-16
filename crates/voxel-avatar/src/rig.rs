@@ -115,6 +115,13 @@ pub(super) trait SkeletonExt {
         ancestor: Option<u16>,
     ) -> Transform;
 
+    /// Build a bare joint hierarchy for wearers that do not own a player's hands.
+    fn spawn_joints(
+        &self,
+        commands: &mut Commands<'_, '_>,
+        root: Entity,
+    ) -> Vec<Entity>;
+
     /// Spawns the bones under `root` in their rest pose, each hand's grip below its best
     /// bone with `grip` on it, and returns the bone entities by index. Bones without a
     /// parent hang from `root`.
@@ -193,11 +200,11 @@ impl SkeletonExt for Skeleton {
         }
     }
 
-    fn spawn_bones(
+    /// Skin both players and wildlife to their own parent-first rest transforms.
+    fn spawn_joints(
         &self,
         commands: &mut Commands<'_, '_>,
         root: Entity,
-        grip: impl Bundle + Clone,
     ) -> Vec<Entity> {
         let rest = Pose::rest(self.bones.len());
         let mut bones: Vec<Entity> = Vec::with_capacity(self.bones.len());
@@ -218,6 +225,17 @@ impl SkeletonExt for Skeleton {
                     .id(),
             );
         }
+        bones
+    }
+
+    /// Only player skeletons acquire hand locators and held-item attachments.
+    fn spawn_bones(
+        &self,
+        commands: &mut Commands<'_, '_>,
+        root: Entity,
+        grip: impl Bundle + Clone,
+    ) -> Vec<Entity> {
+        let bones = self.spawn_joints(commands, root);
         for hand in [Hand::Main, Hand::Off] {
             if let Some(bone) = self.grip(hand)
                 && let Some(&locator) = bones.get(usize::from(bone))
@@ -235,8 +253,8 @@ impl SkeletonExt for Skeleton {
 }
 
 impl SkinnedModel {
-    /// The components that draw this model skinned to `joints` with `skin`.
-    pub(super) fn bundle(
+    /// Share the skinned draw without imposing player-specific culling on other bodies.
+    pub(super) fn skinned(
         &self,
         skin: &Handle<StandardMaterial>,
         joints: Vec<Entity>,
@@ -248,6 +266,17 @@ impl SkinnedModel {
                 inverse_bindposes: Handle::clone(&self.inverse_bindposes),
                 joints,
             },
+        )
+    }
+
+    /// Arbitrary player packs have no reliable bounds for extended limbs.
+    pub(super) fn bundle(
+        &self,
+        skin: &Handle<StandardMaterial>,
+        joints: Vec<Entity>,
+    ) -> impl Bundle {
+        (
+            self.skinned(skin, joints),
             // Bounds come from the rest pose; animated limbs would be culled too early.
             NoFrustumCulling,
         )

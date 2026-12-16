@@ -24,6 +24,9 @@ pub(super) struct Traffic {
     pub model_requests: usize,
     #[builder(default)]
     pub model_chunks: usize,
+    /// Reliable short actions must be independent of dropped pose packets.
+    #[builder(default)]
+    pub meals: usize,
     pub up: DatagramPath,
     pub down: DatagramPath,
 }
@@ -31,6 +34,8 @@ pub(super) struct Traffic {
 pub(super) struct DatagramPath {
     rng: fastrand::Rng,
     pub dropped: usize,
+    // Wildlife exercises stronger loss without changing the established input fixtures.
+    pub loss_percent: u8,
 }
 
 impl DatagramPath {
@@ -39,12 +44,13 @@ impl DatagramPath {
         Self {
             rng: fastrand::Rng::with_seed(seed),
             dropped: 0,
+            loss_percent: 2,
         }
     }
 
-    /// Samples two percent loss and bounded jitter without consuming randomness for reliable frames.
+    /// Samples the configured loss and bounded jitter without consuming randomness for reliable frames.
     fn delay(&mut self, latency: Duration) -> Option<Duration> {
-        if self.rng.u8(0..100) < 2 {
+        if self.rng.u8(0..100) < self.loss_percent {
             self.dropped += 1;
             return None;
         }
@@ -117,6 +123,9 @@ impl NetClient for ImpairedClient {
             let (_, event) = self.incoming.pop_front().expect("due read");
             let mut traffic = self.traffic.lock().expect("traffic");
             match &event {
+                ClientEvent::Control(ControlS2C::AnimalAte { .. }) => {
+                    traffic.meals += 1
+                },
                 ClientEvent::Control(ControlS2C::PickupReceipt {
                     entries,
                     ..

@@ -225,6 +225,8 @@ pub struct ContentRules {
     pub items: Items,
     /// Crafting, smelting and furnace fuel rules.
     pub recipes: Recipes,
+    /// Compiled wildlife diets shared by integrated and dedicated servers.
+    pub animal_foods: crate::AnimalFoods,
     /// Settings to compile against the block registry.
     pub worldgen: WorldgenSettings,
     /// Initial hotbar block slots.
@@ -238,6 +240,8 @@ impl ContentRules {
         world.insert_resource(self.blocks);
         world.insert_resource(self.items);
         world.insert_resource(self.recipes);
+        // Local hints must use the same expanded tags as the server.
+        world.insert_resource(self.animal_foods);
         world.insert_resource(self.worldgen);
         world.insert_resource(self.hotbar);
     }

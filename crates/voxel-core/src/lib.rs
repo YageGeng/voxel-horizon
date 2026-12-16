@@ -1,5 +1,8 @@
 //! Engine-independent identifiers and simulation data, with optional Bevy runtime resources.
 
+// Wildlife is shared by the headless rules, wire format and client.
+mod animal;
+pub use animal::{AnimalAction, AnimalKind};
 mod location;
 mod player_id;
 mod weather;

@@ -21,6 +21,16 @@ pub struct ReplicatedDrop(pub NetEntityId);
 pub(crate) struct NextNetEntityId(u64);
 
 impl NextNetEntityId {
+    /// Allocate one nonzero lifetime across both drops and wildlife without wrapping.
+    pub(crate) fn allocate(&mut self) -> Option<NetEntityId> {
+        let Some(id) = self.0.checked_add(1) else {
+            tracing::error!("network entity IDs exhausted");
+            return None;
+        };
+        self.0 = id;
+        Some(NetEntityId(id))
+    }
+
     /// Restores the parked identity or assigns a fresh one when a stack first enters the world.
     pub(crate) fn assign(
         event: On<'_, '_, Add<DroppedItem>>,
@@ -32,14 +42,10 @@ impl NextNetEntityId {
             let id = if let Some(id) = drop.replication_id {
                 id
             } else {
-                // Exhaustion must not wrap into an identity already known to clients.
-                let Some(id) = next.0.checked_add(1) else {
-                    tracing::error!("network entity IDs exhausted");
-                    return;
-                };
-                next.0 = id;
-                drop.replication_id = Some(id);
-                id
+                // Fresh stacks and wildlife share the same monotonic ID space.
+                let Some(id) = next.allocate() else { return };
+                drop.replication_id = Some(id.0);
+                id.0
             };
             commands
                 .entity(event.entity)
@@ -174,7 +180,7 @@ pub(crate) struct DropReplication<'w, 's> {
 
 impl DropReplication<'_, '_> {
     // Reserve reliable capacity for inventory changes even when a dense column enters view.
-    const CONTROL_BACKLOG: usize = 128;
+    pub(crate) const CONTROL_BACKLOG: usize = 128;
 
     /// Queues ordered lifecycle changes independently of the lossy pose channel.
     pub(crate) fn reconcile(

@@ -81,6 +81,13 @@ impl SessionContext<'_, '_> {
                 self.transport.host().disconnect(conn, reason);
                 self.leave(conn);
             },
+            // An animal consumes its own sequence number and never a block receipt.
+            ControlC2S::FeedAnimal {
+                id,
+                request_id,
+                slot,
+                item,
+            } => self.feed(conn, id, request_id, slot, item),
             ControlC2S::StartMining { .. }
             | ControlC2S::CancelMining
             | ControlC2S::FinishMining { .. }
@@ -336,6 +343,17 @@ impl SessionContext<'_, '_> {
         let tick = Tick(self.sessions.tick);
         let mut bodies = Vec::new();
         if matches!(message, ControlC2S::PlaceBlock { .. }) {
+            // Move this allocation into placement, including distant bodies because a
+            // connection update may change shapes beyond the clicked cell.
+            bodies.reserve(
+                self.animals.active().len() + self.sessions.peers.len(),
+            );
+            bodies.extend(
+                self.animals
+                    .active()
+                    .values()
+                    .map(voxel_world::Animal::bounds),
+            );
             bodies.extend(self.sessions.peers.values().filter_map(|p| {
                 self.players
                     .get(p.session.as_ref()?.anchor)
@@ -353,8 +371,7 @@ impl SessionContext<'_, '_> {
             // Placement may consume an off-hand block when the primary hand holds a tool.
             let hands = [usize::from(player.hotbar), voxel_inventory::OFFHAND];
             let held = hands.map(|slot| player.inventory.stack(slot));
-            if let Some(ack) =
-                self.actions.apply(&mut player, message, bodies.into_iter())
+            if let Some(ack) = self.actions.apply(&mut player, message, bodies)
             {
                 // The acknowledgement contains the resolved destination, which can
                 // differ from the clicked support. A mining start changes no terrain.

@@ -1,5 +1,5 @@
 //! World state outside chunks, kept in `entities.json`: chest and furnace contents, ground
-//! stacks and fluid ticks still waiting to run.
+//! stacks, active and parked wildlife, and fluid ticks still waiting to run.
 
 use std::time::Duration;
 
@@ -12,14 +12,15 @@ use voxel_chunk::ChunkPos;
 use voxel_inventory::{Furnace, FurnaceTimers};
 
 use super::{
-    ItemNames, SaveWorld, SavedComponents, SavedSlot, SavedStack, WorldSave,
+    ItemNames, SaveError, SaveWorld, SavedComponents, SavedSlot, SavedStack,
+    WorldSave,
 };
 use crate::drops::DormantDrops;
 use crate::fluid::FluidTicks;
 use crate::{Chests, DroppedItem, Furnaces};
 
 /// Contents of `entities.json`.
-#[derive(Default, Deserialize, Serialize, TypedBuilder)]
+#[derive(Deserialize, Serialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub struct EntitiesFile {
     /// Every chest that was ever opened, with its slots.
@@ -28,11 +29,52 @@ pub struct EntitiesFile {
     furnaces: Vec<SavedFurnace>,
     /// Ground stacks, loaded or parked in unloaded chunks.
     drops: Vec<SavedDrop>,
+    /// Version six always writes this field, including a new world's empty population.
+    #[serde(deserialize_with = "EntitiesFile::read_animals")]
+    pub(super) animals: Vec<crate::animals::AnimalRecord>,
     /// Pending fluid ticks in due order: the cell and milliseconds until it falls due.
     fluid_ticks: Vec<[i32; 4]>,
 }
 
+impl Default for EntitiesFile {
+    /// Create a complete empty snapshot with the same builder used by populated saves.
+    fn default() -> Self {
+        Self::builder()
+            .chests(Vec::new())
+            .furnaces(Vec::new())
+            .drops(Vec::new())
+            .animals(Vec::new())
+            .fluid_ticks(Vec::new())
+            .build()
+    }
+}
+
 impl EntitiesFile {
+    /// Use one decoder and quota check for cold opens and externally supplied snapshot bytes.
+    pub(super) fn decode(
+        bytes: &[u8],
+    ) -> Result<(Self, crate::Animals), SaveError> {
+        let mut file: Self = serde_json::from_slice(bytes)?;
+        let animals =
+            crate::Animals::try_from(std::mem::take(&mut file.animals))?;
+        Ok((file, animals))
+    }
+
+    /// Require named JSON objects just like saved stacks. Positional arrays cannot carry
+    /// stable field names across format changes and must not silently pass Serde's struct decoder.
+    fn read_animals<'de, D: Deserializer<'de>>(
+        input: D,
+    ) -> Result<Vec<crate::animals::AnimalRecord>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct Entry(
+            #[serde(deserialize_with = "super::level::stack_record")]
+            crate::animals::AnimalRecord,
+        );
+        Vec::<Entry>::deserialize(input)
+            .map(|records| records.into_iter().map(|entry| entry.0).collect())
+    }
+
     /// Both new worlds and published checkpoints contain this file beside level.json.
     pub(super) const FILE: &str = "entities.json";
 }
@@ -136,6 +178,9 @@ pub struct WorldEntities<'w, 's> {
     furnaces: Option<ResMut<'w, Furnaces>>,
     #[builder(default)]
     ticks: Option<ResMut<'w, FluidTicks>>,
+    // Lightweight save-only apps may have no wildlife simulation.
+    #[builder(default)]
+    animals: Option<ResMut<'w, crate::Animals>>,
     // Bevy supplies this private resource during SystemParam initialization.
     #[builder(default, setter(skip))]
     dormant: Option<ResMut<'w, DormantDrops>>,
@@ -145,7 +190,10 @@ pub struct WorldEntities<'w, 's> {
 
 impl WorldEntities<'_, '_> {
     /// The current state in its saved form.
-    fn snapshot(&self, names: &ItemNames<'_>) -> EntitiesFile {
+    fn snapshot(
+        &self,
+        names: &ItemNames<'_>,
+    ) -> Result<EntitiesFile, SaveError> {
         let chests = self.chests.as_deref().map_or_else(Vec::new, |chests| {
             chests
                 .iter()
@@ -195,20 +243,28 @@ impl WorldEntities<'_, '_> {
                     })
                     .collect()
             });
-        EntitiesFile::builder()
+        // Snapshot cooldowns atomically with the feeding player's inventory.
+        let animals = self
+            .animals
+            .as_deref()
+            .map(crate::Animals::snapshot)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(EntitiesFile::builder()
             .chests(chests)
             .furnaces(furnaces)
             .drops(drops)
+            .animals(animals)
             .fluid_ticks(fluid_ticks)
-            .build()
+            .build())
     }
 
     /// Encodes world entities at the same checkpoint boundary as player records.
     pub fn checkpoint_bytes(
         &self,
         names: &ItemNames<'_>,
-    ) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(&self.snapshot(names))
+    ) -> Result<Vec<u8>, SaveError> {
+        Ok(serde_json::to_vec(&self.snapshot(names)?)?)
     }
 
     /// Writes `entities.json` whenever the world saves.
@@ -226,22 +282,34 @@ impl WorldEntities<'_, '_> {
             return;
         };
         // The server publishes entities with players after settlement.
-        if save.regions.writer.is_some() {
+        if save.checkpoint.is_some() || save.regions.writer.is_some() {
             return;
         }
-        let file = entities.snapshot(&ItemNames(&items.0));
-        let (chests, furnaces, drops, ticks) = (
+        let file = match entities.snapshot(&ItemNames(&items.0)) {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::error!(
+                    "cannot capture {}: {}",
+                    EntitiesFile::FILE,
+                    error
+                );
+                return;
+            },
+        };
+        let (chests, furnaces, drops, animals, ticks) = (
             file.chests.len(),
             file.furnaces.len(),
             file.drops.len(),
+            file.animals.len(),
             file.fluid_ticks.len(),
         );
         match save.write_json(EntitiesFile::FILE, &file) {
             Ok(()) => tracing::info!(
-                "saved {} chests, {} furnaces, {} ground stacks and {} fluid ticks",
+                "saved {} chests, {} furnaces, {} ground stacks, {} animals and {} fluid ticks",
                 chests,
                 furnaces,
                 drops,
+                animals,
                 ticks
             ),
             Err(error) => {
@@ -267,6 +335,13 @@ impl WorldEntities<'_, '_> {
         let Some(mut file) = save.restored_entities.take() else {
             return;
         };
+        // Install the validated birth index before the first streaming or simulation step.
+        if let (Some(registry), Some(restored)) = (
+            entities.animals.as_deref_mut(),
+            save.restored_animals.take(),
+        ) {
+            *registry = restored;
+        }
         let names = ItemNames(&items.0);
         let now = entities.time.elapsed();
         if let Some(chests) = entities.chests.as_deref_mut() {
@@ -315,10 +390,14 @@ impl WorldEntities<'_, '_> {
             );
         }
         tracing::info!(
-            "restored {} chests, {} furnaces, {} ground stacks and {} fluid ticks",
+            "restored {} chests, {} furnaces, {} ground stacks, {} animals and {} fluid ticks",
             file.chests.len(),
             file.furnaces.len(),
             file.drops.len(),
+            entities
+                .animals
+                .as_deref()
+                .map_or(0, crate::Animals::dormant_count),
             file.fluid_ticks.len()
         );
     }
@@ -343,6 +422,7 @@ mod tests {
                 "position":[1.0,2.0,3.0], "velocity":[0.0,0.0,0.0],
                 "pickup_delay":0.5
             }],
+            "animals": [],
             "fluid_ticks": []
         });
         let parsed = from_value::<EntitiesFile>(file.clone()).unwrap();
@@ -384,7 +464,7 @@ mod tests {
     #[test]
     fn all_entity_collections_are_required() {
         let saved = serde_json::to_value(EntitiesFile::default()).unwrap();
-        for field in ["chests", "furnaces", "drops", "fluid_ticks"] {
+        for field in ["chests", "furnaces", "drops", "animals", "fluid_ticks"] {
             let mut incomplete = saved.clone();
             incomplete.as_object_mut().unwrap().remove(field);
             let Err(error) = serde_json::from_value::<EntitiesFile>(incomplete)

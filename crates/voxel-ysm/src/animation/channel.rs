@@ -74,25 +74,36 @@ impl Channel {
     /// The value at `t` seconds, converted to YSM's frame. Before the first key it holds the
     /// first `pre`; on a key and after the last it holds that key's `post`.
     pub fn sample(&self, t: f32, env: &mut Env<'_>) -> Vec3 {
-        let value = |scalars: &[Scalar; 3], env: &mut Env<'_>| {
-            Vec3::new(
-                scalars[0].value(env),
-                scalars[1].value(env),
-                scalars[2].value(env),
-            )
-        };
+        // Scripted and strictly numeric tracks share interpolation and axis conversion.
+        self.interpolate(t, |[x, y, z]| {
+            Vec3::new(x.value(env), y.value(env), z.value(env))
+        })
+    }
+
+    /// Sample prevalidated constants without constructing a Molang environment for each body.
+    pub(super) fn numeric(&self, t: f32) -> Vec3 {
+        self.interpolate(t, |values| match values {
+            [Scalar::Const(x), Scalar::Const(y), Scalar::Const(z)] => {
+                Vec3::new(*x, *y, *z)
+            },
+            _ => Vec3::ZERO,
+        })
+    }
+
+    /// Find the active segment once for either scalar evaluator.
+    fn interpolate(
+        &self,
+        t: f32,
+        mut value: impl FnMut(&[Scalar; 3]) -> Vec3,
+    ) -> Vec3 {
         // The first key after `t`: the segment ending on it holds `t`.
         let next = self.keys.partition_point(|key| key.time <= t);
         let raw = match next {
-            0 => self
-                .keys
-                .first()
-                .map_or(Vec3::ZERO, |key| value(&key.pre, env)),
-            i if i == self.keys.len() => self
-                .keys
-                .last()
-                .map_or(Vec3::ZERO, |key| value(&key.post, env)),
-            i => self.segment(i, t, env, value),
+            0 => self.keys.first().map_or(Vec3::ZERO, |key| value(&key.pre)),
+            i if i == self.keys.len() => {
+                self.keys.last().map_or(Vec3::ZERO, |key| value(&key.post))
+            },
+            i => self.segment(i, t, value),
         };
         self.property.convert(raw)
     }
@@ -102,8 +113,7 @@ impl Channel {
         &self,
         i: usize,
         t: f32,
-        env: &mut Env<'_>,
-        value: impl Fn(&[Scalar; 3], &mut Env<'_>) -> Vec3,
+        mut value: impl FnMut(&[Scalar; 3]) -> Vec3,
     ) -> Vec3 {
         let key =
             |j: usize| self.keys.get(j.min(self.keys.len().saturating_sub(1)));
@@ -116,14 +126,14 @@ impl Channel {
         } else {
             1.
         };
-        let p1 = value(&from.post, env);
-        let p2 = value(&to.pre, env);
+        let p1 = value(&from.post);
+        let p2 = value(&to.pre);
         if !(from.catmull || to.catmull) {
             return p1.lerp(p2, alpha);
         }
         // Control points beyond the ends repeat the ends.
-        let p0 = key(i.saturating_sub(2)).map_or(p1, |k| value(&k.post, env));
-        let p3 = key(i + 1).map_or(p2, |k| value(&k.pre, env));
+        let p0 = key(i.saturating_sub(2)).map_or(p1, |k| value(&k.post));
+        let p3 = key(i + 1).map_or(p2, |k| value(&k.pre));
         // Uniform Catmull–Rom between `p1` and `p2`.
         let (t, t2, t3) = (alpha, alpha * alpha, alpha * alpha * alpha);
         0.5 * (2. * p1

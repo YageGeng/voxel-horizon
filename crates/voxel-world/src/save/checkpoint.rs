@@ -158,6 +158,46 @@ impl WorldSave {
         entities_json: &[u8],
         players: &BTreeMap<PlayerId, Vec<u8>>,
     ) -> Result<u64, SaveError> {
+        // Raw callers must satisfy exactly the loader's validation before writer setup.
+        EntitiesFile::decode(entities_json)?;
+        self.commit_validated(level, entities_json, players)
+    }
+
+    /// Validate raw snapshots synchronously, before moving any queued chunks to the worker.
+    pub fn queue_checkpoint(
+        &mut self,
+        entities: Vec<u8>,
+        players: BTreeMap<PlayerId, Vec<u8>>,
+    ) -> Result<(), SaveError> {
+        EntitiesFile::decode(&entities)?;
+        self.queue_validated(entities, players)
+    }
+
+    /// Capture checked simulation state inside the publication boundary. Keep the byte
+    /// paths private so the server need not parse and reindex its own freshly built JSON.
+    pub fn publish_entities(
+        &mut self,
+        entities: &super::WorldEntities<'_, '_>,
+        names: &super::ItemNames<'_>,
+        players: BTreeMap<PlayerId, Vec<u8>>,
+        wait: bool,
+    ) -> Result<Option<u64>, SaveError> {
+        let bytes = entities.checkpoint_bytes(names)?;
+        if !wait {
+            self.queue_validated(bytes, players)?;
+            return Ok(None);
+        }
+        self.commit_validated(&self.level.clone(), &bytes, &players)
+            .map(Some)
+    }
+
+    /// Publish an already validated snapshot after the synchronous chunk barrier.
+    fn commit_validated(
+        &mut self,
+        level: &Level,
+        entities_json: &[u8],
+        players: &BTreeMap<PlayerId, Vec<u8>>,
+    ) -> Result<u64, SaveError> {
         // A checkpoint may only link a stable set of region files after the chunk barrier.
         if self.writing.is_some() || !self.requested.is_empty() {
             return Err(
@@ -175,7 +215,7 @@ impl WorldSave {
     }
 
     /// Queue compression, file synchronization, and atomic publication together on the I/O pool.
-    pub fn queue_checkpoint(
+    fn queue_validated(
         &mut self,
         entities: Vec<u8>,
         players: BTreeMap<PlayerId, Vec<u8>>,

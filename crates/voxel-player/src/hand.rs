@@ -85,7 +85,8 @@ impl HandGesture {
     pub const PERIOD: Duration = Duration::from_millis(250);
 
     /// Starts `kind` by `hand` at `now`.
-    pub(crate) fn gesture(&mut self, kind: Gesture, hand: Hand, now: Duration) {
+    /// Also used for the local hand after a successful authoritative feed result.
+    pub fn gesture(&mut self, kind: Gesture, hand: Hand, now: Duration) {
         self.0 = Some((kind, hand, now));
     }
 

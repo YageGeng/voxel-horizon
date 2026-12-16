@@ -125,16 +125,10 @@ impl ServerCheckpoint<'_, '_> {
                 ))?,
             );
         }
-        let entities = self.entities.checkpoint_bytes(&names)?;
-        // Offline ownership is released only after a synchronous disconnect barrier succeeds.
-        if !wait {
-            self.save.queue_checkpoint(entities, records)?;
-            return Ok(None);
-        }
-        let level = self.save.level().clone();
+        // Keep capture and publication together so validated snapshots never reparse their
+        // own JSON. Only a completed synchronous generation releases offline ownership.
         self.save
-            .commit_checkpoint(&level, &entities, &records)
-            .map(Some)
+            .publish_entities(&self.entities, &names, records, wait)
     }
 }
 

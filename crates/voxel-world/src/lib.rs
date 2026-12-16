@@ -1,5 +1,10 @@
 //! Headless terrain streaming, world editing, physics and persistence.
 
+// Only the authority advances wildlife, but both endpoints share its selection bounds.
+mod animals;
+pub use animals::{
+    Animal, AnimalKey, AnimalTerrain, AnimalVisitor, Animals, WildlifeStats,
+};
 mod biomes;
 mod block_entity;
 mod components;
@@ -74,6 +79,10 @@ pub use voxel_worldgen::{
     WaterBody, WorldgenConfig,
 };
 
+/// Wildlife must inspect the final water level and block geometry of this fixed tick.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+pub struct TerrainStep;
+
 /// Ordered phases of chunk streaming within `Update`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub enum StreamingSet {
@@ -105,6 +114,8 @@ impl Plugin for VoxelWorldPlugin {
         app.add_message::<ChunkEdited>()
             .init_resource::<StreamingConfig>()
             .init_resource::<ChunkMap>()
+            // The checkpoint observer owns the registry even before the first visitor arrives.
+            .init_resource::<Animals>()
             .init_resource::<biomes::BiomeJobs>()
             .init_resource::<Chests>()
             .init_resource::<Furnaces>()
@@ -162,6 +173,7 @@ impl Plugin for VoxelWorldPlugin {
                 FixedUpdate,
                 // Only the authoritative world advances block simulation.
                 (FluidTicks::flow, VoxelWorld::run_ticks)
+                    .in_set(TerrainStep)
                     .run_if(not(resource_exists::<RemoteWorld>))
                     .run_if(in_state(GameState::InGame))
                     .run_if(resource_exists::<Generator>),
@@ -191,6 +203,9 @@ impl Plugin for VoxelWorldPlugin {
                     (ChunkPlanner::plan, ChunkMap::unload)
                         .chain()
                         .in_set(StreamingSet::Plan)
+                        .run_if(not(resource_exists::<RemoteWorld>)),
+                    // Retire wildlife before any new baseline can reference a departed column.
+                    Animals::park_unloaded.in_set(StreamingSet::Collect)
                         .run_if(not(resource_exists::<RemoteWorld>)),
                     // Release completed slots before dispatch. Cached restorations from this
                     // dispatch still reconcile together with generated data in Collect.

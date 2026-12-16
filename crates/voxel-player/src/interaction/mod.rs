@@ -1,5 +1,9 @@
 //! Block targeting, breaking and placing.
 
+// Only the visual selection and intent cross the authority boundary.
+mod animal;
+pub(crate) use animal::AnimalHint;
+pub use animal::{AnimalMotion, AnimalTarget, FeedNotice};
 mod mining;
 
 pub(crate) use mining::{MinedBlock, Mining};
@@ -30,6 +34,12 @@ pub enum BlockCommitted {
 /// Player intent awaiting reliable delivery to the authoritative world.
 #[derive(Message, Clone, Copy, Debug)]
 pub enum RemoteBlockAction {
+    /// Use the same reliable order as hotbar selection, without occupying a block ACK.
+    FeedAnimal {
+        id: u64,
+        slot: u8,
+        item: u16,
+    },
     SelectHotbar {
         slot: u8,
     },
@@ -90,13 +100,18 @@ pub(crate) struct CurrentAim<'w, 's> {
 }
 
 impl CurrentAim<'_, '_> {
-    /// Returns the hit and facing direction from one reach-limited ray through this world view.
-    fn pick(&self, world: &WorldView<'_, '_>) -> Option<(TargetHit, Vec3)> {
+    /// Build the same eye ray for block selection and a body against empty sky.
+    fn ray(&self) -> Option<Ray> {
         let (feet, look) = self.players.single().ok()?;
-        let ray = Ray {
+        Some(Ray {
             origin: feet.translation + Vec3::Y * Player::EYE_HEIGHT,
             dir: look.direction(),
-        };
+        })
+    }
+
+    /// Returns the hit and facing direction from one reach-limited ray through this world view.
+    fn pick(&self, world: &WorldView<'_, '_>) -> Option<(TargetHit, Vec3)> {
+        let ray = self.ray()?;
         // Carry the winning selection out of the traversal instead of querying the cell again.
         let (hit, pick) = ray.cast_with(Target::REACH, |cell| {
             let pick = world.selection(cell)?;
@@ -215,9 +230,31 @@ impl Target {
             return;
         }
         // Placement still validates the physical host and destination against the current world.
-        let Some((TargetHit { hit, .. }, direction)) =
-            view.aim.pick(&world.view())
-        else {
+        let picked = view.aim.pick(&world.view());
+        // Ordinary right clicks are consumed even by a full animal or the wrong food.
+        // Shift explicitly bypasses this branch and preserves normal block interaction.
+        if !clicks.sneaking()
+            && let Some(animal) =
+                view.animals.pick(&view.aim, picked.map(|(hit, _)| hit))
+        {
+            if !animal.full
+                && view.remote.remote.is_some()
+                && let Some(item) = held.inventory.selected(&held.selection)
+                && view
+                    .animals
+                    .foods
+                    .as_deref()
+                    .is_some_and(|foods| foods.accepts(animal.kind, item.id()))
+            {
+                view.remote.actions.write(RemoteBlockAction::FeedAnimal {
+                    id: animal.id,
+                    slot: held.selection.index() as u8,
+                    item: item.id(),
+                });
+            }
+            return;
+        }
+        let Some((TargetHit { hit, .. }, direction)) = picked else {
             return;
         };
         let Some(target) = world.block(hit.cell) else {
@@ -319,6 +356,7 @@ impl Target {
 pub(crate) struct PlacementView<'w, 's> {
     players: Query<'w, 's, &'static PhysicsPos, With<Player>>,
     aim: CurrentAim<'w, 's>,
+    animals: animal::AnimalTargets<'w, 's>,
     remote: RemoteActions<'w>,
     /// The hand gesture the avatar plays for a placement or a use.
     gestures: Gestures<'w, 's>,

@@ -25,6 +25,15 @@ impl TerrainGenerator {
         &self.0.config
     }
 
+    /// Sample wildlife channels without touching a terrain cache or advancing a generator.
+    pub fn animal_sample(&self, home: [i32; 2], channel: u64) -> u64 {
+        regional::field::hash(
+            self.config().seed,
+            glam::IVec2::from_array(home).as_i64vec2(),
+            channel,
+        )
+    }
+
     /// Produce one vertical slice in the representable world.
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
         if !pos.in_world() {

@@ -33,7 +33,10 @@ pub use hud::{ExploredMap, HotbarSelection, InventorySlot, MapProjection};
 use input::CursorCapture;
 use interaction::{MinedBlock, Mining};
 // Expose confirmed edits separately from requests and the current selection.
-pub use interaction::{BlockCommitted, RemoteBlockAction, Target, TargetHit};
+pub use interaction::{
+    AnimalMotion, AnimalTarget, BlockCommitted, FeedNotice, RemoteBlockAction,
+    Target, TargetHit,
+};
 pub use inventory::{Inventory, Pickup};
 use menu::{InventoryInput, InventoryPointer};
 pub use menu::{
@@ -259,6 +262,8 @@ impl Plugin for VoxelPlayerPlugin {
                     CarriedPreview::refresh,
                     ItemTooltip::refresh.after(InventorySlot::refresh),
                     FullNotice::update,
+                    // Use the final held slot and target from this frame.
+                    interaction::AnimalHint::update,
                     // Use the same biome sample as the hotbar on this frame.
                     hud::PickupFeed::update.after(hud::InventoryTint::track),
                 )

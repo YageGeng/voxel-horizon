@@ -12,6 +12,9 @@ mod roulette;
 mod screen;
 mod sound;
 mod state;
+// Built-in animals do not participate in wearable model selection or first-person hiding.
+mod wildlife;
+pub use wildlife::{WildlifeAnimation, WildlifeRig};
 
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
@@ -137,6 +140,7 @@ impl Plugin for AvatarPlugin {
         if app.world().contains_resource::<Assets<StandardMaterial>>() {
             // The game replaces this with one over the player's model folder.
             // Click observers read the rig in every app, even one that hides the avatar.
+            app.add_plugins(wildlife::WildlifePlugin);
             app.init_resource::<AvatarAssets>()
                 .insert_resource(AvatarLibrary::new(None))
                 .add_systems(

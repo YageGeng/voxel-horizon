@@ -49,11 +49,28 @@ impl Peer {
         while let Some(message) = self.controls.front() {
             match host.send_control_ref(conn, message) {
                 Ok(()) => {
-                    if let Some(ControlS2C::WeatherSync { server_tick, .. }) =
-                        self.controls.pop_front()
-                        && let Some(session) = &mut self.session
-                    {
-                        session.delivered_weather = Some(server_tick);
+                    // Commit only the individual accepted event. Other queued controls
+                    // have no bearing on an already visible animal's lossy updates.
+                    let sent = self.controls.pop_front();
+                    if let Some(session) = &mut self.session {
+                        match sent {
+                            Some(ControlS2C::WeatherSync {
+                                server_tick,
+                                ..
+                            }) => {
+                                session.delivered_weather = Some(server_tick);
+                            },
+                            Some(ControlS2C::AnimalSpawned {
+                                pose, ..
+                            }) => {
+                                if let Some(previous) =
+                                    session.known_animals.get_mut(&pose.id)
+                                {
+                                    *previous = Some(pose);
+                                }
+                            },
+                            _ => {},
+                        }
                     }
                 },
                 Err(NetError::Full) => break,

@@ -130,6 +130,9 @@ pub struct WorldSave {
     checkpoint: Option<Checkpoint>,
     #[builder(default)]
     restored_entities: Option<EntitiesFile>,
+    /// Validate and index wildlife before opening a writable generation.
+    #[builder(default)]
+    restored_animals: Option<crate::Animals>,
     level: Level,
     regions: Arc<RegionStore>,
     registry: Arc<BlockRegistry>,
@@ -195,8 +198,8 @@ impl WorldSave {
         Self::open(dir, registry)
     }
 
-    /// Opens the world in folder `dir`, reading its description and which chunks its
-    /// region files hold. Chunks are named against `registry`.
+    /// Open the published data read-only. The owner must first validate pack compatibility,
+    /// then enable a working generation before simulating a checkpoint-backed world.
     ///
     /// # Errors
     /// [`SaveError`] when metadata, entities or a region cannot be read, or the save format
@@ -217,11 +220,10 @@ impl WorldSave {
             ));
         }
         let path = base.join(EntitiesFile::FILE);
-        let restored_entities = std::fs::read(&path)
+        // Validate before any writer setup, using the same rules as raw publication.
+        let (restored_entities, animals) = std::fs::read(&path)
             .map_err(SaveError::Io)
-            .and_then(|bytes| {
-                serde_json::from_slice(&bytes).map_err(SaveError::Json)
-            })
+            .and_then(|bytes| EntitiesFile::decode(&bytes))
             .inspect_err(|error| {
                 tracing::error!(
                     "cannot open world entities at {}: {}",
@@ -237,9 +239,10 @@ impl WorldSave {
             dir.display(),
             saved.len()
         );
-        let mut save = Self::builder()
+        let save = Self::builder()
             .checkpoint(checkpoint)
             .restored_entities(Some(restored_entities))
+            .restored_animals(Some(animals))
             .dir(dir)
             .level(level)
             .regions(Arc::new(regions))
@@ -247,10 +250,19 @@ impl WorldSave {
             .saved(saved)
             .autosave(Timer::new(Self::AUTOSAVE, TimerMode::Repeating))
             .build();
-        if save.checkpoint.is_some() {
-            save.enable_checkpoints()?;
-        }
+        // ServerConfig checks saved diets before it acquires the writer and touches working/.
         Ok(save)
+    }
+
+    /// Require the current content pack to support every saved species before session startup.
+    pub fn check_animal_foods(
+        &self,
+        foods: &voxel_assets::AnimalFoods,
+    ) -> Result<(), SaveError> {
+        if let Some(animals) = &self.restored_animals {
+            animals.check_diets(foods)?;
+        }
+        Ok(())
     }
 
     /// The world's metadata, including its spawn cell and pending starter chest.
@@ -302,13 +314,17 @@ impl WorldSave {
     /// # Errors
     /// [`SaveError::Terrain`] when the rules do not compile with that seed.
     pub fn enter(
-        self,
+        mut self,
         commands: &mut Commands<'_, '_>,
         pack: &Generator,
     ) -> Result<(), SaveError> {
         let mut config = pack.config().clone();
         config.seed = self.level.seed;
         let generator = Generator::from_config(config, &self.registry)?;
+        // Standalone callers have no ServerConfig to isolate an existing generation.
+        if self.checkpoint.is_some() {
+            self.enable_checkpoints()?;
+        }
         // Each region will be generated lazily when the player reaches it.
         tracing::info!(
             "entering world {} with seed {} from {}",
@@ -531,6 +547,10 @@ impl WorldSave {
         mut commands: Commands<'_, '_>,
     ) {
         let save = &mut *save;
+        // Merely inspecting a published generation must never write into its immutable regions.
+        if save.checkpoint.is_some() && save.regions.writer.is_none() {
+            return;
+        }
         if let Some(task) = &mut save.writing {
             let Some(written) = check_ready(task) else {
                 return;
@@ -590,6 +610,10 @@ impl WorldSave {
         let Some(mut save) = save else {
             return;
         };
+        // A read-only manifest is not a legacy standalone save.
+        if save.checkpoint.is_some() && save.regions.writer.is_none() {
+            return;
+        }
         // Never block a simulation tick on a previous writer. A shutdown drains it below.
         if !event.wait && save.writing.is_some() {
             save.autosave_pending = true;

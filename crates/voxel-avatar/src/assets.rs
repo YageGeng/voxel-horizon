@@ -31,7 +31,8 @@ pub(super) struct SkinnedModel {
 
 impl SkinnedModel {
     /// Uploads `geometry` as one mesh whose every vertex is bound fully to its one bone.
-    fn new(
+    /// Bundled wildlife uses the same vertex layout and inverse binds as a player body.
+    pub(super) fn new(
         geometry: &Geometry,
         meshes: &mut Assets<Mesh>,
         bindposes: &mut Assets<SkinnedMeshInverseBindposes>,

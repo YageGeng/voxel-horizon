@@ -458,3 +458,133 @@ fn a_world_can_be_left_and_entered_again() {
         app.world().resource::<ChunkMap>().0.len()
     );
 }
+
+/// Bad animal data must fail in the isolated world before changing its last readable bytes.
+#[test]
+fn animal_records_validate_identity_capacity_and_diets_before_writing() {
+    use serde_json::{Value, json};
+    let folder = Folder::new("animal-validation");
+    drop(folder.app());
+    let path = folder.0.join("entities.json");
+    let mut file: Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["animals"], json!([]));
+    let record = json!({
+        "home": [-2,-2], "slot": 1, "kind":"reedheron",
+        "position":[-4.0,64.0,7.5], "yaw":0.25, "last_safe":[-4.0,64.0,7.5],
+        "roam_center":[-4.0,64.0,7.5], "retained":true,"feed_cooldown":149
+    });
+    let open = || {
+        WorldSave::open(folder.0.clone(), Arc::clone(&common::rules().blocks.0))
+    };
+    for (key, value) in [
+        ("home", json!([-2, 1])),
+        ("home", json!([i32::MIN, 0])),
+        ("slot", json!(2)),
+        ("kind", json!("other")),
+        ("feed_cooldown", json!(151)),
+        ("last_safe", json!([0, -130, 0])),
+        ("roam_center", json!([0, 4000, 0])),
+        ("position", json!([1e60, 0, 0])),
+        ("extra", json!(1)),
+    ] {
+        let mut bad = record.clone();
+        bad[key] = value;
+        file["animals"] = json!([bad]);
+        let bytes = serde_json::to_vec(&file).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(open().is_err(), "accepted invalid {key}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    // An array in field order must not bypass the named-record contract.
+    file["animals"] = json!([[
+        [-2, -2],
+        1,
+        "reedheron",
+        [-4., 64., 7.5],
+        0.25,
+        [-4., 64., 7.5],
+        [-4., 64., 7.5],
+        true,
+        149
+    ]]);
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    assert!(matches!(open(), Err(voxel_world::SaveError::Json(_))));
+    for count in [2, 5] {
+        file["animals"] = Value::Array(
+            (0..count)
+                .map(|n| {
+                    let mut r = record.clone();
+                    if count == 5 {
+                        r["home"] = json!([2 * n, 0]);
+                    }
+                    r
+                })
+                .collect(),
+        );
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(open().is_err(), "accepted {count} overlapping records");
+    }
+    file["animals"] = json!([record]);
+    let bytes = serde_json::to_vec(&file).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let save = open().unwrap();
+    save.check_animal_foods(&common::rules().animal_foods)
+        .unwrap();
+    assert!(
+        save.check_animal_foods(&voxel_assets::AnimalFoods::default())
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    drop(save);
+    let mut app = folder.app();
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<voxel_world::Animals>()
+            .dormant_count(),
+        1
+    );
+    app.world_mut().trigger(SaveWorld { wait: true });
+    let restored: Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(restored["animals"], file["animals"]);
+}
+
+/// A raw checkpoint must not replace a readable generation with an invalid wildlife record.
+#[test]
+fn invalid_wildlife_publication_leaves_the_previous_manifest_readable() {
+    let folder = Folder::new("animal-publication");
+    let blocks = &common::rules().blocks.0;
+    let level = Level::builder().name("checkpoint".into()).seed(7).build();
+    let mut save =
+        WorldSave::create(folder.0.clone(), &level, Arc::clone(blocks))
+            .unwrap();
+    let path = folder.0.join("checkpoint.json");
+    let mut file: serde_json::Value =
+        save.read_json("entities.json").unwrap().unwrap();
+    save.commit_checkpoint(
+        &level,
+        &serde_json::to_vec(&file).unwrap(),
+        &default(),
+    )
+    .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    file["animals"] = serde_json::json!([{
+        "home": [1, 0], "slot": 0, "kind": "sailbuck", "position": [0.,3583.,0.],
+        "yaw": 0., "last_safe": [0.,0.,0.], "roam_center":[0.,0.,0.],
+        "retained": true, "feed_cooldown": 0
+    }]);
+    save.commit_checkpoint(
+        &level,
+        &serde_json::to_vec(&file).unwrap(),
+        &default(),
+    )
+    .expect_err("the whole body must fit under the ceiling");
+    // The async API must reject the same payload before handing off any chunk writes.
+    save.queue_checkpoint(serde_json::to_vec(&file).unwrap(), default())
+        .expect_err("invalid raw population cannot reach the worker");
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    drop(save);
+    WorldSave::open(folder.0.clone(), Arc::clone(blocks)).unwrap();
+}

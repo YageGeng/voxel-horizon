@@ -175,3 +175,57 @@ impl Inbound<'_, ClientEvent> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A protocol-19 greeting must close a loopback QUIC connection before admission.
+    #[test]
+    fn pre_wildlife_quic_peer_is_rejected_before_hello() {
+        use std::time::{Duration, Instant};
+        let mut server =
+            QuicServer::bind(([127, 0, 0, 1], 0).into()).expect("local server");
+        let client =
+            QuicClient::connect(server.local_addr()).expect("test peer");
+        let hello = ControlC2S::Hello {
+            content_digest: voxel_protocol::ContentDigest([0; 32]),
+            player_id: voxel_protocol::PlayerId::local(),
+            display_name: "previous protocol".into(),
+            view_radius: 2,
+        };
+        let current = encode_frame(&hello).expect("current greeting");
+        let mut previous = current.clone();
+        *previous.get_mut(4).expect("single byte version") = 19;
+        client
+            .peer
+            .control
+            .try_send(previous)
+            .expect("old greeting");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        loop {
+            server.poll_events(&mut events);
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, ServerEvent::Control { .. }))
+            );
+            if let Some(reason) = client.peer.connection.close_reason() {
+                assert!(
+                    reason
+                        .to_string()
+                        .contains("unsupported protocol version 19"),
+                    "{reason}"
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "old greeting was not rejected");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            decode_frame::<ControlC2S>(&current).expect("unaltered greeting"),
+            hello
+        );
+    }
+}

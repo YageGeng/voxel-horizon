@@ -2371,3 +2371,55 @@ fn wood_recipes_accept_only_four_matching_logs_and_either_single_material() {
         previous = Some(log);
     }
 }
+
+/// Both forms of reed and every harvested plant resolve to exact, selectable item IDs.
+#[test]
+fn wildlife_diets_match_harvested_items_and_keep_the_first_tip() {
+    use voxel_core::AnimalKind;
+    let rules = shipped_rules();
+    for (kind, names) in [
+        (
+            AnimalKind::Sailbuck,
+            [
+                "veloren_flora/shortgrass",
+                "veloren_flora/savannagrass",
+                "veloren_flora/tallsavannagrass",
+            ],
+        ),
+        (
+            AnimalKind::Hazelcurl,
+            [
+                "veloren_flora/wildflax",
+                "veloren_flora/lingonberry",
+                "veloren_flora/blueberry",
+            ],
+        ),
+        (
+            AnimalKind::Reedheron,
+            ["veloren_flora/reed", "veloren_flora/longgrass", "reed"],
+        ),
+    ] {
+        let ids = names.map(|name| shipped(&rules.items.0, name).id());
+        assert_eq!(rules.animal_foods.diet(kind).first(), ids.first());
+        assert_eq!(rules.animal_foods.diet(kind).len(), 3);
+        for id in ids {
+            assert!(rules.animal_foods.accepts(kind, id));
+            assert!(
+                AnimalKind::ALL
+                    .into_iter()
+                    .filter(|other| *other != kind)
+                    .all(|other| !rules.animal_foods.accepts(other, id))
+            );
+            assert!(
+                (0..rules.blocks.0.state_count()).any(|state| {
+                    rules
+                        .items
+                        .0
+                        .block_drop(BlockId(state as u16))
+                        .is_some_and(|item| item.id() == id)
+                }),
+                "missing harvest path for {kind:?} item {id}"
+            );
+        }
+    }
+}

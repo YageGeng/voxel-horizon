@@ -90,41 +90,52 @@ impl NetSession {
         mut actions: MessageReader<'_, '_, RemoteBlockAction>,
         mut session: ResMut<'_, Self>,
     ) {
-        let edits = actions.read().map(|action| match *action {
-            RemoteBlockAction::SelectHotbar { slot } => {
-                ControlC2S::SelectHotbar { slot }
-            },
-            RemoteBlockAction::DropHeld { all } => ControlC2S::DropHeld { all },
-            RemoteBlockAction::StartMining {
-                cell,
-                expected,
-                slot,
-            } => ControlC2S::StartMining {
-                cell: cell.to_array(),
-                expected_state: expected.0,
-                tool_slot: slot,
-            },
-            RemoteBlockAction::CancelMining => ControlC2S::CancelMining,
-            RemoteBlockAction::FinishMining { cell, expected } => {
-                ControlC2S::FinishMining {
-                    cell: cell.to_array(),
-                    expected_state: expected.0,
-                }
-            },
-            RemoteBlockAction::PlaceBlock {
-                hit,
-                direction,
-                state,
-                sneaking,
-            } => ControlC2S::PlaceBlock {
-                target_cell: hit.cell.to_array(),
-                face: hit.face.index() as u8,
-                hit_point: hit.point.to_array(),
-                look_dir: direction.to_array(),
-                block_state: state.0,
-                sneaking,
-            },
-        });
+        // Allocate feed sequence numbers only once; a full transport retries the queued value.
+        let edits: Vec<_> = actions
+            .read()
+            .filter_map(|action| {
+                Some(match *action {
+                    RemoteBlockAction::FeedAnimal { id, slot, item } => session
+                        .wildlife
+                        .request(voxel_protocol::NetEntityId(id), slot, item)?,
+                    RemoteBlockAction::SelectHotbar { slot } => {
+                        ControlC2S::SelectHotbar { slot }
+                    },
+                    RemoteBlockAction::DropHeld { all } => {
+                        ControlC2S::DropHeld { all }
+                    },
+                    RemoteBlockAction::StartMining {
+                        cell,
+                        expected,
+                        slot,
+                    } => ControlC2S::StartMining {
+                        cell: cell.to_array(),
+                        expected_state: expected.0,
+                        tool_slot: slot,
+                    },
+                    RemoteBlockAction::CancelMining => ControlC2S::CancelMining,
+                    RemoteBlockAction::FinishMining { cell, expected } => {
+                        ControlC2S::FinishMining {
+                            cell: cell.to_array(),
+                            expected_state: expected.0,
+                        }
+                    },
+                    RemoteBlockAction::PlaceBlock {
+                        hit,
+                        direction,
+                        state,
+                        sneaking,
+                    } => ControlC2S::PlaceBlock {
+                        target_cell: hit.cell.to_array(),
+                        face: hit.face.index() as u8,
+                        hit_point: hit.point.to_array(),
+                        look_dir: direction.to_array(),
+                        block_state: state.0,
+                        sneaking,
+                    },
+                })
+            })
+            .collect();
         // Queue menu controls on the same ordered stream as block edits.
         use voxel_player::RemoteContainerAction;
         let menus = containers.read().map(|action| match *action {
@@ -138,7 +149,7 @@ impl NetSession {
             },
         });
         // An empty frame also retries any suffix left by the previous one.
-        session.forward_controls(edits.chain(menus));
+        session.forward_controls(edits.into_iter().chain(menus));
     }
 }
 
@@ -156,6 +167,77 @@ mod tests {
             .add_message::<voxel_player::RemoteContainerAction>()
             .add_systems(Update, NetSession::forward_actions);
         (app, server)
+    }
+
+    /// A duplicate click while the FIFO is blocked must not allocate a second request ID.
+    #[test]
+    fn wildlife_click_lock_survives_backpressure_without_consuming_a_block_ack()
+    {
+        use voxel_protocol::{FeedOutcome, NetEntityId};
+        let (mut app, mut server) = connected();
+        app.init_resource::<Time<Real>>();
+        let intent = RemoteBlockAction::FeedAnimal {
+            id: 93,
+            slot: 3,
+            item: 24,
+        };
+        for action in [
+            RemoteBlockAction::SelectHotbar { slot: 3 },
+            intent,
+            intent,
+            RemoteBlockAction::DropHeld { all: false },
+        ] {
+            app.world_mut().write_message(action);
+        }
+        let mut received = Vec::new();
+        for _ in 0..4 {
+            app.update();
+            server.poll_events(&mut received);
+        }
+        assert!(matches!(
+            received.as_slice(),
+            [
+                ServerEvent::Connected(_),
+                ServerEvent::Control {
+                    message: ControlC2S::SelectHotbar { slot: 3 },
+                    ..
+                },
+                ServerEvent::Control {
+                    message: ControlC2S::FeedAnimal {
+                        id: NetEntityId(93),
+                        request_id: 1,
+                        ..
+                    },
+                    ..
+                },
+                ServerEvent::Control {
+                    message: ControlC2S::DropHeld { all: false },
+                    ..
+                },
+            ]
+        ));
+        app.world_mut().resource_scope(
+            |world, mut session: Mut<'_, NetSession>| {
+                // Resolve the pending intent through the same focused endpoint as receive.
+                session.wildlife.result(
+                    world,
+                    NetEntityId(93),
+                    1,
+                    FeedOutcome::Gone,
+                );
+            },
+        );
+        app.world_mut().write_message(intent);
+        app.update();
+        received.clear();
+        server.poll_events(&mut received);
+        assert!(matches!(
+            received.as_slice(),
+            [ServerEvent::Control {
+                message: ControlC2S::FeedAnimal { request_id: 2, .. },
+                ..
+            }]
+        ));
     }
 
     /// A retried finish occupies one FIFO position, and a closed connection loses the tail.

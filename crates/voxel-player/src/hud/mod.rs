@@ -84,6 +84,8 @@ impl InventoryHud {
     pub(crate) fn spawn(mut commands: Commands<'_, '_>) {
         // Keep transient receipts scoped to the same world as the inventory widgets.
         PickupFeed::spawn(&mut commands);
+        // Animal prompts are ephemeral and independent of pickup history.
+        crate::interaction::AnimalHint::spawn(&mut commands);
         let root = commands
             .spawn((
                 Name::new("Survival hotbar"),

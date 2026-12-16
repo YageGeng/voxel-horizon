@@ -3,6 +3,9 @@
 
 mod channel;
 mod file;
+// Strict model-only clips never invoke player scripts or sound timelines.
+mod numeric;
+pub use numeric::NumericClips;
 mod parse;
 
 use std::collections::{BTreeSet, HashMap};

@@ -104,7 +104,12 @@ impl Plugin for ClientNetPlugin {
             )
             .add_systems(
                 Update,
-                (PredictionBuffer::reconcile, RemoteInterpolator::update)
+                // Sample the same visible wildlife poses for rendering and this frame's click.
+                (
+                    PredictionBuffer::reconcile,
+                    RemoteInterpolator::update,
+                    NetSession::present_animals,
+                )
                     .after(NetSession::poll)
                     .before(PlayerSet::Camera)
                     .run_if(resource_exists::<RemoteWorld>)
@@ -236,6 +241,8 @@ impl ClientNetPlugin {
                     &world.resource::<WorldgenSettings>().0,
                 )))
                 .recipes(world.resource::<Recipes>().clone())
+                // Pass the exact resolved diets through integrated startup.
+                .animal_foods(world.resource::<voxel_assets::AnimalFoods>().clone())
                 .hotbar(world.resource::<Hotbar>().clone())
                 .build();
             IoTaskPool::get().spawn(async move {

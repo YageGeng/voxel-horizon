@@ -19,6 +19,13 @@ impl ChunkReplicator {
         Self::horizontal_sq(key, center.0.xz()) <= self.data_radius_sq(0)
     }
 
+    /// Animals require a complete accepted column baseline and an unexpired subscription.
+    pub(crate) fn sees_animal(&self, position: Vec3) -> bool {
+        let key = ChunkPos::from_world(position.floor().as_ivec3()).0.0.xz();
+        self.installed.contains_key(&key)
+            && self.subscriptions.contains_key(&key)
+    }
+
     /// Admit new columns in client order without granting access to distant or duplicate terrain.
     pub fn request_columns(
         &mut self,

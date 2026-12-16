@@ -42,10 +42,12 @@ pub use icons::{IconTint, ItemIcons};
 pub use items::{
     BlockItem, BlockItemPoses, ItemDef, ItemModelId, ItemRegistry, Tool,
 };
+// Diets are gameplay data, available without client features.
 pub use lang::Translations;
 #[cfg(feature = "client")]
 pub use loader::{TextAsset, TextLoadError, TextLoader};
 pub use opaque::OpaqueTexels;
+pub use recipes::AnimalFoods;
 #[cfg(feature = "client")]
 pub use sound::{
     PreparedSound, SoundBank, SoundClip, SoundClipError, SoundVariant,

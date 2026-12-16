@@ -3,7 +3,8 @@ mod climate;
 mod column;
 mod ecology;
 mod erosion;
-mod field;
+// Pure coordinate hashing is shared with the external wildlife sampler.
+pub(crate) mod field;
 mod groundcover;
 pub(crate) mod horizon;
 mod landform;

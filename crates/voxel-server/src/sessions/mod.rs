@@ -16,6 +16,8 @@ use voxel_world::{ForecastStamp, WeatherSimulation, WorldSave};
 mod broadcast;
 mod controls;
 mod dispatch;
+// Feeding shares reliable order with menus, block edits and hotbar changes.
+mod feeding;
 mod lifecycle;
 
 #[derive(Resource)]
@@ -31,6 +33,11 @@ pub(crate) struct ClientSession {
     id: PlayerId,
     #[builder(default)]
     pub known_drops: HashMap<NetEntityId, voxel_inventory::ItemStack>,
+    /// None reserves a queued baseline. Only an accepted baseline enables datagrams and food.
+    #[builder(default)]
+    pub known_animals: HashMap<NetEntityId, Option<AnimalPose>>,
+    #[builder(default)]
+    last_feed: Option<(u64, NetEntityId, FeedOutcome)>,
     #[builder(default)]
     furnace_frame: Option<ControlS2C>,
     #[builder(default)]
@@ -78,6 +85,9 @@ pub(crate) struct SessionContext<'w, 's> {
     players: Query<'w, 's, (&'static mut ServerPlayer, &'static mut Transform)>,
     recipes: Res<'w, voxel_assets::Recipes>,
     actions: BlockActions<'w, 's>,
+    // Take occupancy and settle feeding in the same ordered control dispatch.
+    animals: ResMut<'w, voxel_world::Animals>,
+    diets: Res<'w, voxel_assets::AnimalFoods>,
     pending: Local<'s, Vec<ServerEvent>>,
     disconnected: Local<'s, bool>,
     day_clock: Local<'s, u64>,

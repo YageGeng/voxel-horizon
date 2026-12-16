@@ -1,6 +1,6 @@
 # superpowers 文档状态索引
 
-> 最后更新于 2026-12-15，更新地形修订 12 的十种遗址、选址和分布。
+> 最后更新于 2026-12-15，更新地形修订 12 的十种遗址、选址和分布，加入可交互野生动物、协议 20 和存档格式 6。
 >
 > 当前可运行行为以代码、测试和根 `README.md` / `README.en.md` 为准；本索引只说明 `docs/superpowers/` 中各文档的生命周期、取代关系和可信范围。
 
@@ -21,13 +21,14 @@
 - **时钟**：30 TPS，物理预测与权威更新共用同一 30 Hz 步长；一天 54,000 刻 / 1,800 秒。
 - **水声**：客户端按近处水流、水帘和落点播放空间环境声，复用现有流体、群系和水花数据。
 - **声音设置与材质反馈**　四项本机音量与独立静音开关。木、石、草土、雪各有脚步、落地、轻击、拆除和放置两套变体。采建成功声只跟随本人的确认结果。
-- **格式版本**　存档格式 `5`，地形修订 `12`，联机协议 `19`。修订 11 及更早的世界拒绝打开，需新建世界。
+- **格式版本**　存档格式 `6`，地形修订 `12`，联机协议 `20`。旧世界拒绝打开，需新建世界并同步升级双端。
+- **野生动物**　帆背草羚、卷尾榛狸和青冠苇鹭会觅食、闲逛和避人。主手展示合适食物引领，右键消耗一份。可靠基线含剩余冷却，同代检查点保留已互动个体、普通动物的活动身份和休眠次序。
 - **可拆遗址**　默认包有林地屋基、断桥头、瞭望塔、长屋、围场、枯井、石拱门、环形列石、石阶挡墙和孤烟囱十种布局。桥头只在合格河岸出现，挡墙沿坡而建。使用普通建材和已有植被，没有容器、额外战利品或自动补齐。手工拆建随区块编辑保存。
 - **游戏界面**　右下显示本人的拾取数量。右上只显示本次连接已完整安装的近景地表、本人位置与朝向，不设路标。
 - **内容规模**：24 种群系、17 种树、89 条配方；默认玩法为木 → 石 → 铁。
-- **多人**：QUIC 权威服 + 进程内集成服，协议 19，只给实际拾取者发送入包回执。旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
+- **多人**：QUIC 权威服 + 进程内集成服，协议 20，动物生命周期与喂食结果走可靠通道，姿态按兴趣发送。私有拾取回执只发给拾取者。旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
 - **玩法移除**：打制、燧石部件、地表石子/燧石/枯枝、副手打制交互均已移除；通用副手栏保留。
-- **架构总纲**：`specs/2026-12-13-infinite-landscape-design.md`，树材、采收见 `specs/2026-12-15-harvested-block-appearance-design.md`，协议 19 见 `specs/2026-12-15-pickup-receipts-design.md`，自然遗址和地形修订见 `specs/2026-12-15-dismantlable-ruins-design.md`。
+- **架构总纲**：`specs/2026-12-13-infinite-landscape-design.md`，树材、采收见 `specs/2026-12-15-harvested-block-appearance-design.md`，拾取见 `specs/2026-12-15-pickup-receipts-design.md`，联机协议与动物保存见 `specs/2026-12-15-interactive-wildlife-design.md`，自然遗址和地形修订见 `specs/2026-12-15-dismantlable-ruins-design.md`。
 
 ## 主要取代链
 
@@ -39,9 +40,9 @@
 | 开局与工具链 | `2026-12-03-stone-pickaxe-item-design.md`、`2026-12-04-stone-axe-shovel-design.md`、`2026-12-08-flint-hafting-design.md` | 12-13 恢复木 → 石 → 铁：天然树干掉带皮木，制板后做木镐，圆石制石镐；打制链已废弃 |
 | 水体 | `2026-11-30-static-water-design.md`、`2026-12-04-water-design.md` | `2026-12-04-water-flow-swim-design.md` → `2026-12-09-water-optics-design.md` → `2026-12-14-water-surface-polish-design.md` |
 | 大气与光照 | `2026-12-04-fog-atmosphere-design.md`、`2026-12-04-lighting-design.md` | `2026-12-08-atmosphere-fog-volumetrics-design.md`、`2026-12-08-shader-settings-postprocess-design.md`、`2026-12-09-lighting-ambient-design.md`、`2026-12-13-infinite-landscape-design.md` |
-| 存档 | `2026-12-05-world-save-design.md` | `2026-12-11-multiplayer-master-design.md` 的多人布局 + `2026-12-13-infinite-landscape-design.md` 的稀疏编辑与地形修订校验 |
+| 存档 | `2026-12-05-world-save-design.md` | `2026-12-11-multiplayer-master-design.md` 的多人布局 + `2026-12-13-infinite-landscape-design.md` 的稀疏编辑与地形修订校验 → `2026-12-15-interactive-wildlife-design.md` 的格式 6 和必填动物记录 |
 | 时钟 | `2026-12-06-day-night-design.md`（20 TPS）、`2026-12-11-multiplayer-master-design.md`（64/20 Hz）、M2 计划 | 12-13 的 30 TPS 与 30 分钟一天 |
-| 协议号 | `2026-12-14-distant-weather-design.md` 的“15→16” | 16 = Landmark（`2026-12-14-sharper-horizon-design.md`），17 = 天气 11×11，18 = 水下覆盖写入（`2026-12-15-harvested-block-appearance-design.md`），19 = 私有拾取回执（`2026-12-15-pickup-receipts-design.md`） |
+| 协议号 | `2026-12-14-distant-weather-design.md` 的“15→16” | 16 = Landmark（`2026-12-14-sharper-horizon-design.md`），17 = 天气 11×11，18 = 水下覆盖写入（`2026-12-15-harvested-block-appearance-design.md`），19 = 私有拾取回执（`2026-12-15-pickup-receipts-design.md`），20 = 喂食与动物同步（`2026-12-15-interactive-wildlife-design.md`） |
 
 ---
 
@@ -100,7 +101,7 @@
 | `specs/2026-12-10-performance-design.md` | 历史 | 性能优化实测记录；帧时间数据是当时基线，方法仍可参考。 |
 | `specs/2026-12-10-ysm-library-roulette-design.md` | 现行 | YSM 模型库、选择界面与动画轮盘。 |
 | `specs/2026-12-10-ysm-physics-design.md` | 现行 | YSM 一阶/二阶物理。 |
-| `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。协议 19 和私有入包事件见 `specs/2026-12-15-pickup-receipts-design.md`。握手摘要的地形修订校验见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
+| `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。协议 19 和私有入包事件见 `specs/2026-12-15-pickup-receipts-design.md`。握手摘要的地形修订校验见 `specs/2026-12-15-dismantlable-ruins-design.md`。协议 20 与存档格式 6 见 `specs/2026-12-15-interactive-wildlife-design.md`。 |
 | `specs/2026-12-11-ysm-community-compat-design.md` | 现行 | YSM 社区模型兼容。 |
 | `specs/2026-12-11-ysm-controllers-design.md` | 部分现行 | 控制器与声音事件顺序保留。脚步、落地在播放层与默认音效去重，见 `specs/2026-12-15-material-sounds-design.md`。模型声音属子项目 6。 |
 | `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干与树材采收见 `specs/2026-12-15-harvested-block-appearance-design.md`。近景镜像的展示范围见 `specs/2026-12-15-explored-minimap-design.md`。采样外沿、整址净空和地形修订 12 见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
@@ -108,11 +109,12 @@
 | `specs/2026-12-14-sharper-horizon-design.md` | 部分现行 | 远景与玩家地标差分仍有效。地形修订 12 与天然遗址排除规则见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-14-tree-hangings-design.md` | 部分现行 | 挂饰选择与承托不变。地形修订 12 和遗址避让范围见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-14-water-surface-polish-design.md` | 部分现行 | 急流、水帘与落水点仍有效；环境声范围由 `specs/2026-12-15-water-audio-design.md` 扩展。 |
-| `specs/2026-12-15-dismantlable-ruins-design.md` | 现行 | 地形修订 12。十种布局按种子、群系、河岸和地势选址，足迹最大 11×11，最高 7 层。含八种子分布和跨区复验坐标。旧世界拒绝打开并保留原档，握手摘要包含地形修订号和布局。 |
+| `specs/2026-12-15-dismantlable-ruins-design.md` | 部分现行 | 地形修订 12。十种布局按种子、群系、河岸和地势选址，足迹最大 11×11，最高 7 层。含八种子分布和跨区复验坐标。旧世界拒绝打开并保留原档，握手摘要包含地形修订号和布局。协议 20 与存档格式 6 见 `specs/2026-12-15-interactive-wildlife-design.md`。 |
 | `specs/2026-12-15-explored-minimap-design.md` | 现行 | 仅展示本次连接探索的地表与本人朝向。含完整列、增量重算、历史上限和退订规则。 |
-| `specs/2026-12-15-harvested-block-appearance-design.md` | 部分现行 | 第 2 节为旧版审计。按所在地染色、三种顶饰、17 种带皮木与树叶模型、代表株型与放置方向。第 6 节规定按可见模型选取、单独采收水草、标记物种回种及同格联机采收计时失效规则。协议 19 见 `specs/2026-12-15-pickup-receipts-design.md`，水下覆盖写入仍有效。地形版本与遗址用材见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
+| `specs/2026-12-15-harvested-block-appearance-design.md` | 部分现行 | 第 2 节为旧版审计。按所在地染色、三种顶饰、17 种带皮木与树叶模型、代表株型与放置方向。第 6 节规定按可见模型选取、单独采收水草、标记物种回种及同格联机采收计时失效规则。协议 19 见 `specs/2026-12-15-pickup-receipts-design.md`，水下覆盖写入仍有效。地形版本与遗址用材见 `specs/2026-12-15-dismantlable-ruins-design.md`。协议 20 与存档格式 6 见 `specs/2026-12-15-interactive-wildlife-design.md`。 |
+| `specs/2026-12-15-interactive-wildlife-design.md` | 现行 | 三种非敌对动物的出生、行为、喂食、引领和骨骼动画。协议 20 的基线含剩余冷却，存档格式 6 用普通休眠记录的顺序号恢复淘汰次序。 |
 | `specs/2026-12-15-material-sounds-design.md` | 现行 | 四类材质、五种动作、模型去重与本人的可靠采建回执。 |
-| `specs/2026-12-15-pickup-receipts-design.md` | 部分现行 | 协议 19 的私有拾取回执和合并显示不变。地形修订与握手摘要由 `specs/2026-12-15-dismantlable-ruins-design.md` 更新。 |
+| `specs/2026-12-15-pickup-receipts-design.md` | 部分现行 | 协议 19 的私有拾取回执和合并显示不变。地形修订与握手摘要由 `specs/2026-12-15-dismantlable-ruins-design.md` 更新。协议 20 与存档格式 6 见 `specs/2026-12-15-interactive-wildlife-design.md`。 |
 | `specs/2026-12-15-volume-settings-design.md` | 现行 | 本机声音子页、四项线性音量、静音与实时混音。偏好独立于协议、存档与地形版本。 |
 | `specs/2026-12-15-water-audio-design.md` | 现行 | 溪流、河道、水帘和瀑布落点的客户端空间环境声。 |
 

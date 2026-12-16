@@ -6,7 +6,7 @@ Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Be
 
 This guide covers version `0.1.0` as of 2026-12-15. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
-**Start a new world for terrain revision 12.** Keep saves from revision 11 and earlier with their matching older build.
+**Start a new world for save format 6 and terrain revision 12.** Upgrade both client and server to protocol 20. Keep your previous saves with their matching build.
 
 ## In-game screenshots
 
@@ -32,6 +32,7 @@ All screenshots below were captured by the repository's own examples with the fi
 - **An infinite, on-demand world**: terrain is cached in 512×512-block regions and rebuilt independently from the seed. Coarse and fine erosion, drainage, depression filling and river carving produce valleys, lakes, waterfalls and coasts. There are 24 biomes (plains, forest, desert, snowy, rainforest, savanna, wetland, ocean, coral reef, alpine, glacier and more); temperature, humidity, slope and lithology shape the surface, vegetation and ores.
 - **Ten kinds of ruins** dot the landscape. Look for partly buried cottages in the woods and broken bridgeheads on dry riverbanks. Plains and meadows hold roofless longhouses, broken livestock enclosures, dry wells, freestanding stone arches and rings of standing stones. Watchtower ruins and lone chimneys appear in both woodland and grassland, with stepped retaining walls on slopes. Build on the remains or salvage cobblestone, mossy cobblestone, weathered stone bricks, oak planks and logs. Stone requires a suitable tool. There are no containers or bonus loot. Removed blocks stay gone when you return.
 - **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
+- **Wildlife** roams, forages and flees. Look for sailbucks in meadows and savannas, hazelcurls in forests and mixed forests, and reed herons along rivers and lakes. Hold the right food to lead them or right-click to feed one.
 - **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
 - **Pickup notices and the minimap** appear automatically. Only the collector sees how many items went into their bag. The north-up minimap shows the surface explored during this connection and your own heading. It updates as you build bridges, remove roofs or fell trees.
@@ -40,11 +41,11 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Material sounds** distinguish wood, stone, earth and snow underfoot. You can hear your own and nearby players’ footsteps and landings. Mining makes light taps as you work. Only your own confirmed breaks and placements play completion sounds, with the server confirming edits in both single-player and multiplayer.
 - **Distant LOD and distant weather**: terrain beyond the editable chunk radius uses 256-block slices. Near full chunks it samples the surface every 2 blocks and gradually switches to every 4 blocks farther out. Distant crowns reuse the near trees' species, roots and heights but simplify to a few voxels, blending into full chunks through fog. The server sends clients an 11×11 window of weather cells with current values, next-step forecasts and lightning; distant clouds, cloud shadows, fog and rain curtains sample by world position and time, while nearby precipitation still checks each column's roof height.
 - **Player builds visible from afar**: new solid blocks and light emitters above the original surface or water in edited chunks are replicated as sparse landmark summaries (one occupancy/light mask per 2×2×2 cell). They update on edits, demolition, leaving range and reconnect, but are display-only: no collision, interaction or real light, and no underground structures, dug-out terrain or gaps from felled natural trees.
-- **Shared multiplayer building**: single-player launches an independent authoritative server in the same process, and the two sides communicate only through `voxel-protocol` messages. The same logic powers “Open to LAN” and the standalone `voxel-server`. Up to 16 players by default; movement, mining/placing, containers and furnaces, drops, day/night, weather, landmarks, player models and actions are synchronized.
+- **Shared multiplayer building**: single-player launches an independent authoritative server in the same process, and the two sides communicate only through `voxel-protocol` messages. The same logic powers “Open to LAN” and the standalone `voxel-server`. Up to 16 players by default; movement, mining/placing, containers and furnaces, drops, wildlife, day/night, weather, landmarks, player models and actions are synchronized.
 - **Player models**: a built-in YSM 2.6.5-format default voxel player model (`assets/ysm/default`) supports installing extra packs, switching textures, an extra-animation roulette, first-person arms and multiplayer appearance sync. Models are presentation-only and never affect physics.
 - **Saving**: region files are zlib-compressed; players, entities and chunks are published together through generation checkpoints and a writer lock, with autosave and a blocking save on key exits.
 
-This version has **no** health/hunger/damage/death loop, animals or NPCs, quests, trading, chat, parties, waypoints or land claims. See [Current limitations and known issues](#current-limitations-and-known-issues) for the full list.
+This version has **no** health/hunger/damage/death loop, villagers, quests, trading, chat, parties, waypoints or land claims. See [Current limitations and known issues](#current-limitations-and-known-issues) for the full list.
 
 ## Quick start
 
@@ -129,6 +130,7 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Look | Mouse |
 | Mine | Hold left mouse button (aim at a block; some blocks need a suitable tool or tool tier to drop) |
 | Place / interact | Right mouse button (place a block, or open a chest, furnace or crafting table) |
+| Lead / feed | Hold food in your main hand and walk slowly. Right-click an animal within 3.5 blocks to feed it one item. Use `Shift` + right-click to interact with a block instead. |
 | Pick up dropped items | Walk close to collect them automatically |
 | Select hotbar slot | `1`–`9` |
 | Inventory / close UI | `E` / `Esc` |
@@ -142,6 +144,16 @@ The dedicated server and clients must agree on the **same protocol version and g
 | Toggle spectator/free camera | `F4` |
 | Toggle first-person / rear view | `F5` |
 | Cycle triangle debug view | `F6` |
+
+**Leading wildlife** works when an animal can see its food in your main hand within nine blocks. Walk slowly and up to three animals will follow. They wait nearby when you stop. Switching between suitable foods keeps the animal following. Holding an unsuitable item, running out of food, opening a container or getting too far ahead ends the lead. The hint below the crosshair shows a preferred food or the cooldown. Feeding takes one item and starts a one-second eating animation and a five-second cooldown. Leading costs no items.
+
+| Animal | Food you can gather |
+|---|---|
+| Sailbuck | Wild Short Grass, Savanna Grass, Tall Savanna Grass |
+| Hazelcurl | Wild Flax, Lingonberry, Blueberry |
+| Reed Heron | Wild Reed, Wild Long Grass, Reed |
+
+An animal stays in the save after you feed it or lead it at least eight blocks from its starting point or across a 64-block habitat cell boundary. The world also keeps the latest 256 ordinary dormant records. Distant animals stop moving and no animals appear on the minimap.
 
 **Pickup notices** in the lower right count only ground items that fit in your inventory or hotbar. If you can take three logs from a stack of eight, you see “+3 Oak Log” and five stay on the ground. Pickups of the same item with the same wear merge within 0.8 seconds. Up to four rows appear at once. Crafting, chest transfers and restoring your inventory at login produce no notices.
 
@@ -238,6 +250,11 @@ cargo test -p voxel-worldgen
 cargo test -p voxel-game --test multiplayer
 cargo test -p voxel-server --test multiplayer
 
+# Multiplayer wildlife, natural habitats and the extended load test
+cargo test -p voxel-game --test multiplayer wildlife
+cargo test -p voxel-world --lib natural_habitats -- --nocapture
+cargo test --release -p voxel-server --test multiplayer measured_wildlife -- --ignored --test-threads=1 --nocapture
+
 # Pickup arbitration, minimap frame cost and offscreen HUD readback (the last requires a GPU)
 cargo test --release -p voxel-server --lib pickup_arbitration_pressure -- --ignored --nocapture
 cargo test --release -p voxel-player --lib minimap_frame_cost -- --ignored --nocapture
@@ -274,13 +291,13 @@ These version numbers are taken from the code constants and document this snapsh
 
 | Item | Current value | Defined in | On mismatch |
 |---|---:|---|---|
-| Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
+| Save format `Level::VERSION` | 6 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
 | Terrain rules `TERRAIN_REVISION` | 12 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
-| Network protocol `PROTOCOL_VERSION` | 19 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+| Network protocol `PROTOCOL_VERSION` | 20 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-**Terrain revision 12 requires a new world. Save format 5 is unchanged.** Terrain revision 12 ships the new ruin layouts, broken walls, rubble and vegetation. The game refuses older saves without rewriting them, even if you never visited a ruin. Keep the original files and use the matching old build. Never edit a version number to bypass the check.
+**Save format 6 and terrain revision 12 require a new world.** Terrain revision 12 ships the new ruin layouts, broken walls, rubble and vegetation. Checkpoints save animal positions and remaining feeding cooldowns together with player inventories; format 5 lacks the required wildlife records. The game refuses older saves without rewriting them, even if you never visited a ruin. Keep the original files and use the matching old build. Never edit a version number to bypass the check. Wildlife reads loaded terrain without changing generated blocks.
 
-Protocol 19 is unchanged. Both endpoints still need the update. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`. The other eight layouts are optional.
+Protocol 20 adds feeding, animal visibility and pose updates. Both peers must use the same food tags. Omitting `tags/item/animal_food/<species>.json` disables that species in a custom pack and prevents opening saves that contain it. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`; the other eight layouts are optional.
 
 Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 
@@ -290,7 +307,7 @@ The current policy is **exact match and explicit failure**: old saves are not mi
 
 **Gameplay**
 - No health, hunger, damage, death, respawn or downed/rescue loop; `voxel-ysm` Molang queries such as `q.health`/`q.food_level` currently return full-value placeholders.
-- No animals, monsters, NPCs, quests, trading or combat; the only dynamic entities in the world are players and dropped items.
+- All three species are non-hostile. They cannot be killed, bred, tamed or ridden and never drop items. There are no monsters, villagers, quests, trading or combat.
 - No chat, parties, friends, player trading, full-world map, waypoints or shared markers. The minimap does not mark other players, drops or ore deposits.
 - No claims, permission roles or block protection; every connected player has full build/break access.
 - No recipe discovery, skill trees, farming, cooking or dedicated tool actions; tools mainly gate harvesting and affect speed and durability.

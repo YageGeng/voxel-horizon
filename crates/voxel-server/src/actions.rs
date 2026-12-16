@@ -165,7 +165,7 @@ impl BlockActions<'_, '_> {
         target: IVec3,
         clicked: (u8, [f32; 3]),
         state: BlockId,
-        bodies: impl Iterator<Item = Aabb>,
+        bodies: Vec<Aabb>,
     ) -> Option<IVec3> {
         let (slot, block) =
             [usize::from(player.hotbar), voxel_inventory::OFFHAND]
@@ -180,9 +180,10 @@ impl BlockActions<'_, '_> {
         if placement.state != state {
             return None;
         }
-        let occupied: Vec<_> = bodies
-            .chain(self.terrain.p1().iter().map(DroppedItem::bounds))
-            .collect();
+        // Extend the original allocation in place. The edit can reshape connected
+        // neighbors, so test every final shape before spending the stack.
+        let mut occupied = bodies;
+        occupied.extend(self.terrain.p1().iter().map(DroppedItem::bounds));
         let committed = self
             .terrain
             .p0()
@@ -302,7 +303,7 @@ impl BlockActions<'_, '_> {
         &mut self,
         player: &mut ServerPlayer,
         message: ControlC2S,
-        bodies: impl Iterator<Item = Aabb>,
+        bodies: Vec<Aabb>,
     ) -> Option<ControlS2C> {
         let (cell, accepted) = match message {
             ControlC2S::StartMining {

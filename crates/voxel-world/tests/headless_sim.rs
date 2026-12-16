@@ -284,8 +284,9 @@ fn checkpoint_retains_only_referenced_files() {
             .expect("create");
     let first = PlayerId::local();
     let second = PlayerId::new("guest").expect("id");
+    // A generation in format six includes the population even in an empty arena.
     let entities =
-        br#"{"chests":[],"furnaces":[],"drops":[],"fluid_ticks":[]}"#;
+        br#"{"chests":[],"furnaces":[],"drops":[],"animals":[],"fluid_ticks":[]}"#;
     let both = BTreeMap::from([
         (first.clone(), b"1".to_vec()),
         (second.clone(), b"2".to_vec()),

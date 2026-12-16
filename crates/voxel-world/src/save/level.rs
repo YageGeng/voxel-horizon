@@ -43,8 +43,9 @@ pub struct Level {
 }
 
 impl Level {
-    /// Require complete player, entity and item records and sparse chunk overlays.
-    pub const VERSION: u32 = 5;
+    /// Format six requires the wildlife registry and ordinary cache ordering in the
+    /// same generation as inventories, preserving which lives were active at save.
+    pub const VERSION: u32 = 6;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
 
@@ -63,7 +64,9 @@ impl Level {
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
         let level: Self =
             serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
-        // Untouched regions must regenerate against the same terrain as edited columns.
+        // An old world can predate both wildlife and a terrain revision. Report both
+        // incompatibilities before opening any entity files or a writable checkpoint.
+        let mut mismatches = Vec::new();
         for (field, found, expected) in [
             ("world format", level.version, Self::VERSION),
             (
@@ -73,16 +76,15 @@ impl Level {
             ),
         ] {
             if found != expected {
-                let error = SaveError::Corrupt(format!(
+                mismatches.push(format!(
                     "unsupported {field} {found}, expected {expected}"
                 ));
-                tracing::warn!(
-                    "cannot open world at {}: {}",
-                    dir.display(),
-                    error
-                );
-                return Err(error);
             }
+        }
+        if !mismatches.is_empty() {
+            let error = SaveError::Corrupt(mismatches.join(", "));
+            tracing::warn!("cannot open world at {}: {}", dir.display(), error);
+            return Err(error);
         }
         Ok(level)
     }

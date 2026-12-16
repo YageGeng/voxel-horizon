@@ -35,6 +35,17 @@ impl WireMessage for ControlC2S {
 
     /// A request batch cannot expand into an unbounded amount of server work.
     fn validate(&self) -> Result<(), ProtocolError> {
+        // Both local and QUIC endpoints run this validation before dispatch.
+        if let Self::FeedAnimal {
+            id,
+            request_id,
+            slot,
+            item,
+        } = self
+            && (id.0 == 0 || *request_id == 0 || *slot >= 9 || *item == 0)
+        {
+            return Err(ProtocolError::InvalidAnimal);
+        }
         if let Self::RequestColumns { keys, .. } = self
             && !(1..=crate::MAX_COLUMN_REQUESTS).contains(&keys.len())
         {
@@ -46,6 +57,37 @@ impl WireMessage for ControlC2S {
 impl WireMessage for ControlS2C {
     /// Do not expand a tiny malformed control frame into unbounded entity removals.
     fn validate(&self) -> Result<(), ProtocolError> {
+        // Keep reliable baselines subject to the same geometry and time limits as lossy poses.
+        match self {
+            Self::AnimalSpawned {
+                server_tick,
+                kind,
+                pose,
+                feed_cooldown,
+            } => {
+                pose.validate(*server_tick)?;
+                // Late observers must never accept a cooldown longer than a complete meal cycle.
+                if *feed_cooldown > voxel_core::AnimalAction::FEED_COOLDOWN {
+                    return Err(ProtocolError::InvalidAnimal);
+                }
+                if pose.action == voxel_core::AnimalAction::Wade
+                    && *kind != voxel_core::AnimalKind::Reedheron
+                {
+                    return Err(ProtocolError::InvalidAnimal);
+                }
+            },
+            Self::FeedResult { id, request_id, .. }
+                if id.0 == 0 || *request_id == 0 =>
+            {
+                return Err(ProtocolError::InvalidAnimal);
+            },
+            Self::AnimalAte { id, .. } | Self::AnimalDespawned { id }
+                if id.0 == 0 =>
+            {
+                return Err(ProtocolError::InvalidAnimal);
+            },
+            _ => {},
+        }
         if let Self::UnloadColumns { keys, .. } = self
             && (keys.is_empty() || keys.len() > crate::MAX_COLUMN_UNLOADS)
         {
@@ -125,6 +167,51 @@ impl WireMessage for DatagramC2S {
 }
 impl WireMessage for DatagramS2C {
     const MAX_FRAME_BYTES: usize = MAX_DATAGRAM_BYTES;
+
+    /// A datagram may contain one sample per visible ID and no unbounded entity list.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if let Self::AnimalsSnapshot {
+            server_tick,
+            animals,
+        } = self
+        {
+            if !(1..=crate::AnimalPose::MAX_VISIBLE).contains(&animals.len()) {
+                return Err(ProtocolError::InvalidAnimal);
+            }
+            for (i, pose) in animals.iter().enumerate() {
+                pose.validate(*server_tick)?;
+                if animals
+                    .iter()
+                    .take(i)
+                    .any(|previous| previous.id == pose.id)
+                {
+                    return Err(ProtocolError::InvalidAnimal);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl crate::AnimalPose {
+    pub const MAX_VISIBLE: usize = 24;
+
+    /// Reject invalid coordinates before saturated casts, interpolation or selection.
+    fn validate(&self, tick: crate::Tick) -> Result<(), ProtocolError> {
+        use voxel_chunk::{Chunk, ChunkPos};
+        let [x, y, z] = self.position;
+        let [dx, dy, dz] = self.velocity;
+        let height = (ChunkPos::MIN_Y * Chunk::SIZE) as f32
+            ..(ChunkPos::MAX_Y * Chunk::SIZE) as f32;
+        if self.id.0 == 0 || self.started.0 > tick.0 || !self.position.into_iter().all(f32::is_finite)
+            || x.abs() >= i32::MAX as f32 || z.abs() >= i32::MAX as f32 || !height.contains(&y)
+            // Velocity is in 1/256 blocks per second, including terminal falling speed.
+            || dx.unsigned_abs() > 5*256 || dz.unsigned_abs() > 5*256 || !(-60*256..=9*256).contains(&dy)
+        {
+            return Err(ProtocolError::InvalidAnimal);
+        }
+        Ok(())
+    }
 }
 
 impl crate::PlayerSnapshot {
@@ -200,6 +287,8 @@ pub enum ProtocolError {
     FrameTooLarge,
     #[error("too many input frames")]
     InputBatchTooLarge,
+    #[error("invalid animal identity, command or pose")]
+    InvalidAnimal,
     #[error("invalid pickup receipt")]
     InvalidPickup,
     #[error("frame length does not match its contents")]

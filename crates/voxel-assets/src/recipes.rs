@@ -12,6 +12,23 @@ use voxel_inventory::{
 };
 
 use crate::{ContentError, ItemRegistry};
+use voxel_core::AnimalKind;
+
+/// Expanded item IDs with the first declared member retained as a discoverable hint.
+#[derive(Clone, Debug, Default, bevy::prelude::Resource)]
+pub struct AnimalFoods(BTreeMap<AnimalKind, Vec<u16>>);
+
+impl AnimalFoods {
+    /// Empty diets disable natural births for minimal content packs.
+    pub fn diet(&self, kind: AnimalKind) -> &[u16] {
+        self.0.get(&kind).map_or(&[], Vec::as_slice)
+    }
+
+    /// Use exact registry IDs for both leading and feeding.
+    pub fn accepts(&self, kind: AnimalKind, item: u16) -> bool {
+        self.diet(kind).contains(&item)
+    }
+}
 
 /// Resolves recipe files against the pack's items and its expanded item tags.
 pub(crate) struct RecipeResolver<'a> {
@@ -40,6 +57,54 @@ impl<'a> RecipeResolver<'a> {
             .expand()
             .map_err(ContentError::ItemTags)?;
         Ok(Self { items, tags })
+    }
+
+    /// Reuse validated tag expansion, preserving the first nonempty source entry for the HUD.
+    pub(crate) fn diets(
+        &self,
+        files: &BTreeMap<ResourceLocation, TagFile>,
+    ) -> Result<AnimalFoods, ContentError> {
+        let mut foods = AnimalFoods::default();
+        for kind in AnimalKind::ALL {
+            let path = format!("animal_food/{}", kind.name());
+            let tag =
+                Self::parse(&path).map_err(|reason| ContentError::Load {
+                    path: path.clone(),
+                    reason,
+                })?;
+            let Some(members) = self.tags.get(&tag) else {
+                continue;
+            };
+            let mut ids: Vec<_> = members.iter().copied().collect();
+            if ids.is_empty() {
+                return Err(ContentError::Load {
+                    path: tag.to_string(),
+                    reason: "animal food tag must have at least one item"
+                        .into(),
+                });
+            }
+            // Expansion sorts by numeric ID, which would make tips depend on registry order.
+            if let Some(file) = files.get(&tag) {
+                for entry in &file.values {
+                    if let voxel_block::TagEntry::Id(source) = entry
+                        && let Some(first) = self
+                            .items_named(source)
+                            .map_err(|reason| ContentError::Load {
+                                path: tag.to_string(),
+                                reason,
+                            })?
+                            .first()
+                        && let Some(index) =
+                            ids.iter().position(|item| item == first)
+                    {
+                        ids.swap(0, index);
+                        break;
+                    }
+                }
+            }
+            foods.0.insert(kind, ids);
+        }
+        Ok(foods)
     }
 
     /// Resolves every recipe file into a book matched in id order, with the fuels of

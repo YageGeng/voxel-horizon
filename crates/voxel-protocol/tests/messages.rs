@@ -15,10 +15,10 @@ fn roundtrip<T: WireMessage + std::fmt::Debug + PartialEq>(message: T) {
     );
 }
 
-/// Reject peers missing private pickups or overlay writes before decoding their greetings.
+/// Reject pre-wildlife clients before decoding any gameplay command or greeting.
 #[test]
-fn pickup_protocol_requires_version_nineteen() {
-    assert_eq!(PROTOCOL_VERSION, 19);
+fn wildlife_requires_version_twenty() {
+    assert_eq!(PROTOCOL_VERSION, 20);
     let hello = ControlC2S::Hello {
         content_digest: ContentDigest([0; 32]),
         player_id: PlayerId::local(),
@@ -27,7 +27,7 @@ fn pickup_protocol_requires_version_nineteen() {
     };
     let mut frame = encode_frame(&hello).expect("greeting");
     assert_eq!(decode_frame::<ControlC2S>(&frame).unwrap(), hello);
-    for old in [17, 18] {
+    for old in [17, 18, 19] {
         *frame.get_mut(4).expect("one-byte envelope version") = old;
         assert!(matches!(
             decode_frame::<ControlC2S>(&frame),
@@ -573,4 +573,189 @@ fn landmark_updates_are_bounded_and_allow_explicit_deletion() {
         encode_frame(&message(invalid))
             .expect_err("invalid landmark mask or order");
     }
+}
+
+/// Freeze append-only enum numbering, every reliable variant and the largest pose envelope.
+#[test]
+fn wildlife_wire_round_trips_and_size_accounting() {
+    use voxel_core::{AnimalAction, AnimalKind};
+    let id = NetEntityId(u64::MAX);
+    let tick = Tick(u64::MAX);
+    let mut pose = AnimalPose::builder()
+        .id(id)
+        .position([-128.5, 4., 123.])
+        // Maximum legal widths include the full terminal fall and both horizontal limits.
+        .velocity([-1280, -15360, 1280])
+        .yaw(u16::MAX)
+        .action(AnimalAction::Idle)
+        .started(tick)
+        .build();
+    roundtrip(ControlC2S::FeedAnimal {
+        id,
+        request_id: u64::MAX,
+        slot: 8,
+        item: u16::MAX,
+    });
+    for result in [
+        FeedOutcome::Fed,
+        FeedOutcome::Gone,
+        FeedOutcome::OutOfReach,
+        FeedOutcome::WrongFood,
+        FeedOutcome::Busy,
+        FeedOutcome::Full,
+    ] {
+        roundtrip(ControlS2C::FeedResult {
+            id,
+            request_id: 3,
+            result,
+        });
+    }
+    roundtrip(ControlS2C::AnimalAte { id, started: tick });
+    roundtrip(ControlS2C::AnimalDespawned { id });
+    for (code, kind) in AnimalKind::ALL.into_iter().enumerate() {
+        assert_eq!(postcard::to_stdvec(&kind).unwrap(), [code as u8]);
+        for feed_cooldown in [0, 120, 150] {
+            roundtrip(ControlS2C::AnimalSpawned {
+                server_tick: tick,
+                kind,
+                pose,
+                feed_cooldown,
+            });
+        }
+    }
+    for (code, action) in [
+        AnimalAction::Idle,
+        AnimalAction::Walk,
+        AnimalAction::Forage,
+        AnimalAction::Flee,
+        AnimalAction::Follow,
+        AnimalAction::Eat,
+        AnimalAction::Wade,
+        AnimalAction::Recover,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pose.action = action;
+        assert_eq!(postcard::to_stdvec(&action).unwrap(), [code as u8]);
+        roundtrip(DatagramS2C::AnimalsSnapshot {
+            server_tick: tick,
+            animals: vec![pose],
+        });
+    }
+    let animals = (0..24)
+        .map(|i| {
+            let mut p = pose;
+            p.id.0 -= i;
+            p
+        })
+        .collect();
+    let batch = DatagramS2C::AnimalsSnapshot {
+        server_tick: tick,
+        animals,
+    };
+    let size = encode_frame(&batch).unwrap().len();
+    // This complete codec assertion guards the one-datagram path as the schema evolves.
+    assert_eq!(size, 1049);
+    assert!(size <= MAX_DATAGRAM_BYTES && size * 10 <= 12 * 1024);
+    println!("24 extreme poses: {size} bytes, {} B/s at 10 Hz", size * 10);
+    roundtrip(batch);
+}
+
+/// Test the same semantic gate on both encoding and malicious direct envelope decoding.
+#[test]
+fn invalid_wildlife_frames_never_reach_simulation() {
+    use voxel_core::AnimalAction;
+    let reject = |payload: DatagramS2C| {
+        assert!(matches!(
+            encode_frame(&payload),
+            Err(ProtocolError::InvalidAnimal)
+        ));
+        let bytes = postcard::to_stdvec(&Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            payload,
+        })
+        .unwrap();
+        let mut frame = (bytes.len() as u32).to_le_bytes().to_vec();
+        frame.extend(bytes);
+        assert!(matches!(
+            decode_frame::<DatagramS2C>(&frame),
+            Err(ProtocolError::InvalidAnimal)
+        ));
+    };
+    let pose = AnimalPose::builder()
+        .id(NetEntityId(1))
+        .position([1., 2., 3.])
+        .velocity([0; 3])
+        .yaw(0)
+        .action(AnimalAction::Walk)
+        .started(Tick(3))
+        .build();
+    let batch = |animals| DatagramS2C::AnimalsSnapshot {
+        server_tick: Tick(3),
+        animals,
+    };
+    // Bypass encoding once to prove both halves of the codec reject invalid cooldowns.
+    for feed_cooldown in [151, u16::MAX] {
+        let payload = ControlS2C::AnimalSpawned {
+            server_tick: Tick(3),
+            kind: voxel_core::AnimalKind::Sailbuck,
+            pose,
+            feed_cooldown,
+        };
+        assert!(matches!(
+            encode_frame(&payload),
+            Err(ProtocolError::InvalidAnimal)
+        ));
+        let bytes = postcard::to_stdvec(&Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            payload,
+        })
+        .unwrap();
+        let mut frame = (bytes.len() as u32).to_le_bytes().to_vec();
+        frame.extend(bytes);
+        assert!(matches!(
+            decode_frame::<ControlS2C>(&frame),
+            Err(ProtocolError::InvalidAnimal)
+        ));
+    }
+    for animals in [vec![], vec![pose; 25], vec![pose; 2]] {
+        reject(batch(animals));
+    }
+    for position in [
+        [f32::NAN, 0., 0.],
+        [0., f32::INFINITY, 0.],
+        [0., 3584., 0.],
+        [0., -129., 0.],
+        [f32::MAX, 0., 0.],
+    ] {
+        let mut p = pose;
+        p.position = position;
+        reject(batch(vec![p]));
+    }
+    let mut p = pose;
+    p.started = Tick(4);
+    reject(batch(vec![p]));
+    p = pose;
+    p.id = NetEntityId(0);
+    reject(batch(vec![p]));
+    p = pose;
+    p.velocity = [i16::MIN, 0, 0];
+    reject(batch(vec![p]));
+    for (id, request_id, slot, item) in
+        [(0, 1, 0, 1), (1, 0, 0, 1), (1, 1, 9, 1), (1, 1, 0, 0)]
+    {
+        assert!(matches!(
+            encode_frame(&ControlC2S::FeedAnimal {
+                id: NetEntityId(id),
+                request_id,
+                slot,
+                item
+            }),
+            Err(ProtocolError::InvalidAnimal)
+        ));
+    }
+    postcard::from_bytes::<AnimalAction>(&[8]).expect_err("unknown action");
+    postcard::from_bytes::<voxel_core::AnimalKind>(&[3])
+        .expect_err("unknown species");
 }

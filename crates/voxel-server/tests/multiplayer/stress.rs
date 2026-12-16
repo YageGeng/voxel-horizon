@@ -28,9 +28,22 @@ struct Traffic {
 }
 
 /// Each real local link uses connection zero internally; its index is the server-wide ID.
-struct MeteredServer {
+pub(super) struct MeteredServer {
     links: Vec<LocalServer>,
     sent: Arc<Mutex<Vec<Traffic>>>,
+    // Let a reliable animal baseline alone experience real backpressure in the fixture.
+    pub(super) held_spawns: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl From<Vec<LocalServer>> for MeteredServer {
+    /// Share the same real local queues and byte accounting with wildlife pressure runs.
+    fn from(links: Vec<LocalServer>) -> Self {
+        Self {
+            sent: Arc::new(Mutex::new(vec![Traffic::default(); links.len()])),
+            held_spawns: None,
+            links,
+        }
+    }
 }
 
 impl NetServer for MeteredServer {
@@ -55,6 +68,18 @@ impl NetServer for MeteredServer {
         conn: ConnectionId,
         msg: ControlS2C,
     ) -> Result<(), NetError> {
+        if matches!(msg, ControlS2C::AnimalSpawned { .. })
+            && let Some(held) = &self.held_spawns
+            && held
+                .try_update(
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                    |n| (n > 0).then_some(n + 1),
+                )
+                .is_ok()
+        {
+            return Err(NetError::Full);
+        }
         let size = encode_frame(&msg).expect("valid outbound control").len();
         let index = conn.0 as usize;
         self.links
@@ -182,17 +207,15 @@ impl StressHarness<LocalClient> {
     fn new(load: Load, count: usize) -> Self {
         let rules = fixture_rules();
         let fingerprint = digest(&rules);
-        let (links, clients) = (0..count)
+        let (links, clients): (Vec<_>, Vec<_>) = (0..count)
             .map(|i| {
                 let (link, io) = local_pair(2048);
                 (link, Client::hello(io, &format!("player{i}"), fingerprint))
             })
             .unzip();
-        let sent = Arc::new(Mutex::new(vec![Traffic::default(); count]));
-        let endpoint = MeteredServer {
-            links,
-            sent: Arc::clone(&sent),
-        };
+        // Construct one meter per admitted link for either stress workload.
+        let endpoint = MeteredServer::from(links);
+        let sent = Arc::clone(&endpoint.sent);
         Self::with_transport(
             load,
             rules,

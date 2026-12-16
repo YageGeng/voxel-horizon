@@ -7,6 +7,8 @@ mod membership;
 mod outbound;
 mod possessions;
 mod terrain;
+// Keep animal session state distinct from drops and avatar membership.
+mod wildlife;
 
 use super::RemoteInterpolator;
 use bevy::prelude::*;
@@ -51,6 +53,8 @@ pub struct NetSession {
     early: Vec<StreamS2C>,
     #[builder(default, setter(skip))]
     terrain: TerrainInbox,
+    #[builder(default, setter(skip))]
+    wildlife: wildlife::Wildlife,
 }
 
 impl NetSession {
@@ -121,6 +125,10 @@ impl NetSession {
                     server_tick,
                     drops,
                 }) => self.possessions.poses(world, server_tick, drops),
+                ClientEvent::Datagram(DatagramS2C::AnimalsSnapshot {
+                    server_tick,
+                    animals,
+                }) => self.wildlife.poses(world, server_tick, animals),
                 ClientEvent::Disconnected(reason) => return Err(reason),
             }
         }
@@ -179,6 +187,30 @@ impl NetSession {
                 if self.epoch.is_some() =>
             {
                 self.possessions.control(world, control)?;
+            },
+            // Wildlife is meaningful only after Welcome. Dispatch once here so the
+            // session boundary owns both the epoch guard and all reliable variants.
+            ControlS2C::AnimalSpawned {
+                server_tick,
+                kind,
+                pose,
+                feed_cooldown,
+            } if self.epoch.is_some() => {
+                self.wildlife
+                    .spawn(world, server_tick, kind, pose, feed_cooldown)?;
+            },
+            ControlS2C::AnimalDespawned { id } if self.epoch.is_some() => {
+                self.wildlife.despawn(world, id);
+            },
+            ControlS2C::AnimalAte { id, started } if self.epoch.is_some() => {
+                self.wildlife.ate(world, id, started);
+            },
+            ControlS2C::FeedResult {
+                id,
+                request_id,
+                result,
+            } if self.epoch.is_some() => {
+                self.wildlife.result(world, id, request_id, result);
             },
             ControlS2C::BlockActionAck { cell, accepted } => {
                 // Even a rejection consumes exactly one request on the reliable stream.
@@ -270,6 +302,8 @@ impl NetSession {
             voxel_avatar::AvatarLibrary::set_remote_catalog(world, None);
             session.clear_container(world);
             session.possessions.clear(world);
+            // Close pending feeds and all mirrored hierarchies before replacing the session.
+            session.wildlife.clear(world);
             for entity in session.players.into_values() {
                 world.despawn(entity);
             }

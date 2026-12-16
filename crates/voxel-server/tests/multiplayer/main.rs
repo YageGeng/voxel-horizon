@@ -7,6 +7,8 @@ mod models;
 mod ruins;
 mod streaming;
 mod stress;
+// Isolate opt-in real-time wildlife measurements from ordinary transport assertions.
+mod wildlife;
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use std::{
     net::SocketAddr,

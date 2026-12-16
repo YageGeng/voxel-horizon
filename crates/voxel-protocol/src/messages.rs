@@ -73,6 +73,30 @@ pub struct DropPose {
     pub velocity: [f32; 3],
 }
 
+/// Compact presentation data. Birth slots and temporary leader identities never leave the server.
+#[derive(
+    Clone, Copy, Debug, Deserialize, PartialEq, Serialize, TypedBuilder,
+)]
+pub struct AnimalPose {
+    pub id: NetEntityId,
+    pub position: [f32; 3],
+    pub velocity: [i16; 3],
+    pub yaw: u16,
+    pub action: voxel_core::AnimalAction,
+    pub started: Tick,
+}
+
+/// This small result space is private to the connection that issued the intent.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum FeedOutcome {
+    Fed,
+    Gone,
+    OutOfReach,
+    WrongFood,
+    Busy,
+    Full,
+}
+
 /// Client handshake and graceful session shutdown.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum ControlC2S {
@@ -137,6 +161,13 @@ pub enum ControlC2S {
         locked: bool,
     },
     TriggerSwing,
+    /// The authority resolves the ray, player, stack count and species independently.
+    FeedAnimal {
+        id: NetEntityId,
+        request_id: u64,
+        slot: u8,
+        item: u16,
+    },
 }
 
 /// Reliable authoritative session events.
@@ -247,6 +278,27 @@ pub enum ControlS2C {
         server_tick: Tick,
         entries: Vec<PickupLine>,
     },
+    /// Ordered baseline and removal delimit the lifetime of lossy poses.
+    AnimalSpawned {
+        server_tick: Tick,
+        kind: voxel_core::AnimalKind,
+        pose: AnimalPose,
+        /// Remaining authoritative ticks, independent of whether Eat is still playing.
+        feed_cooldown: u16,
+    },
+    AnimalDespawned {
+        id: NetEntityId,
+    },
+    /// Reliable short action for observers, with no feeding player identity.
+    AnimalAte {
+        id: NetEntityId,
+        started: Tick,
+    },
+    FeedResult {
+        id: NetEntityId,
+        request_id: u64,
+        result: FeedOutcome,
+    },
 }
 
 /// Reason a server declined the handshake.
@@ -328,5 +380,10 @@ pub enum DatagramS2C {
     WorldSnapshot {
         server_tick: Tick,
         players: Vec<PlayerSnapshot>,
+    },
+    /// Independently droppable, self-contained poses for known lives only.
+    AnimalsSnapshot {
+        server_tick: Tick,
+        animals: Vec<AnimalPose>,
     },
 }

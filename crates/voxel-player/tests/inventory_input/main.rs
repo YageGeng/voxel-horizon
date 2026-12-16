@@ -320,3 +320,142 @@ fn texts(app: &mut App) -> Vec<String> {
         .map(|text| text.0.clone())
         .collect()
 }
+
+/// A camera turn and slot change in the click frame must target the animal, even against sky.
+#[test]
+fn wildlife_clicks_consume_the_edge_without_predicting_inventory_or_building() {
+    use voxel_core::AnimalKind;
+    use voxel_player::{AnimalTarget, RemoteBlockAction};
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(20261128));
+    common::load_floor(&mut app);
+    common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
+    let item = common::item(&app, "veloren_flora/shortgrass");
+    let stack = ItemStack::new(item, 2);
+    app.insert_resource(voxel_world::RemoteWorld);
+    common::inventory_mut(&mut app).slots = [(1, stack)].into_iter().collect();
+    common::look_at(&mut app, Vec3::new(9., 1.6, 6.5));
+    app.update();
+    let body = app
+        .world_mut()
+        .spawn((
+            AnimalTarget {
+                id: 42,
+                kind: AnimalKind::Sailbuck,
+                full: false,
+            },
+            Transform::from_xyz(4.5, 0., 4.5),
+            Visibility::Inherited,
+        ))
+        .id();
+    let events = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<Messages<RemoteBlockAction>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    // Aim just below the back so the ray stays shallow: it must hit the body,
+    // but once the body is hidden it must run out of reach before the floor.
+    let back = AnimalKind::Sailbuck.size().y - 0.15;
+    common::look_at(&mut app, Vec3::new(4.5, back, 4.5));
+    key(&mut app, KeyCode::Digit2, ButtonState::Pressed);
+    click(&mut app, MouseButton::Right);
+    let sent = events(&mut app);
+    assert!(
+        matches!(sent.as_slice(),[RemoteBlockAction::SelectHotbar{slot:1},RemoteBlockAction::FeedAnimal{id:42,slot:1,item:sent}] if *sent==item.id()),
+        "{sent:?}"
+    );
+    assert_eq!(common::inventory(&app).stack(1), Some(stack));
+    app.world_mut().get_mut::<AnimalTarget>(body).unwrap().full = true;
+    click(&mut app, MouseButton::Right);
+    assert!(events(&mut app).is_empty());
+    app.world_mut().get_mut::<AnimalTarget>(body).unwrap().full = false;
+    *app.world_mut().get_mut::<Visibility>(body).unwrap() = Visibility::Hidden;
+    click(&mut app, MouseButton::Right);
+    assert!(events(&mut app).is_empty());
+    *app.world_mut().get_mut::<Visibility>(body).unwrap() =
+        Visibility::Inherited;
+    app.world_mut().get_mut::<AnimalTarget>(body).unwrap().kind =
+        AnimalKind::Hazelcurl;
+    let fox_mid = AnimalKind::Hazelcurl.size().y * 0.5;
+    common::look_at(&mut app, Vec3::new(4.5, fox_mid, 4.5));
+    click(&mut app, MouseButton::Right);
+    assert!(events(&mut app).is_empty());
+    // Switch to an ordinary placeable item and aim through the body at the floor.
+    let stone = common::item(&app, "stone");
+    common::inventory_mut(&mut app).slots =
+        [(1, ItemStack::new(stone, 2))].into_iter().collect();
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    click(&mut app, MouseButton::Right);
+    assert!(matches!(
+        events(&mut app).as_slice(),
+        [RemoteBlockAction::PlaceBlock { sneaking: true, .. }]
+    ));
+}
+
+/// Aim stays live while a stationary label reacts to food, locale, cooldown and notice expiry.
+#[test]
+fn wildlife_reticle_tracks_the_current_food_and_language() {
+    use voxel_player::{AnimalTarget, FeedNotice};
+    use voxel_ui::GameSettings;
+    let mut app = common::shipped::player_app(voxel_core::WorldSeed(20261128));
+    common::load_floor(&mut app);
+    common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
+    app.world_mut().resource_mut::<GameSettings>().language = "en_us".into();
+    let item = common::item(&app, "veloren_flora/shortgrass");
+    common::inventory_mut(&mut app).slots =
+        [(0, ItemStack::new(item, 2))].into_iter().collect();
+    let body = app
+        .world_mut()
+        .spawn((
+            AnimalTarget {
+                id: 42,
+                kind: voxel_core::AnimalKind::Sailbuck,
+                full: false,
+            },
+            Transform::from_xyz(4.5, 0., 4.5),
+            Visibility::Inherited,
+        ))
+        .id();
+    common::look_at(&mut app, Vec3::new(4.5, 1., 4.5));
+    let check = |app: &mut App, fragment: &str| {
+        app.update();
+        let world = app.world_mut();
+        assert!(
+            world
+                .query::<(&Text, &Visibility)>()
+                .iter(world)
+                .any(|(text, visible)| *visible != Visibility::Hidden
+                    && text.contains(fragment)),
+            "missing hint {fragment}"
+        );
+    };
+    check(&mut app, "Hold suitable food");
+    for _ in 0..6 {
+        check(&mut app, "Right-click to feed");
+    }
+    app.world_mut().resource_mut::<GameSettings>().language = "zh_cn".into();
+    check(&mut app, "手持合适食物");
+    app.world_mut().get_mut::<AnimalTarget>(body).unwrap().full = true;
+    check(&mut app, "刚吃过");
+    let now = app.world().resource::<Time<Real>>().elapsed_secs_f64();
+    app.insert_resource(FeedNotice {
+        id: 42,
+        key: "hud.animal.busy",
+        until: now + 0.15,
+    });
+    check(&mut app, "请先结束当前操作");
+    check(&mut app, "刚吃过");
+    app.world_mut().get_mut::<AnimalTarget>(body).unwrap().full = false;
+    common::inventory_mut(&mut app).slots = default();
+    check(&mut app, "喜欢 ");
+    common::look_at(&mut app, Vec3::new(8., 1., 6.5));
+    app.update();
+    let world = app.world_mut();
+    assert!(
+        !world
+            .query::<(&Text, &Visibility)>()
+            .iter(world)
+            .any(|(text, visible)| *visible != Visibility::Hidden
+                && text.contains("喜欢 "))
+    );
+}

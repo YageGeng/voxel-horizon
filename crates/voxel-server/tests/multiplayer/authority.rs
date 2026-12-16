@@ -2656,3 +2656,757 @@ fn same_tick_pickup_batches_per_recipient_after_inventory() {
         0
     );
 }
+
+impl Simulation {
+    /// Open one saved life on the test platform so both real transports see the same identity.
+    fn wildlife(
+        folder: &RecoveryFolder,
+        kind: voxel_core::AnimalKind,
+    ) -> (Self, NetEntityId, u16) {
+        Self::wildlife_at(folder, kind, [5.5, 240., 4.5], [5.5, 240., 7.])
+    }
+
+    /// Position a real saved body independently of the initial observers for grazing-ray tests.
+    fn wildlife_at(
+        folder: &RecoveryFolder,
+        kind: voxel_core::AnimalKind,
+        feet: [f32; 3],
+        observer: [f32; 3],
+    ) -> (Self, NetEntityId, u16) {
+        use std::sync::Arc;
+        let rules = fixture_rules();
+        let level = voxel_world::Level::builder()
+            .name("Wildlife".into())
+            .seed(0)
+            .build();
+        let mut save = voxel_world::WorldSave::create(
+            folder.0.clone(),
+            &level,
+            Arc::clone(&rules.blocks.0),
+        )
+        .expect("create wildlife world");
+        let animal = serde_json::json!({
+            "home":[-1,0],"slot":0,"kind":kind,"position":feet,"yaw":0.,
+            "last_safe":feet,"roam_center":feet,"feed_cooldown":0,"retained":false
+        });
+        let file = serde_json::json!({"chests":[],"furnaces":[],"drops":[],"fluid_ticks":[],"animals":[animal]});
+        save.commit_checkpoint(
+            &level,
+            &serde_json::to_vec(&file).expect("serialize animal"),
+            &Default::default(),
+        )
+        .expect("seed animal checkpoint");
+        drop(save);
+        let mut sim = Self::with_save(Some(&folder.0));
+        let stone = sim.state("stone");
+        sim.app
+            .world_mut()
+            .run_system_once(move |mut edit: VoxelWorld<'_, '_>| {
+                for x in 4..=6 {
+                    for z in 3..=10 {
+                        edit.set_block(IVec3::new(x, 239, z), stone)
+                            .expect("build platform");
+                    }
+                }
+            })
+            .expect("install platform");
+        sim.locate("actor", observer);
+        sim.locate("observer", observer);
+        let item = rules
+            .items
+            .0
+            .by_id(
+                *rules.animal_foods.diet(kind).first().expect("enabled diet"),
+            )
+            .expect("food item");
+        let world = sim.app.world_mut();
+        for mut player in world
+            .query::<&mut voxel_server::ServerPlayer>()
+            .iter_mut(world)
+        {
+            player.inventory = [(0, voxel_inventory::ItemStack::new(item, 1))]
+                .into_iter()
+                .collect();
+        }
+        let seen = |event: &ClientEvent| {
+            matches!(
+                event,
+                ClientEvent::Control(ControlS2C::AnimalSpawned { kind: seen, .. }) if *seen == kind
+            )
+        };
+        let ClientEvent::Control(ControlS2C::AnimalSpawned { pose, .. }) =
+            sim.host.take(|| sim.app.update(), seen)
+        else {
+            unreachable!()
+        };
+        let ClientEvent::Control(ControlS2C::AnimalSpawned {
+            pose: other, ..
+        }) = sim.guest.take(|| sim.app.update(), seen)
+        else {
+            unreachable!()
+        };
+        assert_eq!(pose.id, other.id);
+        let frame = PlayerInputFrame::builder()
+            .seq(InputSeq(1))
+            .wish([0, 0])
+            .flags(0)
+            .yaw(0.)
+            .pitch(((kind.size().y * 0.55 - 1.62) / 2.5).atan())
+            .build();
+        sim.host
+            .io
+            .send_datagram(DatagramC2S::InputBatch {
+                frames: vec![frame],
+            })
+            .expect("host aim");
+        sim.guest
+            .io
+            .send_datagram(DatagramC2S::InputBatch {
+                frames: vec![frame],
+            })
+            .expect("guest aim");
+        let guest_acked = |e: &ClientEvent| {
+            matches!(
+                e,
+                ClientEvent::Datagram(DatagramS2C::WorldSnapshot { players, .. })
+                    if players.iter().any(|p| p.player_id.as_str() == "observer"
+                        && p.last_acked_seq == InputSeq(1))
+            )
+        };
+        sim.guest.take(|| sim.app.update(), guest_acked);
+        (sim, pose.id, item.id())
+    }
+}
+
+impl<C: NetClient> Client<C> {
+    /// Wait for exactly this response and leave other controls available for order checks.
+    fn feed_result(&mut self, app: &mut App, request: u64) -> FeedOutcome {
+        let event = self.take(
+            || app.update(),
+            |e| matches!(
+                e,
+                ClientEvent::Control(ControlS2C::FeedResult { request_id, .. })
+                    if *request_id == request
+            ),
+        );
+        let ClientEvent::Control(ControlS2C::FeedResult { result, .. }) = event
+        else {
+            unreachable!()
+        };
+        result
+    }
+}
+
+/// A real host and QUIC peer can compete, but only one last item and one cooldown are committed.
+#[test]
+fn wildlife_feeding_is_atomic_private_and_idempotent() {
+    for kind in voxel_core::AnimalKind::ALL {
+        let folder = RecoveryFolder(std::env::temp_dir().join(format!(
+            "wildlife-feed-{}-{}",
+            kind.name(),
+            std::process::id()
+        )));
+        let (mut sim, id, item) = Simulation::wildlife(&folder, kind);
+        let feed = ControlC2S::FeedAnimal {
+            id,
+            request_id: 1,
+            slot: 0,
+            item,
+        };
+        sim.host.io.send_control(feed.clone()).unwrap();
+        sim.guest.io.send_control(feed.clone()).unwrap();
+        let local = sim.host.feed_result(&mut sim.app, 1);
+        let remote = sim.guest.feed_result(&mut sim.app, 1);
+        assert!(
+            matches!(
+                (local, remote),
+                (FeedOutcome::Fed, FeedOutcome::Full)
+                    | (FeedOutcome::Full, FeedOutcome::Fed)
+            ),
+            "{kind:?} {local:?} {remote:?}"
+        );
+        sim.host.io.send_control(feed).unwrap();
+        assert_eq!(sim.host.feed_result(&mut sim.app, 1), local);
+        let ate = |event: &ClientEvent| {
+            matches!(
+                event,
+                ClientEvent::Control(ControlS2C::AnimalAte { id: seen, .. }) if *seen == id
+            )
+        };
+        sim.host.take(|| sim.app.update(), ate);
+        sim.guest.take(|| sim.app.update(), ate);
+        for inbox in [&sim.host.inbox, &sim.guest.inbox] {
+            assert!(!inbox.iter().any(ate));
+            assert!(!inbox.iter().any(|e| matches!(
+                e,
+                ClientEvent::Control(
+                    ControlS2C::PickupReceipt { .. }
+                        | ControlS2C::BlockActionAck { .. }
+                )
+            )));
+        }
+        let world = sim.app.world_mut();
+        assert_eq!(
+            world
+                .query::<&voxel_server::ServerPlayer>()
+                .iter(world)
+                .filter_map(|p| p.inventory.stack(0))
+                .map(|s| u32::from(s.count))
+                .sum::<u32>(),
+            1
+        );
+        assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 0);
+        let animal = world
+            .resource::<voxel_world::Animals>()
+            .active()
+            .values()
+            .find(|a| a.replication_id == Some(id.0))
+            .unwrap();
+        assert!(animal.cooldown() > 0);
+        world.trigger(voxel_world::SaveWorld { wait: true });
+        // Commit the deferred CheckpointReady observer before disposing of the server.
+        world.flush();
+        drop(sim);
+        let mut sim = Simulation::with_save(Some(&folder.0));
+        let restored = sim.host.take(
+            || sim.app.update(),
+            |e| matches!(
+                e,
+                ClientEvent::Control(ControlS2C::AnimalSpawned { kind: seen, .. }) if *seen == kind
+            ),
+        );
+        // Restoring a meal carries the remaining gate without replaying its animation.
+        assert!(matches!(
+            restored,
+            ClientEvent::Control(ControlS2C::AnimalSpawned { pose, feed_cooldown: 1..=150, .. })
+                if pose.action != voxel_core::AnimalAction::Eat
+        ));
+        let world = sim.app.world_mut();
+        assert_eq!(
+            world
+                .query::<&voxel_server::ServerPlayer>()
+                .iter(world)
+                .filter_map(|p| p.inventory.stack(0))
+                .map(|s| u32::from(s.count))
+                .sum::<u32>(),
+            1
+        );
+        assert!(
+            world
+                .resource::<voxel_world::Animals>()
+                .active()
+                .values()
+                .any(|a| a.kind() == kind && a.cooldown() > 0)
+        );
+    }
+}
+
+/// A stale intention never falls through to placement or spends a matching offhand stack.
+#[test]
+fn wildlife_refusals_preserve_both_hands_and_do_not_replay_older_numbers() {
+    use voxel_inventory::OFFHAND;
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-reject-{}", std::process::id())),
+    );
+    let (mut sim, id, item) =
+        Simulation::wildlife(&folder, voxel_core::AnimalKind::Sailbuck);
+    let feed = |request_id| ControlC2S::FeedAnimal {
+        id,
+        request_id,
+        slot: 0,
+        item,
+    };
+    sim.host
+        .io
+        .send_control(ControlC2S::FeedAnimal {
+            id: NetEntityId(u64::MAX),
+            request_id: 1,
+            slot: 0,
+            item,
+        })
+        .unwrap();
+    assert_eq!(sim.host.feed_result(&mut sim.app, 1), FeedOutcome::Gone);
+    sim.host.io.send_control(ControlC2S::OpenInventory).unwrap();
+    sim.host.io.send_control(feed(2)).unwrap();
+    assert_eq!(sim.host.feed_result(&mut sim.app, 2), FeedOutcome::Busy);
+    sim.host
+        .io
+        .send_control(ControlC2S::CloseContainer)
+        .unwrap();
+    sim.host
+        .io
+        .send_control(ControlC2S::SelectHotbar { slot: 1 })
+        .unwrap();
+    sim.host.io.send_control(feed(3)).unwrap();
+    assert_eq!(
+        sim.host.feed_result(&mut sim.app, 3),
+        FeedOutcome::WrongFood
+    );
+    sim.host
+        .io
+        .send_control(ControlC2S::SelectHotbar { slot: 0 })
+        .unwrap();
+    let stone = sim.state("stone");
+    sim.app
+        .world_mut()
+        .run_system_once(move |mut edit: VoxelWorld<'_, '_>| {
+            edit.set_block(IVec3::new(5, 241, 6), stone).unwrap();
+        })
+        .unwrap();
+    sim.host.io.send_control(feed(4)).unwrap();
+    assert_eq!(
+        sim.host.feed_result(&mut sim.app, 4),
+        FeedOutcome::OutOfReach
+    );
+    sim.app
+        .world_mut()
+        .run_system_once(|mut edit: VoxelWorld<'_, '_>| {
+            edit.set_block(IVec3::new(5, 241, 6), BlockId::AIR).unwrap();
+        })
+        .unwrap();
+    sim.locate("actor", [5.5, 240., 10.]);
+    sim.host.io.send_control(feed(5)).unwrap();
+    assert_eq!(
+        sim.host.feed_result(&mut sim.app, 5),
+        FeedOutcome::OutOfReach
+    );
+    sim.locate("actor", [5.5, 240., 7.]);
+    let world = sim.app.world_mut();
+    let foods = world.resource::<voxel_assets::AnimalFoods>();
+    let wrong = foods.diet(voxel_core::AnimalKind::Reedheron)[0];
+    let reed = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_id(wrong)
+        .unwrap();
+    let mut actor = world
+        .query::<&mut voxel_server::ServerPlayer>()
+        .iter_mut(world)
+        .find(|p| p.id.as_str() == "actor")
+        .unwrap();
+    let original = actor.inventory.stack(0).unwrap();
+    actor.inventory = [
+        (0, voxel_inventory::ItemStack::new(reed, 1)),
+        (OFFHAND, original),
+    ]
+    .into_iter()
+    .collect();
+    sim.host
+        .io
+        .send_control(ControlC2S::FeedAnimal {
+            id,
+            request_id: 6,
+            slot: 0,
+            item: wrong,
+        })
+        .unwrap();
+    assert_eq!(
+        sim.host.feed_result(&mut sim.app, 6),
+        FeedOutcome::WrongFood
+    );
+    sim.host.io.send_control(feed(7)).unwrap();
+    assert_eq!(
+        sim.host.feed_result(&mut sim.app, 7),
+        FeedOutcome::WrongFood
+    );
+    sim.host.io.send_control(feed(2)).unwrap();
+    sim.advance(3);
+    sim.host.io.poll_events(&mut sim.host.inbox);
+    assert!(!sim.host.inbox.iter().any(|e| matches!(
+        e,
+        ClientEvent::Control(
+            ControlS2C::FeedResult { .. }
+                | ControlS2C::AnimalAte { .. }
+                | ControlS2C::BlockActionAck { .. }
+                | ControlS2C::PickupReceipt { .. }
+        )
+    )));
+    let world = sim.app.world_mut();
+    let actor = world
+        .query::<&voxel_server::ServerPlayer>()
+        .iter(world)
+        .find(|p| p.id.as_str() == "actor")
+        .unwrap();
+    assert_eq!(actor.inventory.stack(OFFHAND), Some(original));
+    assert_eq!(actor.inventory.stack(0).unwrap().item, reed);
+}
+
+/// A blocked manifest swap cannot publish an inventory debit without its animal cooldown.
+#[test]
+fn wildlife_failed_background_checkpoint_retries_as_one_generation() {
+    use std::fs;
+    use voxel_world::SaveWorld;
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-crash-{}", std::process::id())),
+    );
+    let (mut sim, id, item) =
+        Simulation::wildlife(&folder, voxel_core::AnimalKind::Sailbuck);
+    let publish = |sim: &mut Simulation, wait| {
+        sim.app.world_mut().trigger(SaveWorld { wait });
+        sim.app.world_mut().flush();
+    };
+    publish(&mut sim, true);
+    let manifest = folder.0.join("checkpoint.json");
+    let previous = fs::read(&manifest).unwrap();
+    let snapshot = |bytes: &[u8]| {
+        let entry: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        let read = |path: &serde_json::Value| {
+            fs::read(folder.0.join(path.as_str().unwrap())).unwrap()
+        };
+        (read(&entry["players"]["actor"]), read(&entry["entities"]))
+    };
+    let before = snapshot(&previous);
+    sim.host
+        .io
+        .send_control(ControlC2S::FeedAnimal {
+            id,
+            request_id: 1,
+            slot: 0,
+            item,
+        })
+        .unwrap();
+    assert_eq!(sim.host.feed_result(&mut sim.app, 1), FeedOutcome::Fed);
+    let obstruction = folder.0.join("checkpoint.json.tmp");
+    fs::create_dir(&obstruction).unwrap();
+    publish(&mut sim, false);
+    // Flush the asynchronous attempt and the blocking retry while publication is still blocked.
+    publish(&mut sim, true);
+    assert_eq!(fs::read(&manifest).unwrap(), previous);
+    assert_eq!(snapshot(&previous), before);
+    fs::remove_dir(&obstruction).unwrap();
+    publish(&mut sim, true);
+    let current = fs::read(&manifest).unwrap();
+    assert_ne!(current, previous);
+    let (bag, entities) = snapshot(&current);
+    let bag: serde_json::Value = serde_json::from_slice(&bag).unwrap();
+    let entities: serde_json::Value =
+        serde_json::from_slice(&entities).unwrap();
+    assert_eq!(bag["inventory"], serde_json::json!([]));
+    let animal = entities["animals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["home"] == serde_json::json!([-1, 0]))
+        .unwrap();
+    assert_eq!(animal["retained"], true);
+    assert!(animal["feed_cooldown"].as_u64().unwrap() > 0);
+}
+
+/// Air placement is rejected against active wildlife and a departing observer stops receiving poses.
+#[test]
+fn wildlife_occupancy_and_interest_hysteresis_are_authoritative() {
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-interest-{}", std::process::id())),
+    );
+    let (mut sim, id, _) =
+        Simulation::wildlife(&folder, voxel_core::AnimalKind::Sailbuck);
+    let stone = sim.state("stone");
+    sim.equip(stone, 2);
+    let feet = sim
+        .app
+        .world()
+        .resource::<voxel_world::Animals>()
+        .active()
+        .values()
+        .find(|a| a.replication_id == Some(id.0))
+        .unwrap()
+        .position();
+    let cell = feet.floor().as_ivec3();
+    sim.host.expect_action(
+        &mut sim.app,
+        ControlC2S::PlaceBlock {
+            target_cell: cell.to_array(),
+            face: Face::Up.index() as u8,
+            hit_point: [0.5; 3],
+            look_dir: [0., 0., -1.],
+            block_state: stone.0,
+            sneaking: true,
+        },
+        cell,
+        false,
+    );
+    let world = sim.app.world_mut();
+    assert_eq!(
+        world
+            .query::<&voxel_server::ServerPlayer>()
+            .iter(world)
+            .find(|p| p.id.as_str() == "actor")
+            .unwrap()
+            .inventory
+            .stack(0)
+            .unwrap()
+            .count,
+        2
+    );
+    // Hold the actor's food again so the same animal stays close while the observer changes range.
+    let grass = world
+        .resource::<voxel_assets::Blocks>()
+        .0
+        .state_by_name("veloren_flora[source_sprite=ShortGrass]")
+        .unwrap();
+    sim.equip(grass, 2);
+    let departed = |e: &ClientEvent| {
+        matches!(
+            e,
+            ClientEvent::Control(ControlS2C::AnimalDespawned { id: gone }) if *gone == id
+        )
+    };
+    sim.locate("observer", [57.5, 240., 4.5]);
+    sim.advance(12);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    assert!(!sim.guest.inbox.iter().any(departed));
+    sim.locate("observer", [63.5, 240., 4.5]);
+    sim.guest.take(|| sim.app.update(), departed);
+    sim.advance(12);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    sim.guest.inbox.clear();
+    sim.advance(38);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    assert!(!sim.guest.inbox.iter().any(|e| matches!(
+        e,
+        ClientEvent::Datagram(DatagramS2C::AnimalsSnapshot { animals, .. })
+            if animals.iter().any(|pose| pose.id == id)
+    )));
+    sim.locate("observer", [54.5, 240., 4.5]);
+    sim.advance(6);
+    sim.guest.io.poll_events(&mut sim.guest.inbox);
+    let arrived = |e: &ClientEvent| {
+        matches!(
+            e,
+            ClientEvent::Control(ControlS2C::AnimalSpawned { pose, .. }) if pose.id == id
+        )
+    };
+    assert!(!sim.guest.inbox.iter().any(arrived));
+    sim.locate("observer", [11.5, 240., 4.5]);
+    sim.guest.take(|| sim.app.update(), arrived);
+}
+
+/// The expanded aim volume can peek around a wall even when every real corner is hidden.
+#[test]
+fn wildlife_near_miss_needs_a_visible_witness_before_debit() {
+    use voxel_core::AnimalKind;
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-witness-{}", std::process::id())),
+    );
+    let feet = [5.42, 240., 4.5];
+    let (mut sim, id, item) = Simulation::wildlife_at(
+        &folder,
+        AnimalKind::Sailbuck,
+        feet,
+        [5.42, 240., 6.],
+    );
+    let direction = Vec3::new(-0.03, -0.25, -1.).normalize();
+    let frame = PlayerInputFrame::builder()
+        .seq(InputSeq(2))
+        .wish([0, 0])
+        .flags(0)
+        .yaw((-direction.x).atan2(-direction.z))
+        .pitch(direction.y.asin())
+        .build();
+    sim.host
+        .io
+        .send_datagram(DatagramC2S::InputBatch {
+            frames: vec![frame],
+        })
+        .unwrap();
+    sim.host.take(|| sim.app.update(), |event| matches!(
+        event, ClientEvent::Datagram(DatagramS2C::WorldSnapshot { players, .. })
+            if players.iter().any(|p| p.player_id.as_str() == "actor" && p.last_acked_seq == InputSeq(2))
+    ));
+    sim.app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    sim.locate("actor", [5.02, 240., 7.]);
+    let stone = sim.state("stone");
+    for (request_id, block, expected) in [
+        (1, stone, FeedOutcome::OutOfReach),
+        (2, BlockId::AIR, FeedOutcome::Fed),
+    ] {
+        sim.app
+            .world_mut()
+            .run_system_once(move |mut edit: VoxelWorld<'_, '_>| {
+                for y in 240..=241 {
+                    edit.set_block(IVec3::new(5, y, 5), block).unwrap();
+                }
+            })
+            .unwrap();
+        sim.host
+            .io
+            .send_control(ControlC2S::FeedAnimal {
+                id,
+                request_id,
+                slot: 0,
+                item,
+            })
+            .unwrap();
+        assert_eq!(sim.host.feed_result(&mut sim.app, request_id), expected);
+        let world = sim.app.world_mut();
+        let actor = world
+            .query::<&voxel_server::ServerPlayer>()
+            .iter(world)
+            .find(|player| player.id.as_str() == "actor")
+            .unwrap();
+        assert_eq!(actor.inventory.stack(0).is_none(), request_id == 2);
+        let animal = world
+            .resource::<voxel_world::Animals>()
+            .active()
+            .values()
+            .find(|a| a.replication_id == Some(id.0))
+            .unwrap();
+        assert_eq!(animal.cooldown(), if request_id == 1 { 0 } else { 150 });
+    }
+}
+
+/// A fresh reliable drop after every flush must not starve a previously admitted follower.
+#[test]
+fn wildlife_movement_survives_continuous_reliable_drop_spawns() {
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-drops-{}", std::process::id())),
+    );
+    let (mut sim, id, item) =
+        Simulation::wildlife(&folder, voxel_core::AnimalKind::Sailbuck);
+    sim.locate("actor", [5.5, 240., 10.]);
+    sim.locate("observer", [5.5, 240., 10.]);
+    let food = sim
+        .app
+        .world()
+        .resource::<voxel_assets::Items>()
+        .0
+        .by_id(item)
+        .unwrap();
+    let stack = voxel_inventory::ItemStack::new(food, 1);
+    let mut events = Vec::new();
+    sim.host.io.poll_events(&mut events);
+    events.clear();
+    for i in 0..31 {
+        let at = Vec3::new(
+            10.5 + (i % 6) as f32 * 2.5,
+            240.,
+            4.5 + (i / 6) as f32 * 2.5,
+        );
+        sim.app
+            .world_mut()
+            .spawn(DroppedItem::new(stack, at, Vec3::ZERO).unwrap());
+        sim.app.update();
+        sim.host.io.poll_events(&mut events);
+        if i == 0 {
+            events.clear();
+        }
+    }
+    let drops = events
+        .iter()
+        .filter(|e| {
+            matches!(e, ClientEvent::Control(ControlS2C::DropSpawned { .. }))
+        })
+        .count();
+    let positions: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            if let ClientEvent::Datagram(DatagramS2C::AnimalsSnapshot {
+                animals,
+                ..
+            }) = event
+            {
+                animals.iter().find(|a| a.id == id).map(|a| a.position[2])
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(drops, 30);
+    assert_eq!(positions.len(), 10, "{positions:?}");
+    assert!(positions.last().unwrap() - positions.first().unwrap() > 2.);
+}
+
+/// Interest re-entry preserves the cooldown; retiring and waking the same life assigns a new ID.
+#[test]
+fn wildlife_reentry_restores_cooldown_and_wake_allocates_a_fresh_network_lifetime()
+ {
+    use voxel_core::{AnimalAction, AnimalKind};
+    let folder = RecoveryFolder(
+        std::env::temp_dir()
+            .join(format!("wildlife-wake-{}", std::process::id())),
+    );
+    let (mut sim, id, item) =
+        Simulation::wildlife(&folder, AnimalKind::Sailbuck);
+    sim.guest
+        .io
+        .send_control(ControlC2S::FeedAnimal {
+            id,
+            request_id: 1,
+            slot: 0,
+            item,
+        })
+        .unwrap();
+    assert_eq!(sim.guest.feed_result(&mut sim.app, 1), FeedOutcome::Fed);
+    let ClientEvent::Control(ControlS2C::AnimalAte { started, .. }) = sim.host.take(
+        || sim.app.update(),
+        |e| matches!(e, ClientEvent::Control(ControlS2C::AnimalAte { id: seen, .. }) if *seen == id),
+    ) else { unreachable!() };
+    // Change only altitude so the horizontal column stays installed for both observers.
+    let high = [5.5, 340., 7.];
+    let near = [5.5, 240., 7.];
+    sim.locate("actor", high);
+    sim.host.take(|| sim.app.update(), |e| matches!(e, ClientEvent::Control(ControlS2C::AnimalDespawned { id: seen }) if *seen == id));
+    sim.advance(35);
+    sim.locate("actor", near);
+    let spawn = |event: &ClientEvent| {
+        matches!(
+            event,
+            ClientEvent::Control(ControlS2C::AnimalSpawned {
+                kind: AnimalKind::Sailbuck,
+                ..
+            })
+        )
+    };
+    let ClientEvent::Control(ControlS2C::AnimalSpawned {
+        server_tick,
+        pose,
+        feed_cooldown,
+        ..
+    }) = sim.host.take(|| sim.app.update(), spawn)
+    else {
+        unreachable!()
+    };
+    assert_eq!(pose.id, id);
+    assert_ne!(pose.action, AnimalAction::Eat);
+    assert!(feed_cooldown > 0);
+    assert_eq!(server_tick.0 + u64::from(feed_cooldown), started.0 + 150);
+
+    sim.locate("actor", high);
+    sim.locate("observer", high);
+    sim.advance(149);
+    let lives = sim.app.world().resource::<voxel_world::Animals>();
+    assert!(
+        lives
+            .active()
+            .values()
+            .any(|a| a.replication_id == Some(id.0))
+    );
+    sim.advance(1);
+    let lives = sim.app.world().resource::<voxel_world::Animals>();
+    assert!(lives.active().is_empty());
+    assert_eq!(lives.dormant_count(), 1);
+    sim.locate("actor", near);
+    let ClientEvent::Control(ControlS2C::AnimalSpawned {
+        pose,
+        feed_cooldown,
+        ..
+    }) = sim.host.take(|| sim.app.update(), spawn)
+    else {
+        unreachable!()
+    };
+    assert_ne!(pose.id, id);
+    assert_eq!(feed_cooldown, 0);
+    let lives = sim.app.world().resource::<voxel_world::Animals>();
+    assert_eq!(lives.active().len(), 1);
+    assert_eq!(lives.dormant_count(), 0);
+    assert!(lives.active().contains_key(&voxel_world::AnimalKey {
+        home: [-1, 0],
+        slot: 0
+    }));
+}

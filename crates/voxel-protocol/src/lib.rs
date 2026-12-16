@@ -22,7 +22,9 @@ use voxel_block::{BlockId, BlockRegistry};
 /// Version seventeen expands the fixed WeatherSync payload from 5×5 to 11×11 cells.
 /// Version eighteen adds SetOverlay for replanting aquatic species into existing water.
 /// Version nineteen delivers private ground pickup receipts after inventory sync.
-pub const PROTOCOL_VERSION: u32 = 19;
+/// Version twenty includes the remaining feeding cooldown on each reliable wildlife
+/// baseline, independently of short meal playback and lossy movement snapshots.
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

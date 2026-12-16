@@ -158,12 +158,19 @@ impl Game {
 
     /// Waits for real baselines before preparing a level runway above generated terrain.
     fn new() -> Self {
+        Self::with_wildlife(None)
+    }
+
+    /// A saved animal starts dormant until the same runway and player baselines are ready.
+    fn with_wildlife(save: Option<voxel_world::WorldSave>) -> Self {
+        let wildlife = save.is_some();
         let listener = QuicServer::bind(([127, 0, 0, 1], 0).into())
             .expect("server socket");
         let addr = listener.local_addr();
         let mut server = ServerConfig::builder()
             .seed(4)
             .world_name("M2".into())
+            .save(save)
             .view_radius(1)
             .build()
             .into_app(Client::rules(), ServerTransport::Dedicated(listener))
@@ -208,15 +215,44 @@ impl Game {
             .resource::<LocalIdentity>()
             .0
             .clone();
+        let observer = if wildlife {
+            Self::B + Vec3::X * 13.
+        } else {
+            Self::B
+        };
+        if wildlife {
+            // Give only the actor food and admit a real inventory sync before the test click.
+            let world = game.server.world_mut();
+            let item = world
+                .resource::<Items>()
+                .0
+                .by_name(&"horizon:reed".parse().expect("reed ID"))
+                .expect("reed item");
+            let mut actor = world
+                .query::<&mut ServerPlayer>()
+                .iter_mut(world)
+                .find(|p| p.id == a)
+                .expect("online actor");
+            actor.inventory = [(0, voxel_inventory::ItemStack::new(item, 1))]
+                .into_iter()
+                .collect();
+            for slot in [1, 0] {
+                game.a
+                    .client
+                    .app
+                    .world_mut()
+                    .write_message(RemoteBlockAction::SelectHotbar { slot });
+            }
+        }
         game.position(&a, Self::A);
-        game.position(&b, Self::B);
+        game.position(&b, observer);
         game.until(|g| {
             [&g.a, &g.b]
                 .iter()
                 .all(|p| p.observed(Self::A.as_ivec3() - IVec3::Y, stone))
                 && g.a.client.feet().distance(Self::A) < 0.01
                 && g.b.remote().distance(Self::A) < 0.01
-                && g.b.client.feet().distance(Self::B) < 0.01
+                && g.b.client.feet().distance(observer) < 0.01
         });
         game
     }
@@ -1009,4 +1045,155 @@ fn public_actions_reach_live_and_late_client_rigs() {
         late.client.app.update();
         sees(&mut late)
     });
+}
+
+impl Peer {
+    /// Observe rendered feet and public action, never the server's simulation record.
+    fn heron(&mut self) -> Option<(Vec3, voxel_core::AnimalAction)> {
+        let world = self.client.app.world_mut();
+        world
+            .query::<(
+                &voxel_player::AnimalTarget,
+                &voxel_player::AnimalMotion,
+                &Transform,
+                &Visibility,
+            )>()
+            .iter(world)
+            .find(|(target, _, _, v)| {
+                target.kind == voxel_core::AnimalKind::Reedheron
+                    && **v != Visibility::Hidden
+            })
+            .map(|(_, motion, transform, _)| {
+                (transform.translation, motion.action)
+            })
+    }
+}
+
+/// Lead through an actual gate and use a Bevy mouse edge with two impaired QUIC clients.
+#[test]
+fn wildlife_leading_and_feeding_converge_under_packet_loss() {
+    use voxel_core::AnimalAction;
+    use voxel_world::{Level, WorldSave};
+    let rules = Client::rules();
+    let folder =
+        std::env::temp_dir().join(format!("vh-heron-{:x}", fastrand::u128(..)));
+    let level = Level::builder().name("Heron".into()).seed(4).build();
+    let mut save =
+        WorldSave::create(folder.clone(), &level, Arc::clone(&rules.blocks.0))
+            .unwrap();
+    let data = serde_json::json!({
+        "chests":[],"furnaces":[],"fluid_ticks":[],"drops":[],
+        "animals":[{"home":[0,0],"slot":0,"kind":"reedheron","position":[3.5,240.,4.5],
+            "yaw":0.,"last_safe":[3.5,240.,4.5],"roam_center":[3.5,240.,4.5],"retained":false,"feed_cooldown":0}]
+    });
+    save.commit_checkpoint(
+        &level,
+        &serde_json::to_vec(&data).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    drop(save);
+    let save =
+        WorldSave::open(folder.clone(), Arc::clone(&rules.blocks.0)).unwrap();
+    let mut game = Game::with_wildlife(Some(save));
+    for peer in [&game.a, &game.b] {
+        let mut link = peer.wire.lock().unwrap();
+        link.up.loss_percent = 5;
+        link.down.loss_percent = 5;
+    }
+    game.until(|g| {
+        g.a.count() == 1 && g.a.heron().is_some() && g.b.heron().is_some()
+    });
+    let gate = rules
+        .blocks
+        .0
+        .state_by_name("oak_fence_gate[facing=east,open=true]")
+        .unwrap();
+    let stone = game.state("stone");
+    let slab = game.state("stone_slab");
+    game.server
+        .world_mut()
+        .run_system_once(move |mut edit: VoxelWorld<'_, '_>| {
+            for z in [3, 5, 6] {
+                for y in [240, 241] {
+                    edit.set_block(IVec3::new(9, y, z), stone).unwrap();
+                }
+            }
+            edit.set_block(IVec3::new(9, 240, 4), gate).unwrap();
+            edit.set_block(IVec3::new(8, 240, 4), slab).unwrap();
+        })
+        .unwrap();
+    game.until(|g| g.a.observed(IVec3::new(9, 240, 4), gate));
+    game.a
+        .client
+        .app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyD);
+    for _ in 0..78 {
+        game.step();
+    }
+    game.a
+        .client
+        .app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release_all();
+    for _ in 0..80 {
+        game.step();
+    }
+    let feet = game.a.client.feet();
+    let (bird, action) = game.a.heron().expect("actor sees heron");
+    let (remote, _) = game.b.heron().expect("observer sees same heron");
+    assert!(
+        bird.x > 10. && feet.distance(bird) < 2.6,
+        "{bird} {feet} {action:?}"
+    );
+    assert!(remote.distance(bird) < 0.5);
+    assert_eq!(game.a.count(), 1);
+    let heron_aim_y = voxel_core::AnimalKind::Reedheron.size().y * 0.55;
+    let aim = bird + Vec3::Y * heron_aim_y - (feet + Vec3::Y * 1.62);
+    let world = game.a.client.app.world_mut();
+    let mut look = world
+        .query_filtered::<&mut voxel_player::Look, With<LocalPlayer>>()
+        .single_mut(world)
+        .unwrap();
+    look.yaw = (-aim.x).atan2(-aim.z);
+    look.pitch = aim.normalize().y.asin();
+    for _ in 0..18 {
+        game.step();
+    }
+    for state in [
+        bevy::input::ButtonState::Pressed,
+        bevy::input::ButtonState::Released,
+    ] {
+        game.a.client.app.world_mut().write_message(
+            bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Right,
+                state,
+                window: Entity::PLACEHOLDER,
+            },
+        );
+        game.step();
+    }
+    let mut ate = [false; 2];
+    for _ in 0..55 {
+        game.step();
+        for (i, peer) in [&mut game.a, &mut game.b].into_iter().enumerate() {
+            ate[i] |= peer
+                .heron()
+                .is_some_and(|(_, action)| action == AnimalAction::Eat);
+        }
+    }
+    assert_eq!(ate, [true, true]);
+    assert_eq!(game.a.count(), 0);
+    assert_eq!(game.b.count(), 0);
+    for peer in [&game.a, &game.b] {
+        let link = peer.wire.lock().unwrap();
+        assert_eq!(link.meals, 1);
+        assert!(link.pickups.is_empty() && link.acks.is_empty());
+        assert!(link.down.dropped > 0);
+    }
+    drop(game);
+    std::fs::remove_dir_all(folder).unwrap();
 }

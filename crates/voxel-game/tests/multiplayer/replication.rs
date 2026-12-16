@@ -1633,3 +1633,378 @@ fn minimap_does_not_request_terrain() {
     );
     assert_eq!(demand(true), baseline);
 }
+
+/// Delayed columns, late packets, split updates and duplicate meals share no global watermark.
+#[test]
+fn wildlife_baselines_gate_selection_and_delimit_pose_history() {
+    use std::sync::Arc;
+    use voxel_core::{AnimalAction, AnimalKind};
+    use voxel_player::{AnimalMotion, AnimalTarget};
+    let mut replica = Replica::new();
+    let conn = ConnectionId(0);
+    let pose = |id, x| {
+        AnimalPose::builder()
+            .id(NetEntityId(id))
+            .position([x, 8., 8.])
+            .velocity([0; 3])
+            .yaw(65500)
+            .action(AnimalAction::Walk)
+            .started(Tick(1))
+            .build()
+    };
+    let spawn = |id, x, tick| ControlS2C::AnimalSpawned {
+        server_tick: Tick(tick),
+        kind: AnimalKind::Sailbuck,
+        pose: pose(id, x),
+        feed_cooldown: 0,
+    };
+    let packet = |tick, animals| DatagramS2C::AnimalsSnapshot {
+        server_tick: Tick(tick),
+        animals,
+    };
+    let bodies = |app: &mut App| {
+        let world = app.world_mut();
+        let mut lives: Vec<_> = world
+            .query::<(
+                Entity,
+                &AnimalTarget,
+                &AnimalMotion,
+                &Transform,
+                &Visibility,
+            )>()
+            .iter(world)
+            .map(|(e, t, m, p, v)| (t.id, e, *m, *p, *v))
+            .collect();
+        lives.sort_by_key(|life| life.0);
+        lives
+    };
+    replica
+        .server
+        .send_datagram(conn, packet(90, vec![pose(1, 19.)]))
+        .unwrap();
+    replica.client.app.update();
+    assert!(bodies(&mut replica.client.app).is_empty());
+    for id in 1..=2 {
+        replica
+            .server
+            .send_control(conn, spawn(id, 8., 10))
+            .unwrap();
+    }
+    replica.client.app.update();
+    let before = bodies(&mut replica.client.app);
+    assert_eq!(before.len(), 2);
+    assert!(before.iter().all(|b| b.4 == Visibility::Hidden));
+    let air = Arc::new(Chunk::Uniform(BlockId::AIR));
+    let column = ColumnData::builder()
+        .key([0, 0])
+        .start(ChunkPos::MIN_Y)
+        .layers(
+            (0..voxel_chunk::SkyScan::LAYERS)
+                .map(|_| (2, Arc::clone(&air)))
+                .collect(),
+        )
+        .biomes(Some(Arc::new(voxel_chunk::BiomeTile {
+            cells: [voxel_chunk::Biome::Meadow; voxel_chunk::BiomeTile::CELLS],
+        })))
+        .build();
+    replica
+        .server
+        .send_shared_column(conn, ChunkEpoch(1), column)
+        .unwrap();
+    for _ in 0..4 {
+        replica.client.app.update();
+    }
+    let mut new = pose(1, 10.);
+    new.yaw = 36;
+    for frame in [
+        packet(16, vec![new]),
+        packet(16, vec![pose(2, 9.)]),
+        packet(14, vec![pose(1, 29.)]),
+    ] {
+        replica.server.send_datagram(conn, frame).unwrap();
+    }
+    replica.client.app.update();
+    let mid = bodies(&mut replica.client.app);
+    assert!(mid.iter().all(|b| b.4 != Visibility::Hidden));
+    assert!((mid[0].3.translation.x - 9.).abs() < 0.001);
+    assert!((mid[1].3.translation.x - 8.5).abs() < 0.001);
+    assert!(mid[0].3.rotation.angle_between(Quat::IDENTITY) < 0.01);
+    let meal = ControlS2C::AnimalAte {
+        id: NetEntityId(1),
+        started: Tick(16),
+    };
+    replica.server.send_control(conn, meal.clone()).unwrap();
+    new.action = AnimalAction::Eat;
+    new.started = Tick(16);
+    replica
+        .server
+        .send_datagram(conn, packet(19, vec![new]))
+        .unwrap();
+    replica.client.app.update();
+    assert_eq!(
+        bodies(&mut replica.client.app)[0].2.action,
+        AnimalAction::Eat
+    );
+    replica
+        .client
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(200),
+        ));
+    for _ in 0..6 {
+        replica.client.app.update();
+    }
+    replica.server.send_control(conn, meal).unwrap();
+    replica.client.app.update();
+    assert_ne!(
+        bodies(&mut replica.client.app)[0].2.action,
+        AnimalAction::Eat
+    );
+    let child = replica.client.app.world_mut().spawn(ChildOf(mid[0].1)).id();
+    replica
+        .server
+        .send_control(conn, ControlS2C::AnimalDespawned { id: NetEntityId(1) })
+        .unwrap();
+    replica
+        .server
+        .send_datagram(conn, packet(72, vec![pose(1, 22.)]))
+        .unwrap();
+    replica.client.app.update();
+    assert_eq!(bodies(&mut replica.client.app).len(), 1);
+    assert!(replica.client.app.world().get_entity(child).is_err());
+    replica.server.send_control(conn, spawn(1, 7., 90)).unwrap();
+    replica
+        .server
+        .send_datagram(conn, packet(88, vec![pose(1, 28.)]))
+        .unwrap();
+    replica.client.app.update();
+    let after = bodies(&mut replica.client.app);
+    assert_ne!(after[0].1, mid[0].1);
+    assert!((after[0].3.translation.x - 7.).abs() < 0.001);
+    replica.server.disconnect(conn, "end wildlife test".into());
+    replica.client.app.update();
+    replica.client.app.update();
+    assert!(bodies(&mut replica.client.app).is_empty());
+}
+
+impl Replica {
+    /// Install a complete column so a single animal can be both visible and selectable.
+    fn wildlife_arena() -> Self {
+        let mut replica = Self::new();
+        let column = ColumnData::builder()
+            .key([0, 0])
+            .start(ChunkPos::MIN_Y)
+            .layers(
+                (0..voxel_chunk::SkyScan::LAYERS)
+                    .map(|_| {
+                        (2, std::sync::Arc::new(Chunk::Uniform(BlockId::AIR)))
+                    })
+                    .collect(),
+            )
+            .biomes(None)
+            .build();
+        replica
+            .server
+            .send_shared_column(ConnectionId(0), ChunkEpoch(1), column)
+            .expect("install the wildlife column");
+        for _ in 0..4 {
+            replica.client.app.update();
+        }
+        assert!(
+            replica
+                .client
+                .app
+                .world()
+                .resource::<ChunkMap>()
+                .0
+                .ready(IVec2::ZERO)
+        );
+        replica
+    }
+
+    /// Deliver one transition over either transport path while keeping the local clock fixed.
+    fn wildlife_action(
+        &mut self,
+        spawn: bool,
+        tick: u64,
+        action: voxel_core::AnimalAction,
+        started: u64,
+    ) {
+        let pose = AnimalPose::builder()
+            .id(NetEntityId(8))
+            .position([8., 8., 8.])
+            .velocity([0; 3])
+            .yaw(0)
+            .action(action)
+            .started(Tick(started))
+            .build();
+        if spawn {
+            self.server
+                .send_control(
+                    ConnectionId(0),
+                    ControlS2C::AnimalSpawned {
+                        server_tick: Tick(tick),
+                        kind: voxel_core::AnimalKind::Sailbuck,
+                        pose,
+                        feed_cooldown: if action
+                            == voxel_core::AnimalAction::Eat
+                        {
+                            150 - (tick - started) as u16
+                        } else {
+                            0
+                        },
+                    },
+                )
+                .expect("send the wildlife baseline");
+        } else {
+            self.server
+                .send_datagram(
+                    ConnectionId(0),
+                    DatagramS2C::AnimalsSnapshot {
+                        server_tick: Tick(tick),
+                        animals: vec![pose],
+                    },
+                )
+                .expect("send the wildlife transition");
+        }
+        self.client.app.update();
+    }
+
+    /// Read the public action and feeding gate of the only installed wildlife replica.
+    fn wildlife_state(&mut self) -> (voxel_core::AnimalAction, bool) {
+        let world = self.client.app.world_mut();
+        let (motion, target, visibility) = world
+            .query::<(
+                &voxel_player::AnimalMotion,
+                &voxel_player::AnimalTarget,
+                &Visibility,
+            )>()
+            .single(world)
+            .expect("one installed animal");
+        assert_ne!(*visibility, Visibility::Hidden);
+        (motion.action, target.full)
+    }
+}
+
+/// A delayed baseline cannot reset the action clock behind the current authoritative roster.
+#[test]
+fn wildlife_late_spawn_does_not_replay_an_expired_meal() {
+    use voxel_core::AnimalAction::*;
+    let mut replica = Replica::wildlife_arena();
+    replica.correct(200, Vec3::splat(8.), Vec3::ZERO);
+    replica.wildlife_action(true, 100, Eat, 90);
+    assert_eq!(replica.wildlife_state(), (Idle, true));
+    // The roster clock keeps aging during a quiet interval, even with no further packets.
+    replica
+        .client
+        .app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(200),
+        ));
+    for _ in 0..7 {
+        replica.client.app.update();
+    }
+    assert_eq!(replica.wildlife_state(), (Idle, false));
+}
+
+/// Recovery permanently interrupts playback without losing cooldown or deduplication.
+#[test]
+fn wildlife_recovery_cannot_replay_a_preempted_meal() {
+    use voxel_core::AnimalAction::*;
+    let mut replica = Replica::wildlife_arena();
+    replica.wildlife_action(true, 200, Eat, 200);
+    replica.wildlife_action(false, 203, Eat, 200);
+    assert_eq!(replica.wildlife_state(), (Eat, true));
+    replica.wildlife_action(false, 205, Recover, 205);
+    replica.wildlife_action(false, 210, Idle, 210);
+    assert_eq!(replica.wildlife_state(), (Recover, true));
+    replica.wildlife_action(false, 213, Idle, 210);
+    assert_eq!(replica.wildlife_state(), (Idle, true));
+    replica
+        .server
+        .send_control(
+            ConnectionId(0),
+            ControlS2C::AnimalAte {
+                id: NetEntityId(8),
+                started: Tick(200),
+            },
+        )
+        .unwrap();
+    replica.client.app.update();
+    assert_eq!(replica.wildlife_state(), (Idle, true));
+}
+
+/// Unchanged, stationary roots do not invalidate transform propagation or target metadata.
+#[test]
+fn wildlife_idle_roots_leave_change_ticks_and_scale_alone() {
+    use voxel_core::AnimalAction;
+    use voxel_player::AnimalTarget;
+    let mut replica = Replica::wildlife_arena();
+    replica.wildlife_action(true, 100, AnimalAction::Idle, 90);
+    let app = &mut replica.client.app;
+    let world = app.world_mut();
+    let entity = world
+        .query_filtered::<Entity, With<AnimalTarget>>()
+        .single(world)
+        .unwrap();
+    world.get_mut::<Transform>(entity).unwrap().scale = Vec3::splat(1.25);
+    let ticks = |app: &App| {
+        let root = app.world().entity(entity);
+        let pose = root.get_ref::<Transform>().unwrap();
+        assert_eq!(pose.scale, Vec3::splat(1.25));
+        (
+            pose.last_changed(),
+            root.get_ref::<AnimalTarget>().unwrap().last_changed(),
+        )
+    };
+    let before = ticks(app);
+    for _ in 0..4 {
+        app.update();
+        assert_eq!(ticks(app), before);
+    }
+}
+
+/// A newly observed idle animal must not advertise feeding while its saved cooldown is active.
+#[test]
+fn wildlife_idle_baseline_restores_the_remaining_cooldown_only() {
+    use voxel_core::{AnimalAction, AnimalKind};
+    let mut replica = Replica::wildlife_arena();
+    for (tick, remaining) in [(100, 120), (170, 50)] {
+        let pose = AnimalPose::builder()
+            .id(NetEntityId(8))
+            .position([8., 8., 8.])
+            .velocity([0; 3])
+            .yaw(0)
+            .action(AnimalAction::Idle)
+            .started(Tick(tick))
+            .build();
+        replica
+            .server
+            .send_control(
+                ConnectionId(0),
+                ControlS2C::AnimalSpawned {
+                    server_tick: Tick(tick),
+                    kind: AnimalKind::Sailbuck,
+                    pose,
+                    feed_cooldown: remaining,
+                },
+            )
+            .unwrap();
+        replica.client.app.update();
+        assert_eq!(replica.wildlife_state(), (AnimalAction::Idle, true));
+        if tick == 100 {
+            replica
+                .server
+                .send_control(
+                    ConnectionId(0),
+                    ControlS2C::AnimalDespawned { id: pose.id },
+                )
+                .unwrap();
+            replica.client.app.update();
+        }
+    }
+    replica.correct(219, Vec3::splat(8.), Vec3::ZERO);
+    assert_eq!(replica.wildlife_state(), (AnimalAction::Idle, true));
+    replica.correct(220, Vec3::splat(8.), Vec3::ZERO);
+    assert_eq!(replica.wildlife_state(), (AnimalAction::Idle, false));
+}

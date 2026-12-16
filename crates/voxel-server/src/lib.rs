@@ -10,6 +10,8 @@ mod player;
 mod runtime;
 mod save;
 mod sessions;
+// Wildlife consumes authenticated snapshots only on the authoritative instance.
+mod wildlife;
 mod ysm;
 
 use std::sync::Arc;
@@ -125,6 +127,8 @@ impl ServerConfig {
             clock::ServerClock::install,
         ));
         if let Some(mut save) = self.save.take() {
+            // Never reinterpret a saved population as an empty or disabled content pack.
+            save.check_animal_foods(&rules.animal_foods)?;
             // Isolate background chunk writes before the first simulation tick.
             save.enable_checkpoints()?;
             self.world_name.clone_from(&save.level().name);
@@ -190,6 +194,15 @@ impl Plugin for VoxelServerPlugin {
                 .run_if(resource_exists::<sessions::WorldIdentity>),
         )
         .add_systems(
+            FixedUpdate,
+            // Physics, inventory settlement and fluid edits must all precede animal decisions.
+            wildlife::simulate
+                .after(voxel_world::TerrainStep)
+                .after(drops::DropPickup::resolve)
+                .after(ServerPlayer::simulate)
+                .run_if(resource_exists::<sessions::WorldIdentity>),
+        )
+        .add_systems(
             Update,
             drops::DropReplication::reconcile
                 .after(voxel_world::DropSync)
@@ -214,6 +227,14 @@ impl Plugin for VoxelServerPlugin {
                 .run_if(resource_exists::<sessions::WorldIdentity>),
         )
         .add_systems(
+            Update,
+            // The feed authority accepts only lives with an ordered, installed baseline.
+            wildlife::reconcile
+                .after(chunks::ChunkSyncContext::replicate)
+                .before(drops::DropReplication::reconcile)
+                .run_if(resource_exists::<sessions::WorldIdentity>),
+        )
+        .add_systems(
             FixedUpdate,
             ServerPlayer::simulate
                 .run_if(resource_exists::<sessions::WorldIdentity>),
@@ -228,6 +249,8 @@ impl Plugin for VoxelServerPlugin {
             (
                 sessions::ServerSessions::broadcast,
                 drops::DropReplication::broadcast,
+                // Pose updates share the fixed clock but never block reliable event settlement.
+                wildlife::broadcast,
             )
                 .run_if(resource_exists::<sessions::WorldIdentity>),
         );

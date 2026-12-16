@@ -32,7 +32,7 @@ pub(super) fn unit(bits: u64) -> f32 {
 }
 
 /// Mix both full signed lattice coordinates. The sample halo may extend beyond i32.
-pub(super) fn hash(seed: i32, p: I64Vec2, channel: u64) -> u64 {
+pub(crate) fn hash(seed: i32, p: I64Vec2, channel: u64) -> u64 {
     let mut bits = (p.x.cast_unsigned().wrapping_mul(0x9e3779b185ebca87)
         ^ p.y.cast_unsigned().wrapping_mul(0xc2b2ae3d27d4eb4f))
     .wrapping_add(channel.wrapping_mul(0x165667b19e3779f9))

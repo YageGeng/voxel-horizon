@@ -16,6 +16,7 @@ import plants
 import props
 import sky
 import wild
+import wildlife
 import woodland
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../assets")
@@ -27,6 +28,7 @@ def main():
     """Draws every texture and tool template and writes them into the content pack."""
     # Sprite shapes follow the upstream terrain categories, independently of player items.
     wild.write(ASSETS)
+    wildlife.write(ASSETS)
     props.write(ASSETS)
     woodland.write(ASSETS)
     # Menu art is UI-only and must not consume a world atlas layer.

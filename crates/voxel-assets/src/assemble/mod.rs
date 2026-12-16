@@ -246,6 +246,8 @@ impl RuleFiles {
         let items =
             ItemRegistry::build(&registry, baker.block_poses()?, generated)?;
         let resolver = RecipeResolver::new(&items, &self.item_tags)?;
+        // Validate opt-in wildlife tags on the same path as recipes on both peers.
+        let animal_foods = resolver.diets(&self.item_tags)?;
         let recipes = resolver.book(&self.recipes, &self.fuels)?;
 
         Ok(ContentRules::builder()
@@ -253,6 +255,7 @@ impl RuleFiles {
             .blocks(Blocks(Arc::new(registry)))
             .items(Items(Arc::new(items)))
             .recipes(Recipes(recipes))
+            .animal_foods(animal_foods)
             .worldgen(WorldgenSettings(worldgen.into()))
             .hotbar(hotbar)
             .build())
@@ -385,6 +388,40 @@ mod tests {
         files
             .assemble_rules(&textures, &fluids, None)
             .map(|rules| rules.gameplay)
+    }
+
+    /// Absence opts out, whereas malformed or empty diets must fail on both load paths.
+    #[test]
+    fn wildlife_food_tags_are_optional_but_validate_and_bind_the_handshake() {
+        let original = assemble(|_| {}).unwrap();
+        let name: ResourceLocation = "animal_food/sailbuck".parse().unwrap();
+        for json in [
+            r#"{"values":[]}"#,
+            r##"{"values":["#horizon:animal_food/sailbuck"]}"##,
+            r#"{"values":["horizon:unknown_plant"]}"#,
+        ] {
+            assemble(|files| {
+                files
+                    .parse(ContentKind::ItemTag, name.clone(), json)
+                    .unwrap();
+            })
+            .expect_err("invalid wildlife diet");
+        }
+        let alternate = assemble(|files| {
+            files
+                .parse(
+                    ContentKind::ItemTag,
+                    name.clone(),
+                    r#"{"values":["horizon:reed"]}"#,
+                )
+                .unwrap();
+        })
+        .unwrap();
+        assert_ne!(original, alternate);
+        assemble(|files| {
+            files.item_tags.remove(&name);
+        })
+        .expect("absent diet disables the species");
     }
 
     /// A broad family opt-in, a hanging species and an unknown sprite must
