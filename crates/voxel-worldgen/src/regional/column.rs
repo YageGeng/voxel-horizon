@@ -22,7 +22,9 @@ const _: () = assert!(Chunk::SIZE as i64 % SITE_SPACING == 0);
 
 pub(super) struct Column {
     pub(super) surface: Surface,
-    feature: BlockId,
+    // Share the original samples with ruin clearance instead of probing the tile twice.
+    pub(super) feature: BlockId,
+    // Only slicing needs the passages. Carving stops short of the foundation.
     caves: [Option<Cave>; 3],
 }
 
@@ -109,8 +111,8 @@ impl Tile {
             top = top.max(tree.top());
         }
         // Count only this tile's highest write so empty upper slices can still return early.
-        let ruins = Survey::new(config, region, ids)
-            .map_or_else(Box::default, |survey| survey.writes(origin));
+        let ruins = Survey::new(config, region, ids, origin, &columns)
+            .map_or_else(Box::default, |survey| survey.writes());
         if let Some(last) = ruins.last() {
             top = top.max(last.y);
         }
@@ -201,8 +203,20 @@ impl Tile {
         for hanging in &self.hangings {
             hanging.draw(y, &mut *cells);
         }
-        // Writes are sorted by absolute height. Skip entire courses outside this
-        // slice, including the far side of a wall that crosses the vertical seam.
+        // Most tiles have no ruins. Keep the larger layouts' sparse pass off the hot path.
+        if !self.ruins.is_empty() {
+            self.draw_ruins(y, &mut cells);
+        }
+        Chunk::from(cells).with_overlays(overlays.into_iter().collect())
+    }
+
+    /// Apply only the absolute courses in this slice, after trees and their hangings.
+    #[cold]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "The survey clips each column and the sorted range bounds the layer."
+    )]
+    fn draw_ruins(&self, y: i32, cells: &mut [BlockId; Chunk::VOLUME]) {
         let first = self.ruins.partition_point(|write| write.y < y);
         for write in self.ruins[first..]
             .iter()
@@ -218,7 +232,6 @@ impl Tile {
             );
             cells[i] = write.state;
         }
-        Chunk::from(cells).with_overlays(overlays.into_iter().collect())
     }
 }
 

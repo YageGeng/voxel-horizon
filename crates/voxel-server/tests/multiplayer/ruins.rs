@@ -5,14 +5,17 @@ use super::{
 };
 use std::sync::Arc;
 use voxel_block::{BlockId, Face};
+use voxel_chunk::CellEdit;
 use voxel_server::ServerPlayer;
 use voxel_world::{
-    ChunkData, ChunkMap, DroppedItem, Landmarks, Level, SaveWorld, WorldSave,
+    ChunkData, ChunkMap, ChunkRevision, DroppedItem, Landmarks, Level,
+    SaveWorld, WorldSave,
 };
 
-// This natural doorway crosses X=0, Z=0 and Y=192. Only the spawn is staged.
-const FLOOR: IVec3 = IVec3::new(-2, 192, -1);
-const POSTS: [IVec3; 2] = [IVec3::new(-5, 193, 0), IVec3::new(1, 193, 1)];
+// The floorboards now rest on the slope. Each broken stump is one log tall,
+// on opposite sides of X=0 and across Z=0 from the staged spawn.
+const FLOOR: IVec3 = IVec3::new(-2, 191, -1);
+const POSTS: [IVec3; 2] = [IVec3::new(-4, 190, 0), IVec3::new(0, 191, 1)];
 
 impl Simulation {
     /// Load the normal pack and connect to a real generated or previously dismantled site.
@@ -199,35 +202,136 @@ fn dismantling_and_rebuilding_survive_unload_and_restart() {
     assert_eq!(world.get::<ChunkData>(entity).unwrap().0.get(local), log);
 }
 
-/// The server must reject a revision-10 world before initializing checkpoints or rewriting it.
+/// Mining the mossy lintel by hand must drop only its two vines across the Y=192 seam.
+#[test]
+fn breaking_the_lintel_detaches_both_links_across_the_seam() {
+    let folder = RecoveryFolder(
+        std::env::temp_dir().join(format!("vh-lintel-{}", std::process::id())),
+    );
+    let mut sim = Simulation::cottage(&folder);
+    let lintel = IVec3::new(-3, 192, -4);
+    let blocks = &sim.app.world().resource::<voxel_assets::Blocks>().0;
+    let stone = blocks.state_by_name("mossy_cobblestone").unwrap();
+    let vine = blocks
+        .state_by_name("veloren_flora[source_sprite=Liana]")
+        .unwrap();
+    let (duration, harvests) =
+        voxel_assets::Tool::breaking(blocks, stone, None);
+    assert!(!harvests);
+    sim.host.expect_action(
+        &mut sim.app,
+        ControlC2S::StartMining {
+            cell: lintel.to_array(),
+            expected_state: stone.0,
+            tool_slot: 0,
+        },
+        lintel,
+        true,
+    );
+    let tick = voxel_core::DayTime::TICK.as_nanos();
+    sim.advance(duration.as_nanos().div_ceil(tick) as usize);
+    // Anchor both transports to the authoritative lower chunk before removing the lintel.
+    let (pos, first) = ChunkPos::from_world(lintel - IVec3::Y);
+    let (other, second) = ChunkPos::from_world(lintel - 2 * IVec3::Y);
+    assert_eq!(pos, other);
+    let world = sim.app.world();
+    let entity = world.resource::<ChunkMap>().0[&pos];
+    let revision = world.get::<ChunkRevision>(entity).unwrap().0;
+    for local in [first, second] {
+        assert_eq!(world.get::<ChunkData>(entity).unwrap().0.get(local), vine);
+    }
+    sim.host.expect_action(
+        &mut sim.app,
+        ControlC2S::FinishMining {
+            cell: lintel.to_array(),
+            expected_state: stone.0,
+        },
+        lintel,
+        true,
+    );
+    sim.delta(lintel, BlockId::AIR);
+    // Take each message once. Filtering by a single edit would hide a missing second link.
+    let lower = |event: &ClientEvent| {
+        matches!(
+            event,
+            ClientEvent::Stream(StreamS2C::ChunkDelta(d))
+                if d.pos == pos.0.to_array()
+        )
+    };
+    for (peer, event) in [
+        ("host", sim.host.take(|| sim.app.update(), lower)),
+        ("guest", sim.guest.take(|| sim.app.update(), lower)),
+    ] {
+        let ClientEvent::Stream(StreamS2C::ChunkDelta(delta)) = event else {
+            unreachable!("matched the lower chunk delta");
+        };
+        assert_eq!(delta.base_rev, revision, "{peer}");
+        assert_eq!(delta.new_rev, revision + 1, "{peer}");
+        for local in [first, second] {
+            let edit = (local.index() as u16, CellEdit::Set(BlockId::AIR));
+            assert!(
+                delta.edits.contains(&edit),
+                "{peer} missing {edit:?} in {delta:?}"
+            );
+        }
+    }
+    let world = sim.app.world_mut();
+    assert_eq!(world.get::<ChunkRevision>(entity).unwrap().0, revision + 1);
+    for local in [first, second] {
+        assert_eq!(
+            world.get::<ChunkData>(entity).unwrap().0.get(local),
+            BlockId::AIR
+        );
+    }
+    let item = world
+        .resource::<voxel_assets::Items>()
+        .0
+        .block_drop(vine)
+        .unwrap();
+    let mut count = 0;
+    for drop in world.query::<&DroppedItem>().iter(world) {
+        assert_eq!(drop.stack().item, item);
+        count += drop.stack().count;
+    }
+    assert_eq!(count, 2);
+}
+
+/// Reject both the pre-ruin generator and the previous masonry without rewriting either.
 #[test]
 fn incompatible_world_is_neither_opened_nor_replaced() {
     let rules = fixture_rules();
-    let folder = RecoveryFolder(
-        std::env::temp_dir()
-            .join(format!("vh-pre-ruins-{}", std::process::id())),
-    );
-    std::fs::create_dir(&folder.0).unwrap();
-    let level = Level::builder()
-        .name("R10".into())
-        .version(5)
-        .terrain_revision(10)
-        .seed(42)
-        .build();
-    let bytes = serde_json::to_vec_pretty(&level).unwrap();
-    let path = folder.0.join("level.json");
-    std::fs::write(&path, &bytes).unwrap();
     let blocks = &rules.blocks.0;
-    let err = WorldSave::open(folder.0.clone(), Arc::clone(blocks))
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("unsupported terrain revision 10"));
-    let new = Level::builder().name("R11".into()).seed(42).build();
-    assert!(
-        WorldSave::create(folder.0.clone(), &new, Arc::clone(blocks)).is_err()
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    for revision in [10, 11] {
+        // Separate folders make it possible to spot a checkpoint created by either failure.
+        let folder = RecoveryFolder(
+            std::env::temp_dir()
+                .join(format!("vh-ruins-r{revision}-{}", std::process::id())),
+        );
+        std::fs::create_dir(&folder.0).unwrap();
+        let level = Level::builder()
+            .name(format!("R{revision}"))
+            .version(5)
+            .terrain_revision(revision)
+            .seed(42)
+            .build();
+        let bytes = serde_json::to_vec_pretty(&level).unwrap();
+        let path = folder.0.join("level.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let err = WorldSave::open(folder.0.clone(), Arc::clone(blocks))
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string()
+                .contains(&format!("unsupported terrain revision {revision}"))
+        );
+        let new = Level::builder().name("R12".into()).seed(42).build();
+        assert!(
+            WorldSave::create(folder.0.clone(), &new, Arc::clone(blocks))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
 }
 
 /// Rule identity includes both plan contents and the code revision, including opt-out packs.
@@ -242,7 +346,13 @@ fn session_identity_covers_ruins_and_the_generator() {
     json["seed"] = 1.into();
     rules.worldgen.0 = json.to_string().into();
     assert_eq!(digest(&rules), original);
-    json["ruins"]["bridgehead"][0][0] = "C...S".into();
+    // A disagreement about even one optional tower stone changes the seeded baseline.
+    let mut tower = json.clone();
+    tower["ruins"]["watchtower"][0][0] = "R.GC.RG..".into();
+    rules.worldgen.0 = tower.to_string().into();
+    assert_ne!(digest(&rules), original);
+    // A valid alternate rubble placement must change the gameplay digest.
+    json["ruins"]["bridgehead"][0][0] = "C...G".into();
     rules.worldgen.0 = json.to_string().into();
     assert_ne!(digest(&rules), original);
     // Revision 10 peers used the rules hash directly, even when no plans existed.

@@ -10,6 +10,9 @@ use glam::I64Vec2;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
 
+// The roof itself is solid. Surface structures rely on this bound even in shallow packs.
+pub(super) const MIN_CAVE_ROOF_DEPTH: i32 = 2;
+
 /// One continuous tunnel under the surface, with a mineral or mushroom on its floor.
 pub(super) struct Cave {
     pub floor: i32,
@@ -81,10 +84,9 @@ impl Surface {
         p: I64Vec2,
     ) -> [Option<(i32, i32)>; 3] {
         let floor_limit = ChunkPos::MIN_Y * Chunk::SIZE + 1;
-        let ceiling = self
-            .terrain
-            .ground
-            .saturating_sub(config.cave_min_depth.max(2));
+        // Clamp every span before merging so even the highest merged roof respects the limit.
+        let depth = config.cave_min_depth.max(MIN_CAVE_ROOF_DEPTH);
+        let ceiling = self.terrain.ground.saturating_sub(depth);
         if config.cave_threshold == 0. || ceiling <= floor_limit + 2 {
             return [None, None, None];
         }

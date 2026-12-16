@@ -2,13 +2,14 @@
 mod layout;
 
 use super::{
-    PROBE_REACH, ROOT_MARGIN, RUIN_RADIUS, SITE_SPACING, ecology::Cave,
-    erosion::Region, field::hash, palette::Palette, profile::Cover,
-    surface::Surface, trees::Woodland,
+    PROBE_REACH, ROOT_MARGIN, RUIN_RADIUS, SITE_SPACING, column::Column,
+    ecology::MIN_CAVE_ROOF_DEPTH, erosion::Region, field::hash,
+    palette::Palette, profile::Cover, surface::Surface, trees::Woodland,
 };
-use crate::{Biome, TerrainSurface, WaterBody, WorldgenConfig};
+use crate::{Biome, RuinKind, TerrainSurface, WaterBody, WorldgenConfig};
 use glam::I64Vec2;
-use layout::{Clearance, Layout};
+use layout::{Cell, Clearance, Layout};
+use std::collections::BTreeMap;
 use typed_builder::TypedBuilder;
 use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos};
@@ -17,8 +18,14 @@ const GRID: i64 = 64;
 const SEPARATION: i64 = 28;
 const RAY: i64 = 9;
 const MAX_SHIFT: i64 = RAY - 3;
-const MARGIN: i64 = MAX_SHIFT + RUIN_RADIUS;
-const HEIGHT: usize = 3;
+// Only a bridgehead can move off its raw anchor. A larger land plan never shifts.
+const BRIDGE_RADIUS: i64 = 2;
+const MARGIN: i64 = MAX_SHIFT + BRIDGE_RADIUS;
+const HEIGHT: usize = 7;
+// Slicing carves strictly below the roof. Even the deepest footing stays intact.
+const FOUNDATION_DEPTH: i32 = 2;
+const _: () = assert!(MIN_CAVE_ROOF_DEPTH >= FOUNDATION_DEPTH);
+const MAX_WRITES: usize = 128;
 const AREA: usize = ((2 * RUIN_RADIUS + 1) * (2 * RUIN_RADIUS + 1)) as usize;
 const FACINGS: [I64Vec2; 4] =
     [I64Vec2::Y, I64Vec2::X, I64Vec2::NEG_Y, I64Vec2::NEG_X];
@@ -28,15 +35,22 @@ const FACINGS: [I64Vec2; 4] =
 const _: () =
     assert!(MARGIN + MAX_SHIFT + 4 + SITE_SPACING <= PROBE_REACH as i64);
 const _: () = assert!(Chunk::SIZE as i64 + 2 * MARGIN < GRID);
+const _: () = assert!(RUIN_RADIUS <= MARGIN);
 const _: () =
     assert!(SEPARATION - 2 * MAX_SHIFT > 2 * RUIN_RADIUS && SEPARATION < GRID);
 
 /// Pre-resolved states live as long as the terrain palette.
 #[derive(TypedBuilder)]
 pub(super) struct Ruins {
-    cottage: Layout,
-    bridgehead: Layout,
+    layouts: BTreeMap<RuinKind, Layout>,
     cobble: BlockId,
+    // Separate the wall palette from fallen stones and level deck footings.
+    mossy: BlockId,
+    bricks: BlockId,
+    planks: BlockId,
+    stump: BlockId,
+    beam: [BlockId; 2],
+    plants: [BlockId; 2],
     clearance: Box<[Clearance]>,
 }
 
@@ -52,19 +66,24 @@ pub(super) struct Write {
 // A full tile may retain four sites, so keep the cache cost independent of pointer width.
 const _: () = assert!(size_of::<Write>() == 8);
 
-/// Local X is clockwise from the forward axis in the XZ plane.
-#[derive(Clone, Copy)]
+/// Choose the collapsed flank once per site, keeping the entrance on the forward axis.
+#[derive(Clone, Copy, TypedBuilder)]
 struct Plot<'a> {
     center: I64Vec2,
     front: I64Vec2,
+    right: I64Vec2,
     layout: &'a Layout,
 }
 
-/// Heights include empty parts of the plot, but only occupied stacks get footings.
+/// The deck follows the uphill edge, while ruined walls start at the downhill edge.
+#[derive(TypedBuilder)]
 struct Site<'a> {
     plot: Plot<'a>,
     base: i32,
+    floor: i32,
     ground: [i32; AREA],
+    // A blocked landing still wins selection. Apply the veto only after choosing a site.
+    scatter_blocked: bool,
 }
 
 /// Probe through one regional solve only, including all off-tile columns.
@@ -74,6 +93,9 @@ pub(super) struct Survey<'a> {
     region: &'a Region,
     ids: &'a Palette,
     plans: &'a Ruins,
+    // Borrow the unmodified tile only for this survey. No neighbor loads or retained copies.
+    origin: I64Vec2,
+    columns: &'a [Column],
 }
 
 impl TerrainSurface {
@@ -105,48 +127,32 @@ impl TerrainSurface {
     }
 }
 
-impl Plot<'_> {
-    /// Rotate local offsets in integer space, including across signed world seams.
-    fn point(self, offset: I64Vec2) -> I64Vec2 {
-        let right = I64Vec2::new(self.front.y, -self.front.x);
-        self.center + right * offset.x + self.front * offset.y
+impl RuinKind {
+    /// Keep woodland cottages and open stone circles away from the opposite side of an ecotone.
+    fn fits(self, biome: Biome) -> bool {
+        let woods = matches!(biome, Biome::Forest | Biome::MixedForest);
+        let grass = matches!(
+            biome,
+            Biome::Plains | Biome::Meadow | Biome::AlpineMeadow
+        );
+        match self {
+            Self::Cottage => woods,
+            Self::StandingStones
+            | Self::Enclosure
+            | Self::Longhouse
+            | Self::Well
+            | Self::Gateway => grass,
+            Self::Bridgehead => true,
+            Self::Terrace | Self::Watchtower | Self::Chimney => grass || woods,
+        }
     }
 }
 
-impl Site<'_> {
-    /// Emit only owned occupied columns. Never clear holes or level the surrounding land.
-    fn emit(&self, origin: I64Vec2, cobble: BlockId, writes: &mut Vec<Write>) {
-        let axis = usize::from(self.plot.front.x != 0);
-        for (stack, &ground) in self.plot.layout.stacks.iter().zip(&self.ground)
-        {
-            let local = self.plot.point(stack.offset) - origin;
-            if local.min_element() < 0
-                || local.max_element() >= i64::from(Chunk::SIZE)
-            {
-                continue;
-            }
-            let column =
-                u16::try_from(local.x + local.y * i64::from(Chunk::SIZE))
-                    .expect("clipped tile column fits u16");
-            for (dy, states) in stack.layers.iter().enumerate() {
-                let state = states.get(axis).copied().expect("two beam axes");
-                if state == BlockId::AIR {
-                    break;
-                }
-                if dy == 0 && ground + 1 < self.base {
-                    writes.push(Write {
-                        y: ground + 1,
-                        column,
-                        state: cobble,
-                    });
-                }
-                writes.push(Write {
-                    y: self.base + dy as i32,
-                    column,
-                    state,
-                });
-            }
-        }
+impl Plot<'_> {
+    /// Rotate local offsets in integer space, including across signed world seams.
+    fn point(self, offset: I64Vec2) -> I64Vec2 {
+        // Reuse the same signed basis for terrain probes, clearance and clipped output.
+        self.center + self.right * offset.x + self.front * offset.y
     }
 }
 
@@ -156,6 +162,8 @@ impl<'a> Survey<'a> {
         config: &'a WorldgenConfig,
         region: &'a Region,
         ids: &'a Palette,
+        origin: I64Vec2,
+        columns: &'a [Column],
     ) -> Option<Self> {
         Some(
             Self::builder()
@@ -163,7 +171,28 @@ impl<'a> Survey<'a> {
                 .region(region)
                 .ids(ids)
                 .plans(ids.ruins.as_ref()?)
+                .origin(origin)
+                .columns(columns)
                 .build(),
+        )
+    }
+
+    /// Reuse only exact world positions within this tile, never wrap a neighbor into it.
+    fn cached(&self, point: I64Vec2) -> Option<&Column> {
+        let local = point - self.origin;
+        let side = i64::from(Chunk::SIZE);
+        if local.min_element() < 0 || local.max_element() >= side {
+            return None;
+        }
+        self.columns
+            .get((local.x + side * local.y).cast_unsigned() as usize)
+    }
+
+    /// Water rays and terrace gradients only need the bare ground and water levels.
+    fn terrain(&self, point: I64Vec2) -> TerrainSurface {
+        self.cached(point).map_or_else(
+            || self.region.sample(self.config, point).0,
+            |column| column.surface.terrain,
         )
     }
 
@@ -197,9 +226,8 @@ impl<'a> Survey<'a> {
     /// Stop at the first water on this ray. The front must face at least two
     /// exposed river columns and a second row of water, with no waterfall.
     fn bank(&self, anchor: I64Vec2, front: I64Vec2) -> Option<(I64Vec2, i32)> {
-        let sample = |p| self.region.sample(self.config, p).0;
         let (distance, water) = (1..=RAY)
-            .map(|d| (d, sample(anchor + d * front)))
+            .map(|d| (d, self.terrain(anchor + d * front)))
             .find(|(_, surface)| surface.water.is_some())?;
         if distance < 3 {
             return None;
@@ -207,26 +235,38 @@ impl<'a> Survey<'a> {
         let edge = anchor + distance * front;
         let right = I64Vec2::new(front.y, -front.x);
         let level = water.landing_level(
-            sample(edge + front),
-            [sample(edge - right), sample(edge + right)],
+            self.terrain(edge + front),
+            [self.terrain(edge - right), self.terrain(edge + right)],
         )?;
         Some((edge - 3 * front, level))
     }
 
-    /// Tunnels carve the open interval between floor and roof. Require full
-    /// ground and both underlying cells even for custom soil materials.
-    fn supported(&self, surface: Surface, caves: [Option<Cave>; 3]) -> bool {
+    /// Check the actual substrate at every support depth, including custom soil materials.
+    fn supported(&self, surface: Surface) -> bool {
         let ground = surface.terrain.ground;
-        let bottom = ground - 2;
-        !caves
-            .iter()
-            .flatten()
-            .any(|c| c.roof > bottom && c.floor < ground)
-            && (bottom..=ground).all(|y| {
-                let id = surface.substrate(y, self.ids, self.config.dirt_depth);
-                self.plans.clearance.get(usize::from(id.0))
-                    == Some(&Clearance::Support)
-            })
+        // The roof bound above makes an off-tile cave and ore pass unnecessary.
+        (ground - FOUNDATION_DEPTH..=ground).all(|y| {
+            let id = surface.substrate(y, self.ids, self.config.dirt_depth);
+            self.plans.clearance.get(usize::from(id.0))
+                == Some(&Clearance::Support)
+        })
+    }
+
+    /// Mirror the plan across the approach without changing its anchor or river probes.
+    fn plot(
+        &self,
+        center: I64Vec2,
+        front: I64Vec2,
+        layout: &'a Layout,
+    ) -> Plot<'a> {
+        let right = I64Vec2::new(front.y, -front.x);
+        let mirror = hash(self.config.seed, center, 707).is_multiple_of(3);
+        Plot::builder()
+            .center(center)
+            .front(front)
+            .right(if mirror { -right } else { right })
+            .layout(layout)
+            .build()
     }
 
     /// Reject unsupported terrain over the full square, not just the occupied cells.
@@ -238,23 +278,32 @@ impl<'a> Survey<'a> {
         let mut ground = [0; AREA];
         let mut low = i32::MAX;
         let mut high = i32::MIN;
-        let mut forest = 0;
+        let kind = plot.layout.kind;
+        let mut habitat = 0;
+        let mut scatter_blocked = false;
+        // A terrace follows the fall line. All other buildings need nearly level ground.
+        let grade = if kind == RuinKind::Terrace { 3 } else { 1 };
         for (stack, height) in plot.layout.stacks.iter().zip(&mut ground) {
             let p = plot.point(stack.offset);
-            let surface = self.region.surface(self.config, p);
-            let wooded =
-                matches!(surface.biome, Biome::Forest | Biome::MixedForest);
-            forest += usize::from(wooded);
+            // A large plan may reuse all 121 surface samples. The off-tile
+            // fallback uses the same region, so the first requesting chunk cannot bias it.
+            let cached = self.cached(p);
+            let surface = cached.map_or_else(
+                || self.region.surface(self.config, p),
+                |column| column.surface,
+            );
+            let suitable = kind.fits(surface.biome);
+            habitat += usize::from(suitable);
             *height = surface.terrain.ground;
             low = low.min(*height);
             high = high.max(*height);
             if surface.terrain.water.is_some()
                 || !(matches!(surface.cover, Cover::Meadow | Cover::Mud)
                     || river.is_some() && surface.cover == Cover::Sand)
-                || (river.is_none() && p == plot.center && !wooded)
-                || high - low > 1
-                || low - 2 < ChunkPos::MIN_Y * Chunk::SIZE
-                || high + HEIGHT as i32 >= ChunkPos::MAX_Y * Chunk::SIZE
+                || (p == plot.center && !suitable)
+                || high - low > grade
+                || low - FOUNDATION_DEPTH < ChunkPos::MIN_Y * Chunk::SIZE
+                || high + plot.layout.height >= ChunkPos::MAX_Y * Chunk::SIZE
             {
                 return None;
             }
@@ -264,19 +313,111 @@ impl<'a> Survey<'a> {
             {
                 return None;
             }
-            if !self.supported(surface, surface.caves(self.config, p, self.ids))
-            {
+            if !self.supported(surface) {
                 return None;
             }
+            // Reuse this surface after the cheap rejection checks. Empty stacks and
+            // optional plants never veto a site, and one obstruction is conclusive.
+            if !scatter_blocked
+                && !matches!(stack.layers[0], Cell::Empty | Cell::Plant)
+            {
+                let feature = cached.map_or_else(
+                    || surface.scatter(self.config, p, self.ids),
+                    |column| column.feature,
+                );
+                scatter_blocked =
+                    self.plans.clearance.get(usize::from(feature.0))
+                        != Some(&Clearance::Replaceable);
+            }
         }
-        (river.is_some() || forest > AREA / 2).then_some(Site {
-            plot,
-            base: high + 1,
-            ground,
+        // Keep both grades so exposed wall courses can disappear into the slope
+        // without replacing any intact soil or raising the rubble on pedestals.
+        (habitat > plot.layout.stacks.len() / 2).then(|| {
+            Site::builder()
+                .plot(plot)
+                .base(high + 1)
+                .floor(low + 1)
+                .ground(ground)
+                .scatter_blocked(scatter_blocked)
+                .build()
         })
     }
 
-    /// Pick a single site before looking at tile ownership, scatter or tree cover.
+    /// Orient the retaining wall across the steepest descent, with seeded ties.
+    fn downhill(
+        &self,
+        anchor: I64Vec2,
+        fronts: [I64Vec2; 4],
+    ) -> Option<I64Vec2> {
+        let radius = RuinKind::Terrace.shape().1;
+        let ground = |f| self.terrain(anchor + radius * f).ground;
+        let [a, b, c, d] = fronts.map(ground);
+        let mut drop = 1;
+        let mut result = None;
+        for (front, difference) in
+            fronts.into_iter().zip([c - a, d - b, a - c, b - d])
+        {
+            if difference > drop {
+                drop = difference;
+                result = Some(front);
+            }
+        }
+        result
+    }
+
+    /// Choose once from the local habitat. A failed foundation or blocked crown never rerolls.
+    fn inland(
+        &self,
+        anchor: I64Vec2,
+        fronts: [I64Vec2; 4],
+        biome: Biome,
+    ) -> Option<Plot<'a>> {
+        use RuinKind::*;
+        let layouts = &self.plans.layouts;
+        if !Terrace.fits(biome) {
+            return None;
+        }
+        // Open ground lacks the tree veto that spaces woodland sites. Thin it independently
+        // of the layout draw, and reserve only half those opportunities for hillside stairs.
+        let density = hash(self.config.seed, anchor, 715);
+        if !Cottage.fits(biome) && !density.is_multiple_of(3) {
+            return None;
+        }
+        if density.is_multiple_of(6)
+            && let Some(layout) = layouts.get(&Terrace)
+            && let Some(front) = self.downhill(anchor, fronts)
+        {
+            return Some(self.plot(anchor, front, layout));
+        }
+        // Forest clearings keep a higher share of cottages. Open meadows have room for
+        // longer buildings, livestock enclosures and the complete ring of standing stones.
+        let draw = hash(self.config.seed, anchor, 710);
+        let kind = if Cottage.fits(biome) {
+            match draw % 4 {
+                0 => Chimney,
+                1 => Watchtower,
+                _ => Cottage,
+            }
+        } else {
+            match draw % 8 {
+                0 | 1 => Longhouse,
+                2 => Enclosure,
+                3 => Well,
+                4 => Gateway,
+                5 => StandingStones,
+                6 => Watchtower,
+                _ => Chimney,
+            }
+        };
+        // Preserve woodland generation for custom packs with just the original two plans.
+        let layout = layouts.get(&kind).or_else(|| layouts.get(&Cottage))?;
+        layout
+            .kind
+            .fits(biome)
+            .then(|| self.plot(anchor, fronts[0], layout))
+    }
+
+    /// Pick a single site before applying tile ownership, scatter or tree vetoes.
     fn choose(&self, cell: I64Vec2, anchor: I64Vec2) -> Option<Site<'a>> {
         // Keep every water probe in bounds. The selected site also needs a complete root halo.
         let edge = MAX_SHIFT + 4;
@@ -285,7 +426,10 @@ impl<'a> Survey<'a> {
         {
             return None;
         }
-        let surface = self.region.surface(self.config, anchor);
+        let surface = self.cached(anchor).map_or_else(
+            || self.region.surface(self.config, anchor),
+            |column| column.surface,
+        );
         if surface.terrain.water.is_some() {
             return None;
         }
@@ -295,11 +439,12 @@ impl<'a> Survey<'a> {
             for front in fronts {
                 if let Some((center, level)) = self.bank(anchor, front)
                     && let Some(site) = self.foundation(
-                        Plot {
+                        // The signed basis keeps the landing on the same river cell.
+                        self.plot(
                             center,
                             front,
-                            layout: &self.plans.bridgehead,
-                        },
+                            self.plans.layouts.get(&RuinKind::Bridgehead)?,
+                        ),
                         Some(level),
                     )
                 {
@@ -307,17 +452,7 @@ impl<'a> Survey<'a> {
                 }
             }
         }
-        if !matches!(surface.biome, Biome::Forest | Biome::MixedForest) {
-            return None;
-        }
-        self.foundation(
-            Plot {
-                center: anchor,
-                front: fronts[0],
-                layout: &self.plans.cottage,
-            },
-            None,
-        )
+        self.foundation(self.inland(anchor, fronts, surface.biome)?, None)
     }
 
     /// A single blocked stack vetoes the whole plan, even across a tile or region seam.
@@ -325,22 +460,11 @@ impl<'a> Survey<'a> {
         let plot = site.plot;
         let radius = plot.layout.radius;
         let edge = radius + ROOT_MARGIN;
-        if plot.center.min_element() < i64::from(i32::MIN) + edge
+        if site.scatter_blocked
+            || plot.center.min_element() < i64::from(i32::MIN) + edge
             || plot.center.max_element() > i64::from(i32::MAX) - edge
         {
             return false;
-        }
-        for stack in &plot.layout.stacks {
-            if stack.layers[0][0] != BlockId::AIR {
-                let p = plot.point(stack.offset);
-                let surface = self.region.surface(self.config, p);
-                let id = surface.scatter(self.config, p, self.ids);
-                if self.plans.clearance.get(usize::from(id.0))
-                    != Some(&Clearance::Replaceable)
-                {
-                    return false;
-                }
-            }
         }
         let woods = Woodland {
             config: self.config,
@@ -349,14 +473,121 @@ impl<'a> Survey<'a> {
         };
         !woods.obstructs(
             (2 * radius + 1) as i32,
-            site.base - 1,
-            site.base + HEIGHT as i32 - 1,
+            // A terrace can expose masonry three courses below its uphill edge.
+            (site.base - 1).min(site.floor),
+            site.base + plot.layout.height - 1,
         )
+    }
+
+    /// Grow only on empty dry soil, leaving the original scatter and sand intact.
+    fn plant(&self, point: I64Vec2) -> BlockId {
+        if self.config.blocks.flora.is_none() {
+            return BlockId::AIR;
+        }
+        // Owned columns already carry their scatter. Uncached surveys use the same rule.
+        let (cover, scatter) = self.cached(point).map_or_else(
+            || {
+                let surface = self.region.surface(self.config, point);
+                (surface.cover, surface.scatter(self.config, point, self.ids))
+            },
+            |column| (column.surface.cover, column.feature),
+        );
+        if !matches!(cover, Cover::Meadow | Cover::Mud)
+            || scatter != BlockId::AIR
+        {
+            return BlockId::AIR;
+        }
+        let [grass, fern] = self.plans.plants;
+        if hash(self.config.seed, point, 709).is_multiple_of(3) {
+            grass
+        } else {
+            fern
+        }
+    }
+
+    /// Materialize only the owned stacks, using absolute coordinates for every draw.
+    fn emit(&self, site: &Site<'_>, origin: I64Vec2, writes: &mut Vec<Write>) {
+        let plot = site.plot;
+        let materials = self.plans;
+        let [along_z, along_x] = materials.beam;
+        // Mirroring the bank leaves the beam's longitudinal axis unchanged.
+        let beam = if plot.front.x == 0 { along_z } else { along_x };
+        for (stack, &ground) in plot.layout.stacks.iter().zip(&site.ground) {
+            let point = plot.point(stack.offset);
+            let local = point - origin;
+            if local.min_element() < 0
+                || local.max_element() >= i64::from(Chunk::SIZE)
+            {
+                continue;
+            }
+            let column =
+                u16::try_from(local.x + local.y * i64::from(Chunk::SIZE))
+                    .expect("clipped tile column fits u16");
+            // Piers and lintels share one datum even when they cross a tile seam.
+            // Only the bridge deck stays raised. Loose floorboards lie on the ground.
+            let bottom = match stack.layers[0] {
+                Cell::Empty => continue,
+                Cell::Wall | Cell::Vine | Cell::Opening => site.floor,
+                Cell::Deck => site.base,
+                _ => ground + 1,
+            };
+            if bottom > ground + 1 {
+                writes.push(Write {
+                    y: ground + 1,
+                    column,
+                    state: materials.cobble,
+                });
+            }
+            // Weather and rubble share a world position, with independent draw channels.
+            let draw = |channel| hash(self.config.seed, point, channel);
+            for (dy, cell) in stack.layers.into_iter().enumerate() {
+                let y = bottom + dy as i32;
+                if y <= ground {
+                    continue;
+                }
+                let state = match cell {
+                    Cell::Empty => break,
+                    // Leave the open arch intact even if the plan crosses a vertical cut.
+                    Cell::Opening => continue,
+                    // Shade follows world north (-Z), independent of the mirrored plan.
+                    Cell::Wall => stack.wall(
+                        materials,
+                        dy,
+                        y == ground + 1,
+                        point.y < plot.center.y,
+                        draw,
+                    ),
+                    // Only terminal stones can crumble. A missing one leaves real air or grass.
+                    Cell::Rubble if draw(708).is_multiple_of(3) => break,
+                    Cell::Rubble | Cell::Cobble => materials.cobble,
+                    Cell::Plant => self.plant(point),
+                    // Only a lone exposed vine can use the non-chain ceiling sprite.
+                    Cell::Vine
+                        if stack.layers.get(dy + 1) != Some(&Cell::Vine)
+                            && (y == ground + 1
+                                || stack.layers.get(dy.saturating_sub(1))
+                                    != Some(&Cell::Vine))
+                            && self.ids.ensnaring_vines != BlockId::AIR =>
+                    {
+                        self.ids.ensnaring_vines
+                    },
+                    Cell::Vine => self.ids.liana,
+                    Cell::Plank | Cell::Deck => materials.planks,
+                    Cell::Stump => materials.stump,
+                    Cell::Beam => beam,
+                };
+                // Missing optional vegetation must not clear an existing cell.
+                if state != BlockId::AIR {
+                    writes.push(Write { y, column, state });
+                }
+            }
+        }
     }
 
     /// At most four raw anchors can reach one tile. Resolve once, then retain
     /// the sparse writes in storage order for independent vertical slices.
-    pub(super) fn writes(&self, origin: I64Vec2) -> Box<[Write]> {
+    pub(super) fn writes(&self) -> Box<[Write]> {
+        let origin = self.origin;
         let mut writes = Vec::new();
         let end = origin + I64Vec2::splat(i64::from(Chunk::SIZE - 1));
         let grid = I64Vec2::splat(GRID);
@@ -374,7 +605,8 @@ impl<'a> Survey<'a> {
                     && distance(site.plot.center) <= site.plot.layout.radius
                     && self.clear(&site)
                 {
-                    site.emit(origin, self.plans.cobble, &mut writes);
+                    // Clip after resolving the full footprint so every slice shares the same ruin.
+                    self.emit(&site, origin, &mut writes);
                 }
             }
         }

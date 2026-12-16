@@ -34,8 +34,9 @@ const TREE_REACH: i32 = 36;
 const TREE_HEADROOM: i32 = 96;
 const SITE_SPACING: i64 = 8;
 // A site can just touch a tile and still inspect roots at its far edge.
-// Derive the solver's margin here to keep erosion independent of placement.
-const RUIN_RADIUS: i64 = 3;
+// The longhouse reaches five cells. A 54-cell halo still fits the same five
+// erosion rings, preserving the sampled surface outside all ruin footprints.
+const RUIN_RADIUS: i64 = 5;
 const ROOT_MARGIN: i64 = TREE_REACH as i64 + SITE_SPACING;
 const PROBE_REACH: usize = (2 * RUIN_RADIUS + ROOT_MARGIN) as usize;
 

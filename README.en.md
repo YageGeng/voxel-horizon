@@ -6,7 +6,7 @@ Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Be
 
 This guide covers version `0.1.0` as of 2026-12-15. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
-**Start a new world for terrain revision 11.** Keep revision 10 saves with their matching older build.
+**Start a new world for terrain revision 12.** Keep saves from revision 11 and earlier with their matching older build.
 
 ## In-game screenshots
 
@@ -30,7 +30,7 @@ All screenshots below were captured by the repository's own examples with the fi
 ## What you can play today
 
 - **An infinite, on-demand world**: terrain is cached in 512×512-block regions and rebuilt independently from the seed. Coarse and fine erosion, drainage, depression filling and river carving produce valleys, lakes, waterfalls and coasts. There are 24 biomes (plains, forest, desert, snowy, rainforest, savanna, wetland, ocean, coral reef, alpine, glacier and more); temperature, humidity, slope and lithology shape the surface, vegetation and ores.
-- **Dismantlable ruins** appear as cottage foundations in forests and mixed forests, and broken bridgeheads on dry riverbanks. Reuse the walls or take the cobblestone, stone slabs, oak planks and logs. Stone still requires a suitable tool. Ruins contain no containers or bonus loot. Removed blocks stay gone when you return.
+- **Ten kinds of ruins** dot the landscape. Look for partly buried cottages in the woods and broken bridgeheads on dry riverbanks. Plains and meadows hold roofless longhouses, broken livestock enclosures, dry wells, freestanding stone arches and rings of standing stones. Watchtower ruins and lone chimneys appear in both woodland and grassland, with stepped retaining walls on slopes. Build on the remains or salvage cobblestone, mossy cobblestone, weathered stone bricks, oak planks and logs. Stone requires a suitable tool. There are no containers or bonus loot. Removed blocks stay gone when you return.
 - **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
 - **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
@@ -226,7 +226,7 @@ VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- 
 
 The [terrain baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Each survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts logs, rock and ores in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint. Nearest distances use three-dimensional Manhattan distance within the sample. Each digest records the full names of block states and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves the digest unchanged. To investigate drift, run the printed replay command and review the terrain revision and generated cells before updating the affected record.
 
-The [ruin tests](crates/voxel-worldgen/src/regional/ruins/tests.rs) cover placement and seams separately. Run `cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
+The [ruin tests](crates/voxel-worldgen/src/regional/ruins/tests.rs) cover placement, support and seams across all ten layouts. The [specification](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md) lists replay coordinates and counts by layout. Run `cargo test --locked --release -p voxel-worldgen --lib regional::ruins -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
 
 ### Other focused checks and benchmarks
 
@@ -275,10 +275,12 @@ These version numbers are taken from the code constants and document this snapsh
 | Item | Current value | Defined in | On mismatch |
 |---|---:|---|---|
 | Save format `Level::VERSION` | 5 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
-| Terrain rules `TERRAIN_REVISION` | 11 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
+| Terrain rules `TERRAIN_REVISION` | 12 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
 | Network protocol `PROTOCOL_VERSION` | 19 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-**Terrain revision 11 requires a new world. Save format 5 is unchanged.** Ruins are part of the seeded baseline. The game refuses revision 10 saves without rewriting them, even in unexplored regions. Keep the original files and use the matching old build. Never edit the revision number to bypass the check. Protocol 19 is unchanged, but the handshake now includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Both endpoints still need the update.
+**Terrain revision 12 requires a new world. Save format 5 is unchanged.** Terrain revision 12 ships the new ruin layouts, broken walls, rubble and vegetation. The game refuses older saves without rewriting them, even if you never visited a ruin. Keep the original files and use the matching old build. Never edit a version number to bypass the check.
+
+Protocol 19 is unchanged. Both endpoints still need the update. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`. The other eight layouts are optional.
 
 Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 

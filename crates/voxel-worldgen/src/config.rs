@@ -1,6 +1,14 @@
 //! Worldgen settings loaded from `data/<ns>/worldgen/settings.json`.
 
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error, MapAccess, Visitor},
+};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    fmt,
+    ops::{Deref, DerefMut},
+};
 use typed_builder::TypedBuilder;
 use voxel_block::ResourceLocation;
 
@@ -49,7 +57,7 @@ pub struct WorldgenConfig {
     pub cave_min_depth: i32,
     /// Density multiplier for the region’s climate-dependent tree candidates.
     pub tree_chance: f32,
-    /// Omit both sites together so minimal packs need no construction materials.
+    /// Omit all sites together so minimal packs need no construction materials.
     #[builder(default, setter(strip_option))]
     pub ruins: Option<RuinLayouts>,
     /// Exposed cave-floor ores, in descending priority when rules match the same cell.
@@ -61,14 +69,74 @@ pub struct WorldgenConfig {
     pub biome_colors: Option<crate::BiomePalette>,
 }
 
-/// Bottom-up plans use a closed alphabet, never arbitrary block or container IDs.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuinLayouts {
-    /// Seven rows per layer, with the doorway facing local +Z.
-    pub cottage: Vec<Vec<String>>,
-    /// Five rows per layer, with the broken deck facing the river.
-    pub bridgehead: Vec<Vec<String>>,
+/// Packs may add any of the new plans to the original cottage and bridgehead.
+/// Preserve ordered access while rejecting duplicate names at the JSON boundary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuinLayouts(BTreeMap<RuinKind, Vec<Vec<String>>>);
+
+impl Deref for RuinLayouts {
+    type Target = BTreeMap<RuinKind, Vec<Vec<String>>>;
+
+    /// Expose the ordered plans to the compiler without copying their rows.
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for RuinLayouts {
+    /// Keep programmatic edits keyed by the same closed set of layout names.
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for RuinLayouts {
+    /// Check each key before decoding its value so a later plan cannot hide an earlier one.
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct UniqueLayouts;
+
+        impl<'de> Visitor<'de> for UniqueLayouts {
+            type Value = RuinLayouts;
+
+            /// Describe the required object when a pack supplies another JSON type.
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of unique ruin layouts")
+            }
+
+            /// Let Serde validate the typed name, then insert each layout exactly once.
+            fn visit_map<M: MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut plans = RuinLayouts::default();
+                while let Some(kind) = map.next_key::<RuinKind>()? {
+                    let Entry::Vacant(entry) = plans.entry(kind) else {
+                        return Err(M::Error::duplicate_field(kind.shape().0));
+                    };
+                    entry.insert(map.next_value()?);
+                }
+                Ok(plans)
+            }
+        }
+
+        input.deserialize_map(UniqueLayouts)
+    }
+}
+
+/// Only these silhouettes have bounded placement rules and validated dimensions.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum RuinKind {
+    Cottage,
+    Bridgehead,
+    Watchtower,
+    Longhouse,
+    Enclosure,
+    Well,
+    Gateway,
+    StandingStones,
+    Terrace,
+    Chimney,
 }
 
 impl WorldgenConfig {

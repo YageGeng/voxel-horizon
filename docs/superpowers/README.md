@@ -1,6 +1,6 @@
 # superpowers 文档状态索引
 
-> 最后更新于 2026-12-15，加入可拆小遗址与地形修订 11。
+> 最后更新于 2026-12-15，更新地形修订 12 的十种遗址、选址和分布。
 >
 > 当前可运行行为以代码、测试和根 `README.md` / `README.en.md` 为准；本索引只说明 `docs/superpowers/` 中各文档的生命周期、取代关系和可信范围。
 
@@ -21,8 +21,8 @@
 - **时钟**：30 TPS，物理预测与权威更新共用同一 30 Hz 步长；一天 54,000 刻 / 1,800 秒。
 - **水声**：客户端按近处水流、水帘和落点播放空间环境声，复用现有流体、群系和水花数据。
 - **声音设置与材质反馈**　四项本机音量与独立静音开关。木、石、草土、雪各有脚步、落地、轻击、拆除和放置两套变体。采建成功声只跟随本人的确认结果。
-- **格式版本**　存档格式 `5`，地形修订 `11`，联机协议 `19`。修订 10 的世界拒绝打开，需新建世界。
-- **可拆小遗址**　林地屋基和河岸断桥头按种子重建。只有普通建材，没有容器、额外战利品和自动补齐。手工拆建随原有区块编辑保存。
+- **格式版本**　存档格式 `5`，地形修订 `12`，联机协议 `19`。修订 11 及更早的世界拒绝打开，需新建世界。
+- **可拆遗址**　默认包有林地屋基、断桥头、瞭望塔、长屋、围场、枯井、石拱门、环形列石、石阶挡墙和孤烟囱十种布局。桥头只在合格河岸出现，挡墙沿坡而建。使用普通建材和已有植被，没有容器、额外战利品或自动补齐。手工拆建随区块编辑保存。
 - **游戏界面**　右下显示本人的拾取数量。右上只显示本次连接已完整安装的近景地表、本人位置与朝向，不设路标。
 - **内容规模**：24 种群系、17 种树、89 条配方；默认玩法为木 → 石 → 铁。
 - **多人**：QUIC 权威服 + 进程内集成服，协议 19，只给实际拾取者发送入包回执。旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
@@ -103,12 +103,12 @@
 | `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。协议 19 和私有入包事件见 `specs/2026-12-15-pickup-receipts-design.md`。握手摘要的地形修订校验见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-11-ysm-community-compat-design.md` | 现行 | YSM 社区模型兼容。 |
 | `specs/2026-12-11-ysm-controllers-design.md` | 部分现行 | 控制器与声音事件顺序保留。脚步、落地在播放层与默认音效去重，见 `specs/2026-12-15-material-sounds-design.md`。模型声音属子项目 6。 |
-| `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干与树材采收见 `specs/2026-12-15-harvested-block-appearance-design.md`。近景镜像的展示范围见 `specs/2026-12-15-explored-minimap-design.md`。采样外沿、整址净空和地形修订 11 见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
+| `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干与树材采收见 `specs/2026-12-15-harvested-block-appearance-design.md`。近景镜像的展示范围见 `specs/2026-12-15-explored-minimap-design.md`。采样外沿、整址净空和地形修订 12 见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-14-distant-weather-design.md` | 部分现行 | 11×11 天气窗口实际使用协议 17，地标已占用 16。协议 18 新增的水下覆盖写入见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
-| `specs/2026-12-14-sharper-horizon-design.md` | 部分现行 | 远景与玩家地标差分仍有效。地形修订 11 与天然遗址排除规则见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
-| `specs/2026-12-14-tree-hangings-design.md` | 部分现行 | 挂饰选择与承托不变。修订 10 的版本基线和遗址避让范围由 `specs/2026-12-15-dismantlable-ruins-design.md` 接续。 |
+| `specs/2026-12-14-sharper-horizon-design.md` | 部分现行 | 远景与玩家地标差分仍有效。地形修订 12 与天然遗址排除规则见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
+| `specs/2026-12-14-tree-hangings-design.md` | 部分现行 | 挂饰选择与承托不变。地形修订 12 和遗址避让范围见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-14-water-surface-polish-design.md` | 部分现行 | 急流、水帘与落水点仍有效；环境声范围由 `specs/2026-12-15-water-audio-design.md` 扩展。 |
-| `specs/2026-12-15-dismantlable-ruins-design.md` | 现行 | 地形修订 11。可拆林地屋基和河岸断桥头，只生成普通建材。旧世界只读拒绝，握手摘要纳入地形修订号。 |
+| `specs/2026-12-15-dismantlable-ruins-design.md` | 现行 | 地形修订 12。十种布局按种子、群系、河岸和地势选址，足迹最大 11×11，最高 7 层。含八种子分布和跨区复验坐标。旧世界拒绝打开并保留原档，握手摘要包含地形修订号和布局。 |
 | `specs/2026-12-15-explored-minimap-design.md` | 现行 | 仅展示本次连接探索的地表与本人朝向。含完整列、增量重算、历史上限和退订规则。 |
 | `specs/2026-12-15-harvested-block-appearance-design.md` | 部分现行 | 第 2 节为旧版审计。按所在地染色、三种顶饰、17 种带皮木与树叶模型、代表株型与放置方向。第 6 节规定按可见模型选取、单独采收水草、标记物种回种及同格联机采收计时失效规则。协议 19 见 `specs/2026-12-15-pickup-receipts-design.md`，水下覆盖写入仍有效。地形版本与遗址用材见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
 | `specs/2026-12-15-material-sounds-design.md` | 现行 | 四类材质、五种动作、模型去重与本人的可靠采建回执。 |

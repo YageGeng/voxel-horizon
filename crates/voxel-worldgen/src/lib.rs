@@ -8,7 +8,7 @@ mod regional;
 mod terrain;
 
 pub use config::{
-    GeneratorVersion, OreConfig, RuinLayouts, Stratum, TreeBlocks,
+    GeneratorVersion, OreConfig, RuinKind, RuinLayouts, Stratum, TreeBlocks,
     WorldgenBlocks, WorldgenConfig,
 };
 pub use error::WorldgenError;
@@ -22,9 +22,9 @@ pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.
 /// Bump when the same seed and rules can produce different natural cells.
-/// Ruins change the baseline under sparse edits. Revision 10 worlds must
-/// stay with their original generator even though the save schema is unchanged.
-pub const TERRAIN_REVISION: u32 = 11;
+/// The expanded ruins, collapsed walls and buried courses ship together in revision 12.
+/// Keep revision 11 saves with their original generator and unchanged schema.
+pub const TERRAIN_REVISION: u32 = 12;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
