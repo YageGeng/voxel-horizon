@@ -44,11 +44,13 @@ jobs:
             test -z "$(git ls-files --others --exclude-standard -- assets)"
           done
       - name: Install Bevy build dependencies
+        # Bevy's text stack uses pkg-config to locate the Fontconfig headers and library.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ pkg-config libasound2-dev libudev-dev libwayland-dev \
+            g++ pkg-config libasound2-dev libfontconfig-dev libudev-dev libwayland-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+          pkg-config --modversion fontconfig
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

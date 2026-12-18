@@ -17,7 +17,10 @@ use bevy::{
     shape::{Aabb3d, IntersectsVolume},
 };
 use clip::{Cut, Panels, Patches, Planes};
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::{
+    borrow::Cow,
+    hash::{BuildHasher, Hash, Hasher},
+};
 use typed_builder::TypedBuilder;
 use voxel_world::DistantTile;
 
@@ -53,6 +56,17 @@ impl MeshStamp {
             digest: hash.finish(),
         })
     }
+
+    /// Verify a derived draw against its publication stamp before reusing it.
+    /// Once Bevy has taken the buffers, asset events invalidate the stamp instead.
+    fn matches(self, mesh: Option<&Mesh>) -> bool {
+        mesh.is_some_and(|mesh| {
+            matches!(
+                mesh.try_indices_option(),
+                Err(MeshAccessError::ExtractedToRenderWorld)
+            ) || Self::read(mesh) == Some(self)
+        })
+    }
 }
 
 /// Retain a resident tile's last GPU copy across a transient hide of its covering draws.
@@ -61,21 +75,8 @@ struct Suspended {
     mesh: Handle<Mesh>,
     external: Patches,
     joined: Patches,
-    #[builder(default)]
-    stamp: Option<MeshStamp>,
-}
-
-impl Suspended {
-    /// Verify the cached derived mesh was neither replaced with CPU geometry nor altered in place.
-    fn matches(&self, meshes: &Assets<Mesh>) -> bool {
-        let Some(mesh) = meshes.get(&self.mesh) else {
-            return false;
-        };
-        match mesh.try_indices_option() {
-            Err(MeshAccessError::ExtractedToRenderWorld) => true,
-            _ => self.stamp.is_some() && MeshStamp::read(mesh) == self.stamp,
-        }
-    }
+    // Only a verified upload can enter the suspended cache.
+    stamp: MeshStamp,
 }
 
 /// Only an unchanged worker result can replay a tile or use the painted panel index.
@@ -359,23 +360,23 @@ impl Sources<'_, '_> {
             // Revalidate coverage, split-only neighbors and the derived asset itself.
             old.external == batch.external
                 && old.joined == batch.joined
-                && old.matches(&self.meshes)
+                && old.stamp.matches(self.meshes.get(&old.mesh))
         }) {
-            batch.displayed_stamp = saved.stamp;
+            batch.displayed_stamp = Some(saved.stamp);
             saved.mesh
         } else {
             // An absent index buffer is distinct from a render-only tile's extracted data.
             let source = self.geometry(entity, batch.source.id()).and_then(
                 |(mesh, _)| match mesh.try_indices_option() {
                     Ok(Some(indices)) if indices.len() >= 3 => {
-                        Some(batch.copy_source(mesh))
+                        Some(Cow::Borrowed(mesh))
                     },
                     Err(MeshAccessError::ExtractedToRenderWorld)
                         if batch.kind == SourceKind::Natural =>
                     {
                         let tile =
                             self.canopies.get(entity).ok()?.0.as_ref()?;
-                        Some(tile.shape.restore())
+                        Some(Cow::Owned(tile.shape.restore()))
                     },
                     _ => None,
                 },
@@ -383,9 +384,13 @@ impl Sources<'_, '_> {
             match source {
                 Some(mesh) => {
                     // Added would normally arrive a frame late because sync follows the
-                    // asset flush. Record the trusted digest before insertion and publish now.
+                    // asset flush. Only natural tiles reuse derived uploads. Hashing a
+                    // temporary landmark copy would read every vertex a second time.
                     let clipped = batch.clipped(mesh);
-                    batch.displayed_stamp = MeshStamp::read(&clipped);
+                    batch.displayed_stamp = match batch.kind {
+                        SourceKind::Natural => MeshStamp::read(&clipped),
+                        _ => None,
+                    };
                     let handle = self.meshes.add(clipped);
                     let id = handle.id();
                     self.published.insert(id);
@@ -484,16 +489,17 @@ impl ProxyBatches {
                     let (_, draw, ..) =
                         scene.draws.get(entity).expect("resident tile");
                     // An upload replaced on any prior frame has lost its trusted digest.
-                    if batch.displayed_stamp.is_some() {
-                        let candidate = Suspended::builder()
-                            .mesh(draw.0.clone())
-                            .external(std::mem::take(&mut batch.external))
-                            .joined(std::mem::take(&mut batch.joined))
-                            .stamp(batch.displayed_stamp.take())
-                            .build();
-                        if candidate.matches(&scene.meshes) {
-                            batch.suspended = Some(candidate);
-                        }
+                    if let Some(stamp) = batch.displayed_stamp.take()
+                        && stamp.matches(scene.meshes.get(draw.id()))
+                    {
+                        batch.suspended = Some(
+                            Suspended::builder()
+                                .mesh(draw.0.clone())
+                                .external(std::mem::take(&mut batch.external))
+                                .joined(std::mem::take(&mut batch.joined))
+                                .stamp(stamp)
+                                .build(),
+                        );
                     }
                 }
                 dirty.insert(entity);
@@ -564,7 +570,7 @@ impl ProxyBatches {
                     let id = saved.mesh.id();
                     modified.contains(&id)
                         || added_assets.contains(&id)
-                        || !saved.matches(&scene.meshes)
+                        || !saved.stamp.matches(scene.meshes.get(id))
                 }) {
                     batch.suspended = None;
                 }
@@ -1733,6 +1739,24 @@ mod tests {
             .unwrap()
             .take_gpu_data()
             .unwrap();
+        // A new wall revision with the same footprint must not rebuild or re-upload
+        // the entire forest. Only its own material changed.
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        let mut repaint = meshes.get(&wall).unwrap().clone();
+        repaint.insert_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            vec![Vec3::ONE.extend(mesh::TEXTURED_WALL + 106.).to_array(); 3],
+        );
+        let replacement = meshes.add(repaint);
+        app.world_mut()
+            .entity_mut(landmark)
+            .insert(Mesh3d(replacement));
+        app.update();
+        assert_eq!(
+            app.world().get::<Mesh3d>(landscape).unwrap().id(),
+            displayed,
+            "unchanged crown coverage discarded its GPU mesh"
+        );
         for (visibility, expected) in [
             (Visibility::Hidden, original.id()),
             (Visibility::Inherited, displayed),

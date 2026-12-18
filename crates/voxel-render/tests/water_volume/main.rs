@@ -20,6 +20,7 @@ mod scale;
 mod shafts;
 mod sky_light;
 mod soft_shadows;
+mod switching;
 mod throughput;
 
 use std::sync::mpsc;
@@ -375,6 +376,27 @@ impl Scene {
         settings: WgpuSettings,
         build: impl FnOnce(&World) -> (TextureArray, u32),
     ) -> Self {
+        // Most fixtures measure a settled image. Keep the live-switch test on
+        // the game's asynchronous renderer without changing other readbacks.
+        Self::with_renderer(
+            cameras,
+            extent,
+            RenderPlugin {
+                render_creation: settings.into(),
+                synchronous_pipeline_compilation: true,
+                ..default()
+            },
+            build,
+        )
+    }
+
+    /// Build a windowless scene with the requested device and compilation mode.
+    fn with_renderer(
+        cameras: &[View],
+        extent: UVec2,
+        renderer: RenderPlugin,
+        build: impl FnOnce(&World) -> (TextureArray, u32),
+    ) -> Self {
         let mut app = App::new();
         // Bevy's tracing subscriber is process-wide, including when both ignored tests run together.
         static LOGGING: std::sync::Once = std::sync::Once::new();
@@ -396,12 +418,7 @@ impl Scene {
                     exit_condition: ExitCondition::DontExit,
                     ..default()
                 })
-                .set(RenderPlugin {
-                    // Paging tests can constrain the real device independently of the fixture split.
-                    render_creation: settings.into(),
-                    synchronous_pipeline_compilation: true,
-                    ..default()
-                })
+                .set(renderer)
                 .disable::<bevy::log::LogPlugin>()
                 .disable::<WinitPlugin>()
                 .disable::<PipelinedRenderingPlugin>(),

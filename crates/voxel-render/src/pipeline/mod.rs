@@ -6,6 +6,7 @@
 mod motion;
 mod scale;
 mod shafts;
+mod switch;
 
 use bevy::camera::CameraUpdateSystems;
 use bevy::camera::Viewport;
@@ -81,6 +82,14 @@ impl Plugin for ShaderPipelinePlugin {
                 .before(CameraUpdateSystems)
                 .before(UiSystems::Prepare),
         );
+        // Synchronous renderers already have pipelines ready before their first draw.
+        if app
+            .get_added_plugins::<bevy::render::RenderPlugin>()
+            .iter()
+            .any(|plugin| !plugin.synchronous_pipeline_compilation)
+        {
+            switch::ViewSwitch::register(app);
+        }
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

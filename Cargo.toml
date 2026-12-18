@@ -107,6 +107,8 @@ wgsl-parse = { version = "0.6.0", features = ["wesl"] }
 # Seeds the night sky's star layout; already in Bevy's dependency tree.
 fastrand = "2"
 glam = "=0.33"
+# Preserve Bevy's packed terrain colors when interpolating new seam vertices.
+half = "2"
 noise = "0.9"
 
 # Networking

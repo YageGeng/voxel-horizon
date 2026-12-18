@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Bevy 0.20. Its world is generated on demand with no fixed map border: players can gather, craft, build, store and smelt, either solo, opened to a LAN, or on a dedicated server where everyone edits the same world.
 
-This guide covers version `0.1.0` as of 2026-12-16. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
+This guide covers version `0.1.0` as of 2026-12-18. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
 **Save format 7 and terrain revision 13 require a new world.** The network protocol remains at 20. Update the client and server together. Keep older saves with their matching build.
 
@@ -184,6 +184,8 @@ An animal stays in the save after you feed it or lead it at least eight blocks f
 Unexplored areas stay blank until their full near-terrain data arrives. Previously explored areas outside the loaded range appear dimmed and hatched. History is bounded and clears when you leave or reconnect. Menus and the `F4` free camera hide both overlays while pickup notices continue to expire.
 
 `Esc` opens settings for language, font, field of view, frame cap, VSync, render distance (4–16 chunks), shader presets/custom options, player model, and **Open to LAN** in an integrated single-player world.
+
+The first time you switch 4× MSAA, TAA, or HDR, the game prepares the new rendering pipelines in the background. You can keep moving and looking around with the previous settings until the new ones are ready. If you change your selection again, the latest choice takes effect.
 
 Under **Settings → Audio → Adjust…**, change master volume, ambience, sound effects and music in 1% steps. Changes take effect immediately. Lower ambience to soften wind, rain, thunder and running water while keeping footsteps and mining audible. **Mute all** keeps the four levels and lets loops continue silently. The `[game.audio]` section of the local `settings.toml` applies to every world. The music slider controls an existing track. Entering a world does not start one automatically.
 

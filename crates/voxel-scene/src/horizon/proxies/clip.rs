@@ -9,13 +9,14 @@ use super::{Batch, CROWN_DROP, ProxyBatches, SourceKind, Sources};
 use bevy::{
     math::{DVec2, DVec3},
     mesh::{
-        AttributeQuantization, Indices, VertexAttributeValues,
-        octahedral_decode_signed, octahedral_encode_signed,
+        Indices, VertexAttributeValues, octahedral_decode_signed,
+        octahedral_encode_signed,
     },
     platform::collections::{HashMap, HashSet},
     prelude::*,
     shape::{Aabb3d, IntersectsVolume},
 };
+use std::borrow::Cow;
 use typed_builder::TypedBuilder;
 
 /// A right-handed projection of a plane. Dropping its largest normal component
@@ -458,17 +459,19 @@ struct Intersection {
 
 impl Intersection {
     /// Interpolate in double precision and round only the final vertex back to the mesh format.
-    fn interpolate<const N: usize>(&self, values: &mut Vec<[f32; N]>) {
-        let [mut a, b, c] =
+    fn interpolate<const N: usize, T: Copy + Into<f64>>(
+        &self,
+        values: &[[T; N]],
+    ) -> [f32; N] {
+        let [a, b, c] =
             self.indices.map(|i| *values.get(i).expect("proxy vertex"));
-        for ((x, y), z) in a.iter_mut().zip(b).zip(c) {
-            let origin = f64::from(*x);
-            *x = (origin
-                + self.point.x * (f64::from(y) - origin)
-                + self.point.y * (f64::from(z) - origin))
-                as f32;
+        let mut result = a.map(Into::into);
+        for ((x, y), z) in result.iter_mut().zip(b).zip(c) {
+            *x = *x
+                + self.point.x * (y.into() - *x)
+                + self.point.y * (z.into() - *x);
         }
-        values.push(a);
+        result.map(|x| x as f32)
     }
 
     /// Decode packed normals before interpolation so a cut never crosses the octahedral seam.
@@ -477,12 +480,17 @@ impl Intersection {
         // Position is shared across the seam. Shading still belongs to this source.
         for (key, attribute) in mesh.attributes_mut() {
             match attribute {
-                Float32x2(v) => self.interpolate(v),
+                Float32x2(v) => v.push(self.interpolate(v)),
                 Float32x3(v) if key.id == Mesh::ATTRIBUTE_POSITION.id => {
                     v.push(self.position.to_array())
                 },
-                Float32x3(v) => self.interpolate(v),
-                Float32x4(v) => self.interpolate(v),
+                Float32x3(v) => v.push(self.interpolate(v)),
+                Float32x4(v) => v.push(self.interpolate(v)),
+                // A cut touches very few colors. Leave the rest of the tile packed,
+                // using the same f32-to-f16 rounding as the original mesh upload.
+                Float16x4(v) => {
+                    v.push(self.interpolate(v).map(half::f16::from_f32))
+                },
                 Snorm16x2(v) => {
                     let [a, b, c] = self.indices.map(|i| {
                         let xy = v
@@ -650,13 +658,9 @@ impl Batch {
             .or_else(|| self.local.get(&triangle))
     }
 
-    /// Copy a painted slice once with room for its new seam vertices. An exact-size
-    /// clone would reallocate every large attribute buffer on the first split.
-    pub(super) fn copy_source(&self, source: &Mesh) -> Mesh {
+    /// Reserve space for seam vertices without duplicating the input index buffer.
+    fn copy_attributes(&self, source: &Mesh) -> Mesh {
         use VertexAttributeValues::*;
-        if self.kind != SourceKind::Landmark {
-            return source.clone();
-        }
         // Keep the painter's packed normals and the source's upload policy so a
         // clipped render-only landmark also releases its editable buffers.
         let mut mesh = Mesh::from(Geometry::default());
@@ -679,31 +683,34 @@ impl Batch {
             };
             mesh.insert_attribute(*key, data);
         }
-        mesh.insert_indices(
-            source.indices().expect("landmark indices").clone(),
-        );
         mesh
     }
 
     /// Rebuild only index runs that lost coverage or gained a shared breakpoint.
-    pub(super) fn clipped(&self, mut mesh: Mesh) -> Mesh {
-        // Temporary expansion keeps every interpolator independent of physical color precision.
-        let packed = if let Some(VertexAttributeValues::Float16x4(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-        {
-            let colors = colors
-                .iter()
-                .map(|c| c.map(|x| x.to_f32()))
-                .collect::<Vec<_>>();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-            true
-        } else {
-            false
+    pub(super) fn clipped(&self, source: Cow<'_, Mesh>) -> Mesh {
+        // A large wall needs the original indices only as input. Keep them borrowed
+        // while emitting its new index stream. Reconstructed tiles already own theirs.
+        let (mut mesh, indices) = match source {
+            Cow::Borrowed(wall) if self.kind == SourceKind::Landmark => (
+                self.copy_attributes(wall),
+                Cow::Borrowed(wall.indices().expect("landmark indices")),
+            ),
+            other => {
+                let mut mesh = other.into_owned();
+                let indices =
+                    mesh.remove_indices().expect("indexed horizon mesh");
+                (mesh, Cow::Owned(indices))
+            },
         };
         // A handful of cut triangles can sit among hundreds of thousands of intact
         // panels. Copy the untouched index runs without a per-triangle hash lookup.
-        let old = match mesh.remove_indices().expect("indexed horizon mesh") {
-            Indices::U16(values) => values.into_iter().map(u32::from).collect(),
+        let expanded;
+        let old = match indices.as_ref() {
+            Indices::U16(values) => {
+                expanded =
+                    values.iter().copied().map(u32::from).collect::<Vec<_>>();
+                &expanded
+            },
             Indices::U32(values) => values,
         };
         let mut changed = self
@@ -737,10 +744,6 @@ impl Batch {
         next.extend_from_slice(old.get(cursor..).expect("remaining indices"));
         mesh.insert_indices(Indices::U32(next));
         mesh.compress_indices();
-        if packed {
-            mesh.quantize_colors(AttributeQuantization::Float16)
-                .expect("four-channel horizon payload");
-        }
         mesh
     }
 }
@@ -753,10 +756,22 @@ impl ProxyBatches {
         scene: &Sources<'_, '_>,
         dirty: &mut HashSet<Entity>,
     ) {
-        for entity in dirty.iter() {
+        dirty.retain(|entity| {
             let batch = self.0.get_mut(entity).expect("dirty batch");
-            batch.external = Patch::overlay(&batch.local, &mut batch.cuts);
-        }
+            let next = Patch::overlay(&batch.local, &mut batch.cuts);
+            // Repainting a wall can replace its handle without changing the forest
+            // it covers. Keep that tile's upload only if it is still trusted. The
+            // shared-edge pass below marks it dirty again if any split point moves.
+            if next == batch.external
+                && batch.displayed_stamp.is_some_and(|stamp| {
+                    stamp.matches(scene.meshes.get(batch.displayed))
+                })
+            {
+                return false;
+            }
+            batch.external = next;
+            true
+        });
         // Separate distant cuts before gathering neighbors. A single global box could
         // force a large unrelated building between two edited tiles through the sweep.
         let regions = self

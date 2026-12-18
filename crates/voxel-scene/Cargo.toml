@@ -20,6 +20,9 @@ voxel-world = { workspace = true }
 # Engine
 bevy = { workspace = true, features = ["default"] }
 
+# Math
+half = { workspace = true }
+
 # Infrastructure
 tracing = { workspace = true }
 typed-builder = { workspace = true }
