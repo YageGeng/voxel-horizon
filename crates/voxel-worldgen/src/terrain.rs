@@ -4,7 +4,7 @@ use crate::{
     WorldgenError, regional,
 };
 use std::sync::Arc;
-use voxel_block::BlockRegistry;
+use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::BiomeTile;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 
@@ -23,6 +23,12 @@ impl TerrainGenerator {
     /// Report the immutable rules and effective seed.
     pub fn config(&self) -> &WorldgenConfig {
         &self.0.config
+    }
+
+    /// Check the world's bound natural ground materials without sampling terrain or edits.
+    #[must_use]
+    pub fn is_natural_ground(&self, state: BlockId) -> bool {
+        self.0.is_natural_ground(state)
     }
 
     /// Sample wildlife channels without touching a terrain cache or advancing a generator.

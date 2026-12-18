@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=limestone": {
+      "model": "horizon:block/ore_borax_limestone"
+    },
+    "host=shale": {
+      "model": "horizon:block/ore_borax_shale"
+    }
+  }
+}

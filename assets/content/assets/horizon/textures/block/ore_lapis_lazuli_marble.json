@@ -1,0 +1,10 @@
+{
+  "layers": [
+    {
+      "texture": "horizon:block/marble_raw"
+    },
+    {
+      "texture": "horizon:ore_overlay/lapis_lazuli"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "variants": {
+    "host=granite": {
+      "model": "horizon:block/ore_native_gold_granite"
+    },
+    "host=basalt": {
+      "model": "horizon:block/ore_native_gold_basalt"
+    },
+    "host=andesite": {
+      "model": "horizon:block/ore_native_gold_andesite"
+    }
+  }
+}

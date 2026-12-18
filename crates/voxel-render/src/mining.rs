@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
+use typed_builder::TypedBuilder;
 use voxel_assets::{BlockTextures, Blocks};
 use voxel_block::{BlockId, BlockRegistry, Face, Layer, ResourceLocation};
 use voxel_core::GameState;
@@ -87,6 +88,9 @@ impl<F: Fn(IVec3) -> BlockId> From<&CellSurface<'_, F>> for FaceSpans {
 }
 
 impl Overlay {
+    /// Lift only the decal geometry. Its shader must hash the original surface at half-cell ties.
+    const NORMAL_OFFSET: f32 = 0.001;
+
     /// Uses the terrain's world-positioned model choices, height clipping and face culling.
     fn mesh(self, registry: &BlockRegistry) -> Mesh {
         let state = registry.state(self.state);
@@ -120,15 +124,24 @@ impl Overlay {
                 let i = positions.len() as u32;
                 indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
                 // A subpixel normal offset keeps both full faces and narrow fence rails depth-tested.
-                positions.extend(
-                    quad.corners.map(|p| (p + face.normal * 0.001).to_array()),
-                );
+                positions.extend(quad.corners.map(|p| {
+                    (p + face.normal * Self::NORMAL_OFFSET).to_array()
+                }));
                 normals.extend([face.normal.to_array(); 4]);
                 uvs.extend(quad.uvs.map(|uv| uv.to_array()));
                 decals.extend(quad.decal_uvs(face.normal));
                 // These bytes remain constant across the quad; UV1 is dedicated to local decal coordinates.
                 let [lo, hi] = face.texture.base_layer.to_le_bytes();
-                surfaces.extend([[lo, hi, cutoff, 255]; 4]);
+                // Preserve the paint role so cracks select the same animated top as the terrain.
+                // The blended pipeline always samples its authored layer, even on a turf paint.
+                let role = match state.layer {
+                    Layer::Translucent => 0,
+                    _ => registry
+                        .paint(face.paint)
+                        .biome
+                        .map_or(0, |role| role as u8),
+                };
+                surfaces.extend([[lo, hi, cutoff, role]; 4]);
             }
         });
         Mesh::new(
@@ -151,13 +164,22 @@ impl Overlay {
 }
 
 /// One immutable material across all targets and stages.
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, TypedBuilder)]
 struct CrackMaterial {
     #[texture(0, dimension = "2d_array")]
     #[sampler(1)]
     array: Handle<Image>,
     #[storage(2, read_only)]
     animations: Handle<ShaderBuffer>,
+    // Base alpha and the current stage can be in different physical arrays.
+    #[texture(3, dimension = "2d_array")]
+    extra_array: Handle<Image>,
+    // Use the mesh's actual lift when recovering the unshifted world position.
+    #[uniform(4)]
+    normal_offset: f32,
+    // Share the turf module's binding with the world material.
+    #[uniform(131)]
+    turf_layers: UVec4,
 }
 
 impl Material for CrackMaterial {
@@ -211,10 +233,15 @@ impl Overlay {
             *layer = texture.base_layer;
         }
         commands.insert_resource(OverlayMaterial {
-            material: materials.add(CrackMaterial {
-                array: textures.array.clone(),
-                animations: textures.animations.clone(),
-            }),
+            material: materials.add(
+                CrackMaterial::builder()
+                    .array(textures.array.clone())
+                    .extra_array(textures.extra().clone())
+                    .animations(textures.animations.clone())
+                    .normal_offset(Self::NORMAL_OFFSET)
+                    .turf_layers(textures.turf_layers())
+                    .build(),
+            ),
             stages,
         });
     }

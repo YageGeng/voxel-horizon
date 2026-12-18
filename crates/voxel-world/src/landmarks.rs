@@ -407,7 +407,8 @@ impl LandmarkSources<'_, '_> {
         TaskOutcome::spawn(tracing::debug_span!("landmark"), move || {
             let data = snapshot.or_else(|| {
                 disk.and_then(|read| match read() {
-                    Ok(chunk) => chunk.map(Arc::new),
+                    // The indexed reader now reports a missing edit as a failure too.
+                    Ok(chunk) => Some(Arc::new(chunk)),
                     Err(error) => {
                         tracing::warn!(
                             "cannot read landmark chunk {:?}: {}",

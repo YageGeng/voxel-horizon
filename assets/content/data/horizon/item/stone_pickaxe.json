@@ -3,6 +3,7 @@
   "max_damage": 131,
   "tool": {
     "mineable": "horizon:mineable/pickaxe",
-    "speed": 4.0
+    "speed": 4.0,
+    "incorrect_for_drops": "horizon:incorrect_for_stone_tool"
   }
 }

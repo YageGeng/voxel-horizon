@@ -13,6 +13,7 @@ mod mining;
 mod motion;
 mod occlusion;
 mod optics;
+mod pages;
 mod plants;
 mod sampling;
 mod scale;
@@ -35,12 +36,15 @@ use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{
     Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages,
 };
+use bevy::render::settings::WgpuSettings;
 use bevy::render::storage::ShaderBuffer;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
-use voxel_assets::{BlockTextures, TextureArrayBuilder};
+use voxel_assets::{
+    BlockTextures, TextureArray, TextureArrayBuilder, TexturePages,
+};
 use voxel_block::{Aabb, EmissionMeta, McMeta, ResourceLocation};
 use voxel_core::GameState;
 use voxel_mesh::{LightLevels, MeshBuffers, PackedVertex, WaterVolume};
@@ -289,70 +293,13 @@ struct Scene {
 impl Scene {
     /// Builds one headless renderer containing a red pane at depth 1, a blue pane at 4 and a white wall at 7.
     fn new(cameras: &[View], extent: UVec2) -> Self {
-        let mut app = App::new();
-        // Bevy's tracing subscriber is process-wide, including when both ignored tests run together.
-        static LOGGING: std::sync::Once = std::sync::Once::new();
-        LOGGING.call_once(|| {
-            app.add_plugins(bevy::log::LogPlugin::default());
-        });
-        app.add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../assets"
-                    )
-                    .into(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    synchronous_pipeline_compilation: true,
-                    ..default()
-                })
-                .disable::<bevy::log::LogPlugin>()
-                .disable::<WinitPlugin>()
-                .disable::<PipelinedRenderingPlugin>(),
-        )
-        .add_plugins((
-            VoxelRenderPlugin,
-            bevy::render::diagnostic::RenderDiagnosticsPlugin,
-        ));
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while app.plugins_state() == PluginsState::Adding {
-            assert!(Instant::now() < deadline, "renderer startup timed out");
-            bevy::tasks::tick_global_task_pools_on_main_thread();
-        }
-        app.finish();
-        app.cleanup();
-        let world = app.world_mut();
-        // Standalone weather tests publish forecasts without the gameplay scene.
-        world.init_resource::<voxel_render::ForecastCache>();
-        // The analytical reference illuminates the panes with voxel skylight and lamps alone.
-        world.insert_resource(GlobalAmbientLight::NONE);
-        let regions = [Self::water(1.0, -2.0), Self::water(-5.0, -12.0)]
-            .map(|region| world.spawn(region).id());
+        Self::with_array(cameras, extent, default(), |_| {
+            (Self::fixture_array(), u32::MAX)
+        })
+    }
 
-        let wall = world.resource_mut::<Assets<StandardMaterial>>().add(
-            StandardMaterial {
-                unlit: true,
-                ..default()
-            },
-        );
-        // The wall and water extend beyond the off-axis reference ray for every projection.
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Cuboid::new(20.0, 20.0, 1.0));
-        world.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(wall),
-            Transform::from_xyz(0.0, 0.0, -7.5),
-        ));
-
+    /// Assemble the standard water, crack and emission layers for the existing scenes.
+    fn fixture_array() -> TextureArray {
         let id =
             |name: &str| name.parse::<ResourceLocation>().expect("valid id");
         let cracks: [_; 10] = std::array::from_fn(|stage| {
@@ -418,10 +365,99 @@ impl Scene {
             built.table.get(&id("block/glow")).map(|t| t.base_layer),
             Some(GLOW)
         );
+        built
+    }
+
+    /// Select a logical pack and physical capacity after discovering the actual render device.
+    fn with_array(
+        cameras: &[View],
+        extent: UVec2,
+        settings: WgpuSettings,
+        build: impl FnOnce(&World) -> (TextureArray, u32),
+    ) -> Self {
+        let mut app = App::new();
+        // Bevy's tracing subscriber is process-wide, including when both ignored tests run together.
+        static LOGGING: std::sync::Once = std::sync::Once::new();
+        LOGGING.call_once(|| {
+            app.add_plugins(bevy::log::LogPlugin::default());
+        });
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets"
+                    )
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    // Paging tests can constrain the real device independently of the fixture split.
+                    render_creation: settings.into(),
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<WinitPlugin>()
+                .disable::<PipelinedRenderingPlugin>(),
+        )
+        .add_plugins((
+            VoxelRenderPlugin,
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.plugins_state() == PluginsState::Adding {
+            assert!(Instant::now() < deadline, "renderer startup timed out");
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        // Standalone weather tests publish forecasts without the gameplay scene.
+        world.init_resource::<voxel_render::ForecastCache>();
+        // The analytical reference illuminates the panes with voxel skylight and lamps alone.
+        world.insert_resource(GlobalAmbientLight::NONE);
+        let regions = [Self::water(1.0, -2.0), Self::water(-5.0, -12.0)]
+            .map(|region| world.spawn(region).id());
+
+        let wall = world.resource_mut::<Assets<StandardMaterial>>().add(
+            StandardMaterial {
+                unlit: true,
+                ..default()
+            },
+        );
+        // The wall and water extend beyond the off-axis reference ray for every projection.
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::new(20.0, 20.0, 1.0));
+        world.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(wall),
+            Transform::from_xyz(0.0, 0.0, -7.5),
+        ));
+
+        // The production split and material setup must run before either page is uploaded.
+        let (built, capacity) = build(world);
+        let limits = world
+            .resource::<bevy::render::renderer::RenderDevice>()
+            .limits();
+        let pages = TexturePages::split(
+            built.image,
+            capacity.min(limits.max_texture_array_layers),
+            limits.max_texture_dimension_2d,
+        )
+        .expect("fixture texture pages fit the adapter");
         let emission = world
             .resource_mut::<Assets<ShaderBuffer>>()
             .add(ShaderBuffer::new(built.emissions, RenderAssetUsages::all()));
-        let array = world.resource_mut::<Assets<Image>>().add(built.image);
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let array = images.add(pages.first);
+        let extra = pages.rest.map(|image| images.add(image));
         let animations = world.resource_mut::<Assets<ShaderBuffer>>().add(
             ShaderBuffer::new(built.animations, RenderAssetUsages::all()),
         );
@@ -462,6 +498,7 @@ impl Scene {
                 .fluid_array(array.clone())
                 .fluid_animations(animations.clone())
                 .array(array)
+                .extra_array(extra)
                 .animations(animations)
                 .emission(emission)
                 .paints(paints)

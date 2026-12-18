@@ -1,5 +1,7 @@
 // The texture's alpha is passed to the effect's opaque, masked or blended render phase.
-let surface_texel = textureSample(material_texture_2, material_sampler_2, in.uv, i32(round(color.a)));
+// The vertex has already advanced the logical frame. Only resolve its page here.
+let surface_texel = sample_block(material_texture_2, material_texture_6, material_sampler_2,
+    u32(round(color.a)), in.uv, dpdx(in.uv), dpdy(in.uv));
 color = vec4<f32>(surface_texel.rgb * color.rgb, surface_texel.a);
 
 // The full-screen water pass has already attenuated opaque surfaces. A blended chip

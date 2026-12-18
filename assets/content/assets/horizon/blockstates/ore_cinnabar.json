@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=gneiss": {
+      "model": "horizon:block/ore_cinnabar_gneiss"
+    },
+    "host=slate": {
+      "model": "horizon:block/ore_cinnabar_slate"
+    }
+  }
+}

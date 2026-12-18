@@ -1,0 +1,13 @@
+{
+  "variants": {
+    "host=slate": {
+      "model": "horizon:block/ore_graphite_slate"
+    },
+    "host=marble": {
+      "model": "horizon:block/ore_graphite_marble"
+    },
+    "host=gneiss": {
+      "model": "horizon:block/ore_graphite_gneiss"
+    }
+  }
+}

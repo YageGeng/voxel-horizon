@@ -296,8 +296,14 @@ impl NetSession {
                 reason: reason.clone(),
             });
             session.client.disconnect(reason);
-            if let Some(handle) = &mut session.integrated {
-                handle.shutdown();
+            if let Some(server) = session.integrated.take() {
+                // The disconnected mirror can be torn down while the authoritative
+                // world remains available for an explicit save retry at the title.
+                super::PendingSave {
+                    server,
+                    quit: false,
+                }
+                .resolve(world, voxel_ui::SaveDecision::Retry);
             }
             voxel_avatar::AvatarLibrary::set_remote_catalog(world, None);
             session.clear_container(world);

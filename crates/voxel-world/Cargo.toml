@@ -23,14 +23,18 @@ bevy = { workspace = true }
 flate2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Preserve the failing JSON path without reparsing valid inventories as untyped maps.
+serde_path_to_error = { workspace = true }
 
 # Infrastructure
+# Checkpoint inventories cover the packed region bytes as well as the slot table.
+blake3 = { workspace = true }
 indexmap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 # Infrastructure
-# Hash sampled natural cells independently of their in-memory palette layout.
-blake3 = { workspace = true }
+# Anchor cleanup operations to real directory handles, even across path replacements.
+rustix = { workspace = true, features = ["fs"] }

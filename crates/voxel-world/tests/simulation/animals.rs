@@ -7,13 +7,14 @@ use std::{
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use voxel_assets::Blocks;
-use voxel_block::BlockId;
+use voxel_block::{Aabb, BlockId};
 use voxel_chunk::{Biome, BiomeTile, Chunk, ChunkPos};
 use voxel_core::{AnimalAction, AnimalKind};
 use voxel_world::{
     Animal, AnimalKey, AnimalRecord, AnimalTerrain, AnimalVisitor, Animals,
     ChunkData, ChunkMap, ChunkRevision, FluidTicks, Generator, ItemNames,
     Level, ReadVoxels, VoxelReader, VoxelWorld, WorldEntities, WorldSave,
+    WorldgenConfig,
 };
 
 use super::common::{rules, test_app};
@@ -1038,6 +1039,127 @@ fn natural_habitats_accept_their_own_species() {
     }
 }
 
+/// Run the first slot on installed cells and discard any later success elsewhere in the home.
+fn birth_at_first_point(
+    biome: Biome,
+    prepare: impl FnOnce(&mut World, IVec3),
+) -> Option<(AnimalKind, i32)> {
+    let mut world = meadow(biome, 2);
+    let key = AnimalKey {
+        home: [0, 0],
+        slot: 0,
+    };
+    let g = &world.resource::<Generator>().0;
+    let point = IVec3::new(
+        4 + (g.animal_sample(key.home, 800) % 56) as i32,
+        0,
+        4 + (g.animal_sample(key.home, 801) % 56) as i32,
+    );
+    prepare(&mut world, point);
+    let born = world
+        .run_system_once(move |terrain: AnimalTerrain<'_, '_>| {
+            let visitor = AnimalVisitor {
+                id: 1,
+                position: point.as_vec3() + Vec3::X * 20.,
+                hand: None,
+            };
+            let mut animals = Animals::default();
+            (1..=80).find_map(|tick| {
+                animals.step(&terrain, &[visitor], tick);
+                assert!(
+                    animals.stats.probe_reads <= 4096
+                        && animals.stats.candidates <= 4
+                );
+                animals.active().get(&key).map(|animal| {
+                    (animal.kind(), animal.position().floor().as_ivec3())
+                })
+            })
+        })
+        .expect("run the installed habitat probe");
+    // Even declined probes must use only the loaded snapshots.
+    assert_eq!(
+        world.resource::<Generator>().0.erosion_cache_stats().builds,
+        0
+    );
+    let (kind, feet) = born?;
+    (feet.xz() == point.xz()).then_some((kind, feet.y))
+}
+
+/// Check the actual player spawn and the first animal candidate with clues at foot height.
+#[test]
+fn geology_spawn_and_habitat() {
+    use AnimalKind::{Hazelcurl, Reedheron, Sailbuck};
+    use Biome::{Forest, Meadow, RiverValley};
+    let blocks = &rules().blocks.0;
+    let id = |name: &str| blocks.state_by_name(name).expect(name);
+    let nugget = id("ground_malachite_nugget");
+    let loose = id("loose_granite");
+    // Exclude ruin footprints and competing ground cover so only pebble density changes.
+    let mut config: WorldgenConfig =
+        serde_json::from_str(&rules().worldgen.0).unwrap();
+    config.ruins = None;
+    config.blocks.flora = None;
+    config.ores.clear();
+    let sparse = Generator::from_config(config.clone(), blocks).unwrap();
+    config.geology.as_mut().unwrap().indicators.loose_one_in = 1;
+    let dense = Generator::from_config(config, blocks).unwrap();
+    let feet = sparse.spawn_cell(blocks);
+    assert_eq!(dense.spawn_cell(blocks), feet);
+    let read = |terrain: &Generator, cell| {
+        let (pos, local) = ChunkPos::from_world(cell);
+        terrain.generate(pos).get(local)
+    };
+    let floor = read(&dense, feet - IVec3::Y);
+    let bare = read(&sparse, feet);
+    let cover = read(&dense, feet);
+    let head = read(&dense, feet + IVec3::Y);
+    println!(
+        "spawn {feet:?} on {}, feet {} -> {}, head {}",
+        blocks.state_name(floor),
+        blocks.state_name(bare),
+        blocks.state_name(cover),
+        blocks.state_name(head),
+    );
+    assert!(blocks.state(floor).collision.contains(&Aabb::FULL));
+    assert_eq!(bare, BlockId::AIR);
+    assert!(blocks.block_of(cover).name.path().starts_with("loose_"));
+    assert!(blocks.state(cover).collision.is_empty());
+    assert_eq!(head, BlockId::AIR);
+    let g = &dense.0;
+    assert!(!g.is_natural_ground(cover));
+    assert!(!g.is_natural_ground(nugget));
+    // The registry still contains the mineral even though this pack binds no veins.
+    assert!(!g.is_natural_ground(id("ore_malachite")));
+
+    let log = id("oak_log");
+    let water = id("water");
+    let air = BlockId::AIR;
+    for (biome, floor, neighbor, expected) in [
+        (Forest, "slate_raw", log, Some(Hazelcurl)),
+        (RiverValley, "limestone_gravel", water, Some(Reedheron)),
+        (Forest, "ore_malachite[host=marble]", log, Some(Hazelcurl)),
+        (Meadow, "veloren_grass", air, Some(Sailbuck)),
+        (Meadow, "slate_raw", air, None),
+        (Forest, "slate_bricks", log, None),
+        (RiverValley, "limestone_cobble", water, None),
+        (RiverValley, "limestone_gravel", id("water[level=8]"), None),
+        (Forest, "slate_raw", air, None),
+    ] {
+        let born = birth_at_first_point(biome, |world, point| {
+            // A clue at the feet must not become the supporting surface.
+            let clue = if biome == Forest { nugget } else { loose };
+            edit(world, point - IVec3::Y, id(floor));
+            edit(world, point, clue);
+            edit(world, point + IVec3::X, neighbor);
+        });
+        assert_eq!(
+            born,
+            expected.map(|kind| (kind, 0)),
+            "{biome:?} on {floor}, neighbor {neighbor:?}"
+        );
+    }
+}
+
 /// A hand-led heron switches gait in a real shallow cell and keeps its original leader.
 #[test]
 fn a_led_heron_wades_without_resetting_its_action_each_tick() {
@@ -1511,91 +1633,47 @@ fn startup_preserves_active_keys_and_the_real_eviction_order() {
         .unwrap();
 }
 
-/// A pre-existing suspended rock roof is not a forest floor, even beside a real woodland post.
+/// A suspended floor needs three complete layers below it, or eight after live or saved edits.
 #[test]
 fn woodland_birth_requires_supported_ground_before_survey() {
-    for thickness in [1, 4, 0] {
-        let mut world = meadow(Biome::Forest, 2);
-        let key = AnimalKey {
-            home: [0, 0],
-            slot: 0,
-        };
-        let generator = world.resource::<Generator>();
-        let point = IVec3::new(
-            4 + (generator.0.animal_sample(key.home, 800) % 56) as i32,
-            0,
-            4 + (generator.0.animal_sample(key.home, 801) % 56) as i32,
-        );
-        let registry = &rules().blocks.0;
-        let log = registry.default_state(
-            registry
-                .block_by_id(
-                    &generator
-                        .config()
-                        .blocks
-                        .woodland
-                        .values()
-                        .next()
-                        .unwrap()
-                        .log,
-                )
-                .unwrap(),
-        );
-        if thickness != 0 {
-            let stone = registry.state_by_name("veloren_rock").unwrap();
+    let blocks = &rules().blocks.0;
+    let log = blocks.state_by_name("oak_log").unwrap();
+    // The legacy veloren_rock no longer qualifies, so it cannot exercise depth checks.
+    let stone = blocks.state_by_name("slate_raw").unwrap();
+    for (thickness, persisted, revision, supported) in [
+        (0, false, 0, true),
+        (1, false, 1, false),
+        (3, false, 0, false),
+        (4, false, 0, true),
+        (4, true, 0, false),
+        (8, false, 1, false),
+        (9, true, 0, true),
+    ] {
+        let height = if thickness == 0 { 0 } else { 4 + thickness };
+        let born = birth_at_first_point(Biome::Forest, |world, point| {
             for x in -2..=2 {
                 for z in -2..=2 {
-                    // Persisted edits can have a zero revision after reinstallation.
-                    for y in 4..4 + thickness {
-                        edit(&mut world, point + IVec3::new(x, y, z), stone);
+                    for y in 4..height {
+                        edit(world, point + IVec3::new(x, y, z), stone);
                     }
                 }
             }
-        }
-        for y in 0..=6 {
-            edit(&mut world, point + IVec3::new(1, y, 0), log);
-        }
-        if thickness == 4 {
-            let owner = ChunkPos::from_world(point + IVec3::Y * 4).0;
+            // Keep wood in range even when the test raises the surface.
+            for y in 0..=height.max(6) {
+                edit(world, point + IVec3::new(1, y, 0), log);
+            }
+            let owner = ChunkPos::from_world(point + IVec3::Y * (height - 1)).0;
             let entity = world.resource::<ChunkMap>().0[&owner];
-            world
-                .entity_mut(entity)
-                .insert((voxel_world::Edited, ChunkRevision(0)));
-        }
-        world
-            .run_system_once(move |terrain: AnimalTerrain<'_, '_>| {
-                let visitor = AnimalVisitor {
-                    id: 2,
-                    position: point.as_vec3() + Vec3::X * 20.,
-                    hand: None,
-                };
-                let mut animals = Animals::default();
-                let mut found = None;
-                for tick in 1..=80 {
-                    animals.step(&terrain, &[visitor], tick);
-                    assert!(
-                        animals.stats.probe_reads <= 4096
-                            && animals.stats.candidates <= 4
-                    );
-                    if let Some(live) = animals.active().get(&key) {
-                        found = Some((
-                            live.kind(),
-                            live.position().floor().as_ivec3(),
-                        ));
-                        break;
-                    }
-                }
-                if thickness != 0 {
-                    assert!(
-                        !found.is_some_and(|(_, feet)| feet
-                            == point + IVec3::Y * (4 + thickness)),
-                        "roof birth {found:?}"
-                    );
-                } else {
-                    assert_eq!(found, Some((AnimalKind::Hazelcurl, point)));
-                }
-            })
-            .unwrap();
+            world.entity_mut(entity).insert(ChunkRevision(revision));
+            if persisted {
+                world.entity_mut(entity).insert(voxel_world::Edited);
+            }
+        });
+        assert_eq!(
+            born,
+            supported.then_some((AnimalKind::Hazelcurl, height)),
+            "thickness={thickness}, persisted={persisted}, revision={revision}"
+        );
     }
 }
 

@@ -1,0 +1,6 @@
+{
+  "hardness": 2,
+  "requires_tool": true,
+  "solid": true,
+  "render_layer": "opaque"
+}

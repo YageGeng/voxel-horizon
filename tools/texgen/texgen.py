@@ -9,6 +9,7 @@ texture draws from its own fixed seed, so rerunning rewrites identical files.
 import os
 
 import foliage
+import geology
 import highlands
 import materials
 import minimap
@@ -52,6 +53,8 @@ def main():
         print(f"wrote {len(images)} textures to {folder}/")
     models.write(os.path.join(PACK, "models", "item"))
     print("wrote tools to models/item/")
+    # Geology textures, composite descriptors, and block/item models follow the §2 contract.
+    geology.write(PACK)
 
 
 if __name__ == "__main__":

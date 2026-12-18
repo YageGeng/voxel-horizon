@@ -92,6 +92,18 @@ impl Simulation {
         settings: ServerConfig,
         at: IVec3,
     ) -> Self {
+        // A damaged spawn column must be testable before either baseline is ready.
+        let mut sim = Self::start(rules, settings);
+        let (chunk, _) = ChunkPos::from_world(at);
+        let baseline =
+            |event: &ClientEvent| baseline_at(event, chunk).is_some();
+        sim.host.take(|| sim.app.update(), baseline);
+        sim.guest.take(|| sim.app.update(), baseline);
+        sim
+    }
+
+    /// Open the writer and queue both handshakes before the first terrain read.
+    pub(super) fn start(rules: ContentRules, settings: ServerConfig) -> Self {
         let fingerprint = digest(&rules);
         let (local, client) = local_pair(2048);
         let listener = QuicServer::bind(loopback()).expect("listener");
@@ -102,17 +114,12 @@ impl Simulation {
             .into_app(rules, ServerTransport::Integrated(mux))
             .expect("server");
         app.insert_resource(TimeUpdateStrategy::ManualDuration(DayTime::TICK));
-        let mut host = Client::hello(client, "actor", fingerprint);
-        let mut guest = Client::hello(
+        let host = Client::hello(client, "actor", fingerprint);
+        let guest = Client::hello(
             QuicClient::connect(address).expect("guest"),
             "observer",
             fingerprint,
         );
-        let (chunk, _) = ChunkPos::from_world(at);
-        let baseline =
-            |event: &ClientEvent| baseline_at(event, chunk).is_some();
-        host.take(|| app.update(), baseline);
-        guest.take(|| app.update(), baseline);
         Self { app, host, guest }
     }
 

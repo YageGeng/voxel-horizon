@@ -1,6 +1,10 @@
 //! End-to-end coverage of authoritative sessions over the real pack and wire transports.
 
 mod authority;
+// Exercise checkpoint recovery through the same file snapshots as the transport tests.
+mod checkpoints;
+// Exercise the default geology through the same live transports as ordinary edits.
+mod geology;
 // Exercise the reporting clock without a renderer or a network driver.
 mod metrics;
 #[path = "../common/mod.rs"]
@@ -23,6 +27,16 @@ use voxel_net::*;
 use voxel_protocol::*;
 use voxel_server::{ServerConfig, ServerHandle, ServerTransport};
 use voxel_world::VoxelWorld;
+
+impl authority::RecoveryFolder {
+    /// Claim an empty scratch directory before attaching the recursive cleanup guard.
+    fn private(case: &str) -> Self {
+        let path = std::env::temp_dir()
+            .join(format!("vh-{case}-{}", std::process::id()));
+        std::fs::create_dir(&path).expect("exclusive test directory");
+        Self(path)
+    }
+}
 
 /// A flat regional test arena keeps interaction geometry independent of the shipping seed.
 fn fixture_rules() -> ContentRules {
@@ -248,7 +262,8 @@ fn integrated_host_opens_to_lan_and_shuts_down() {
     b.welcome();
     a.joined("guest");
     b.joined("host");
-    handle.shutdown();
+    // The owner must see a successful final acknowledgement, not just a joined thread.
+    handle.shutdown().expect("successful server shutdown");
     assert_eq!(handle.lan_addr(), None);
     let save = voxel_world::WorldSave::open(dir.clone(), blocks)
         .expect("reopen final checkpoint");

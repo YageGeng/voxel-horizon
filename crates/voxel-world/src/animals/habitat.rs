@@ -279,9 +279,8 @@ impl Probe {
         let Some(id) = view.block(ground) else {
             return Site::Wait;
         };
-        let name = &registry.block_of(id).name;
-        if ![&roles.grass, &roles.dirt, &roles.sand, &roles.stone]
-            .contains(&name)
+        // Only the installed state can account for both exposed veins and player edits.
+        if !terrain.generator.0.is_natural_ground(id)
             || !registry.state(id).collision.contains(&Aabb::FULL)
         {
             return Site::Reject;
@@ -303,7 +302,7 @@ impl Probe {
                 AnimalKind::Reedheron
             } else if forest && self.woodland.is_some() {
                 AnimalKind::Hazelcurl
-            } else if grassland && name == &roles.grass {
+            } else if grassland && registry.block_of(id).name == roles.grass {
                 AnimalKind::Sailbuck
             } else {
                 return Site::Reject;

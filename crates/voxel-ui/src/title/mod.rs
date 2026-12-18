@@ -20,7 +20,7 @@ use crate::settings::{GameSettings, LocalizedText, Skin};
 use crate::theme::{GlassScreen, TEXT, TEXT_BRIGHT, TEXT_DIM, WARNING};
 use crate::{
     CancelConnection, ConnectionStatus, HostRequest, JoinRequest,
-    MultiplayerMenu,
+    MultiplayerMenu, SaveDecision, UnsavedProgress,
 };
 
 mod forms;
@@ -82,6 +82,8 @@ enum TitleAction {
     ConfirmDelete,
     /// Stop only the pending request, without removing the chosen world.
     Cancel,
+    /// Only this action may release a failed integrated save.
+    ResolveSave(SaveDecision),
 }
 
 /// A text field of the new world form.
@@ -119,6 +121,8 @@ struct TitleMenu<'w, 's> {
     page: ResMut<'w, TitlePage>,
     #[builder(default)]
     net: Option<ResMut<'w, MultiplayerMenu>>,
+    #[builder(default)]
+    failure: Option<Res<'w, UnsavedProgress>>,
     #[builder(default)]
     root: Option<Res<'w, SaveRoot>>,
     blocks: Res<'w, Blocks>,
@@ -212,10 +216,19 @@ impl TitleMenu<'_, '_> {
         mut loading: Local<'_, bool>,
     ) {
         // Only rebuild when switching views. Updating the meter must retain focus and buttons.
-        if !menu.page.is_changed() && *loading == status.is_some() {
+        // A failed save replaces the whole page. Never offer deletion or a second
+        // launch while the suspended simulation still owns the world.
+        let overlay = status.is_some() || menu.failure.is_some();
+        if !menu.page.is_changed()
+            && *loading == overlay
+            && !menu
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure.is_changed())
+        {
             return;
         }
-        *loading = status.is_some();
+        *loading = overlay;
         for screen in &menu.screens {
             menu.commands.entity(screen).despawn();
         }
@@ -224,6 +237,10 @@ impl TitleMenu<'_, '_> {
             translations: &menu.translations,
             locale: menu.settings.locale(&menu.translations),
         };
+        if let Some(failure) = &menu.failure {
+            builder.save_failure(failure);
+            return;
+        }
         // Keep the underlying page for failed or cancelled joins. Only the
         // loading panel can receive input while the server owns the save.
         if let Some(status) = status {
@@ -267,6 +284,12 @@ impl TitleMenu<'_, '_> {
         let Ok(&action) = actions.get(event.entity) else {
             return;
         };
+        // Reject stale presses from either side of a modal transition.
+        if menu.failure.is_some()
+            != matches!(action, TitleAction::ResolveSave(_))
+        {
+            return;
+        }
         // Ignore duplicate activation of stale rows, but always let the
         // player cancel a long generation or quit from the loading panel.
         if menu.net.as_ref().is_some_and(|net| net.connecting)
@@ -311,6 +334,9 @@ impl TitleMenu<'_, '_> {
                 *menu.page = TitlePage::list(menu.root.as_deref(), None)
             },
             TitleAction::Cancel => menu.cancel(),
+            TitleAction::ResolveSave(decision) => {
+                menu.commands.insert_resource(decision);
+            },
             TitleAction::Quit => {
                 menu.exit.write(AppExit::Success);
             },

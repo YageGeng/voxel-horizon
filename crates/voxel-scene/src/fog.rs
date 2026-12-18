@@ -11,7 +11,7 @@ const FOG_MARGIN: f32 = 1.5;
 /// Where the border fog starts, as a fraction of where it ends.
 const FOG_START: f32 = 0.6;
 
-/// The fully meshed circle shared by the near fade and distant tile overlap.
+/// The fully meshed circle used by the opaque cut and by fog while tiles load.
 pub(super) fn mesh_distance(config: &StreamingConfig) -> f32 {
     (config.radius as f32 - FOG_MARGIN) * Chunk::SIZE as f32
 }

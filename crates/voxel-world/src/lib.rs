@@ -68,19 +68,19 @@ pub use map::{ChunkIndex, ChunkMap, EditedChunks, WorldFloor};
 pub use planner::ChunkPlanner;
 pub use remote::{RemoteChunks, RemoteSpawn, RemoteWorld};
 pub use save::{
-    CheckpointReady, CheckpointTiming, CheckpointWriteFailed, ItemNames, Level,
-    SaveError, SaveRoot, SaveWorld, SavedComponents, SavedSlot, SavedStack,
-    Unsaved, WorldEntities, WorldSave,
+    CheckpointReady, CheckpointTiming, CheckpointWriteFailed, ExitCheckpoint,
+    ItemNames, Level, SaveError, SaveRoot, SaveWorld, SavedComponents,
+    SavedSlot, SavedStack, Unsaved, WorldEntities, WorldSave,
 };
 pub use stats::StreamingStats;
 // Expose queue timing only to workers that opt into it.
 pub use task::{QueuedOutcome, TaskOutcome};
 // Terrain is native. Cancellation only coordinates the integrated server and UI.
 pub use generate::WorldPreparation;
-// Use the same terrain identity for save compatibility and both handshake endpoints.
+// Share terrain identity with both handshake endpoints and the rock palette with rendering.
 pub use voxel_worldgen::{
-    Canopy, DistantResolution, DistantTile, DistantTree, TERRAIN_REVISION,
-    WaterBody, WorldgenConfig,
+    Canopy, DistantResolution, DistantRock, DistantTile, DistantTree, Rock,
+    TERRAIN_REVISION, WaterBody, WorldgenConfig,
 };
 
 /// Wildlife must inspect the final water level and block geometry of this fixed tick.

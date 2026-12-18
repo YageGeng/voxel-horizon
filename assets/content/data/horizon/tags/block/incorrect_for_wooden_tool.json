@@ -1,5 +1,6 @@
 {
   "values": [
-    "#horizon:needs_stone_tool"
+    "#horizon:needs_stone_tool",
+    "#horizon:needs_iron_tool"
   ]
 }

@@ -830,6 +830,9 @@ fn shallowest_cave_roofs_leave_all_three_foundation_cells_intact() {
 fn foundations_require_two_intact_subsurface_cells() {
     let (rules, mut config) = pack();
     config.seed = 147486;
+    // Only single-rock packs use blocks.stone underneath the shallow forest soil.
+    config.ores.clear();
+    config.geology = None;
     // The forest's extra soil layer puts grass, earth and then rock under this cottage.
     config.dirt_depth = 0;
     let blocks = rules.blocks.0.as_ref();
@@ -905,6 +908,7 @@ fn natural_sites_reassemble_across_region_corners_and_vertical_cuts() {
     use RuinKind::*;
     let (rules, mut config) = pack();
     let blocks = rules.blocks.0.as_ref();
+    let clues = super::indicators::states(&config, blocks);
     // Count only actual differences, including the optional plants on bare ground.
     for (seed, corner, center, kind, expected) in [
         (
@@ -966,7 +970,12 @@ fn natural_sites_reassemble_across_region_corners_and_vertical_cuts() {
         let parallel = fresh();
         let mut bare = config.clone();
         bare.ruins = None;
-        let natural = TerrainGenerator::new(bare, blocks).unwrap();
+        let natural = TerrainGenerator::new(bare.clone(), blocks).unwrap();
+        // A nugget can hide an original plant. Read only dry G+1 cells from
+        // this clue-free control, never its different underground materials.
+        bare.geology = None;
+        bare.ores.clear();
+        let pristine = TerrainGenerator::new(bare, blocks).unwrap();
         let positions: [ChunkPos; 8] = std::array::from_fn(|i| {
             let offset = IVec3::new(
                 i as i32 & 1,
@@ -993,12 +1002,25 @@ fn natural_sites_reassemble_across_region_corners_and_vertical_cuts() {
         let mut layers = [false; 2];
         for (pos, slice) in &slices {
             let baseline = natural.generate(*pos);
+            let mut original = None;
             assert_eq!(slice.visuals(), baseline.visuals());
             slice.for_each_matching(
                 |_| true,
                 |local, id| {
                     let at = pos.origin() + local.as_ivec3();
-                    let old = baseline.get(local);
+                    let mut old = baseline.get(local);
+                    let inside =
+                        i64::from((at - center).xz().abs().max_element())
+                            <= radius;
+                    if inside && clues.contains(&old) {
+                        assert_eq!(
+                            at.y,
+                            natural.surface_height(at.x, at.z) + 1
+                        );
+                        old = original
+                            .get_or_insert_with(|| pristine.generate(*pos))
+                            .get(local);
+                    }
                     // A bare slice plus the independent, uncut structure must reproduce every voxel.
                     let expected =
                         whole.get(&at.to_array()).copied().unwrap_or(old);
@@ -1119,4 +1141,75 @@ fn signed_world_edges_and_competing_raw_anchors_are_bounded() {
         }
     }
     assert!(conflicts > 50);
+}
+
+/// An uncut survey and all four local tile surveys must accept actual stone below a thin soil.
+#[test]
+fn geology_thin_foundations_match_on_and_off_tile() {
+    let (rules, mut config) = pack();
+    config.seed = 147486;
+    config.ores.clear();
+    config.dirt_depth = 0;
+    // The fallback is intentionally non-solid. Using it for a single probe rejects this cottage.
+    config.blocks.stone = "tall_grass".parse().unwrap();
+    let blocks = rules.blocks.0.as_ref();
+    let g = TerrainGenerator::new(config, blocks).unwrap();
+    let site = g.survey_ruin(-2, -2).unwrap().site.unwrap();
+    assert_eq!(site.kind, RuinKind::Cottage);
+    let mut chunks = BTreeMap::new();
+    let mut tiles = BTreeSet::new();
+    for (p, state) in &site.blocks {
+        let (pos, local) = ChunkPos::from_world(*p);
+        tiles.insert(pos.0.xz().to_array());
+        assert_eq!(
+            chunks
+                .entry(pos)
+                .or_insert_with(|| g.generate(pos))
+                .get(local),
+            *state
+        );
+    }
+    assert_eq!(tiles.len(), 4);
+    let ground = g.surface_height(-2, -2);
+    let (pos, local) = ChunkPos::from_world(IVec3::new(-2, ground - 2, -2));
+    let rock = g.generate(pos).get(local);
+    assert!(blocks.block_of(rock).name.path().ends_with("_raw"));
+    assert!(blocks.state(rock).solid);
+}
+
+/// A natural bridgehead still accepts a dry beach where the old sand became gravel.
+#[test]
+fn geology_bridgehead_retains_its_dry_gravel_landing() {
+    let (rules, mut config) = pack();
+    config.ores.clear();
+    let blocks = rules.blocks.0.as_ref();
+    let layered = TerrainGenerator::new(config.clone(), blocks).unwrap();
+    config.geology = None;
+    let sand = TerrainGenerator::new(config, blocks).unwrap();
+    let (x, z) = (1252, -1867);
+    let site = layered.survey_ruin(x, z).unwrap().site.unwrap();
+    let original = sand.survey_ruin(x, z).unwrap().site.unwrap();
+    assert_eq!(site.kind, RuinKind::Bridgehead);
+    assert_eq!(site.center, IVec3::new(x, 142, z));
+    assert_eq!(site.blocks, original.blocks);
+    let (terrain, biome) = layered.habitat_at(x, z);
+    assert_eq!((biome, terrain.water), (Biome::Beach, None));
+    let (pos, local) = ChunkPos::from_world(IVec3::new(x, terrain.ground, z));
+    let chunk = layered.generate(pos);
+    assert!(
+        blocks
+            .block_of(chunk.get(local))
+            .name
+            .path()
+            .ends_with("_gravel")
+    );
+    assert_eq!(
+        blocks.block_of(sand.generate(pos).get(local)).name.path(),
+        "veloren_sand"
+    );
+    for (at, id) in site.blocks {
+        let (owner, cell) = ChunkPos::from_world(at);
+        assert_eq!(owner, pos);
+        assert_eq!(chunk.get(cell), id);
+    }
 }

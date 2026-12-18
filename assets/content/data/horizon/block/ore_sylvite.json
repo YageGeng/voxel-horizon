@@ -1,0 +1,12 @@
+{
+  "hardness": 3,
+  "requires_tool": true,
+  "drop": "horizon:raw_sylvite",
+  "properties": {
+    "host": [
+      "shale"
+    ]
+  },
+  "solid": true,
+  "render_layer": "opaque"
+}

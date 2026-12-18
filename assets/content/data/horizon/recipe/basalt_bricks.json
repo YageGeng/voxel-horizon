@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:basalt_cobble"
+  },
+  "result": {
+    "id": "horizon:basalt_bricks",
+    "count": 4
+  }
+}

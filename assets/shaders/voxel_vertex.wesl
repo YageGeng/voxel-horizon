@@ -57,7 +57,7 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
         // Depth-only cutouts also need the position for the continuous radial mask.
         out.world_position = world_position;
         let tag = mesh_functions::get_tag(vertex.instance_index);
-        out.horizon = vec2(0.0);
+        out.horizon = vec3(0.0);
         if (tag & 0x80000000u) != 0u {
             out.horizon.y = f32((tag >> 16u) & 1u);
             if view.clip_from_view[3].w == 0.0 {
@@ -86,12 +86,15 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
             out.previous_world_position = bend(out.previous_world_position, previous_stem, last.xy, last.w);
         }
     }
-    // Zero normals (tilted faces) stay zero and are derived in the fragment stage.
-    @if(!PREPASS_PIPELINE) {
-        out.world_position = world_position;
-        out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex.instance_index);
-    }
+    @if(!PREPASS_PIPELINE)
+    out.world_position = world_position;
     @if(!PREPASS_PIPELINE || MAY_DISCARD) {
+        // Masked coverage needs the same world normal as color. Tilted faces keep zero.
+        out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex.instance_index);
+        @if(MAY_DISCARD && !VOXEL_PLANT) {
+            // Measure the face plane before perspective interpolation loses low bits.
+            out.horizon.z = dot(round(abs(out.world_normal)), world_position.xyz - view.world_position);
+        }
         // A tile spans 0..N, even when its corners are rotated. Repeat maps an
         // inclusive edge at exactly N back to zero. Inset only integer endpoints
         // by 1/32 of a packed UV step, leaving fractional cuts and interior repeats intact.
@@ -118,11 +121,11 @@ fn vertex(vertex: VoxelInput) -> VoxelOutput {
             }
         }
     }
-    @if(!PREPASS_PIPELINE && VERTEX_COLORS) {
-        out.color = v.color;
-        // Keep the role on shared items. Their instance tag supplies the owner's row.
-        out.biome = v.biome;
-    }
+    @if(!PREPASS_PIPELINE && VERTEX_COLORS)
+    out.color = v.color;
+    // Prepasses also distinguish turf from plain faces that use the very same texture.
+    @if((!PREPASS_PIPELINE && VERTEX_COLORS) || (PREPASS_PIPELINE && MAY_DISCARD))
+    out.biome = v.biome;
     @if(!PREPASS_PIPELINE)
     out.instance_index = vertex.instance_index;
     // Emission is constant per layer, so it is read once per vertex rather than per

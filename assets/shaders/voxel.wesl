@@ -14,9 +14,8 @@ import voxel_render::water_optics::{water_normal, water_normal_sampler};
 @if(VOXEL_BLEND)
 import super::water_refraction::{WaterBed, bed_behind};
 import voxel_render::water_optics::{sky_light, water_light};
+import super::block_pages::{MILLIS_PER_SECOND, frame_layer, sample_block};
 import super::voxel_fog::apply_fog;
-@if(!VOXEL_BLEND && !VOXEL_PLANT && VERTEX_COLORS)
-import super::turf::turf_layer;
 import super::terrain_shadow::terrain_visibility;
 @if(!VOXEL_BLEND && !VOXEL_CLASSIC)
 import super::terrain_light::terrain_lighting;
@@ -27,9 +26,11 @@ import super::voxel_fog::fog;
 import voxel_render::classic::{classic_fog, classic_light, face_shade};
 @if(VOXEL_FOLIAGE)
 import super::voxel_foliage::foliage_backlight;
-import super::voxel_io::VoxelOutput;
-@if(MAY_DISCARD && !VOXEL_PLANT)
-import super::horizon_transition::distant_pixel;
+import super::voxel_io::{VoxelOutput, block_base};
+@if(MAY_DISCARD && !VOXEL_PLANT && !VOXEL_CLASSIC)
+import super::horizon_transition::{EDGE_WIDTH, face_margin};
+@if(MAY_DISCARD && !VOXEL_PLANT && !VOXEL_CLASSIC)
+import super::terrain_shadow::{relief, relief_normal};
 @if(VOXEL_PLANT)
 import super::plant::{PlantVertex, trace_plant};
 @if(VOXEL_PLANT_DEPTH && DEPTH_PREPASS)
@@ -59,7 +60,10 @@ import bevy_pbr::render::{
 var block_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var block_sampler: sampler;
-// [frames, frame_ms] per array layer.
+// Physical paging is independent of the logical animation and emission tables.
+@group(constants::MATERIAL_BIND_GROUP) @binding(132)
+var extra_array: texture_2d_array<f32>;
+// [frames, frame_ms] per logical layer.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<storage, read> animations: array<vec2<u32>>;
 // Flowing water's own array of larger frames, like vanilla 32-pixel `water_flow`, and its
@@ -74,16 +78,14 @@ var<storage, read> fluid_animations: array<vec2<u32>>;
 // Opacity of water in classic rendering, as the classic game's water texture has.
 const CLASSIC_WATER_ALPHA: f32 = 0.7;
 
-// Bevy's clock is in seconds, while frame durations in both atlases are milliseconds.
-const MILLIS_PER_SECOND: f32 = 1000.0;
-
 // Brightest-channel range over which emissive texels fade in above their layer's threshold;
 // `EmissionMeta::threshold` documents it for texture authors.
 const EMISSION_FADE: f32 = 0.15;
 
-// Current frame of an animated layer from its [frames, frame_ms] entry.
-fn animation_frame(anim: vec2<u32>) -> u32 {
-    return (u32(globals.time * MILLIS_PER_SECOND) / max(anim.y, 1u)) % max(anim.x, 1u);
+// Terrain, held items and the still side of flowing water all resolve the final frame first.
+fn sample_frame(base: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let layer = frame_layer(base, animations[base], globals.time);
+    return sample_block(block_array, extra_array, block_sampler, layer, uv, dx, dy);
 }
 
 // A face's `color` in classic rendering: lit by its cell's `sky` and `block` light levels
@@ -159,6 +161,19 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     let dx = dpdx(in.world_position.xyz);
     @if(!VOXEL_PLANT)
     let dy = dpdy(in.world_position.xyz);
+    // Keep gradients valid across a retiring triangle but reject fully
+    // distant pixels before looking up the block, biome, or material.
+    @if(!VOXEL_PLANT)
+    let ddx = dpdx(in.uv);
+    @if(!VOXEL_PLANT)
+    let ddy = dpdy(in.uv);
+    @if(MAY_DISCARD && !VOXEL_PLANT && !VOXEL_CLASSIC)
+    // Match the paired wall's pixel-center intersection, even on a merged quad.
+    let margin = face_margin(in.position, in.world_position.xyz, in.world_normal, in.horizon.z, in.horizon.x);
+    @if(MAY_DISCARD && !VOXEL_PLANT && !VOXEL_CLASSIC)
+    if margin <= 0.0 {
+        discard;
+    }
     @if(VOXEL_PLANT)
     vertex.world_normal = in.world_normal;
     @else
@@ -191,9 +206,7 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         }
     }
 
-    // UV_1.x is the base array layer; decompression and interpolation can
-    // turn 3.0 into 2.9999, so round before truncating. Clamp so a bad
-    // layer can never index past the animation table.
+    // Only negative layers use the separate fluid table. Other passes share block_base.
     var texel: vec4<f32>;
     // Zero leaves the wave model to still water. A moving surface carries its own
     // rippled normal so reflection and refraction follow the same path as the sprite.
@@ -205,12 +218,10 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
     @if(VOXEL_BLEND) {
         // Flowing water encodes its fluid array layer as -(layer + 1). Explicit gradients
         // keep both lookups valid inside a branch that varies per fragment.
-        let ddx = dpdx(in.uv);
-        let ddy = dpdy(in.uv);
         if in.uv_b.x < 0.0 {
             let base = min(u32(-in.uv_b.x - 0.5), arrayLength(&fluid_animations) - 1u);
             let animation = fluid_animations[base];
-            let layer = i32(base + animation_frame(animation));
+            let layer = i32(frame_layer(base, animation, globals.time));
             let period = max(1.0, f32(animation.x) * f32(animation.y));
             let cycles = select(0.0, globals.time * MILLIS_PER_SECOND / period, animation.x > 1u);
             if in.still_layer != 0 {
@@ -235,30 +246,21 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
                 }
             }
         } else {
-            let base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
-            let layer = i32(base + animation_frame(animations[base]));
-            texel = textureSampleGrad(block_array, block_sampler, in.uv, layer, ddx, ddy);
+            let base = block_base(in, arrayLength(&animations) - 1u);
+            texel = sample_frame(base, in.uv, ddx, ddy);
         }
     } @else {
         @if(VOXEL_PLANT) {
             texel = plant_color;
         } @else {
-            var base = min(u32(in.uv_b.x + 0.5), arrayLength(&animations) - 1u);
             var solid_voxel = false;
-            @if(VERTEX_COLORS) {
-                solid_voxel = (in.biome & 0x10000u) != 0u;
-                // The decoration belongs only to a world turf top. The item's
-                // unrotated face mode and every other material keep their UVs.
-                if (in.biome & 7u) == 5u && in.uv_b.y > 0.0 && in.world_normal.y > 0.999 {
-                    base = turf_layer(base, in.world_position.xyz);
-                }
-            }
-            let ddx = dpdx(in.uv);
-            let ddy = dpdy(in.uv);
+            @if(VERTEX_COLORS)
+            solid_voxel = (in.biome & 0x10000u) != 0u;
             texel = vec4(1.0);
             if !solid_voxel {
-                let layer = i32(base + animation_frame(animations[base]));
-                texel = textureSampleGrad(block_array, block_sampler, in.uv, layer, ddx, ddy);
+                // The selected world variant owns its animation entry, which can cross pages.
+                let base = block_base(in, arrayLength(&animations) - 1u);
+                texel = sample_frame(base, in.uv, ddx, ddy);
             }
         }
     }
@@ -285,8 +287,7 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
                 current.w *= smoothstep(0.0, 0.45, length(in.current.xyz));
                 if current.w < 1.0 {
                     let still = min(u32(abs(in.still_layer)) - 1u, arrayLength(&animations) - 1u);
-                    let layer = i32(still + animation_frame(animations[still]));
-                    let calm = textureSampleGrad(block_array, block_sampler, in.uv, layer, dx.xz, dy.xz);
+                    let calm = sample_frame(still, in.uv, dx.xz, dy.xz);
                     texel = mix(calm, texel, current.w);
                 }
             }
@@ -299,6 +300,18 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
                     texel.a = mix(texel.a, coverage, current.w);
                 }
             }
+        }
+    }
+    @if(MAY_DISCARD && !VOXEL_PLANT && !VOXEL_CLASSIC) {
+        // Soften step lighting on natural ground only. Keep the geometric
+        // normal for shadow bias, the original texture alpha and the real depth.
+        if in.horizon.y > 0.0 && margin < EDGE_WIDTH {
+            let point = in.world_position.xyz;
+            let gap = abs(relief(point.xz).x - point.y);
+            let weight = (1.0 - smoothstep(0.0, EDGE_WIDTH, margin)) * (1.0 - smoothstep(2.0, 6.0, gap));
+            let slope = relief_normal(point.xz, 4.0);
+            pbr_input.N = normalize(mix(pbr_input.N, slope, weight * 0.82));
+            modulation = mix(modulation, vec3(0.9), weight * 0.72);
         }
     }
     var shaded = true;
@@ -392,12 +405,6 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
             }
         }
     }
-    @if(MAY_DISCARD && !VOXEL_PLANT) {
-        // Only tagged terrain in the outer ring shares its samples with the horizon.
-        if distant_pixel(in.position.xy, in.world_position.xz, in.horizon.x) {
-            discard;
-        }
-    }
     pbr_input.material.base_color = alpha_discard(
             pbr_input.material.flags,
             pbr_input.material.alpha_cutoff,
@@ -451,12 +458,15 @@ fn shade_surface(in: VoxelOutput, is_front: bool, plant_color: vec4<f32>) -> Fra
         }
         lit = out.color.rgb;
         @if(VOXEL_FOLIAGE) {
-            // Solid outer-ring geometry uses alpha coverage but retains its original lighting.
+            // The outer ring uses the cutout pipeline for clipping, even on opaque stone.
             var backlight = 1.0;
             @if(MAY_DISCARD && !VOXEL_PLANT) {
                 backlight -= in.horizon.y;
             }
-            lit += backlight * foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
+            // A solid face never transmits light, even on the cutout pipeline.
+            if backlight > 0.0 {
+                lit += foliage_backlight(pbr_input.material.base_color.rgb, in.world_position.xyz, pbr_input.N);
+            }
         }
         if detailed {
             lit *= shares.direct;

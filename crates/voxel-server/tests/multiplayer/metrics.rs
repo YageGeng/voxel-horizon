@@ -339,3 +339,108 @@ fn checkpoint_timing_follows_publication_and_survives_rollover() {
     assert_eq!(shutdown[Phase::Save].count, 1);
     assert!(!shutdown.checkpoint.unwrap().background);
 }
+
+/// A failed chunk barrier must override SIGINT's usual 130 even if a background save just succeeded.
+#[test]
+fn interrupted_exit_reports_a_failed_final_chunk_barrier() {
+    use voxel_block::BlockId;
+    use voxel_chunk::Chunk;
+    use voxel_world::{ChunkCoord, ChunkData, Unsaved};
+
+    let folder =
+        authority::RecoveryFolder::private("failed-interrupted-shutdown");
+    let (mut app, _client) = folder.checkpoint_server();
+    app.world_mut().trigger(SaveWorld { wait: false });
+    app.world_mut().flush();
+    // Wait for the worker's rename without collecting its result. The obstruction
+    // must affect only the exit write now that publication rejects subdirectories.
+    let manifest = folder.0.join("checkpoint.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !manifest.try_exists().unwrap() {
+        assert!(Instant::now() < deadline, "background save not published");
+        std::thread::yield_now();
+    }
+    let dirty = app
+        .world_mut()
+        .spawn((
+            ChunkCoord(ChunkPos::default()),
+            ChunkData(Arc::new(Chunk::Uniform(BlockId::AIR))),
+            Unsaved,
+        ))
+        .id();
+    std::fs::create_dir(folder.0.join("checkpoints/working/0.0.0.region.tmp"))
+        .unwrap();
+    app.world_mut().write_message(AppExit::from_code(130));
+    app.update();
+    let save = app.world().resource::<WorldSave>();
+    assert_eq!(save.checkpoint_generation(), Some(1));
+    assert!(save.last_checkpoint().unwrap().background);
+    assert!(app.world().get::<Unsaved>(dirty).is_some());
+    assert_eq!(app.should_exit(), Some(AppExit::error()));
+}
+
+/// Losing access to the root directory must neither acknowledge shutdown nor reclaim g1.
+#[cfg(unix)]
+#[test]
+fn interrupted_exit_reports_root_sync_failure_and_retains_the_previous_generation()
+ {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use voxel_block::BlockId;
+    use voxel_chunk::Chunk;
+    use voxel_world::{ChunkCoord, ChunkData, ExitCheckpoint, Unsaved};
+
+    let folder = authority::RecoveryFolder::private("f3-exit-root-sync");
+    let (mut app, _client) = folder.checkpoint_server();
+    let dirty = app
+        .world_mut()
+        .spawn((
+            ChunkCoord(ChunkPos::default()),
+            ChunkData(Arc::new(Chunk::Uniform(BlockId::AIR))),
+            Unsaved,
+        ))
+        .id();
+    app.world_mut().trigger(SaveWorld { wait: true });
+    app.world_mut().flush();
+    let timing = app.world().resource::<WorldSave>().last_checkpoint();
+    let before = folder.file_tree().unwrap();
+    app.world_mut().entity_mut(dirty).insert(Unsaved);
+
+    // Mode 0300 allows renames but denies opening the directory for fsync.
+    let mode = fs::metadata(&folder.0).unwrap().permissions();
+    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o300)).unwrap();
+    if fs::File::open(&folder.0).is_ok() {
+        // A privileged process can bypass the fixture's permission fault.
+        fs::set_permissions(&folder.0, mode).unwrap();
+        return;
+    }
+    app.world_mut().write_message(AppExit::from_code(130));
+    app.update();
+    fs::set_permissions(&folder.0, mode).unwrap();
+    // A denied root open is known before the rename, so the whole tree must match.
+    assert_eq!(folder.file_tree().unwrap(), before);
+    assert_eq!(app.should_exit(), Some(AppExit::error()));
+    let result = app.world().resource::<ExitCheckpoint>().0.as_ref().unwrap();
+    let error = result
+        .as_ref()
+        .expect_err("durability was not confirmed")
+        .to_string();
+    assert!(error.contains("sync") && error.contains("g2"), "{error}");
+    assert_eq!(
+        app.world().resource::<WorldSave>().last_checkpoint(),
+        timing
+    );
+    assert!(app.world().get::<Unsaved>(dirty).is_some());
+    // The same writer must remain retryable without ever deleting a visible generation.
+    app.world_mut().trigger(SaveWorld { wait: true });
+    app.world_mut().flush();
+    let result = app.world().resource::<ExitCheckpoint>().0.as_ref().unwrap();
+    let generation = *result.as_ref().expect("sync retry");
+    assert_eq!(generation, 2);
+    assert!(app.world().get::<Unsaved>(dirty).is_none());
+    assert_eq!(
+        WorldSave::open(folder.0.clone(), fixture_rules().blocks.0)
+            .unwrap()
+            .checkpoint_generation(),
+        Some(generation)
+    );
+}

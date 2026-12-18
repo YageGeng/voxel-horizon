@@ -10,6 +10,15 @@
     "horizon:veloren_snow",
     "horizon:veloren_art_snow",
     "horizon:veloren_earth",
-    "horizon:veloren_sand"
+    "horizon:veloren_sand",
+    "horizon:limestone_gravel",
+    "horizon:shale_gravel",
+    "horizon:sandstone_gravel",
+    "horizon:slate_gravel",
+    "horizon:marble_gravel",
+    "horizon:gneiss_gravel",
+    "horizon:granite_gravel",
+    "horizon:basalt_gravel",
+    "horizon:andesite_gravel"
   ]
 }

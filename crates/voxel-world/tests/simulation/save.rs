@@ -18,8 +18,8 @@ use voxel_core::{DayTime, GameState};
 use voxel_inventory::{Furnace, FurnaceTimers, ItemComponents, ItemStack};
 use voxel_world::{
     Chests, ChunkCoord, ChunkData, ChunkMap, DroppedItem, EditedChunks,
-    Furnaces, Generator, Level, ReadVoxels, SaveWorld, Unsaved, VoxelReader,
-    VoxelWorld, WorldSave,
+    Furnaces, Generator, Level, ReadVoxels, Retries, SaveWorld, Unsaved,
+    VoxelReader, VoxelWorld, WorldSave,
 };
 
 /// An empty world folder for one test, removed again when dropped.
@@ -47,6 +47,69 @@ impl Folder {
         };
         app.insert_resource(save.expect("world opens"));
         app
+    }
+
+    // This non-default host sits directly below the natural limonite clue.
+    const ORE: IVec3 = IVec3::new(1869, 131, -1255);
+    const CLUE: IVec3 = IVec3::new(1869, 162, -1255);
+
+    /// Stream the real deposit with the saved seed so a fallback would visibly refill the hole.
+    fn geology(&self) -> App {
+        let rules = common::rules();
+        let terrain =
+            Generator::from_settings(&rules.worldgen, &rules.blocks.0, None)
+                .expect("shipped geology");
+        let registry = Arc::clone(&rules.blocks.0);
+        let save = if self.0.join("level.json").exists() {
+            WorldSave::open(self.0.clone(), registry)
+        } else {
+            let level = Level::builder()
+                .name("Limonite".into())
+                .seed(terrain.config().seed)
+                .build();
+            WorldSave::create(self.0.clone(), &level, registry)
+        }
+        .expect("geology world opens");
+        assert_eq!(save.level().seed, 20261128);
+        let mut app = common::test_app(None);
+        app.insert_resource(terrain)
+            .insert_resource(save)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(DayTime::TICK));
+        common::move_anchor(&mut app, Self::ORE.as_vec3());
+        app
+    }
+
+    /// Save a partially mined vein and a separate surface edit in the same region.
+    fn publish_mine(&self) -> PathBuf {
+        let mut app = self.geology();
+        load(&mut app, ChunkPos::from_world(Self::ORE).0);
+        load(&mut app, ChunkPos::from_world(Self::CLUE).0);
+        let clue = get(&mut app, Self::CLUE).expect("natural indicator");
+        assert_eq!(
+            common::rules().blocks.0.state_name(clue),
+            "horizon:ground_limonite_nugget"
+        );
+        for cell in [Self::ORE, Self::ORE + IVec3::Z] {
+            let state = get(&mut app, cell).expect("natural ore");
+            assert_eq!(
+                common::rules().blocks.0.state_name(state),
+                "horizon:ore_limonite[host=shale]"
+            );
+        }
+        set(&mut app, Self::ORE, BlockId::AIR);
+        set(&mut app, Self::CLUE, BlockId::AIR);
+        app.world_mut().trigger(SaveWorld { wait: true });
+        app.world_mut().flush();
+        let mut save = app.world_mut().resource_mut::<WorldSave>();
+        let level = save.level().clone();
+        let entities = std::fs::read(self.0.join("entities.json"))
+            .expect("initial entities");
+        let generation = save
+            .commit_checkpoint(&level, &entities, &default())
+            .expect("publish mined layer");
+        // The two known slices (58, 4/5, -40) share this 8x8x8 region.
+        self.0
+            .join(format!("checkpoints/g{generation}/regions/7.0.-5.region"))
     }
 }
 
@@ -164,6 +227,232 @@ fn saved_chunks_come_back_in_a_new_session() {
     assert_eq!(*after.0, *before.0);
     // Restored data matches its file, so nothing is rewritten.
     assert!(app.world().get::<Unsaved>(entity).is_none());
+}
+
+/// A damaged or missing indexed blob must stay pending until its original edit can be read.
+#[test]
+fn geology_damaged_edit_retries_without_regenerating_ore() {
+    use std::io::Read;
+
+    let folder = Folder::new("geology-retry");
+    let path = folder.publish_mine();
+    let original = std::fs::read(&path).unwrap();
+    let mut damaged = original.clone();
+    // Format 1 has an eight-byte header and ten-byte (slot, offset, length) entries.
+    // The ore is at local chunk (2, 4, 0), slot 258. The surface and any flowing
+    // water may occupy later slots, so the last byte of the file is not its checksum.
+    assert_eq!(&original[..6], b"VHRG\x01\x00");
+    let count = u16::from_le_bytes(original[6..8].try_into().unwrap());
+    let (entries, _) =
+        original[8..8 + usize::from(count) * 10].as_chunks::<10>();
+    let entry = entries
+        .iter()
+        .find(|bytes| u16::from_le_bytes(bytes[..2].try_into().unwrap()) == 258)
+        .expect("indexed ore edit");
+    let offset = u32::from_le_bytes(entry[2..6].try_into().unwrap()) as usize;
+    let length = u32::from_le_bytes(entry[6..10].try_into().unwrap()) as usize;
+    // A numeric-only round trip against the same registry would hide a lost host name.
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(&original[offset..offset + length])
+        .read_to_end(&mut raw)
+        .unwrap();
+    let state = b"horizon:ore_limonite[host=shale]";
+    let mut name = (state.len() as u16).to_le_bytes().to_vec();
+    name.extend_from_slice(state);
+    assert!(raw.windows(name.len()).any(|bytes| bytes == name));
+    // Damage after the read-only open so the streaming retry path remains under test.
+    let mut app = folder.geology();
+    damaged[offset + length - 1] ^= 1;
+    std::fs::write(&path, &damaged).unwrap();
+    let pos = ChunkPos::from_world(Folder::ORE).0;
+    for attempt in [2, 3] {
+        assert!(
+            common::run_until(&mut app, 5000, |app| {
+                let world = app.world();
+                let map = &world.resource::<ChunkMap>().0;
+                let Some(&entity) = map.get(&pos) else {
+                    return false;
+                };
+                assert!(
+                    world.get::<ChunkData>(entity).is_none(),
+                    "published a layer before recovering its edit"
+                );
+                assert!(!map.ready(pos.0.xz()));
+                world.get::<Retries>(entity).is_some_and(|r| r.0 >= attempt)
+            }),
+            "missing retry {attempt}"
+        );
+        if attempt == 2 {
+            // Losing a file after indexing is also an error, even though the reader returns None.
+            assert_eq!(std::fs::read(&path).unwrap(), damaged);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    std::fs::write(&path, original).unwrap();
+    let entity = load(&mut app, pos);
+    assert!(app.world().get::<Retries>(entity).is_none());
+    assert_eq!(get(&mut app, Folder::ORE), Some(BlockId::AIR));
+    load(&mut app, ChunkPos::from_world(Folder::CLUE).0);
+    assert_eq!(get(&mut app, Folder::CLUE), Some(BlockId::AIR));
+    let remaining = get(&mut app, Folder::ORE + IVec3::Z).unwrap();
+    assert_eq!(
+        common::rules().blocks.0.state_name(remaining),
+        "horizon:ore_limonite[host=shale]"
+    );
+}
+
+/// Time cold WorldSave instances over 4,096 distinct edited terrain slices, excluding generation.
+/// Linux also reports the cost and logical reads of unchanged hard-linked publications.
+#[test]
+#[ignore = "release disk timings for a large edited world"]
+fn measured_geology_checkpoint_open() {
+    use std::{fs, time::Instant};
+
+    let folder = Folder::new("measured-open");
+    let mut app = folder.geology();
+    let terrain = app.world().resource::<Generator>().clone();
+    let blocks = &common::rules().blocks.0;
+    let glass = glass(&app);
+    let mut cache = app.world_mut().resource_mut::<EditedChunks>();
+    for z in -32..32 {
+        for x in -32..32 {
+            // Sample one surface layer per column across a 2,048 by 2,048 block footprint.
+            let (x, z) = (x * 32 + 16, z * 32 + 16);
+            let ground = terrain.surface_at(x, z).ground;
+            let (pos, local) = ChunkPos::from_world(IVec3::new(x, ground, z));
+            let mut chunk = terrain.generate(pos);
+            let edit = if chunk.get(local) == BlockId::AIR {
+                glass
+            } else {
+                BlockId::AIR
+            };
+            chunk.set(local, edit);
+            cache.0.insert(pos, Arc::new(chunk));
+        }
+    }
+    assert_eq!(cache.0.len(), 4096);
+    app.world_mut().trigger(SaveWorld { wait: true });
+    app.world_mut().flush();
+    assert!(app.world().resource::<EditedChunks>().0.is_empty());
+    let mut save = app.world_mut().resource_mut::<WorldSave>();
+    let level = save.level().clone();
+    let entities = fs::read(folder.0.join("entities.json")).unwrap();
+    assert_eq!(
+        save.commit_checkpoint(&level, &entities, &default())
+            .unwrap(),
+        1
+    );
+    drop(app);
+
+    let mut bytes = 0;
+    let mut slots = 0;
+    let mut files = 0;
+    for entry in fs::read_dir(folder.0.join("checkpoints/g1/regions")).unwrap()
+    {
+        let contents = fs::read(entry.unwrap().path()).unwrap();
+        bytes += contents.len();
+        slots +=
+            usize::from(u16::from_le_bytes(contents[6..8].try_into().unwrap()));
+        files += 1;
+    }
+    assert_eq!(slots, 4096);
+    let manifest = fs::metadata(folder.0.join("checkpoint.json"))
+        .unwrap()
+        .len();
+    let mut samples = Vec::new();
+    // Reopen from scratch each time without flushing the system-wide filesystem cache.
+    for _ in 0..51 {
+        let start = Instant::now();
+        let opened =
+            WorldSave::open(folder.0.clone(), Arc::clone(blocks)).unwrap();
+        samples.push(start.elapsed());
+        assert_eq!(opened.checkpoint_generation(), Some(1));
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "v{} {slots} slots, {files} files, {bytes} bytes, {manifest} manifest bytes, 51 warm-cache opens: p50 {:?}, p95 {:?}",
+        Level::VERSION,
+        samples[25],
+        samples[48]
+    );
+    // Include writer activation on the first save and check steady-state read amplification.
+    #[cfg(target_os = "linux")]
+    {
+        let reads = || {
+            fs::read_to_string("/proc/self/io")
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("rchar: "))
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let mut writer =
+            WorldSave::open(folder.0.clone(), Arc::clone(blocks)).unwrap();
+        let mut times = Vec::new();
+        let mut volumes = Vec::new();
+        for generation in 2..=23 {
+            let before = reads();
+            let start = Instant::now();
+            assert_eq!(
+                writer
+                    .commit_checkpoint(&level, &entities, &default())
+                    .unwrap(),
+                generation
+            );
+            let elapsed = start.elapsed();
+            let volume = reads() - before;
+            if generation == 2 {
+                eprintln!(
+                    "g2 (including writer activation): {elapsed:?}, {volume} read chars"
+                );
+            } else {
+                times.push(elapsed);
+                volumes.push(volume);
+            }
+        }
+        times.sort_unstable();
+        volumes.sort_unstable();
+        eprintln!(
+            "21 unchanged commits: p50 {:?}, p95 {:?}, rchar p50 {}, p95 {}, max {}",
+            times[10], times[19], volumes[10], volumes[19], volumes[20]
+        );
+    }
+}
+
+/// Unflushed edits outrank a real published layer, which in turn outranks the seed.
+#[test]
+fn geology_unloaded_edits_precede_the_checkpoint() {
+    let folder = Folder::new("geology-cache");
+    let path = folder.publish_mine();
+    let before = std::fs::read(&path).unwrap();
+    // A read-only checkpoint prevents the background writer from racing this cache check.
+    let mut app = folder.geology();
+    let pos = ChunkPos::from_world(Folder::ORE).0;
+    load(&mut app, pos);
+    assert_eq!(get(&mut app, Folder::ORE), Some(BlockId::AIR));
+    let next = Folder::ORE + IVec3::Z;
+    let ore = get(&mut app, next).unwrap();
+    assert_eq!(
+        common::rules().blocks.0.state_name(ore),
+        "horizon:ore_limonite[host=shale]"
+    );
+    set(&mut app, next, BlockId::AIR);
+    common::move_anchor(&mut app, (Folder::ORE + IVec3::X * 256).as_vec3());
+    assert!(common::run_until(&mut app, 5000, |app| {
+        chunk(app, pos).is_none()
+            && app.world().resource::<EditedChunks>().0.contains_key(&pos)
+    }));
+    common::move_anchor(&mut app, Folder::ORE.as_vec3());
+    let entity = load(&mut app, pos);
+    assert!(app.world().get::<Unsaved>(entity).is_some());
+    assert_eq!(get(&mut app, next), Some(BlockId::AIR));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    drop(app);
+    let mut reopened = folder.geology();
+    load(&mut reopened, pos);
+    assert_eq!(get(&mut reopened, Folder::ORE), Some(BlockId::AIR));
+    assert_eq!(get(&mut reopened, next), Some(ore));
 }
 
 /// Quitting the app saves the world: an edit made since the last save comes back.

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Biome, BiomeTile, CellEdit, Chunk, ChunkPos, LocalPos};
+use voxel_world::Rock;
 
 pub(super) const SIDE: i32 = Chunk::SIZE / 2;
 pub(super) const AREA: usize = (SIDE * SIDE) as usize;
@@ -100,6 +101,62 @@ pub enum Surface {
     Ice,
     Snow,
     Other,
+    // Keep the winning host color in the existing byte, never the mineral or its state ID.
+    Limestone,
+    Shale,
+    Sandstone,
+    Slate,
+    Marble,
+    Gneiss,
+    Granite,
+    Basalt,
+    Andesite,
+}
+
+impl From<Rock> for Surface {
+    /// Reduce all forms of a given rock to the same map color.
+    fn from(rock: Rock) -> Self {
+        match rock {
+            Rock::Limestone => Self::Limestone,
+            Rock::Shale => Self::Shale,
+            Rock::Sandstone => Self::Sandstone,
+            Rock::Slate => Self::Slate,
+            Rock::Marble => Self::Marble,
+            Rock::Gneiss => Self::Gneiss,
+            Rock::Granite => Self::Granite,
+            Rock::Basalt => Self::Basalt,
+            Rock::Andesite => Self::Andesite,
+        }
+    }
+}
+
+impl Surface {
+    /// Recover the shared rock swatch without retaining a generator or registry in map history.
+    #[must_use]
+    pub const fn rock(self) -> Option<Rock> {
+        Some(match self {
+            Self::Limestone => Rock::Limestone,
+            Self::Shale => Rock::Shale,
+            Self::Sandstone => Rock::Sandstone,
+            Self::Slate => Rock::Slate,
+            Self::Marble => Rock::Marble,
+            Self::Gneiss => Rock::Gneiss,
+            Self::Granite => Rock::Granite,
+            Self::Basalt => Rock::Basalt,
+            Self::Andesite => Rock::Andesite,
+            _ => return None,
+        })
+    }
+
+    /// Count different rock colors together without replacing the winning sample.
+    #[must_use]
+    pub const fn vote(self) -> Self {
+        if self.rock().is_some() {
+            Self::Stone
+        } else {
+            self
+        }
+    }
 }
 
 /// Map readers receive four bytes per explored pixel, with enough height for every in-world layer.
@@ -136,7 +193,7 @@ impl Materials {
 }
 
 impl From<&BlockRegistry> for Materials {
-    /// Resolve tags and collision once, keeping non-colliding ground decoration transparent.
+    /// Resolve geology before general pack tags so neither color nor bridge priority leaks ore.
     fn from(registry: &BlockRegistry) -> Self {
         let tag =
             |name: &str| registry.tag(&name.parse().expect("map material tag"));
@@ -148,30 +205,57 @@ impl From<&BlockRegistry> for Materials {
             (0..registry.state_count())
                 .map(|index| {
                     let id = BlockId(u16::try_from(index).ok()?);
+                    if id == BlockId::AIR {
+                        return None;
+                    }
                     let state = registry.state(id);
                     let name = registry.block_of(id).name.path();
-                    let tagged = |tag| registry.has_tag(id, tag);
-                    let surface = if id == BlockId::AIR {
-                        return None;
-                    } else if state.fluid.is_some() {
-                        Surface::Water
-                    } else if leaves.is_some_and(tagged) {
-                        Surface::Leaves
-                    } else if state.collision.is_empty() {
-                        return None;
-                    } else {
-                        match name {
-                            "grass" | "veloren_grass" => Surface::Grass,
-                            "snow" | "snowy_grass" | "veloren_snow"
-                            | "veloren_art_snow" => Surface::Snow,
-                            "glass" | "veloren_ice" => Surface::Ice,
-                            "dirt" | "veloren_earth" => Surface::Earth,
-                            "sand" | "veloren_sand" => Surface::Sand,
-                            "gravel" => Surface::Stone,
-                            _ if wood.is_some_and(tagged) => Surface::Wood,
-                            _ if stone.is_some_and(tagged) => Surface::Stone,
-                            _ => Surface::Other,
+                    if state.collision.is_empty() {
+                        // Only clues must ignore leaf tags. Packs may have non-solid canopies.
+                        let nugget = name.starts_with("ground_")
+                            && name.ends_with("_nugget");
+                        let pebble = name
+                            .strip_prefix("loose_")
+                            .is_some_and(|key| Rock::try_from(key).is_ok());
+                        if nugget || pebble {
+                            return None;
                         }
+                    } else if let Some(host) = registry.property(id, "host")
+                        && let Ok(rock) = Rock::try_from(host)
+                    {
+                        // Resolve both fields so a planks tag cannot distinguish ore from its host.
+                        return Some(Material {
+                            surface: rock.into(),
+                            deck: false,
+                        });
+                    } else if let Some((key, form)) = name.rsplit_once('_')
+                        && matches!(
+                            form,
+                            "raw" | "bricks" | "gravel" | "cobble"
+                        )
+                        && let Ok(rock) = Rock::try_from(key)
+                    {
+                        // Only cobble spans water, regardless of any other tags on these forms.
+                        return Some(Material {
+                            surface: rock.into(),
+                            deck: form == "cobble",
+                        });
+                    }
+                    let tagged = |tag| registry.has_tag(id, tag);
+                    let surface = match name {
+                        _ if state.fluid.is_some() => Surface::Water,
+                        _ if leaves.is_some_and(tagged) => Surface::Leaves,
+                        _ if state.collision.is_empty() => return None,
+                        "grass" | "veloren_grass" => Surface::Grass,
+                        "snow" | "snowy_grass" | "veloren_snow"
+                        | "veloren_art_snow" => Surface::Snow,
+                        "glass" | "veloren_ice" => Surface::Ice,
+                        "dirt" | "veloren_earth" => Surface::Earth,
+                        "sand" | "veloren_sand" => Surface::Sand,
+                        "gravel" => Surface::Stone,
+                        _ if wood.is_some_and(tagged) => Surface::Wood,
+                        _ if stone.is_some_and(tagged) => Surface::Stone,
+                        _ => Surface::Other,
                     };
                     Some(Material {
                         surface,
@@ -239,26 +323,27 @@ impl Stack {
     pub(super) fn pixel(&self, index: usize) -> Pixel {
         let x = index as i32 % SIDE * 2;
         let z = index as i32 / SIDE * 2;
-        let samples = [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)]
-            .map(|(x, z)| self.top(x, z));
+        // Compute the voting class once per sample and retain its original color and biome.
+        let samples =
+            [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].map(|(x, z)| {
+                let (pixel, deck) = self.top(x, z);
+                (pixel, deck, pixel.surface.vote())
+            });
         let water = samples
             .iter()
-            .filter(|(p, _)| p.surface == Surface::Water)
-            .map(|(p, _)| p.height)
+            .filter(|(_, _, vote)| *vote == Surface::Water)
+            .map(|(p, ..)| p.height)
             .max();
         // max_by_key keeps the last tie. Reversing fixes the tie-breaker to (z, x) order.
         samples
             .iter()
             .rev()
-            .max_by_key(|(pixel, deck)| {
+            .max_by_key(|(pixel, deck, vote)| {
                 let bridge = *deck && water.is_some_and(|h| pixel.height > h);
                 let votes = if bridge {
                     5
                 } else {
-                    samples
-                        .iter()
-                        .filter(|(p, _)| p.surface == pixel.surface)
-                        .count()
+                    samples.iter().filter(|(_, _, other)| other == vote).count()
                 };
                 (votes, pixel.height)
             })

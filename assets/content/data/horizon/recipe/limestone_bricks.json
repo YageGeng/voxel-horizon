@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:limestone_cobble"
+  },
+  "result": {
+    "id": "horizon:limestone_bricks",
+    "count": 4
+  }
+}

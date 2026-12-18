@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "horizon:block/slate_bricks"
+    }
+  }
+}

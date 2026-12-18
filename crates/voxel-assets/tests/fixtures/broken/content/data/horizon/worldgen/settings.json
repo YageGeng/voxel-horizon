@@ -12,10 +12,7 @@
   "cave_threshold": 0.08,
   "cave_min_depth": 4,
   "tree_chance": 0.0,
-  "ores": [
-    { "block": "horizon:coal_ore", "min_y": -128, "max_y": 120, "chance": 0.012 },
-    { "block": "horizon:iron_ore", "min_y": -128, "max_y": 60, "chance": 0.006 }
-  ],
+  "ores": [],
   "blocks": {
     "grass": "horizon:grass",
     "dirt": "horizon:dirt",

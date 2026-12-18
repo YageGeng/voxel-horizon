@@ -54,13 +54,15 @@ pub(super) struct Habitat<'a> {
 
 impl Habitat<'_> {
     /// Match the actual regional substrate before evaluating the climate.
-    /// River banks are grass above water and sand under it. Reeds in the
-    /// first submerged cell can still project above the water surface.
+    /// Reeds keep the same shallow-water niche when gravel replaces river sand.
     pub(super) fn permits(&self, niche: Niche) -> bool {
         let surface = self.surface;
         let sea = self.config.sea_level;
         if let Some((body, level)) = surface.terrain.water {
-            if !matches!(surface.cover, Cover::Sand | Cover::Meadow) {
+            if !matches!(
+                surface.cover,
+                Cover::Sand | Cover::Gravel | Cover::Meadow
+            ) {
                 return false;
             }
             let depth = level - surface.terrain.ground;

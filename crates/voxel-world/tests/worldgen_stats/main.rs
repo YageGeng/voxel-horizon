@@ -1,5 +1,8 @@
 //! Deterministic samples of the shipped terrain. Set VOXEL_WORLDGEN_SEED to replay one case.
 
+// Keep the wider, opt-in surface walk separate from the regular chunk sample.
+mod search;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -12,7 +15,7 @@ use voxel_chunk::{Chunk, ChunkPos};
 use voxel_core::WorldSeed;
 use voxel_physics::PlayerMotion;
 use voxel_world::Generator;
-use voxel_worldgen::TERRAIN_REVISION;
+use voxel_worldgen::{Rock, TERRAIN_REVISION};
 
 // Include both signed extremes, the default world and the established spawn regressions.
 const SEEDS: [i32; 8] = [
@@ -25,6 +28,22 @@ const SEEDS: [i32; 8] = [
     123_456_789,
     i32::MAX,
 ];
+
+// These still exist for crafting and old content but must never occur naturally.
+const LEGACY: [&str; 5] = [
+    "veloren_rock",
+    "veloren_coal",
+    "veloren_iron",
+    "coal_ore",
+    "iron_ore",
+];
+
+/// Load the same installed content for the regular and extended world surveys.
+fn shipped_rules() -> ContentRules {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+    ContentRules::load_dir(&root).expect("bundled content")
+}
 
 /// A resource count and the closest sampled block, including its replay coordinates.
 #[derive(Default)]
@@ -80,46 +99,67 @@ impl<'a> Survey<'a> {
         }
     }
 
-    /// Test the final generated collision shapes, including trees and overhanging blocks.
-    fn check_spawn(&self) {
-        let spawn = self.spawn;
-        let seed = self.terrain.config().seed;
+    /// Read final generated cells once per slice, including overhangs from other layers.
+    fn reader(&self) -> impl FnMut(IVec3) -> BlockId + '_ {
         let mut chunks = BTreeMap::new();
-        let mut read = |cell| {
+        move |cell| {
             let (pos, local) = ChunkPos::from_world(cell);
             assert!(
                 pos.in_world(),
-                "seed={seed} spawn={spawn} outside world at {cell}"
+                "seed={} spawn={} outside world at {cell}",
+                self.terrain.config().seed,
+                self.spawn
             );
             chunks
                 .entry(pos)
                 .or_insert_with(|| self.terrain.generate(pos))
                 .get(local)
-        };
+        }
+    }
+
+    /// Return the first missing support or obstruction using the spawn search's baked boxes.
+    fn obstruction(
+        &self,
+        feet: IVec3,
+        read: &mut impl FnMut(IVec3) -> BlockId,
+    ) -> Option<IVec3> {
         let body =
-            PlayerMotion::body_at(spawn.as_vec3() + Vec3::new(0.5, 0., 0.5));
-        let below = spawn - IVec3::Y;
-        let floor = self.blocks.state(read(below));
+            PlayerMotion::body_at(feet.as_vec3() + Vec3::new(0.5, 0., 0.5));
+        let below = feet - IVec3::Y;
+        let support = read(below);
+        let floor = self.blocks.state(support);
         let probe = body.translated(-0.01 * Vec3::Y);
-        assert!(
-            floor.solid
-                && floor
+        if self.blocks.block_of(support).view_medium != ViewMedium::Air
+            || !floor.solid
+            || !floor
+                .collision
+                .iter()
+                .any(|b| probe.intersects(&b.translated(below.as_vec3())))
+        {
+            return Some(below);
+        }
+        body.collision_cells().find(|&cell| {
+            let id = read(cell);
+            self.blocks.block_of(id).view_medium != ViewMedium::Air
+                || self
+                    .blocks
+                    .state(id)
                     .collision
                     .iter()
-                    .any(|b| probe.intersects(&b.translated(below.as_vec3()))),
-            "seed={seed} spawn={spawn} has no supporting face"
-        );
-        for cell in body.collision_cells() {
-            let id = read(cell);
-            assert!(
-                self.blocks.block_of(id).view_medium == ViewMedium::Air
-                    && self.blocks.state(id).collision.iter().all(
-                        |b| !body.intersects(&b.translated(cell.as_vec3()))
-                    ),
-                "seed={seed} spawn={spawn} obstructed by {} at {cell}",
-                self.blocks.state_name(id)
-            );
-        }
+                    .any(|b| body.intersects(&b.translated(cell.as_vec3())))
+        })
+    }
+
+    /// Test the final generated collision shapes, including trees and overhanging blocks.
+    fn check_spawn(&self) {
+        // Use identical footing and clearance criteria for spawn and every step of the walk.
+        let spawn = self.spawn;
+        let seed = self.terrain.config().seed;
+        let mut read = self.reader();
+        let obstruction = self
+            .obstruction(spawn, &mut read)
+            .map(|cell| (cell, self.blocks.state_name(read(cell))));
+        assert_eq!(obstruction, None, "seed={seed} spawn={spawn} unsafe");
         for distance in 0..=4 {
             let cell = spawn + IVec3::Y - IVec3::Z * distance;
             assert_eq!(
@@ -166,7 +206,7 @@ impl<'a> Survey<'a> {
         positions
     }
 
-    /// Count logs, rock and each configured ore in the generated sample.
+    /// Count logs and every current or retired geological resource, even when absent.
     fn resources(&self, lines: &mut Vec<String>) {
         let config = self.terrain.config();
         let logs = self
@@ -174,13 +214,29 @@ impl<'a> Survey<'a> {
             .tag(&"logs".parse().expect("tag name"))
             .expect("log tag");
         let mut timber = Resource::default();
+        // Bind by block once so all host states count towards their common mineral.
         let mut minerals = BTreeMap::new();
-        for name in std::iter::once(&config.blocks.stone)
-            .chain(config.ores.iter().map(|ore| &ore.block))
-        {
-            let kind = self.blocks.block_by_id(name).expect("terrain material");
-            minerals.insert(kind, Resource::default());
+        for rock in Rock::ALL.map(Rock::key) {
+            for name in [
+                format!("{rock}_raw"),
+                format!("{rock}_gravel"),
+                format!("loose_{rock}"),
+            ] {
+                let kind = self.blocks.block_by_name(&name).expect("rock type");
+                minerals.insert(kind, Resource::default());
+            }
         }
+        for ore in &config.ores {
+            for name in std::iter::once(&ore.block).chain(ore.nugget.as_ref()) {
+                let kind = self.blocks.block_by_id(name).expect("ore or clue");
+                minerals.insert(kind, Resource::default());
+            }
+        }
+        let legacy = LEGACY.map(|name| {
+            let kind = self.blocks.block_by_name(name).expect("legacy block");
+            minerals.insert(kind, Resource::default());
+            kind
+        });
         // Number states by first appearance in the sample. Adding an unrelated
         // block to the registry can renumber every runtime ID without changing terrain.
         let mut codes = vec![None; self.blocks.state_count()];
@@ -235,6 +291,16 @@ impl<'a> Survey<'a> {
             digest.update(&(name.len() as u64).to_le_bytes());
             digest.update(name.as_bytes());
         }
+        // A baseline refresh must never make a resurrected legacy block acceptable.
+        let legacy_total: u32 = legacy
+            .iter()
+            .map(|k| minerals.get(k).expect("legacy row").count)
+            .sum();
+        assert_eq!(
+            legacy_total, 0,
+            "seed={} natural legacy blocks",
+            config.seed
+        );
         lines.push(format!("logs {timber}"));
         for (kind, resource) in minerals {
             lines.push(format!("{} {resource}", self.blocks.block(kind).name));
@@ -243,20 +309,59 @@ impl<'a> Survey<'a> {
     }
 }
 
-/// Print changed samples with a replay command instead of hiding drift in a workspace-wide total.
-#[test]
-fn spawn_and_distributions_match_the_recorded_worlds() {
-    let selected = std::env::var("VOXEL_WORLDGEN_SEED").ok().map(|raw| {
+/// Keep single-seed replay scoped to the requested world even in the row check.
+fn selected_seed() -> Option<i32> {
+    std::env::var("VOXEL_WORLDGEN_SEED").ok().map(|raw| {
         let seed = raw.parse::<i32>().expect("signed VOXEL_WORLDGEN_SEED");
         assert!(
             SEEDS.contains(&seed),
             "choose a recorded seed from {SEEDS:?}"
         );
         seed
-    });
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
-    let rules = ContentRules::load_dir(&root).expect("bundled content");
+    })
+}
+
+/// Catch missing zero rows, duplicate host variants and accidental legacy generation.
+#[test]
+fn geology_resource_rows() {
+    let rules = shipped_rules();
+    let survey = Survey::new(&rules, selected_seed().unwrap_or(20_261_128));
+    let mut lines = Vec::new();
+    survey.resources(&mut lines);
+    let mut rows = BTreeMap::new();
+    for line in &lines {
+        if let Some(row) = line.strip_prefix("horizon:") {
+            let (name, rest) =
+                row.split_once(" count=").expect("counted block");
+            let count = rest
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            assert_eq!(rest.contains(" nearest="), count > 0, "{line}");
+            assert!(rows.insert(name, count).is_none(), "duplicate {name}");
+        }
+    }
+    let counts = [
+        rows.keys().filter(|s| s.ends_with("_raw")).count(),
+        rows.keys().filter(|s| s.ends_with("_gravel")).count(),
+        rows.keys().filter(|s| s.starts_with("ore_")).count(),
+        rows.keys().filter(|s| s.ends_with("_nugget")).count(),
+        rows.keys().filter(|s| s.starts_with("loose_")).count(),
+    ];
+    assert_eq!(counts, [9, 9, 22, 10, 9]);
+    let legacy_total: u32 = LEGACY.iter().map(|name| rows[name]).sum();
+    assert_eq!(legacy_total, 0);
+    assert_eq!(rows.len(), counts.iter().sum::<usize>() + LEGACY.len());
+}
+
+/// Print changed samples with a replay command instead of hiding drift in a workspace-wide total.
+#[test]
+fn spawn_and_distributions_match_the_recorded_worlds() {
+    // Share the installed rules and seed filter across the two baseline checks.
+    let selected = selected_seed();
+    let rules = shipped_rules();
     // Keep pack identity in the replay log so unrelated recipe changes do not rewrite terrain baselines.
     let rules_hash =
         blake3::Hash::from_bytes(rules.gameplay.for_world(&rules.worldgen));

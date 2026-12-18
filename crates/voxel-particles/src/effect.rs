@@ -72,6 +72,9 @@ impl Scatter {
         let extent = w.prop(w.add_property("extent", Vec3::ONE.into()));
         // Written by the update pass with each light sample; nothing reads it at spawn.
         w.add_property("sunlight", Vec4::ZERO.into());
+        // The render shader needs Bevy's wrapped time even in views without scene bindings.
+        let block_time =
+            w.prop(w.add_property("block_time", 0_f32.into())).expr();
         w.add_property("terrain_origin", IVec3::ZERO.into());
         w.add_property("terrain_page", 0u32.into());
         let range = |(a, b): (f32, f32)| w.lit(a).uniform(w.lit(b));
@@ -148,6 +151,8 @@ impl Scatter {
         // Match the unfiltered classification and palette pair used for terrain.
         module.add_texture_slot("biome_map", SlotDimension::D2);
         module.add_texture_slot("biome_palette", SlotDimension::D2);
+        // Append at slot 6 so existing terrain, shape, surface and biome slots keep their indices.
+        module.add_texture_slot("block_extra", SlotDimension::D2Array);
         let mut effect = EffectAsset::new(
             count,
             SpawnerSettings::once((count as f32).into())
@@ -162,7 +167,12 @@ impl Scatter {
         for (attribute, value) in attributes {
             effect = effect.init(SetAttributeModifier::new(attribute, value));
         }
-        effect.update(TerrainMotion).render(SurfaceModifier)
+        // Only the update pass knows the per-instance property index. Forward the clock
+        // to the vertex modifier separately from Hanabi's bounded physics step.
+        effect
+            .update(TerrainMotion)
+            .update(SetAttributeModifier::new(Attribute::F32_1, block_time))
+            .render(SurfaceModifier)
     }
 }
 

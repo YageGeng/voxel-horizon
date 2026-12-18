@@ -166,6 +166,46 @@ impl Default for FogLayers {
     }
 }
 
+/// The subset of voxel shader settings shared by both terrain representations.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TerrainFeatures {
+    lighting: crate::TerrainLighting,
+    fog: FogLayers,
+}
+
+impl From<VoxelFeatures> for TerrainFeatures {
+    /// Keep local lights, water and item-only effects out of the horizon pipeline key.
+    fn from(features: VoxelFeatures) -> Self {
+        Self {
+            lighting: features.terrain,
+            fog: features.fog,
+        }
+    }
+}
+
+impl TerrainFeatures {
+    /// Compile the same sunlight response and atmospheric layers on both sides of the terrain boundary.
+    pub fn specialize(self, descriptor: &mut RenderPipelineDescriptor) {
+        let defs = [
+            (self.fog.cave, "VOXEL_CAVE_FOG"),
+            (self.fog.mist, "VOXEL_MIST"),
+            (self.fog.sun_glow, "VOXEL_SUN_GLOW"),
+            (
+                self.lighting == crate::TerrainLighting::Lambertian,
+                "VOXEL_LAMBERT",
+            ),
+            (
+                self.lighting == crate::TerrainLighting::Ashikhmin,
+                "VOXEL_ASHIKHMIN",
+            ),
+        ];
+        VoxelExt::define(
+            descriptor,
+            defs.into_iter().filter(|&(on, _)| on).map(|(_, def)| def),
+        );
+    }
+}
+
 /// Pipeline specialization key derived from the material extension.
 #[repr(C)]
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -195,10 +235,13 @@ impl From<&VoxelExt> for VoxelExtKey {
 )]
 #[bind_group_data(VoxelExtKey)]
 pub struct VoxelExt {
-    /// All block textures, one layer per texture or animation frame.
+    /// The first physical page supplies the sampler and the device-specific capacity.
     #[texture(100, dimension = "2d_array")]
     #[sampler(101)]
     pub array: Handle<Image>,
+    /// The second binding also serves items and depth or shadow prepasses.
+    #[texture(132, dimension = "2d_array")]
+    pub extra_array: Handle<Image>,
     /// `[frames, frame_ms]` per array layer, for texture animation.
     ///
     /// Read in the fragment stage, so the adapter must support fragment
@@ -266,6 +309,10 @@ pub struct VoxelExt {
     #[sampler(119)]
     #[builder(default, setter(strip_option))]
     pub heights: Option<Handle<Image>>,
+    /// A rising shadow ray beyond every loaded blocker cannot darken a later tap.
+    #[uniform(133)]
+    #[builder(default = i32::MAX)]
+    pub shadow_peak: i32,
     /// Raw atlas rows hold both LOD descriptors and RGB voxels with local occlusion.
     #[texture(120)]
     #[builder(default)]
@@ -351,24 +398,15 @@ impl VoxelExt {
         descriptor: &mut RenderPipelineDescriptor,
         features: VoxelFeatures,
     ) {
+        // Share BRDF and fog selection with distant ground; other effects are voxel-only.
+        TerrainFeatures::from(features).specialize(descriptor);
         let defs = [
             (features.emission, "VOXEL_EMISSION"),
             (features.exposure, "VOXEL_EXPOSURE"),
-            (features.fog.cave, "VOXEL_CAVE_FOG"),
-            (features.fog.mist, "VOXEL_MIST"),
-            (features.fog.sun_glow, "VOXEL_SUN_GLOW"),
             (features.water.caustics, "VOXEL_WATER_CAUSTICS"),
             (features.colored_light, "VOXEL_COLORED_LIGHT"),
             (features.held_light, "VOXEL_HELD_LIGHT"),
             (features.ambient, "VOXEL_AMBIENT"),
-            (
-                features.terrain == crate::TerrainLighting::Lambertian,
-                "VOXEL_LAMBERT",
-            ),
-            (
-                features.terrain == crate::TerrainLighting::Ashikhmin,
-                "VOXEL_ASHIKHMIN",
-            ),
             (features.classic, "VOXEL_CLASSIC"),
         ];
         Self::define(
@@ -545,6 +583,23 @@ pub struct VoxelMaterials {
 }
 
 impl VoxelMaterials {
+    /// Keep the cutout pipeline's conservative bound in sync with the horizon
+    /// without rebuilding materials for individual tile uploads below the peak.
+    pub(crate) fn follow_peak(
+        materials: Res<'_, Self>,
+        heights: Res<'_, HeightMap>,
+        mut assets: ResMut<'_, Assets<VoxelMaterial>>,
+    ) {
+        let peak = heights.peak();
+        if assets
+            .get(&materials.cutout)
+            .is_some_and(|m| m.extension.shadow_peak != peak)
+            && let Some(mut material) = assets.get_mut(&materials.cutout)
+        {
+            material.extension.shadow_peak = peak;
+        }
+    }
+
     /// Material drawing faces of the given block render layer.
     #[must_use]
     pub fn for_layer(&self, layer: Layer) -> &Handle<VoxelMaterial> {
@@ -634,6 +689,7 @@ impl VoxelBindings<'_> {
             },
             extension: VoxelExt::builder()
                 .array(textures.array.clone())
+                .extra_array(textures.extra().clone())
                 // Optional decorations may be missing or non-contiguous in a resource pack.
                 .turf_layers(textures.turf_layers())
                 .animations(textures.animations.clone())
@@ -753,6 +809,8 @@ mod tests {
     fn voxel_ext_builder_defaults_to_shaded_view() {
         let extension = VoxelExt::builder()
             .array(Handle::default())
+            // Single-page packs reuse the same handle.
+            .extra_array(Handle::default())
             .animations(Handle::default())
             .biome(Handle::default())
             .water(Handle::default())

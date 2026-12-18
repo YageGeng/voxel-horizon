@@ -1,6 +1,6 @@
 {
   "type": "horizon:smelting",
-  "ingredient": "horizon:cobblestone",
+  "ingredient": "#horizon:cobblestones",
   "result": {
     "id": "horizon:stone"
   },

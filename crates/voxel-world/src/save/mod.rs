@@ -2,6 +2,8 @@
 
 mod checkpoint;
 mod codec;
+// Validate and pin managed directories before rebuilding or pruning their contents.
+mod directory;
 mod entities;
 mod level;
 mod region;
@@ -10,7 +12,7 @@ mod root;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::*;
@@ -26,6 +28,7 @@ use crate::task::TaskOutcome;
 use crate::{ChunkCoord, ChunkData, EditedChunks, GenTask, Generator};
 use checkpoint::Checkpoint;
 use codec::ChunkCodec;
+use directory::{Directory, Kind, open_regular, read_regular};
 use entities::EntitiesFile;
 pub use entities::WorldEntities;
 
@@ -51,6 +54,11 @@ impl CheckpointReady {
 pub struct CheckpointWriteFailed {
     pub blocked: Duration,
 }
+
+/// One final synchronous attempt. An empty result means the chunk barrier never
+/// reached the publisher, even if a previous background job finished successfully.
+#[derive(Default, Resource)]
+pub struct ExitCheckpoint(pub Option<Result<u64, SaveError>>);
 
 /// Only a successful publication replaces this in-memory observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,21 +111,15 @@ impl<R: Read + ?Sized> ReadLe for R {}
 /// Writes `bytes` to a temporary file beside `path`, flushes it to disk and renames it over
 /// `path`, so that a crash leaves either the old file or the new one.
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
-    replace_with(path, |file| Ok(file.write_all(bytes)?))
-}
-
-/// Publish a streamed file only after the entire replacement is durable.
-fn replace_with(
-    path: &Path,
-    write: impl FnOnce(&mut std::fs::File) -> Result<(), SaveError>,
-) -> Result<(), SaveError> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let mut file = std::fs::File::create(&temporary)?;
-    write(&mut file)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, path)?;
-    Ok(())
+    // Loose files share the checkpoint writer's no-follow temporary-file protocol.
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing save directory"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing save filename"))?;
+    Directory::open(parent)?
+        .replace_with(name, |file| Ok(file.write_all(bytes)?))
 }
 
 /// Asks the played world to save. Every unsaved loaded chunk is queued for writing; with
@@ -140,10 +142,12 @@ type Snapshot = (ChunkPos, Arc<Chunk>, Option<Entity>);
 type Written = Vec<(Snapshot, bool)>;
 
 /// Results are applied on the owning ECS thread after all disk operations have completed.
-struct CompletedWrite {
-    chunks: Written,
-    // Carry the worker's completion time, independent of when the next update polls it.
-    manifest: Option<(Checkpoint, CheckpointTiming)>,
+enum CompletedWrite {
+    /// Ordinary unloads need only the working copy. A rejected checkpoint needs a retry.
+    Flushed(Written),
+    Rejected(Written),
+    /// Carry the publication time independently of when the next update polls it.
+    Published(Written, Checkpoint, CheckpointTiming),
 }
 
 /// The played world's folder and its chunk store. Present only while a saved world is
@@ -152,8 +156,9 @@ struct CompletedWrite {
 #[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct WorldSave {
     dir: PathBuf,
+    /// The background publisher shares immutable paths instead of copying every region.
     #[builder(default)]
-    checkpoint: Option<Checkpoint>,
+    checkpoint: Option<Arc<Checkpoint>>,
     /// A failed save or a chunk-only flush must not advance the publication clock.
     #[builder(default)]
     last_checkpoint: Option<CheckpointTiming>,
@@ -165,8 +170,11 @@ pub struct WorldSave {
     level: Level,
     regions: Arc<RegionStore>,
     registry: Arc<BlockRegistry>,
-    /// Chunks present in region files.
-    saved: HashSet<ChunkPos>,
+    /// Keep the edit index alive across evictions and share it with the single publisher.
+    saved: Arc<HashSet<ChunkPos>>,
+    /// Failed reads outlive retry entities and may arrive after a background save is queued.
+    #[builder(default)]
+    failed_reads: Arc<Mutex<HashSet<ChunkPos>>>,
     /// Loaded chunks the next write takes along, queued by a save.
     #[builder(default)]
     requested: Vec<Snapshot>,
@@ -203,10 +211,13 @@ impl WorldSave {
         level: &Level,
         registry: Arc<BlockRegistry>,
     ) -> Result<Self, SaveError> {
-        // A missing listing mirror must never allow replacing a committed world.
-        if dir.join(Level::FILE).try_exists()?
-            || dir.join(EntitiesFile::FILE).try_exists()?
-            || dir.join("checkpoint.json").try_exists()?
+        // A missing listing or manifest must never allow replacing surviving generations.
+        // An existing empty root also needs the cold-open preflight. Never create
+        // a listing or entities before checking the working tree it would rebuild.
+        if Kind::Directory.present(&dir)?
+            && (Kind::File.present(&dir.join(Level::FILE))?
+                || Kind::File.present(&dir.join(EntitiesFile::FILE))?
+                || Checkpoint::open(&dir)?.is_some())
         {
             return Err(SaveError::Corrupt(format!(
                 "{} already holds a world",
@@ -243,21 +254,28 @@ impl WorldSave {
         registry: Arc<BlockRegistry>,
     ) -> Result<Self, SaveError> {
         // The manifest is the only authority once the first generation has been published.
-        let checkpoint = Checkpoint::read(&dir)?;
+        let checkpoint = Checkpoint::open(&dir)?;
         let base = checkpoint
             .as_ref()
             .map_or_else(|| dir.clone(), |c| c.directory(&dir));
-        let level = Level::read(&base)?;
-        if checkpoint.is_some() && !base.join("regions").is_dir() {
-            return Err(SaveError::Corrupt(
-                "missing checkpoint regions".into(),
-            ));
-        }
+        // Recovery needs the authoritative generation even if its entire directory vanished.
+        let level = Level::read(&base).map_err(|error| {
+            error.at_checkpoint(checkpoint.as_ref(), &base.join(Level::FILE))
+        })?;
+        // Check the authoritative version first, including for pre-inventory manifests.
+        // No writer or streaming job may see an index built from a partial generation.
+        let mut regions = RegionStore::new(base.join("regions"));
+        let saved = match &checkpoint {
+            Some(checkpoint) => checkpoint.index_regions(&mut regions)?,
+            None => regions.scan().map_err(|error| {
+                error.at_checkpoint(None, &base.join("regions"))
+            })?,
+        };
         let path = base.join(EntitiesFile::FILE);
         // Validate before any writer setup, using the same rules as raw publication.
-        let (restored_entities, animals) = std::fs::read(&path)
-            .map_err(SaveError::Io)
+        let (restored_entities, animals) = read_regular(&path)
             .and_then(|bytes| EntitiesFile::decode(&bytes))
+            .map_err(|error| error.at_checkpoint(checkpoint.as_ref(), &path))
             .inspect_err(|error| {
                 tracing::error!(
                     "cannot open world entities at {}: {}",
@@ -265,8 +283,6 @@ impl WorldSave {
                     error
                 );
             })?;
-        let regions = RegionStore::new(base.join("regions"));
-        let saved = regions.scan()?;
         tracing::info!(
             "opened world {} in {} with {} saved chunks",
             level.name,
@@ -274,14 +290,14 @@ impl WorldSave {
             saved.len()
         );
         let save = Self::builder()
-            .checkpoint(checkpoint)
+            .checkpoint(checkpoint.map(Arc::new))
             .restored_entities(Some(restored_entities))
             .restored_animals(Some(animals))
             .dir(dir)
             .level(level)
             .regions(Arc::new(regions))
             .registry(registry)
-            .saved(saved)
+            .saved(Arc::new(saved))
             .autosave(Timer::new(Self::AUTOSAVE, TimerMode::Repeating))
             .build();
         // ServerConfig checks saved diets before it acquires the writer and touches working/.
@@ -410,50 +426,39 @@ impl WorldSave {
         self.saved.iter().copied()
     }
 
-    /// Share snapshot decoding between regular streaming and out-of-view surveys.
+    /// Record failed indexed reads from streaming and surveys before their jobs return.
     pub(crate) fn chunk_reader(
         &self,
         pos: ChunkPos,
-    ) -> impl FnOnce() -> Result<Option<Chunk>, SaveError> + Send + 'static + use<>
+    ) -> impl FnOnce() -> Result<Chunk, SaveError> + Send + 'static + use<>
     {
         let regions = Arc::clone(&self.regions);
         let registry = Arc::clone(&self.registry);
+        let failed_reads = Arc::clone(&self.failed_reads);
         move || {
-            regions
-                .read(pos)?
-                .map(|blob| {
-                    ChunkCodec {
-                        registry: &registry,
-                    }
-                    .decode(&blob)
-                })
-                .transpose()
+            let codec = ChunkCodec {
+                registry: &registry,
+            };
+            regions.read_edit(pos, &codec).inspect_err(|_| {
+                // Only the publisher can clear a failure after checking its staged link.
+                // A successful concurrent read may refer to a different working file.
+                failed_reads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(pos);
+            })
         }
     }
 
-    /// Starts reading saved chunk `pos`. A chunk whose data cannot be read is generated
-    /// again, with an error in the log.
-    pub(crate) fn restore(
-        &self,
-        generator: &Generator,
-        pos: ChunkPos,
-    ) -> GenTask {
-        // Resolve the same region and registry pair for both kinds of reader.
+    /// Restore an indexed edit or leave its reservation pending for the streaming retry.
+    pub(crate) fn restore(&self, pos: ChunkPos) -> GenTask {
         let read = self.chunk_reader(pos);
-        let generator = Arc::clone(&generator.0);
         let span = tracing::debug_span!("restore", chunk = ?pos.0);
-        // Restores occupy the same measured slots as fresh generation.
-        GenTask(TaskOutcome::spawn_with_wait(span, move || match read() {
-            Ok(Some(chunk)) => (chunk, Vec::new()),
-            Ok(None) => generator.generate_with_connections(pos),
-            Err(error) => {
-                tracing::error!(
-                    "cannot read saved chunk {:?}, generating it again: {}",
-                    pos.0,
-                    error
-                );
-                generator.generate_with_connections(pos)
-            },
+        GenTask(TaskOutcome::try_spawn_with_wait(span, move || {
+            // The indexed reader treats missing files and slots as retryable failures too.
+            let chunk = read()
+                .map_err(|error| format!("cannot read saved edit: {error}"))?;
+            Ok((chunk, Vec::new()))
         }))
     }
 
@@ -523,22 +528,36 @@ impl WorldSave {
             .collect()
     }
 
-    /// Records a finished write: written chunks leave `cache` and lose [`Unsaved`] unless
-    /// they changed since their snapshot; failed ones stay queued for a later write.
+    /// Release snapshot owners only for a successful flush or an accepted generation.
     fn finish(
         &mut self,
-        written: Written,
+        result: CompletedWrite,
         cache: &mut EditedChunks,
         chunks: &Query<'_, '_, &ChunkData>,
         commands: &mut Commands<'_, '_>,
     ) {
+        let (written, accepted) = match result {
+            CompletedWrite::Published(written, manifest, timing) => {
+                // Switch to the worker's immutable inventory only after publication.
+                self.checkpoint = Some(Arc::new(manifest));
+                self.last_checkpoint = Some(timing);
+                (written, true)
+            },
+            CompletedWrite::Flushed(written) => (written, true),
+            CompletedWrite::Rejected(written) => (written, false),
+        };
         let mut failed = 0;
         for ((pos, data, entity), ok) in written {
-            if !ok {
+            if ok {
+                // Keep a successful write in the required index even if its working
+                // link vanished before publication. A raw retry must not forget it.
+                Arc::make_mut(&mut self.saved).insert(pos);
+            }
+            if !ok || !accepted {
+                // Never release the only retryable copy on the strength of write() alone.
                 failed += 1;
                 continue;
             }
-            self.saved.insert(pos);
             if cache.0.get(&pos).is_some_and(|c| Arc::ptr_eq(c, &data)) {
                 cache.0.remove(&pos);
             }
@@ -558,20 +577,23 @@ impl WorldSave {
         }
     }
 
-    /// Keep the current clock and live edits when publishing a background checkpoint.
-    fn complete(
-        &mut self,
-        result: CompletedWrite,
-        cache: &mut EditedChunks,
-        chunks: &Query<'_, '_, &ChunkData>,
-        commands: &mut Commands<'_, '_>,
+    /// The synchronous publisher runs as a deferred observer. Check its generation
+    /// switch before releasing either the loaded edit or the cached snapshot.
+    fn finish_barrier(
+        In((previous, written)): In<(Option<u64>, Written)>,
+        mut save: ResMut<'_, Self>,
+        mut cache: ResMut<'_, EditedChunks>,
+        chunks: Query<'_, '_, &ChunkData>,
+        mut commands: Commands<'_, '_>,
     ) {
-        // Publish the timing only when switching to the corresponding successful manifest.
-        if let Some((manifest, timing)) = result.manifest {
-            self.checkpoint = Some(manifest);
-            self.last_checkpoint = Some(timing);
-        }
-        self.finish(result.chunks, cache, chunks, commands);
+        // SaveWorld drained any worker before capturing previous. Only this blocking
+        // publication can advance the single writer between these ordered commands.
+        let result = if save.checkpoint_generation() == previous {
+            CompletedWrite::Rejected(written)
+        } else {
+            CompletedWrite::Flushed(written)
+        };
+        save.finish(result, &mut cache, &chunks, &mut commands);
     }
 
     /// Collects the background write once it finishes and starts the next one for chunks
@@ -593,7 +615,7 @@ impl WorldSave {
                 return;
             };
             save.writing = None;
-            save.complete(written, &mut cache, &chunks, &mut commands);
+            save.finish(written, &mut cache, &chunks, &mut commands);
         }
         if std::mem::take(&mut save.autosave_pending) {
             // Re-capture a coherent snapshot once the preceding write is complete.
@@ -611,10 +633,7 @@ impl WorldSave {
         let regions = Arc::clone(&save.regions);
         let registry = Arc::clone(&save.registry);
         save.writing = Some(IoTaskPool::get().spawn(async move {
-            CompletedWrite {
-                chunks: Self::write(&regions, &registry, batch),
-                manifest: None,
-            }
+            CompletedWrite::Flushed(Self::write(&regions, &registry, batch))
         }));
     }
 
@@ -695,13 +714,37 @@ impl WorldSave {
         }
         if let Some(task) = save.writing.take() {
             let written = block_on(task);
-            save.complete(written, &mut cache, &chunks, &mut commands);
+            save.finish(written, &mut cache, &chunks, &mut commands);
         }
         let batch = save.batch(&cache);
         let count = batch.len();
         let written = Self::write(&save.regions, &save.registry, batch);
         let complete = written.iter().all(|(_, ok)| *ok);
-        save.finish(written, &mut cache, &chunks, &mut commands);
+        if complete && save.regions.writer.is_some() {
+            // Require these slots immediately, but keep all owners until the
+            // deferred player/entity snapshot and atomic manifest switch succeed.
+            Arc::make_mut(&mut save.saved)
+                .extend(written.iter().map(|((pos, ..), _)| *pos));
+            commands.trigger(CheckpointReady {
+                wait: true,
+                chunk_time: started.elapsed(),
+            });
+            if !written.is_empty() {
+                commands.run_system_cached_with(
+                    Self::finish_barrier,
+                    (save.checkpoint_generation(), written),
+                );
+            }
+        } else {
+            // A partial coordinated write cannot acknowledge any of its snapshots.
+            // Standalone chunk stores can still retire each independent success.
+            let result = if save.regions.writer.is_some() {
+                CompletedWrite::Rejected(written)
+            } else {
+                CompletedWrite::Flushed(written)
+            };
+            save.finish(result, &mut cache, &chunks, &mut commands);
+        }
         if !complete {
             // A failed barrier still blocked the simulation. Never invite publication
             // of a partial generation, and keep the failed chunks dirty for retry.
@@ -712,17 +755,11 @@ impl WorldSave {
             }
             return;
         }
-        if save.regions.writer.is_some() {
-            // Successful barriers are timed together with the deferred entity capture.
-            commands.trigger(CheckpointReady {
-                wait: true,
-                chunk_time: started.elapsed(),
-            });
-        }
+        // The deferred publisher can still reject this batch, so report only chunk I/O.
         tracing::info!(
-            "saved world {}: wrote {} chunks in {} ms",
-            save.dir.display(),
+            "wrote {} chunks for world {} in {} ms",
             count,
+            save.dir.display(),
             started.elapsed().as_millis()
         );
     }
@@ -754,9 +791,14 @@ impl WorldSave {
     /// Saves everything before the app exits.
     pub(crate) fn save_on_exit(
         mut exits: MessageReader<'_, '_, AppExit>,
+        save: Res<'_, Self>,
         mut commands: Commands<'_, '_>,
     ) {
         if exits.read().next().is_some() {
+            // Only coordinated servers have a publisher to acknowledge the final save.
+            if save.regions.writer.is_some() {
+                commands.insert_resource(ExitCheckpoint::default());
+            }
             commands.trigger(SaveWorld { wait: true });
         }
     }

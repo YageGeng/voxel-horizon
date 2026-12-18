@@ -1,10 +1,12 @@
 //! Exercise the playable pack without a provider, a prebuilt map, or a user save.
-use bevy::math::IVec3;
+use bevy::math::{IVec3, Vec3};
 use std::{path::Path, sync::Barrier};
 use voxel_assets::ContentRules;
+use voxel_block::{Aabb, BlockId, ViewMedium};
 use voxel_chunk::ChunkPos;
 use voxel_core::WorldSeed;
-use voxel_world::Generator;
+use voxel_physics::PlayerMotion;
+use voxel_world::{Generator, Rock};
 use voxel_worldgen::GeneratorVersion;
 
 /// Compile the actual pack so the tests cover the same configuration as the client and server.
@@ -224,6 +226,71 @@ fn regional_land_has_both_level_building_sites_and_rare_peaks() {
     assert!(peaks > 0 && peaks * 8 < dry, "{peaks}/{dry} high sites");
 }
 
+/// Only bound geological states extend the original four habitat roles, even in a full registry.
+#[test]
+fn natural_ground_tracks_the_active_palette() {
+    let rules = ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .unwrap();
+    let blocks = rules.blocks.0.as_ref();
+    let id = |name: &str| blocks.state_by_name(name).expect(name);
+    let g = Generator::from_settings(&rules.worldgen, blocks, None)
+        .unwrap()
+        .0;
+    for rock in Rock::ALL {
+        let key = rock.key();
+        for form in ["raw", "gravel"] {
+            assert!(g.is_natural_ground(id(&format!("{key}_{form}"))));
+        }
+        for form in ["bricks", "cobble"] {
+            assert!(!g.is_natural_ground(id(&format!("{key}_{form}"))));
+        }
+        assert!(!g.is_natural_ground(id(&format!("loose_{key}"))));
+    }
+    for ore in &g.config().ores {
+        let block = blocks.block(blocks.block_by_id(&ore.block).unwrap());
+        for offset in 0..block.state_count {
+            let state = BlockId(block.first_state.0 + offset);
+            assert!(g.is_natural_ground(state), "{}", blocks.state_name(state));
+        }
+        if let Some(name) = &ore.nugget {
+            let nugget =
+                blocks.default_state(blocks.block_by_id(name).unwrap());
+            assert!(!g.is_natural_ground(nugget));
+        }
+    }
+    assert!(!g.is_natural_ground(BlockId::AIR));
+    assert!(!g.is_natural_ground(BlockId(u16::MAX)));
+    assert_eq!(g.erosion_cache_stats().builds, 0);
+
+    // The same registry can back a pack without rocks or veins.
+    let config = serde_json::from_str(include_str!(
+        "../../voxel-worldgen/tests/fixtures/flat.json"
+    ))
+    .unwrap();
+    let flat = Generator::from_config(config, blocks).unwrap().0;
+    for name in ["grass", "dirt", "sand", "stone"] {
+        assert!(flat.is_natural_ground(id(name)), "{name}");
+    }
+    for name in [
+        "slate_raw",
+        "granite_gravel",
+        "ore_malachite",
+        "veloren_grass",
+    ] {
+        assert!(!flat.is_natural_ground(id(name)), "{name}");
+    }
+
+    // Legacy role matching covered non-default variants. A loose alias still has no floor.
+    let mut custom = flat.config().clone();
+    custom.blocks.stone = "oak_log".parse().unwrap();
+    custom.blocks.grass = "ground_malachite_nugget".parse().unwrap();
+    let rebound = Generator::from_config(custom, blocks).unwrap().0;
+    assert!(rebound.is_natural_ground(id("oak_log[axis=x]")));
+    assert!(!rebound.is_natural_ground(id("ground_malachite_nugget")));
+}
+
 /// Check the building footprint as well as the player's floor and first view.
 #[test]
 fn regional_spawn_has_a_floor_and_clear_forward_view() {
@@ -243,7 +310,22 @@ fn regional_spawn_has_a_floor_and_clear_forward_view() {
             let (chunk, local) = ChunkPos::from_world(p);
             g.generate(chunk).get(local)
         };
-        assert!(rules.blocks.0.state(read(feet - IVec3::Y)).solid);
+        // Inspect the final cells so a surface clue can neither support nor obstruct the body.
+        let blocks = &rules.blocks.0;
+        let floor = blocks.state(read(feet - IVec3::Y));
+        assert!(floor.solid && floor.collision.contains(&Aabb::FULL));
+        let body =
+            PlayerMotion::body_at(feet.as_vec3() + Vec3::new(0.5, 0., 0.5));
+        for cell in body.collision_cells() {
+            let id = read(cell);
+            assert_eq!(blocks.block_of(id).view_medium, ViewMedium::Air);
+            assert!(
+                blocks.state(id).collision.iter().all(|shape| {
+                    !body.intersects(&shape.translated(cell.as_vec3()))
+                }),
+                "seed {seed}, blocked body at {cell:?}"
+            );
+        }
         for offset in 0..=4 {
             let eye = feet + IVec3::Y - IVec3::Z * offset;
             assert_eq!(

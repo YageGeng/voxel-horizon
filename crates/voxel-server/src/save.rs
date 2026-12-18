@@ -8,8 +8,8 @@ use typed_builder::TypedBuilder;
 use voxel_assets::Items;
 use voxel_protocol::PlayerId;
 use voxel_world::{
-    CheckpointReady, ItemNames, SaveError, SavedSlot, SavedStack,
-    WorldEntities, WorldSave,
+    CheckpointReady, ExitCheckpoint, ItemNames, SaveError, SavedSlot,
+    SavedStack, WorldEntities, WorldSave,
 };
 
 use crate::{ServerPlayer, sessions::ServerSessions};
@@ -99,21 +99,30 @@ impl ServerCheckpoint<'_, '_> {
     pub(crate) fn publish(
         event: On<'_, '_, CheckpointReady>,
         mut ctx: ServerCheckpoint<'_, '_>,
+        exit: Option<ResMut<'_, ExitCheckpoint>>,
     ) {
         // Exclude idle time between the chunk observer and this deferred command.
         let started = event.resume();
         let result = ctx.commit(event.wait, started);
         ctx.metrics
             .record(crate::metrics::Phase::Save, started.elapsed());
-        match result {
-            Ok(None) => {},
+        let published = match result {
+            Ok(None) => return,
             Ok(Some(generation)) => {
                 ctx.sessions.offline.clear();
                 tracing::info!("committed world checkpoint {}", generation);
+                Ok(generation)
             },
             Err(error) => {
-                tracing::error!("cannot commit world checkpoint: {}", error)
+                tracing::error!("cannot commit world checkpoint: {}", error);
+                Err(error)
             },
+        };
+        // An earlier disconnect or background success cannot stand in for this exit attempt.
+        if event.wait
+            && let Some(mut exit) = exit
+        {
+            exit.0 = Some(published);
         }
     }
 

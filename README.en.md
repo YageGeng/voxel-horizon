@@ -4,9 +4,9 @@ English | [简体中文](README.md)
 
 Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Bevy 0.20. Its world is generated on demand with no fixed map border: players can gather, craft, build, store and smelt, either solo, opened to a LAN, or on a dedicated server where everyone edits the same world.
 
-This guide covers version `0.1.0` as of 2026-12-15. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
+This guide covers version `0.1.0` as of 2026-12-16. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
-**Start a new world for save format 6 and terrain revision 12.** Upgrade both client and server to protocol 20. Keep your previous saves with their matching build.
+**Save format 7 and terrain revision 13 require a new world.** The network protocol remains at 20. Update the client and server together. Keep older saves with their matching build.
 
 ## In-game screenshots
 
@@ -33,7 +33,8 @@ All screenshots below were captured by the repository's own examples with the fi
 - **Ten kinds of ruins** dot the landscape. Look for partly buried cottages in the woods and broken bridgeheads on dry riverbanks. Plains and meadows hold roofless longhouses, broken livestock enclosures, dry wells, freestanding stone arches and rings of standing stones. Watchtower ruins and lone chimneys appear in both woodland and grassland, with stepped retaining walls on slopes. Build on the remains or salvage cobblestone, mossy cobblestone, weathered stone bricks, oak planks and logs. Stone requires a suitable tool. There are no containers or bonus loot. Removed blocks stay gone when you return.
 - **Readable ecosystems**: 17 tree species, each with cut logs, six-sided bark wood, plain and frosted leaves, planks, fences and fence gates; ground cover, aquatic plants, caves and ores follow habitats. Tree hangings (vines, beehives) appear in supported forests and drop when their supporting block is removed.
 - **Wildlife** roams, forages and flees. Look for sailbucks in meadows and savannas, hazelcurls in forests and mixed forests, and reed herons along rivers and lakes. Hold the right food to lead them or right-click to feed one.
-- **Gathering, building and crafting**: block states, facing, connecting fences/gates and slabs; mining, placing, drops and pickup with bare hands or tools. 89 recipes cover shaped/shapeless crafting and smelting; there are crafting tables, furnaces, chests, torches, glass, stone slabs and wood/stone/iron axes, pickaxes and shovels.
+- **Rock layers and ore veins** vary by region. Nine rock types host 22 minerals. The nine kinds of pebbles tell you which rock lies underfoot. Ten kinds of metal nuggets point to nearby deposits of the same mineral.
+- **Gathering, building and crafting** span 98 shaped, shapeless and smelting recipes in the default pack. Make crafting tables, furnaces, chests, torches, glass and stone slabs. Orient blocks and connect fences and gates. Tool progression in new worlds currently stops at stone.
 - **Inventory and off hand**: 36 main slots (including a 9-slot hotbar) plus one off-hand slot, with drag-and-drop, Shift quick transfer, Ctrl+Q stack drop, and held/first-person item models that follow equipment.
 - **Pickup notices and the minimap** appear automatically. Only the collector sees how many items went into their bag. The north-up minimap shows the surface explored during this connection, your heading and a distinct icon for each nearby animal species. It updates as you build bridges, remove roofs or fell trees.
 - **Day/night, weather and rendering**: a 30 Hz fixed simulation step and a day of about 30 real minutes; weather cells are 512 blocks wide and cover clear, cloudy, rain, snow and storm (with lightning). Rendering uses Bevy + WESL with switchable terrain lighting models, cascaded shadows, local point-light shadows, colored voxel light, volumetric fog/light shafts, water reflection/refraction/caustics, moving cloud shadows, roof-aware precipitation and a 768–2048-block horizon.
@@ -122,9 +123,21 @@ Dedicated and integrated servers log a `server ticks` summary about every 10 sec
 - **Check `Fixed` first.** Each 30 Hz simulation step has its own sample. `over_budget` counts steps longer than 33.33 ms. `Simulation` covers terrain, drops and movement, with `Players` showing the movement portion. `Wildlife` follows, then menus and snapshot broadcasts in `Post`.
 - **Check `Update` separately.** This spans session polling through the end of the server update, independent of client rendering. An update can run zero or more fixed steps. `catch_up` counts steps beyond the first, `overloads` counts clock backlog warnings and `compensations` counts updates that pay down a backlog of at least one tick. `Sessions` includes input and actions, `Streaming` spans planning through the start of replication, `Columns` covers baseline capture, job submission and sends, and `Tail` includes subsequent interest updates.
 - **Workers and networking.** `gen` and `encode` show completed chunk generation or restore jobs and column encodes, mean queue and execution times, and peak pending and in-flight counts. Pending columns may still need terrain. Baseline `requests` count recipients. `distinct` estimates versions by fingerprinting coordinates, layer lifetimes and revisions, reporting a lower bound beyond 8,192 versions. The duplicate percentage shows potential reuse. `shared` counts local handoffs and `encoded_B` counts encoded column bytes including frame headers. `queued` counts accepted sends, `full` counts full-queue responses and `backlog_peak` covers unsent controls, deltas and ready column frames. Quinn exposes path losses as `quic_lost` and provides no exact retransmission count.
-- **Saving.** `Save` records time spent on checkpoint attempts on the simulation thread, including failed chunk writes, and can overlap `Update`. `checkpoint` retains the time of the latest successful root manifest replacement in this run (Unix seconds) and its main-thread blocking time in milliseconds. Blocking time includes synchronous cleanup and excludes background disk I/O.
+- **Saving.** `Save` records time spent on checkpoint attempts on the simulation thread, including failed chunk writes, and can overlap `Update`. `checkpoint` retains the time of the latest root manifest replacement confirmed durable in this run (Unix seconds) and its main-thread blocking time in milliseconds. Blocking time includes synchronous cleanup and excludes background disk I/O.
 
 ### Data locations
+
+**A failure before the manifest is replaced leaves the previous checkpoint in place.** The staged regions and chunks must match the existing edits and the current batch exactly. The server refuses to publish if an entry is missing, unexpected or undecodable. Reopening can roll back all building, mining, inventories, drops, animals and other world changes since that checkpoint. If no checkpoint has ever been published, the entire session may be lost. Refusing a new checkpoint cannot repair existing damage.
+
+**If the manifest was replaced but the world directory failed to sync, the new generation may already be visible.** Either generation could survive a power loss. The server reports a failed save, keeps both generations and retains pending edits for retry. Leave both generation directories intact.
+
+If the final save fails, the integrated server pauses and shows the last confirmed generation. Fix the underlying problem, such as disk space or permissions, then choose **Retry Save**. **Discard Progress** releases the world and loses unsaved changes. A dedicated server logs the failure and the last confirmed generation. On Ctrl+C, exit status 130 means the shutdown completed and status 1 indicates a failed save. Startup rebuilds `checkpoints/working`, so do not use it as a backup.
+
+**Back up and restore all files from the same checkpoint.** Stop the server and keep the whole world directory, including `checkpoint.json`, the generation's level, entities and all regions, plus every referenced player file even when it lives in an older generation directory. Avoid mixing regions from different generations. Do not modify or replace files in the world folder while the game or server is running, as integrity checks cover files lost or damaged while it is stopped.
+
+**When you open a world, format 7 checks each region’s path, byte length and BLAKE3 checksum against the manifest.** Each region path must be unique. The root manifest, checkpoint directories and referenced files cannot be symbolic links. Regular hard links are supported. If a file or slot is missing, truncated or corrupted, the game names the generation and file, refuses to open the world and leaves the save untouched. This prevents harvested ore, nuggets and loose stones from regenerating. If generation directories remain but the root manifest is missing, the game also refuses to open or create a world there. Restore a complete backup.
+
+**The manifest must point to each player record written in the current generation.** If the manifest omits that player or points to an older record, the game refuses to open the world and leaves the save intact to prevent inventory loss. Players without a new record can still inherit an earlier one.
 
 - World saves: `$XDG_DATA_HOME/voxel-horizon/worlds` on Linux, or `~/.local/share/voxel-horizon/worlds` if unset. Other platforms use Bevy's per-user preferences directory followed by `voxel-horizon/worlds`.
 - Player models: `voxel-horizon/models` next to the saves; the built-in pack ships with the repository.
@@ -176,22 +189,26 @@ Under **Settings → Audio → Adjust…**, change master volume, ambience, soun
 
 ## Progression
 
-Grass blocks, leaves and tintable plants use local biome colors. The inventory and hands follow the player, drops follow their own position, and placed blocks use the destination column. Biome colors do not split stacks. Species and snow forms remain distinct. Classic mode and packs without a biome palette use fixed colors. Natural turf tops and same-species leaves blend within a quarter block on each side of a biome boundary. Optional turf patterns vary by position and fall back to plain turf. On GPUs with limited texture array capacity, the default pack can share a canopy texture while preserving species colors and snow caps.
+Grass blocks, leaves and tintable plants use local biome colors. The inventory and hands follow the player, drops follow their own position, and placed blocks use the destination column. Biome colors do not split stacks. Species and snow forms remain distinct. Classic mode and packs without a biome palette use fixed colors. Natural turf tops and same-species leaves blend within a quarter block on each side of a biome boundary. Optional turf patterns vary by position and fall back to plain turf. When the textures exceed the GPU’s per-array limit, the client uploads them in pages and keeps all 17 leaf textures. On devices limited to 256 layers per array, the default pack’s 400 layers split into arrays of 256 and 144 layers.
 
 Plant icons, held items and drops share one representative 3D specimen. Planting chooses the shape and rotation from the destination coordinates. The crosshair highlights the first selection shape it hits. Left-click an underwater plant to harvest it while leaving the water and the block beneath it intact. Aim outside its outline to target a block behind it.
 
 Only species explicitly marked as waterloggable can share a water cell. The default pack marks 13 aquatic sprites and the standalone reed. Right-click a sturdy underwater floor to replant them without changing the water level or flow. Unmarked blocks, slabs and plants leave both water and inventory intact. Click above the midpoint of a side face to place an upper slab. Furnaces face the player and wall decorations attach to the clicked wall.
 
-The default pack follows wood → stone → iron:
+**Tool progression in new worlds currently stops at stone.** Veins replace the old coal and iron clusters. Lignite, bituminous coal and the three iron minerals each drop their own raw ore. Natural materials no longer supply the coal or raw iron used by the old recipes. The recipes for iron ingots and tools remain in the pack, but gathering alone cannot supply their ingredients.
 
 1. Harvest a natural trunk by hand to get bark wood of that species. Placed logs and bark wood each drop themselves.
 2. Press `E` to open the inventory. One log or one block of bark wood makes four planks of that species. Four planks in a 2×2 square make a crafting table. Two vertical planks make four sticks. Four matching logs in a 2×2 square make three blocks of bark wood. There is no reverse recipe.
-3. Craft a wooden pickaxe, axe and shovel from planks and sticks. A wooden pickaxe can mine stone for cobblestone. You can gather timber and dirt by hand. Stone and ores require suitable tools.
-4. Upgrade to stone pickaxe, axe and shovel with cobblestone. A stone pickaxe can mine iron ore for raw iron (iron ore and iron deposits require a stone-tier tool).
-5. Build a furnace from a ring of cobblestone. Smelt raw iron into iron ingots, sand into glass and cobblestone into stone. Make torches with a stick and coal or charcoal. Logs and bark wood both produce charcoal.
-6. Upgrade to iron tools, build wood/stone structures, chests and furnaces, or turn each wood species' planks into its own fences and fence gates.
+3. Craft a wooden pickaxe, axe and shovel from planks and sticks. Mine raw rock with the wooden pickaxe to get matching cobble. Gather gravel by hand or use a shovel for speed.
+4. Mix ordinary cobblestone and any of the nine regional cobbles to make stone tools. Arrange eight cobbles in a ring to make a furnace. Put four matching regional cobbles in a 2×2 square to get four bricks of that rock type.
+5. Light the furnace with wood. Turn logs or bark wood into charcoal, then combine charcoal with a stick to make torches. Smelt sand into glass and any cobble into stone. The [fuel table](assets/content/data/horizon/data_maps/item/furnace_fuels.json) is unchanged. Raw lignite and bituminous coal cannot fuel the furnace.
+6. Left-click a nugget or loose rock, then walk over the drop. Each model yields one item instantly, even by hand, without wearing out tools. Dig near a nugget to look for ore. A stone pickaxe can harvest 20 minerals. Diamond and emerald still require an iron pickaxe. Breaking ore with the wrong tool yields nothing.
 
-The default pack **no longer includes** knapping, flint/fallen branches/loose stones, off-hand knapping materials or old tool recipes mentioned in historical design documents; those mechanisms and archives are reference-only.
+**Use pebbles to identify rock.** Each pebble matches the first natural rock layer beneath the surface cover in its column. Where a valley cuts through the upper layer, you may find slate pebbles from the middle layer or granite from the bottom layer. For sulfur, look for basalt or andesite. Sulfur forms only in these two rocks, in the `normal` window 20–60 blocks below ground measured at the vein center.
+
+**Follow the nuggets.** When the world generates, each nugget has matching ore within three blocks horizontally and at most 32 blocks below ground. Ore can also occur without nuggets. Collecting a nugget leaves the vein intact, and mining out a vein leaves any remaining clues in place. Harvested ore, nuggets and loose rocks never regenerate, even after you reconnect or reopen the world.
+
+The new raw ores, nuggets and pebbles have no crafting, smelting or fuel uses yet. The default pack still excludes knapping, flint, fallen branches and off-hand knapping interactions.
 
 The world starts at 09:00; a day is 54,000 ticks (about 30 real minutes at 30 Hz). Pausing the sun does not pause physics or block simulation. `F3` shows coordinates, frame time, streaming queues, biome, time of day, weather, cloud/rain, wind, shelter state and horizon coverage.
 
@@ -239,15 +256,28 @@ ruff check tools/
 python3 tools/check_docs_index.py
 ```
 
-The `simulation` suite covers chests, connection propagation, furnaces and saves. The `worldgen_stats` suite checks spawn sites and terrain distributions. Set `VOXEL_WORLDGEN_SEED` to replay a single recorded seed.
+Run `cargo test --locked -p voxel-world --test simulation` to check chests, connection propagation, furnaces and saves.
+
+### Terrain statistics and client/server regression
+
+The [revision 13 baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Run these commands from the repository root. The second command replays just one recorded seed.
 
 ```sh
-cargo test -p voxel-world --test simulation
-cargo test -p voxel-world --test worldgen_stats
-VOXEL_WORLDGEN_SEED=20261128 cargo test -p voxel-world --test worldgen_stats -- --nocapture
+cargo test --locked -p voxel-world --test worldgen_stats -- --nocapture
+VOXEL_WORLDGEN_SEED=20261128 cargo test --locked -p voxel-world --test worldgen_stats -- --nocapture
+cargo test --locked -p voxel-scene --test worldgen_content regional_generation_reproduces_the_reference_chunks -- --nocapture
 ```
 
-The [terrain baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Each survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts logs, rock and ores in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint. Nearest distances use three-dimensional Manhattan distance within the sample. Each digest records the full names of block states and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves the digest unchanged. To investigate drift, run the printed replay command and review the terrain revision and generated cells before updating the affected record.
+The regular survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts resources in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint, counting overlapping chunks once. It reports logs, raw rock, gravel, ore, nuggets, loose rocks and five blocks that no longer generate naturally, including zero counts. Nearest distances use three-dimensional Manhattan distance within the sample. The digest encodes full block state names and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves it unchanged.
+
+The [scene regression](crates/voxel-scene/tests/worldgen_content.rs) generates four surface chunks for seed `20261128` independently on the client and headless server. It compares full state names and overlays cell by cell, rebuilds the chunks concurrently in reverse order and checks the four revision 13 fingerprints. If a result changes, replay the seed, inspect the changed cells and confirm that both sides agree before updating the baseline.
+
+These two [extended surveys](docs/superpowers/specs/2026-12-16-geology-and-ore-veins-design.md) run all eight seeds and are skipped by default. The first reports yields, host rocks and percentiles for entire veins centered in `[-1024, 1024)²`, keeping supplemental samples separate. The second searches within ±256 blocks of spawn on each horizontal axis. It reports both the straight-line distance to the nearest nugget and the fewest steps to a reachable nugget over dry ground.
+
+```sh
+cargo test --locked -p voxel-worldgen --release --lib vein_distribution -- --ignored --nocapture
+cargo test --locked -p voxel-world --release --test worldgen_stats geology_walk_cost -- --ignored --nocapture
+```
 
 The [ruin tests](crates/voxel-worldgen/tests/regional/ruins.rs) cover placement, support and seams across all ten layouts. The [specification](docs/superpowers/specs/2026-12-15-dismantlable-ruins-design.md) lists replay coordinates and counts by layout. Run `cargo test --locked --release -p voxel-worldgen --test regional ruins:: -- --ignored --nocapture` to repeat the eight 4096×4096-block surveys and verify regeneration after cache eviction.
 
@@ -275,7 +305,7 @@ cargo test -p voxel-player --test hud_gpu -- --ignored --nocapture
 cargo test --release -p voxel-world --test streaming_pressure -- --ignored --nocapture
 
 # Generation and meshing benchmarks
-cargo bench -p voxel-worldgen --bench worldgen
+cargo bench --locked -p voxel-worldgen --bench worldgen
 cargo bench -p voxel-mesh --bench mesh
 ```
 
@@ -302,17 +332,19 @@ These version numbers are taken from the code constants and document this snapsh
 
 | Item | Current value | Defined in | On mismatch |
 |---|---:|---|---|
-| Save format `Level::VERSION` | 6 | `crates/voxel-world/src/save/level.rs` | Refuses to open; no automatic migration or deletion |
-| Terrain rules `TERRAIN_REVISION` | 12 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open; requires a new world or matching pack/generator |
+| Save format `Level::VERSION` | 7 | `crates/voxel-world/src/save/level.rs` | Refuses to open without migrating or deleting files |
+| Terrain rules `TERRAIN_REVISION` | 13 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open. Requires a new world or matching pack and generator |
 | Network protocol `PROTOCOL_VERSION` | 20 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-**Save format 6 and terrain revision 12 require a new world.** Terrain revision 12 ships the new ruin layouts, broken walls, rubble and vegetation. Checkpoints save animal positions and remaining feeding cooldowns together with player inventories; format 5 lacks the required wildlife records. The game refuses older saves without rewriting them, even if you never visited a ruin. Keep the original files and use the matching old build. Never edit a version number to bypass the check. Wildlife reads loaded terrain without changing generated blocks.
+**Revision 13 changes the natural blocks generated by a given seed.** Format 7 adds a complete region inventory to each checkpoint alongside animal positions, feeding cooldowns and player inventories. The game leaves older saves untouched. It refuses to open any world with a save format below 7 or a terrain revision below 13. Start a new world. Never edit the format or revision number to bypass these checks.
+
+Loading a chunk uses edits in memory first, then edits on disk. Only unedited slices regenerate from the seed. The server retries failed reads of indexed edits to preserve mined areas and buildings.
 
 Protocol 20 adds feeding, animal visibility and pose updates. Both peers must use the same food tags. Omitting `tags/item/animal_food/<species>.json` disables that species in a custom pack and prevents opening saves that contain it. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`; the other eight layouts are optional.
 
 Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain and animal positions. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 
-The current policy is **exact match and explicit failure**: old saves are not migrated automatically and incompatible content is never silently ignored. Changes to terrain rules, block-state mappings, items, tags, recipes, fuel or active gameplay settings break the handshake; translations, textures and JSON key order do not.
+Even with matching protocol versions, the handshake checks the terrain revision, block and item mappings, tags, recipes, fuels and active generation settings. Differences in ore salts, permitted host rocks or density prevent a connection. Array order can change the digest. Translations, texture pixels, the seed, biome colors and JSON object key order have no effect.
 
 ## Current limitations and known issues
 

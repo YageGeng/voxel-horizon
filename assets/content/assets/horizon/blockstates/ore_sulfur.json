@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=basalt": {
+      "model": "horizon:block/ore_sulfur_basalt"
+    },
+    "host=andesite": {
+      "model": "horizon:block/ore_sulfur_andesite"
+    }
+  }
+}

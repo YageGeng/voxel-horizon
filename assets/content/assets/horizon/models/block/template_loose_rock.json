@@ -1,0 +1,76 @@
+{
+  "parent": "horizon:block/block",
+  "ambientocclusion": false,
+  "elements": [
+    {
+      "from": [
+        6.0,
+        0,
+        5.5
+      ],
+      "to": [
+        11.0,
+        1.4,
+        9.5
+      ],
+      "faces": {
+        "down": {
+          "uv": [
+            5,
+            6,
+            10,
+            10
+          ],
+          "texture": "#sample",
+          "cullface": "down"
+        },
+        "up": {
+          "uv": [
+            5,
+            6,
+            10,
+            10
+          ],
+          "rotation": 90,
+          "texture": "#sample"
+        },
+        "north": {
+          "uv": [
+            5,
+            13,
+            10,
+            14.5
+          ],
+          "texture": "#sample"
+        },
+        "south": {
+          "uv": [
+            5,
+            14,
+            10,
+            15.5
+          ],
+          "texture": "#sample"
+        },
+        "west": {
+          "uv": [
+            6,
+            13.5,
+            10,
+            15
+          ],
+          "texture": "#sample"
+        },
+        "east": {
+          "uv": [
+            6,
+            14.5,
+            10,
+            16
+          ],
+          "texture": "#sample"
+        }
+      }
+    }
+  ]
+}

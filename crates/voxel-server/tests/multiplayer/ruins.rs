@@ -3,7 +3,7 @@ use super::{
     authority::{RecoveryFolder, Simulation},
     *,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, fs, sync::Arc};
 use voxel_block::{BlockId, Face};
 use voxel_chunk::CellEdit;
 use voxel_server::ServerPlayer;
@@ -61,8 +61,8 @@ impl Simulation {
         }
     }
 
-    /// Stage only player transforms. The test never places support blocks or grants items.
-    fn stand_at(&mut self, [actor, observer]: [IVec3; 2]) {
+    /// Stage only player transforms so both ruins and geology retain their natural supports.
+    pub(super) fn stand_at(&mut self, [actor, observer]: [IVec3; 2]) {
         let world = self.app.world_mut();
         for (mut player, mut transform) in world
             .query::<(&mut ServerPlayer, &mut Transform)>()
@@ -296,41 +296,138 @@ fn breaking_the_lintel_detaches_both_links_across_the_seam() {
     assert_eq!(count, 2);
 }
 
-/// Reject both the pre-ruin generator and the previous masonry without rewriting either.
+impl RecoveryFolder {
+    /// Share a byte-level snapshot of every file and directory with cold-open fault tests.
+    pub(super) fn file_tree(
+        &self,
+    ) -> std::io::Result<BTreeMap<PathBuf, Option<blake3::Hash>>> {
+        let mut paths = vec![PathBuf::new()];
+        let mut tree = BTreeMap::new();
+        while let Some(dir) = paths.pop() {
+            for entry in fs::read_dir(self.0.join(&dir))? {
+                let entry = entry?;
+                let path = dir.join(entry.file_name());
+                let kind = entry.file_type()?;
+                let hash = if kind.is_dir() {
+                    paths.push(path.clone());
+                    None
+                } else if kind.is_file() {
+                    Some(blake3::hash(&fs::read(entry.path())?))
+                } else if kind.is_symlink() {
+                    // Snapshot the link itself without walking a second copy of the target.
+                    let target = fs::read_link(entry.path())?;
+                    Some(blake3::hash(target.as_os_str().as_encoded_bytes()))
+                } else {
+                    return Err(std::io::Error::other(format!(
+                        "unexpected save entry {}",
+                        path.display()
+                    )));
+                };
+                tree.insert(path, hash);
+            }
+        }
+        Ok(tree)
+    }
+}
+
+/// Older terrain remains untouched even with the current schema and a published checkpoint.
 #[test]
 fn incompatible_world_is_neither_opened_nor_replaced() {
     let rules = fixture_rules();
     let blocks = &rules.blocks.0;
-    for revision in [10, 11] {
-        // Separate folders make it possible to spot a checkpoint created by either failure.
-        let folder = RecoveryFolder(
-            std::env::temp_dir()
-                .join(format!("vh-ruins-r{revision}-{}", std::process::id())),
-        );
-        std::fs::create_dir(&folder.0).unwrap();
+    let new = Level::builder().name("Replacement".into()).seed(42).build();
+    // Isolate storage and terrain compatibility, including a real pre-inventory manifest.
+    for (version, revision, published) in [
+        (1, 0, false),
+        (6, 13, true),
+        (6, 13, false),
+        (5, 10, false),
+        (5, 11, false),
+        (6, 12, false),
+        (6, 12, true),
+        (7, 12, false),
+        (7, 12, true),
+    ] {
+        let folder =
+            RecoveryFolder::private(&format!("ruins-r{revision}-{published}"));
         let level = Level::builder()
             .name(format!("R{revision}"))
-            .version(5)
+            .version(version)
             .terrain_revision(revision)
             .seed(42)
             .build();
-        let bytes = serde_json::to_vec_pretty(&level).unwrap();
-        let path = folder.0.join("level.json");
-        std::fs::write(&path, &bytes).unwrap();
-        let err = WorldSave::open(folder.0.clone(), Arc::clone(blocks))
-            .err()
+        if version == 1 {
+            // The first format had neither the current schema nor a terrain revision.
+            fs::write(
+                folder.0.join("level.json"),
+                br#"{"version":1,"name":"Early","seed":42,"created":0,"last_played":1}"#,
+            ).unwrap();
+        } else if version == 5 {
+            fs::write(
+                folder.0.join("level.json"),
+                serde_json::to_vec_pretty(&level).unwrap(),
+            )
             .unwrap();
-        assert!(
-            err.to_string()
-                .contains(&format!("unsupported terrain revision {revision}"))
+        } else {
+            let mut save =
+                WorldSave::create(folder.0.clone(), &new, Arc::clone(blocks))
+                    .unwrap();
+            if published {
+                let entities =
+                    fs::read(folder.0.join("entities.json")).unwrap();
+                save.commit_checkpoint(&level, &entities, &default())
+                    .unwrap();
+                if version == 6 {
+                    // Format six had no region inventory. The authoritative header must
+                    // still yield a version diagnostic before requiring the new field.
+                    let mut manifest: serde_json::Value =
+                        save.read_json("checkpoint.json").unwrap().unwrap();
+                    manifest.as_object_mut().unwrap().remove("regions");
+                    save.write_json("checkpoint.json", &manifest).unwrap();
+                }
+                // A current listing must not hide an incompatible authoritative generation.
+                save.write_json("level.json", &new).unwrap();
+                fs::write(
+                    folder.0.join("checkpoints/working/keep"),
+                    b"unpublished",
+                )
+                .unwrap();
+            } else {
+                save.write_json("level.json", &level).unwrap();
+            }
+        }
+        let before = folder.file_tree().unwrap();
+        let error = WorldSave::open(folder.0.clone(), Arc::clone(blocks))
+            .err()
+            .expect("incompatible world was accepted")
+            .to_string();
+        if version < 7 {
+            assert!(
+                error.contains(&format!(
+                    "unsupported world format {version}, expected 7"
+                )),
+                "{error}"
+            );
+        } else {
+            assert!(!error.contains("unsupported world format"), "{error}");
+        }
+        assert_eq!(
+            error.contains(&format!("unsupported terrain revision {revision}")),
+            (1..13).contains(&revision),
+            "{error}"
         );
-        let new = Level::builder().name("R12".into()).seed(42).build();
+        assert!(
+            error.contains("No automatic migration")
+                && error.contains("Original files kept"),
+            "{error}"
+        );
+        assert_eq!(folder.file_tree().unwrap(), before);
         assert!(
             WorldSave::create(folder.0.clone(), &new, Arc::clone(blocks))
                 .is_err()
         );
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+        let after = folder.file_tree().unwrap();
+        assert_eq!(after, before);
     }
 }
 

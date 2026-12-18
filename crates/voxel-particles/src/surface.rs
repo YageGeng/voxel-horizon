@@ -323,9 +323,14 @@ impl Modifier for SurfaceModifier {
         Some(self)
     }
 
-    /// The light byte, persistent random seed and sun sample live with the particle.
+    /// The light byte, persistent seed, sun sample and wrapped texture clock travel with the particle.
     fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[Attribute::U32_0, Attribute::U32_1, Attribute::F32X4_0])
+        Cow::Borrowed(&[
+            Attribute::U32_0,
+            Attribute::U32_1,
+            Attribute::F32X4_0,
+            Attribute::F32_1,
+        ])
     }
 
     /// Copies this stateless material description when an effect is cloned.
@@ -367,6 +372,10 @@ impl RenderModifier for SurfaceModifier {
         context.set_needs_uv();
         context.set_needs_normal();
         context.render_extra.push_str(&SurfaceTable::sky_layout());
+        // Hanabi assembles one shader from snippets. Include the same page code as terrain.
+        context
+            .render_extra
+            .push_str(include_str!("../../../assets/shaders/block_pages.wesl"));
         context.render_extra.push_str(include_str!(
             "../../../assets/shaders/particle_surface.wesl"
         ));

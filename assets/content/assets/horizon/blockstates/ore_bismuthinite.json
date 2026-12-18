@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "host=limestone": {
+      "model": "horizon:block/ore_bismuthinite_limestone"
+    },
+    "host=shale": {
+      "model": "horizon:block/ore_bismuthinite_shale"
+    },
+    "host=sandstone": {
+      "model": "horizon:block/ore_bismuthinite_sandstone"
+    },
+    "host=granite": {
+      "model": "horizon:block/ore_bismuthinite_granite"
+    }
+  }
+}

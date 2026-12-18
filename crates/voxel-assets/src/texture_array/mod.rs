@@ -1,8 +1,9 @@
-//! Packs block textures and animation frames into one 2D array image.
+//! Packs block textures and animation frames in logical order before device-specific paging.
 
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::color::{ColorToComponents, ColorToPacked, LinearRgba, Srgba};
 use bevy::image::{
     Image, ImageAddressMode, ImageFilterMode, ImageSampler,
     ImageSamplerDescriptor,
@@ -17,8 +18,10 @@ use voxel_block::{
 };
 
 mod mips;
+mod pages;
 
 use self::mips::TextureLayer;
+pub use self::pages::TexturePages;
 use crate::ContentError;
 
 /// Collects square texture layers of one size.
@@ -235,57 +238,6 @@ impl TextureArrayBuilder {
         self.push(id, &image, None)
     }
 
-    /// Reuse one authored fallback only if it makes the entire pack fit.
-    /// Resolve aliases before baking models, mips, opacity and animation tables
-    /// so no consumer ever observes the old array indices.
-    pub(crate) fn share_stills_if_needed(
-        &mut self,
-        limit: u32,
-        fallback: &ResourceLocation,
-        optional: impl Iterator<Item = ResourceLocation>,
-    ) {
-        if self.layers.len() <= limit as usize {
-            return;
-        }
-        let still = |id: &ResourceLocation| {
-            let index = self.table.get(id)?.base_layer;
-            let layer = self.layers.get(usize::from(index))?;
-            (layer.animation[0] == 1 && layer.emission[0] == 0.)
-                .then_some(index)
-        };
-        let Some(shared) = still(fallback) else {
-            return;
-        };
-        let mut removed: Vec<_> = optional
-            .filter_map(|id| still(&id))
-            .filter(|&index| index != shared)
-            .collect();
-        removed.sort_unstable();
-        removed.dedup();
-        if self.layers.len() - removed.len() > limit as usize {
-            return;
-        }
-        tracing::warn!(
-            "texture array needs {} layers on a device limited to {}, sharing {} for {} optional textures",
-            self.layers.len(),
-            limit,
-            fallback,
-            removed.len()
-        );
-        // Only still images are removed, preserving consecutive animation frames.
-        for texture in self.table.values_mut() {
-            let mut index = texture.base_layer;
-            if removed.binary_search(&index).is_ok() {
-                index = shared;
-            }
-            texture.base_layer =
-                index - removed.partition_point(|&i| i < index) as u16;
-        }
-        for index in removed.into_iter().rev() {
-            self.layers.remove(usize::from(index));
-        }
-    }
-
     /// Builds the array image (with a full mip chain), the name table and
     /// the per-layer animation table.
     #[must_use]
@@ -359,6 +311,42 @@ pub struct TextureArray {
 impl TextureArray {
     /// Animated textures listed in a layer-limit error.
     const LARGEST_SHOWN: usize = 3;
+
+    /// Bake one representative ground color per logical layer before GPU paging.
+    pub(crate) fn layer_albedos(&self) -> std::sync::Arc<[[u8; 3]]> {
+        let data = self.image.data.as_deref().expect("assembled RGBA8 array");
+        // Each layer ends with one texel even for cutouts and animated strips.
+        let stride = data.len() / self.animations.len();
+        let mut colors: Vec<_> = data
+            .chunks_exact(stride)
+            .map(|layer| {
+                let [r, g, b, _] = *layer.last_chunk().expect("final mip");
+                [r, g, b]
+            })
+            .collect();
+        // A strip has one shared frame duration. Average its linear radiance
+        // once, leaving the actual mips untouched for animated voxel and landmark draws.
+        for texture in self.table.0.values() {
+            let start = usize::from(texture.base_layer);
+            let Some(&[count, _]) = self.animations.get(start) else {
+                continue;
+            };
+            if count > 1
+                && let Some(frames) =
+                    colors.get_mut(start..start + count as usize)
+            {
+                let sum = frames
+                    .iter()
+                    .map(|&[r, g, b]| {
+                        LinearRgba::from(Srgba::rgb_u8(r, g, b)).to_vec3()
+                    })
+                    .sum::<bevy::math::Vec3>();
+                let mean = LinearRgba::from_vec3(sum / count as f32);
+                frames.fill(Srgba::from(mean).to_u8_array_no_alpha());
+            }
+        }
+        colors.into()
+    }
 
     /// Borrows the original-resolution RGBA8 texels at the start of a layer's mip chain.
     pub(crate) fn base_texels(&self, layer: u16) -> Option<&[[u8; 4]]> {
@@ -472,56 +460,26 @@ mod tests {
         )
     }
 
-    /// A small adapter can share the optional canopy while retaining both
-    /// sides of the old layer table and a contiguous animated strip.
+    /// Paging must never alias any of the seventeen leaf textures to the generic canopy.
     #[test]
-    fn optional_stills_share_only_when_the_hardware_needs_it() {
-        let build = |limit, fallback| {
-            let mut array = TextureArrayBuilder::default();
-            for (i, name) in ["oak_leaves", "canopy", "turf", "pine_leaves"]
-                .into_iter()
-                .enumerate()
-            {
-                array.push(&id(name), &image(2, 2, i as u8), None).unwrap();
-            }
-            array
-                .push(&id("water"), &image(2, 4, 7), Some(&animated(3)))
+    fn paging_preserves_all_leaf_layers() {
+        let mut builder = TextureArrayBuilder::default();
+        builder.push(&id("canopy"), &image(2, 2, 0), None).unwrap();
+        let leaves = (1..=17).map(|i| id(&format!("tree_{i}_leaves")));
+        for (i, leaf) in leaves.clone().enumerate() {
+            builder
+                .push(&leaf, &image(2, 2, i as u8 + 1), None)
                 .unwrap();
-            array
-                .push(&id("turf_top_tufts"), &image(2, 2, 9), None)
-                .unwrap();
-            array.share_stills_if_needed(
-                limit,
-                &id(fallback),
-                ["oak_leaves", "pine_leaves", "water", "missing"]
-                    .into_iter()
-                    .map(id),
-            );
-            array.finish()
-        };
-        let full = build(7, "canopy");
-        let reduced = build(5, "canopy");
-        let layer = |array: &TextureArray, name| {
-            array.table.get(&id(name)).unwrap().base_layer
-        };
-        for tree in ["oak_leaves", "pine_leaves"] {
-            assert_ne!(layer(&full, tree), layer(&full, "canopy"));
-            assert_eq!(layer(&reduced, tree), layer(&reduced, "canopy"));
         }
-        reduced.check_layers(5).unwrap();
-        assert_eq!(layer(&reduced, "water"), 2);
-        assert_eq!(reduced.animations[2..4], [[2, 150]; 2]);
-        for name in ["canopy", "turf", "turf_top_tufts"] {
-            assert_eq!(
-                full.base_texels(layer(&full, name)),
-                reduced.base_texels(layer(&reduced, name)),
-            );
-        }
-        // An unusable fallback cannot hide a genuine pack size error.
-        for (limit, fallback) in [(4, "canopy"), (5, "missing"), (5, "water")] {
-            let oversized = build(limit, fallback);
-            assert_eq!(oversized.animations.len(), 7);
-            oversized.check_layers(limit).expect_err("required layers");
+        let built = builder.finish();
+        let pages = TexturePages::split(built.image, 16, 2).unwrap();
+        let data =
+            [pages.first.data.unwrap(), pages.rest.unwrap().data.unwrap()]
+                .concat();
+        for (i, leaf) in leaves.enumerate() {
+            let layer = usize::from(built.table.get(&leaf).unwrap().base_layer);
+            assert_eq!(layer, i + 1);
+            assert_eq!(data[layer * (4 + 1) * 4], i as u8 + 1);
         }
     }
 
@@ -815,13 +773,43 @@ mod tests {
         assert!(OpaqueTexels::default().covering(&face(upright)).is_empty());
     }
 
+    /// A custom animated ground surface contributes every frame in linear light.
+    #[test]
+    fn horizon_albedo_averages_the_animation_without_rewriting_frames() {
+        let mut builder = TextureArrayBuilder::default();
+        builder.push(&id("still"), &image(1, 1, 50), None).unwrap();
+        let mut strip = image(1, 2, 0);
+        strip.data.as_mut().unwrap()[4..].fill(255);
+        builder
+            .push(&id("blink"), &strip, Some(&animated(3)))
+            .unwrap();
+        let array = builder.finish();
+        // Equal frame durations give 50% linear grey, not 50% sRGB.
+        assert_eq!(&*array.layer_albedos(), &[[50; 3], [188; 3], [188; 3]]);
+        assert_eq!(array.base_texels(1), Some([[0, 0, 0, 255]].as_slice()));
+        assert_eq!(array.base_texels(2), Some([[255; 4]].as_slice()));
+    }
+
+    /// Verify spatial filtering independently of the animation's time average.
     #[test]
     fn mip_chain_averages_texels() {
         let mut b = TextureArrayBuilder::default();
         b.push(&id("grey"), &image(4, 4, 100), None).unwrap();
-        let data = b.finish().image.data.unwrap();
-        // 4x4 + 2x2 + 1x1 texels of RGBA8.
-        assert_eq!(data.len(), (16 + 4 + 1) * 4);
-        assert_eq!(&data[data.len() - 4..], &[100, 100, 100, 255]);
+        // Split the second layer evenly between two colors and leave the
+        // last frame white. Neither the first nor the last base texel is the mean.
+        let mut strip = image(4, 8, 255);
+        let (pixels, _) = strip.data.as_mut().unwrap().as_chunks_mut::<4>();
+        pixels[..8].fill([64, 128, 160, 255]);
+        pixels[8..16].fill([32, 224, 0, 255]);
+        b.push(&id("strip"), &strip, Some(&animated(2))).unwrap();
+        let array = b.finish();
+        // The GPU still consumes the original mips of each distinct frame.
+        assert_eq!(array.layer_albedos()[0], [100; 3]);
+        // Each layer retains its complete 4x4 + 2x2 + 1x1 RGBA8 chain.
+        let data = array.image.data.unwrap();
+        assert_eq!(data.len(), 3 * (16 + 4 + 1) * 4);
+        assert_eq!(&data[80..84], &[100, 100, 100, 255]);
+        assert_eq!(&data[164..168], &[48, 176, 80, 255]);
+        assert_eq!(&data[248..252], &[255; 4]);
     }
 }

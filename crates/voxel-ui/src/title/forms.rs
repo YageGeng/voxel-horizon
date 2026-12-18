@@ -2,6 +2,39 @@
 use super::*;
 
 impl TitleBuilder<'_, '_, '_> {
+    /// Show the rollback boundary and keep the destructive choice separate from retry.
+    pub(super) fn save_failure(&mut self, failure: &UnsavedProgress) {
+        let screen = self.screen("title.save_failed", 550.);
+        let rollback = match failure.last_generation {
+            Some(generation) => self
+                .text("title.last_checkpoint")
+                .replace("%s", &generation.to_string()),
+            None => self.text("title.no_checkpoint").to_owned(),
+        };
+        self.commands.spawn((
+            Text::new(rollback),
+            TextFont::from_font_size(16.),
+            TextColor(TEXT_BRIGHT),
+            ChildOf(screen.panel),
+        ));
+        self.problem(screen.panel, Some(&failure.reason));
+        self.buttons(
+            screen.panel,
+            [
+                &[(
+                    TitleAction::ResolveSave(SaveDecision::Retry),
+                    Skin::Primary,
+                    "title.retry_save",
+                )],
+                &[(
+                    TitleAction::ResolveSave(SaveDecision::Discard),
+                    Skin::Danger,
+                    "title.discard_save",
+                )],
+            ],
+        );
+    }
+
     /// A labelled text field on `panel` holding `value`, with an optional hint below.
     fn field(
         &mut self,

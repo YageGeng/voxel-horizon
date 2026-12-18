@@ -13,6 +13,7 @@ use bevy::prelude::*;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{PollType, TextureFormat, TextureUsages};
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
+use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{
     RenderApp, RenderPlugin, error_handler::RenderErrorHandler,
@@ -62,7 +63,15 @@ impl Scene {
                     ..default()
                 })
                 .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() })
-                .set(RenderPlugin { synchronous_pipeline_compilation, ..default() })
+                .set(RenderPlugin {
+                    // Exercise ordinary texture arrays on the same feature set as the game.
+                    render_creation: WgpuSettings {
+                        disabled_features: Some(WgpuFeatures::TEXTURE_BINDING_ARRAY),
+                        ..default()
+                    }.into(),
+                    synchronous_pipeline_compilation,
+                    ..default()
+                })
                 .disable::<bevy::log::LogPlugin>()
                 .disable::<WinitPlugin>()
                 .disable::<PipelinedRenderingPlugin>(),

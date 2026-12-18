@@ -1,0 +1,10 @@
+{
+  "layers": [
+    {
+      "texture": "horizon:block/slate_raw"
+    },
+    {
+      "texture": "horizon:ore_overlay/cinnabar"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "variants": {
+    "host=limestone": {
+      "model": "horizon:block/ore_bituminous_coal_limestone"
+    },
+    "host=shale": {
+      "model": "horizon:block/ore_bituminous_coal_shale"
+    },
+    "host=sandstone": {
+      "model": "horizon:block/ore_bituminous_coal_sandstone"
+    }
+  }
+}

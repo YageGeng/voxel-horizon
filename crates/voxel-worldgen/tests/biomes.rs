@@ -300,13 +300,20 @@ fn invalid_chunk_coordinates_cannot_alias_a_real_biome_tile() {
     }
 }
 
-/// Removing loose rock from the arid surface must leave the native dead bushes intact.
+/// Canyon bands support the local loose rocks, but cannot carry ore nuggets or legacy debris.
 #[test]
-fn badlands_keep_dead_bushes_without_loose_rock() {
+fn badlands_keep_dead_bushes_and_local_loose_rocks() {
     let (rules, config) = pack();
     let registry = &rules.blocks.0;
     let g = TerrainGenerator::new(config, registry).unwrap();
+    // Resolve the nine legal states instead of accepting arbitrary loose sprites.
+    let loose = voxel_worldgen::Rock::ALL.map(|rock| {
+        registry
+            .state_by_name(&format!("loose_{}", rock.key()))
+            .unwrap()
+    });
     let mut bushes = 0;
+    let mut stones = 0;
     let mut chunks = std::collections::HashMap::new();
     for z in -896..-832 {
         for x in 2880..2944 {
@@ -322,7 +329,9 @@ fn badlands_keep_dead_bushes_without_loose_rock() {
                 .entry(pos)
                 .or_insert_with(|| g.generate(pos))
                 .get(local);
-            if id != BlockId::AIR {
+            if loose.contains(&id) {
+                stones += 1;
+            } else if id != BlockId::AIR {
                 assert_eq!(
                     registry.property(id, "source_sprite"),
                     Some("DeadBush"),
@@ -334,6 +343,7 @@ fn badlands_keep_dead_bushes_without_loose_rock() {
         }
     }
     assert!(bushes > 0, "expected native dead bushes");
+    assert!(stones > 0, "expected loose rocks above canyon bands");
 }
 
 /// A red cliff is a stack of registered materials at absolute heights, including across
@@ -342,7 +352,8 @@ fn badlands_keep_dead_bushes_without_loose_rock() {
 fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
     let (rules, mut config) = pack();
     let registry = &rules.blocks.0;
-    // Keep the reference column solid so every horizon can be checked.
+    // Isolate the first local rock from both cave carving and ore replacement.
+    config.ores.clear();
     config.cave_threshold = 0.;
     let expected: Vec<_> = config
         .blocks
@@ -363,24 +374,24 @@ fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
             .len(),
         5
     );
+    let (band_count, period) = (config.blocks.strata.len(), expected.len());
+    assert_eq!((band_count, period), (18, 48));
     let g = TerrainGenerator::new(config, registry).unwrap();
-    for (x, z, biome) in [
-        (-2512, -4688, Biome::Badlands),
-        (-2096, -4672, Biome::RedCanyon),
+    // The two provinces expose different rocks at depth 48, neither the fallback granite.
+    for (x, z, biome, rock) in [
+        (-2512, -4688, Biome::Badlands, "limestone_raw"),
+        (-2096, -4672, Biome::RedCanyon, "andesite_raw"),
     ] {
         assert_eq!(g.biome(x, z), biome);
         let top = g.surface_height(x, z);
-        let period = i32::try_from(expected.len()).unwrap();
+        let period = i32::try_from(period).unwrap();
         let mut layers = std::collections::HashMap::new();
         for y in (top - period)..=top {
             let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, z));
             let chunk = layers.entry(pos).or_insert_with(|| g.generate(pos));
             let state = chunk.get(local);
             if y == top - period {
-                assert_eq!(
-                    &registry.block_of(state).name,
-                    &g.config().blocks.stone
-                );
+                assert_eq!(registry.block_of(state).name.path(), rock);
             } else {
                 assert_eq!(
                     state,
@@ -390,6 +401,48 @@ fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
             }
         }
         assert!(layers.len() > 1);
+    }
+}
+
+/// An abundant mineral must stop at the canyon cover even when all three underlying rocks match.
+#[test]
+fn veins_stop_at_the_last_terracotta_band() {
+    use voxel_worldgen::Rock;
+
+    let (rules, mut config) = pack();
+    let blocks = &rules.blocks.0;
+    config.cave_threshold = 0.;
+    config.ores.retain(|o| o.salt == 1320);
+    let w = &mut config.ores[0].windows[0];
+    w.rarity = 1;
+    w.density = 1.;
+    w.size = 32;
+    w.half_height = Some(64);
+    w.min_depth = 0;
+    w.max_depth = 96;
+    let geology = config.geology.as_mut().unwrap();
+    geology.basin = [[Rock::Limestone; 3]; 3];
+    geology.mountain = [[Rock::Limestone; 3]; 2];
+    geology.craton = [[Rock::Limestone; 3]; 2];
+    let terrain = TerrainGenerator::new(config, blocks).unwrap();
+    let ore = blocks
+        .state_by_name("ore_lapis_lazuli[host=limestone]")
+        .unwrap();
+    for (x, z) in [(-2512, -4688), (-2096, -4672)] {
+        let top = terrain.surface_height(x, z);
+        let mut slices = std::collections::HashMap::new();
+        for depth in 0..=48 {
+            let y = top - depth;
+            let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, z));
+            let chunk =
+                slices.entry(pos).or_insert_with(|| terrain.generate(pos));
+            let expected = if depth == 48 {
+                ore
+            } else {
+                terrain.strata()[y.rem_euclid(48) as usize]
+            };
+            assert_eq!(chunk.get(local), expected, "at ({x}, {y}, {z})");
+        }
     }
 }
 
@@ -610,5 +663,159 @@ fn nested_horizon_grids_share_their_lattice_and_tree_owners() {
                         as usize)
             );
         }
+    }
+}
+
+/// Real coal exposures cross this tile's nested grids. Both negative region edges carry rock.
+#[test]
+fn nested_horizon_rock_cuts() {
+    use glam::{I64Vec2, IVec2};
+    use voxel_chunk::Chunk;
+    use voxel_worldgen::DistantTile;
+
+    let (rules, mut config) = pack();
+    let blocks = &rules.blocks.0;
+    let g = TerrainGenerator::new(config.clone(), blocks).unwrap();
+    let key = IVec2::new(-3, -19);
+    let coarse = g.sample_horizon(key, DistantResolution::Coarse).unwrap();
+    let fine = g.sample_horizon(key, DistantResolution::Fine).unwrap();
+    let side = fine.resolution.side();
+    for (dir, stride, offset) in
+        [(IVec2::X, side, side - 1), (IVec2::Y, 1, side * (side - 1))]
+    {
+        let neighbor = g
+            .sample_horizon(key + dir, DistantResolution::Fine)
+            .unwrap();
+        let edge = fine.points.iter().skip(offset).step_by(stride).take(side);
+        assert!(edge.clone().step_by(2).any(|point| point.rock.is_some()));
+        assert!(edge.eq(neighbor.points.iter().step_by(stride).take(side)));
+    }
+    // Horizon sampling must not populate any near stack, including those on the high edges.
+    let origin = key.as_i64vec2() * i64::from(DistantTile::SIZE);
+    let first = (origin / i64::from(Chunk::SIZE)).as_ivec2();
+    let span = DistantTile::SIZE / Chunk::SIZE;
+    for z in 0..=span {
+        for x in 0..=span {
+            assert!(g.resident_tile((first.x + x, first.y + z)).is_none());
+        }
+    }
+
+    // Compare each exposed host to actual unmineralized ground. Keep real veins on the other
+    // generator to prove this includes ore that must never leak into the distant state.
+    config.ores.clear();
+    let bare = TerrainGenerator::new(config.clone(), blocks).unwrap();
+    assert_eq!(
+        coarse,
+        bare.sample_horizon(key, DistantResolution::Coarse).unwrap()
+    );
+    // Only the deep interface probes need an extra reference with no cave voids.
+    config.cave_threshold = 0.;
+    let solid = TerrainGenerator::new(config, blocks).unwrap();
+    let mut chunks = std::collections::HashMap::new();
+    let mut deep = std::collections::HashMap::new();
+    let (mut cliffs, mut exposures, mut interfaces) = (0, 0, 0);
+    let nested = fine
+        .points
+        .chunks_exact(side)
+        .step_by(2)
+        .flat_map(|row| row.iter().step_by(2));
+    for (i, (fine, coarse)) in nested.zip(&coarse.points).enumerate() {
+        assert_eq!(fine.rock, coarse.rock);
+        assert_eq!(fine.state, coarse.state);
+        assert_eq!(
+            fine.rock.is_some(),
+            blocks.block_of(fine.state).name.path().ends_with("_raw")
+        );
+        let Some(rock) = fine.rock else { continue };
+        cliffs += 1;
+        assert!(!fine.stratified);
+        let [upper, lower] = rock.cuts;
+        assert!(upper > lower);
+        let offset = I64Vec2::new(
+            (i % DistantTile::SIDE) as i64,
+            (i / DistantTile::SIDE) as i64,
+        );
+        let [x, z] = (origin + offset * i64::from(DistantTile::STEP))
+            .as_ivec2()
+            .to_array();
+        let (pos, local) = ChunkPos::from_world(IVec3::new(x, fine.height, z));
+        let (natural, plain) = chunks
+            .entry(pos)
+            .or_insert_with(|| (g.generate(pos), bare.generate(pos)));
+        let bare_state = plain.get(local);
+        assert_eq!(fine.state, bare_state);
+        if let Some(host) = blocks.property(natural.get(local), "host") {
+            assert_eq!(
+                blocks.block_of(bare_state).name.path(),
+                format!("{host}_raw")
+            );
+            exposures += 1;
+        } else {
+            assert_eq!(natural.get(local), bare_state);
+        }
+        // Require two visible changes of material. The exact cut belongs to the lower layer.
+        let [top, middle, bottom] = rock.rocks;
+        if fine.height > upper && top != middle && middle != bottom {
+            interfaces += 2;
+            for (y, expected) in [
+                (upper + 1, top),
+                (upper, middle),
+                (lower + 1, middle),
+                (lower, bottom),
+            ] {
+                let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, z));
+                let chunk =
+                    deep.entry(pos).or_insert_with(|| solid.generate(pos));
+                assert_eq!(
+                    blocks.block_of(chunk.get(local)).name.path(),
+                    format!("{}_raw", expected.key()),
+                    "at ({x}, {y}, {z})"
+                );
+            }
+        }
+    }
+    eprintln!(
+        "{key}: {cliffs} bare points, {exposures} ore exposures, {interfaces} buried interfaces"
+    );
+    assert!(exposures > 0);
+    assert!(interfaces > 0);
+}
+
+/// Water, gravel and terracotta conceal layers, and single-stone packs never request them.
+#[test]
+fn horizon_cover_masks_rock_layers() {
+    use glam::IVec2;
+    use voxel_worldgen::DistantTile;
+
+    let (rules, mut config) = pack();
+    let blocks = &rules.blocks.0;
+    let g = TerrainGenerator::new(config.clone(), blocks).unwrap();
+    let sample = |generator: &TerrainGenerator, p: IVec2| {
+        let size = IVec2::splat(DistantTile::SIZE);
+        let tile = generator
+            .sample_horizon(p.div_euclid(size), DistantResolution::Coarse)
+            .unwrap();
+        let local = (p.rem_euclid(size) / DistantTile::STEP).as_uvec2();
+        tile.points[local.y as usize * DistantTile::SIDE + local.x as usize]
+    };
+    let water = sample(&g, IVec2::new(-4864, -5120));
+    assert_eq!(water.height, 139);
+    assert!(blocks.state(water.state).fluid.is_some());
+    let beach = sample(&g, IVec2::new(-4720, -5104));
+    assert_eq!(beach.state, blocks.state_by_name("shale_gravel").unwrap());
+    let bands = sample(&g, IVec2::new(-2512, -4688));
+    assert!(bands.stratified);
+    assert_eq!(
+        bands.state,
+        g.strata()[bands.height.rem_euclid(48) as usize]
+    );
+    config.ores.clear();
+    config.geology = None;
+    config.blocks.stone = "horizon:veloren_rock".parse().unwrap();
+    let single = TerrainGenerator::new(config, blocks).unwrap();
+    let cliff = sample(&single, IVec2::new(-224, -4656));
+    assert_eq!(cliff.state, blocks.state_by_name("veloren_rock").unwrap());
+    for point in [water, beach, bands, cliff] {
+        assert!(point.rock.is_none());
     }
 }

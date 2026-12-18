@@ -1,6 +1,6 @@
-//! Climate-dependent plant communities, cave floors and mineral deposits.
+//! Climate-dependent plant communities and cave-floor mushrooms.
 use super::{
-    field::{hash, noise, unit},
+    field::{hash, noise},
     palette::Palette,
     profile::{Cover, Scatter},
     surface::Surface,
@@ -13,7 +13,7 @@ use voxel_chunk::{Chunk, ChunkPos};
 // The roof itself is solid. Surface structures rely on this bound even in shallow packs.
 pub(super) const MIN_CAVE_ROOF_DEPTH: i32 = 2;
 
-/// One continuous tunnel under the surface, with a mineral or mushroom on its floor.
+/// One continuous tunnel under the surface, with an optional mushroom above its floor.
 pub(super) struct Cave {
     pub floor: i32,
     pub roof: i32,
@@ -126,8 +126,7 @@ impl Surface {
         ids: &Palette,
     ) -> [Option<Cave>; 3] {
         let mut spans = self.passages(config, p);
-        // Merge intersections before placing features so minerals never float
-        // where another passage has removed their floor.
+        // Merge first so another passage cannot remove a mushroom's support.
         spans.sort_unstable();
         let mut spans = spans.into_iter().flatten().peekable();
         std::array::from_fn(|_| {
@@ -136,26 +135,13 @@ impl Surface {
                 roof = roof.max(top);
             }
             let site = hash(config.seed, p, u64::from(floor.cast_unsigned()));
-            // Ore clusters are exposed on cave floors. Skip the full underground
-            // voxel scan and keep each mineral's placement stable under reordering.
-            let feature = ids
-                .ores
-                .iter()
-                .find_map(|ore| {
-                    if !ore.heights.contains(&(floor + 1)) {
-                        return None;
-                    }
-                    let draw = unit(hash(config.seed, p, ore.salt ^ site));
-                    (draw < ore.chance * self.profile.richness)
-                        .then_some(ore.state)
-                })
-                .unwrap_or({
-                    if site % 100 == 3 {
-                        ids.mushroom
-                    } else {
-                        BlockId::AIR
-                    }
-                });
+            // Veins replace solid host rock only. The first open cell keeps
+            // the original mushroom draw, independent of any mineral rules.
+            let feature = if site % 100 == 3 {
+                ids.mushroom
+            } else {
+                BlockId::AIR
+            };
             Some(Cave {
                 floor,
                 roof,

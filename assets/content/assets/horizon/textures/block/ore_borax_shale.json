@@ -1,0 +1,10 @@
+{
+  "layers": [
+    {
+      "texture": "horizon:block/shale_raw"
+    },
+    {
+      "texture": "horizon:ore_overlay/borax"
+    }
+  ]
+}

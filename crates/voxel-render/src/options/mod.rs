@@ -840,6 +840,8 @@ mod tests {
         let ext = || {
             VoxelExt::builder()
                 .array(Handle::default())
+                // Single-page packs reuse the same handle.
+                .extra_array(Handle::default())
                 .animations(Handle::default())
                 .water(Handle::default())
                 .paints(Handle::default())

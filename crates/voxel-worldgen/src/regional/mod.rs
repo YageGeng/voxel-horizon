@@ -5,6 +5,8 @@ mod ecology;
 mod erosion;
 // Pure coordinate hashing is shared with the external wildlife sampler.
 pub(crate) mod field;
+// Share one province and layer sampler across terrain consumers.
+mod geology;
 mod groundcover;
 pub(crate) mod horizon;
 mod landform;
@@ -15,6 +17,8 @@ mod profile;
 pub(crate) mod ruins;
 mod surface;
 mod trees;
+// Replay mineral origins independently of tile ownership and vertical load order.
+mod veins;
 mod weather;
 
 use crate::{TerrainCacheStats, WorldgenConfig, WorldgenError, cache::Cache};
@@ -25,7 +29,7 @@ use palette::Palette;
 use std::sync::Arc;
 use surface::Surface;
 use typed_builder::TypedBuilder;
-use voxel_block::BlockRegistry;
+use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::BiomeTile;
 use voxel_chunk::{Chunk, ChunkPos};
 
@@ -36,11 +40,15 @@ const TREE_REACH: i32 = 36;
 const TREE_HEADROOM: i32 = 96;
 const SITE_SPACING: i64 = 8;
 // A site can just touch a tile and still inspect roots at its far edge.
-// The longhouse reaches five cells. A 54-cell halo still fits the same five
-// erosion rings, preserving the sampled surface outside all ruin footprints.
 const RUIN_RADIUS: i64 = 5;
 const ROOT_MARGIN: i64 = TREE_REACH as i64 + SITE_SPACING;
-const PROBE_REACH: usize = (2 * RUIN_RADIUS + ROOT_MARGIN) as usize;
+// A clue may come from the far side of a 14-radius vein plus three cells
+// of offset. An opposing center needs ground only, without a biome anchor.
+const SOURCE_REACH: usize = 2 * 14 + 3;
+const PROBE_REACH: usize = SOURCE_REACH + 32;
+const _: () = assert!((2 * RUIN_RADIUS + ROOT_MARGIN) as usize <= PROBE_REACH);
+const _: () = assert!(SOURCE_REACH + SITE_SPACING as usize <= PROBE_REACH);
+const _: () = assert!(PROBE_REACH == 63);
 
 #[derive(TypedBuilder)]
 pub(crate) struct Terrain {
@@ -56,22 +64,32 @@ pub(crate) struct Terrain {
 impl Terrain {
     /// Validate a pack without starting a map simulation or touching the filesystem.
     pub(crate) fn new(
-        config: WorldgenConfig,
+        mut config: WorldgenConfig,
         registry: &BlockRegistry,
     ) -> Result<Self, WorldgenError> {
         config.validate_frequencies()?;
+        // Workers rely on valid province spacing and positive layer thicknesses.
+        if let Some(geology) = &config.geology {
+            geology.validate()?;
+        }
+        // Validate typed overrides before binding any host states.
+        config.validate_ores()?;
         if !(0..=Chunk::SIZE).contains(&config.dirt_depth)
             || !(0.0..=1.0).contains(&config.tree_chance)
             || !(0.0..=1.0).contains(&config.cave_threshold)
-            || config.ores.iter().any(|o| !(0.0..=1.0).contains(&o.chance))
         {
             return Err(WorldgenError::InvalidSettings {
                 details:
-                    "invalid regional soil depth, tree chance, ore chance or cave threshold"
+                    "invalid regional soil depth, tree chance or cave threshold"
                         .into(),
             });
         }
         let palette = Palette::try_from((&config, registry))?;
+        // Sort only after all diagnostics have used the source indices. The
+        // handshake still reads the unmodified content pack, not this owned copy.
+        for ore in &mut config.ores {
+            ore.windows.sort_unstable_by_key(|window| window.key);
+        }
         // Inspect only roles used for generation. An unrelated fence in the registry is immaterial.
         let connecting = palette.connecting(registry);
         Ok(Self::builder()
@@ -79,6 +97,15 @@ impl Terrain {
             .palette(palette)
             .config(config)
             .build())
+    }
+
+    /// Classify an installed habitat block without generating a column or scanning for veins.
+    pub(crate) fn is_natural_ground(&self, state: BlockId) -> bool {
+        self.palette
+            .natural_ground
+            .get(usize::from(state.0))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// An individual point lookup builds only its owner if no tile was published yet.

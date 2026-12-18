@@ -11,7 +11,7 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use typed_builder::TypedBuilder;
 use voxel_block::{
-    BlockRegistry, CompositeTextureFile, McMeta, ResourceLocation,
+    BlockRegistry, CompositeTextureFile, McMeta, ResourceLocation, TextureRef,
 };
 
 use super::{RuleFiles, plants::PlantAtlas};
@@ -21,7 +21,7 @@ use crate::path::ContentKind;
 use crate::sound::{SoundBank, SoundClip, SoundFile};
 use crate::{
     BlockTextures, ContentError, ItemIcons, OpaqueTexels, TextAsset,
-    TextureArrayBuilder, Translations,
+    TextureArrayBuilder, TexturePages, Translations,
 };
 
 /// Progress of the content load.
@@ -281,36 +281,20 @@ impl ContentAssets<'_> {
             "built {} composite textures from unmodified sources",
             files.composites.len()
         );
-        // Headless builds have no device limit but still need the packed-vertex cap.
-        let device_limit = self.device.as_ref().map_or(u32::MAX, |device| {
-            device.limits().max_texture_array_layers
-        });
-        // The optional leaf art can put the stock pack over WebGPU's 256-layer
-        // limit. Only the default pack's foliage may share the original canopy.
-        let leaves = files
-            .rules
-            .data
-            .iter()
-            .filter(|(name, block)| {
-                name.namespace() == ResourceLocation::DEFAULT_NAMESPACE
-                    && name.path().ends_with("_leaves")
-                    && block.biome_tint == Some(voxel_block::BiomeTint::Foliage)
-            })
-            .map(|(name, _)| {
-                ResourceLocation::new(
-                    name.namespace(),
-                    &format!("block/{}", name.path()),
+        // Baked models reference logical layers even when a device needs several pages.
+        let (device_limit, max_side) = self.device.as_ref().map_or(
+            (TextureRef::MAX_LAYERS, u32::MAX),
+            |device| {
+                let limits = device.limits();
+                (
+                    limits.max_texture_array_layers,
+                    limits.max_texture_dimension_2d,
                 )
-                .expect("valid block name")
-            });
-        array.share_stills_if_needed(
-            device_limit,
-            &"horizon:block/canopy".parse().expect("valid canopy id"),
-            leaves,
+            },
         );
         let built = array.finish();
         let fluid = fluids.finish();
-        built.check_layers(device_limit)?;
+        built.check_layers(TextureRef::MAX_LAYERS)?;
         fluid.check_layers(device_limit)?;
         let layers = built.image.texture_descriptor.size.depth_or_array_layers;
 
@@ -353,19 +337,22 @@ impl ContentAssets<'_> {
             .iter()
             .map(|paint| paint.packed())
             .collect();
+        // Icons and opacity masks need the original contiguous layer-major pixels.
+        let icons =
+            ItemIcons::bake(registry, &rules.items.0, &built, &mut self.images);
+        // Only retain the final RGB texel per layer after the CPU copy is released.
+        let layer_albedos = built.layer_albedos();
+        let pages = TexturePages::split(built.image, device_limit, max_side)?;
         Ok(Content::builder()
-            .icons(ItemIcons::bake(
-                registry,
-                &rules.items.0,
-                &built,
-                &mut self.images,
-            ))
+            .icons(icons)
             .rules(rules)
             .textures(
                 BlockTextures::builder()
                     .plants(plants)
-                    .array(self.images.add(built.image))
+                    .array(self.images.add(pages.first))
+                    .extra_array(pages.rest.map(|image| self.images.add(image)))
                     .layer_animations(built.animations.clone())
+                    .layer_albedos(layer_albedos)
                     .animations(self.shader_buffers.add(ShaderBuffer::new(
                         built.animations,
                         RenderAssetUsages::RENDER_WORLD,

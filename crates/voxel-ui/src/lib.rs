@@ -43,6 +43,20 @@ pub struct MultiplayerMenu {
     pub connecting: bool,
 }
 
+/// Keep the title modal until the integrated host releases its unsaved simulation.
+#[derive(Resource)]
+pub struct UnsavedProgress {
+    pub last_generation: Option<u64>,
+    pub reason: String,
+}
+
+/// An explicit response to a failed exit save, consumed once by the server owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Resource)]
+pub enum SaveDecision {
+    Retry,
+    Discard,
+}
+
 /// Keep the title active through the handshake and installation of the spawn neighborhood.
 #[derive(Resource)]
 pub enum ConnectionStatus {

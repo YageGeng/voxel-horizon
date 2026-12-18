@@ -1,0 +1,12 @@
+{
+  "hardness": 0,
+  "requires_tool": false,
+  "drop": "horizon:gneiss_pebble",
+  "solid": false,
+  "selectable": true,
+  "selection_slices": 4,
+  "render_layer": "cutout",
+  "behaviors": {
+    "needs_support": true
+  }
+}

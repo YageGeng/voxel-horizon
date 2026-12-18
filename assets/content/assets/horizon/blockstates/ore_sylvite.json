@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "host=shale": {
+      "model": "horizon:block/ore_sylvite_shale"
+    }
+  }
+}

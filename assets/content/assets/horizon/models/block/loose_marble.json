@@ -1,0 +1,7 @@
+{
+  "parent": "horizon:block/template_loose_rock",
+  "textures": {
+    "sample": "horizon:block/marble_raw",
+    "particle": "horizon:block/marble_raw"
+  }
+}

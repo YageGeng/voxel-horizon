@@ -4,7 +4,8 @@ mod layout;
 use super::{
     PROBE_REACH, ROOT_MARGIN, RUIN_RADIUS, SITE_SPACING, column::Column,
     ecology::MIN_CAVE_ROOF_DEPTH, erosion::Region, field::hash,
-    palette::Palette, profile::Cover, surface::Surface, trees::Woodland,
+    geology::Stratigraphy, palette::Palette, profile::Cover, surface::Surface,
+    trees::Woodland,
 };
 use crate::{Biome, RuinKind, TerrainSurface, WaterBody, WorldgenConfig};
 use glam::{I64Vec2, IVec2, IVec3};
@@ -95,7 +96,8 @@ impl super::Terrain {
             let origin =
                 plot.center - I64Vec2::splat(i64::from(Chunk::SIZE / 2));
             let mut writes = Vec::new();
-            survey.emit(&site, origin, &mut writes);
+            // The public survey exposes only building materials, never the tile exclusion mask.
+            survey.emit(&site, origin, &mut writes, &mut [0; 16]);
             let blocks = writes
                 .into_iter()
                 .map(|write| {
@@ -326,11 +328,24 @@ impl<'a> Survey<'a> {
     }
 
     /// Check the actual substrate at every support depth, including custom soil materials.
-    fn supported(&self, surface: Surface) -> bool {
+    fn supported(&self, point: I64Vec2, surface: Surface) -> bool {
         let ground = surface.terrain.ground;
+        let depth = self.config.dirt_depth;
+        // A thin foundation can reach a different rock on every stack. Probe
+        // beyond this tile only if a checked cell actually needs the rock ID.
+        let layers = if surface.cover == Cover::Gravel
+            || surface.raw_top(self.ids, depth) >= ground - FOUNDATION_DEPTH
+        {
+            self.cached(point).map_or_else(
+                || Stratigraphy::from((self.config, self.region)).layers(point),
+                |column| column.layers,
+            )
+        } else {
+            None
+        };
         // The roof bound above makes an off-tile cave and ore pass unnecessary.
         (ground - FOUNDATION_DEPTH..=ground).all(|y| {
-            let id = surface.substrate(y, self.ids, self.config.dirt_depth);
+            let id = surface.substrate(y, self.ids, depth, layers.as_ref());
             self.plans.clearance.get(usize::from(id.0))
                 == Some(&Clearance::Support)
         })
@@ -383,7 +398,8 @@ impl<'a> Survey<'a> {
             high = high.max(*height);
             if surface.terrain.water.is_some()
                 || !(matches!(surface.cover, Cover::Meadow | Cover::Mud)
-                    || river.is_some() && surface.cover == Cover::Sand)
+                    // Only a dry bridge approach may use the former shoreline sand.
+                    || river.is_some() && matches!(surface.cover, Cover::Sand | Cover::Gravel))
                 || (p == plot.center && !suitable)
                 || high - low > grade
                 || low - FOUNDATION_DEPTH < ChunkPos::MIN_Y * Chunk::SIZE
@@ -397,7 +413,7 @@ impl<'a> Survey<'a> {
             {
                 return None;
             }
-            if !self.supported(surface) {
+            if !self.supported(p, surface) {
                 return None;
             }
             // Reuse this surface after the cheap rejection checks. Empty stacks and
@@ -590,7 +606,13 @@ impl<'a> Survey<'a> {
     }
 
     /// Materialize only the owned stacks, using absolute coordinates for every draw.
-    fn emit(&self, site: &Site<'_>, origin: I64Vec2, writes: &mut Vec<Write>) {
+    fn emit(
+        &self,
+        site: &Site<'_>,
+        origin: I64Vec2,
+        writes: &mut Vec<Write>,
+        footprint: &mut [u64; 16],
+    ) {
         let plot = site.plot;
         let materials = self.plans;
         let [along_z, along_x] = materials.beam;
@@ -607,6 +629,11 @@ impl<'a> Survey<'a> {
             let column =
                 u16::try_from(local.x + local.y * i64::from(Chunk::SIZE))
                     .expect("clipped tile column fits u16");
+            // Reserve the rotated stack before skipping a courtyard, a door,
+            // a crumbled stone or an optional plant that leaves no write.
+            *footprint
+                .get_mut(usize::from(column / 64))
+                .expect("tile word") |= 1 << (column % 64);
             // Piers and lintels share one datum even when they cross a tile seam.
             // Only the bridge deck stays raised. Loose floorboards lie on the ground.
             let bottom = match stack.layers[0] {
@@ -691,9 +718,11 @@ impl<'a> Survey<'a> {
 
     /// At most four raw anchors can reach one tile. Resolve once, then retain
     /// the sparse writes in storage order for independent vertical slices.
-    pub(super) fn writes(&self) -> Box<[Write]> {
+    pub(super) fn writes(&self) -> (Box<[Write]>, [u64; 16]) {
         let origin = self.origin;
         let mut writes = Vec::new();
+        // Rejected layouts must leave all their columns available to both kinds of clue.
+        let mut footprint = [0; 16];
         let end = origin + I64Vec2::splat(i64::from(Chunk::SIZE - 1));
         let grid = I64Vec2::splat(GRID);
         let first = (origin - I64Vec2::splat(MARGIN)).div_euclid(grid);
@@ -710,12 +739,143 @@ impl<'a> Survey<'a> {
                     })
                 {
                     // Clip after resolving the full footprint so every slice shares the same ruin.
-                    self.emit(&site, origin, &mut writes);
+                    self.emit(&site, origin, &mut writes, &mut footprint);
                 }
             }
         }
         // Discard spare capacity before this immutable list enters the tile cache.
         writes.sort_unstable_by_key(|w| (w.y, w.column));
-        writes.into_boxed_slice()
+        (writes.into_boxed_slice(), footprint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Rock, regional::column::Tile};
+    use std::path::Path;
+    use voxel_assets::ContentRules;
+
+    /// Empty openings, crumbled stones and omitted plants still belong to the approved site.
+    #[test]
+    fn empty_stacks_exclude_hints() {
+        let rules = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let mut config: WorldgenConfig =
+            serde_json::from_str(&rules.worldgen.0).unwrap();
+        config.blocks.flora = None;
+        config.tree_chance = 0.;
+        config.cave_threshold = 0.;
+        let geology = config.geology.as_mut().unwrap();
+        geology.basin = [[Rock::Limestone; 3]; 3];
+        geology.mountain = [[Rock::Limestone; 3]; 2];
+        geology.craton = [[Rock::Limestone; 3]; 2];
+        geology.indicators.one_in = 1;
+        geology.indicators.cap = 1024;
+        geology.indicators.offset = 0;
+        geology.indicators.loose_one_in = 1;
+        config.ores.retain(|o| o.salt == 1302);
+        let w = &mut config.ores[0].windows[0];
+        w.rarity = 1;
+        w.min_depth = 14;
+        w.max_depth = 18;
+        w.density = 1.;
+        let ids =
+            Palette::try_from((&config, rules.blocks.0.as_ref())).unwrap();
+        let origin = I64Vec2::new(-32, 1280);
+        let region = Region::build(&config, Region::key(-26, 1299));
+        let survey = Survey::new(&config, &region, &ids, origin, &[]).unwrap();
+        let cell = I64Vec2::new(-1, 20);
+        let site = survey.resolve(cell, survey.anchor(cell), |_| true).unwrap();
+        assert_eq!(site.plot.layout.kind, RuinKind::Gateway);
+        let (masonry, footprint) = survey.writes();
+        assert_eq!(footprint.iter().map(|b| b.count_ones()).sum::<u32>(), 81);
+        assert!(masonry.len() < site.plot.layout.stacks.len());
+        let tile = Tile::build(&config, &region, &ids, origin);
+        let mut slices = BTreeMap::new();
+        let mut read = |p: I64Vec2, dy: i32| {
+            let (x, z) = (p.x as i32, p.y as i32);
+            let ground = tile.at(x, z).terrain.ground;
+            let (pos, local) =
+                ChunkPos::from_world(IVec3::new(x, ground + dy, z));
+            slices
+                .entry(pos)
+                .or_insert_with(|| {
+                    tile.slice(pos.origin().y, &ids, config.dirt_depth)
+                })
+                .get(local)
+        };
+        let loose = ids[Rock::Limestone].loose;
+        let nugget = ids.ores[0].nugget.unwrap();
+        let mut outside = [0; 2];
+        for z in 0..32 {
+            for x in 0..32 {
+                let p = origin + I64Vec2::new(x, z);
+                if (p - site.plot.center).abs().max_element()
+                    > site.plot.layout.radius
+                {
+                    let state = read(p, 1);
+                    outside[0] += usize::from(state == loose);
+                    outside[1] += usize::from(state == nugget);
+                }
+            }
+        }
+        assert!(outside.into_iter().all(|n| n > 0), "{outside:?}");
+        // Every unreserved column on this dry tile received exactly one clue.
+        assert_eq!(outside.into_iter().sum::<usize>(), 1024 - 81);
+        let mut cases = [0; 4];
+        let (mut door_hints, mut courtyard_hints, mut missing_rubble_hints) =
+            (0, 0, 0);
+        let mut buried = 0;
+        for stack in &site.plot.layout.stacks {
+            let p = site.plot.point(stack.offset);
+            let local = p - origin;
+            let index = usize::try_from(local.y * 32 + local.x).unwrap();
+            assert_ne!(footprint[index / 64] & (1 << (index % 64)), 0);
+            let state = read(p, 1);
+            let hint = usize::from(state == loose || state == nugget);
+            match stack.layers[0] {
+                Cell::Opening => {
+                    cases[0] += 1;
+                    door_hints += hint;
+                },
+                Cell::Empty => {
+                    cases[1] += 1;
+                    courtyard_hints += hint;
+                },
+                Cell::Rubble if hash(config.seed, p, 708).is_multiple_of(3) => {
+                    cases[2] += 1;
+                    missing_rubble_hints += hint;
+                },
+                Cell::Plant => {
+                    cases[3] += 1;
+                    assert_eq!(state, BlockId::AIR);
+                },
+                _ => {},
+            }
+            buried += usize::from(
+                rules.blocks.0.block_of(read(p, -16)).name.path()
+                    == "ore_malachite",
+            );
+        }
+        assert!(cases.into_iter().all(|n| n > 0), "{cases:?}");
+        assert_eq!(
+            (door_hints, courtyard_hints, missing_rubble_hints),
+            (0, 0, 0)
+        );
+        assert!(buried > 0);
+        // The nearby tile has no approved layout. Even a dense local
+        // candidate set must leave all its columns available to the sampler.
+        let empty =
+            Survey::new(&config, &region, &ids, origin - I64Vec2::X * 32, &[])
+                .unwrap();
+        let (writes, mask) = empty.writes();
+        assert!(writes.is_empty());
+        assert_eq!(mask, [0; 16]);
+        println!(
+            "gateway cases={cases:?}, outside={outside:?}, buried={buried}"
+        );
     }
 }

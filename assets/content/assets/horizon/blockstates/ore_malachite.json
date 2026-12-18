@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=limestone": {
+      "model": "horizon:block/ore_malachite_limestone"
+    },
+    "host=marble": {
+      "model": "horizon:block/ore_malachite_marble"
+    }
+  }
+}

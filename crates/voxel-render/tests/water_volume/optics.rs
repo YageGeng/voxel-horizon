@@ -440,6 +440,85 @@ fn glass_in_front_of_water_still_blends() {
     }
 }
 
+/// A tagged wall must hide refracting water and glass, including through a wet camera.
+#[test]
+#[ignore = "requires a graphics adapter for water and glass occlusion"]
+fn horizon_wall_blocks_glass_and_refraction_in_both_views() {
+    use bevy::core_pipeline::prepass::DepthPrepass;
+    use bevy::mesh::MeshTag;
+
+    let mut scene = Scene::optics();
+    let eye = Vec3::new(0., 170., 0.);
+    let ray = Vec3::new(0., -1., -1.);
+    scene
+        .place_views(Transform::from_translation(eye).looking_to(ray, Vec3::Y));
+    // The center ray crosses the red wall at 140, blue glass at 150 and water at 170.
+    let at = |distance| Transform::from_translation(eye + ray * distance);
+    let wall =
+        scene.spawn_voxels(packed_rectangle(16., 16., face(0, false)), false);
+    let glass =
+        scene.spawn_voxels(packed_rectangle(16., 16., face(1, false)), true);
+    let water = scene.spawn_voxels(square(0., CLEAR, true, eye), true);
+    let world = scene.app.world_mut();
+    let cutout = world.resource::<VoxelMaterials>().cutout.clone();
+    world.entity_mut(wall).insert((
+        at(140.),
+        MeshTag::new(0x8001_0006),
+        MeshMaterial3d(cutout),
+    ));
+    world.entity_mut(glass).insert(at(150.));
+    world.entity_mut(water).insert(at(170.));
+    world.spawn(WaterRegion::from(vec![Aabb {
+        min: eye - Vec3::splat(8.),
+        max: eye + Vec3::splat(8.),
+    }]));
+    for (_, camera, _) in &scene.views {
+        world.entity_mut(*camera).insert(DepthPrepass);
+    }
+    for wet in [false, true] {
+        // Switch the multisampled camera to HDR while keeping the other one dry and LDR.
+        if wet {
+            scene.submerge(true);
+            scene
+                .app
+                .world_mut()
+                .entity_mut(scene.views[1].1)
+                .insert(bevy::camera::Hdr);
+        }
+        for copy in [false, true] {
+            scene.water_optics(copy, WaterFeatures::default());
+            let [bare, behind, front, beyond] = [
+                (140., 150., Visibility::Hidden),
+                (140., 150., Visibility::Inherited),
+                (140., 130., Visibility::Inherited),
+                (152., 150., Visibility::Inherited),
+            ]
+            .map(|(distance, pane, visible)| {
+                let world = scene.app.world_mut();
+                world.entity_mut(wall).insert(at(distance));
+                world.entity_mut(glass).insert((at(pane), visible));
+                world.entity_mut(water).insert(visible);
+                scene.center_means("horizon opacity", 2)
+            });
+            for (i, (view, color)) in bare.iter().enumerate() {
+                assert!(color.x > 0.2, "{view}: missing red wall {color}");
+                assert!(
+                    color.abs_diff_eq(behind[i].1, 0.01),
+                    "{view}: rear transparency changed {color} to {:?}",
+                    behind[i].1
+                );
+                // Confirm that a blue pane is genuinely visible on either side of the cut.
+                for blue in [front[i].1, beyond[i].1] {
+                    assert!(
+                        blue.z > color.z + 0.1,
+                        "{view}: missing glass {blue}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Switching water optics on and off keeps the water drawn in every frame.
 #[test]
 #[ignore = "requires a graphics adapter; run with --ignored"]

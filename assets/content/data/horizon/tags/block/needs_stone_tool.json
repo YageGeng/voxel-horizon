@@ -1,6 +1,26 @@
 {
   "values": [
     "horizon:iron_ore",
-    "horizon:veloren_iron"
+    "horizon:veloren_iron",
+    "horizon:ore_native_copper",
+    "horizon:ore_malachite",
+    "horizon:ore_cassiterite",
+    "horizon:ore_bismuthinite",
+    "horizon:ore_sphalerite",
+    "horizon:ore_native_gold",
+    "horizon:ore_native_silver",
+    "horizon:ore_hematite",
+    "horizon:ore_magnetite",
+    "horizon:ore_limonite",
+    "horizon:ore_lignite",
+    "horizon:ore_bituminous_coal",
+    "horizon:ore_graphite",
+    "horizon:ore_sulfur",
+    "horizon:ore_cinnabar",
+    "horizon:ore_saltpeter",
+    "horizon:ore_sylvite",
+    "horizon:ore_borax",
+    "horizon:ore_halite",
+    "horizon:ore_lapis_lazuli"
   ]
 }

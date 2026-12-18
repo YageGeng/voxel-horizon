@@ -56,10 +56,14 @@ impl Cli {
             .as_ref()
             .map(|dir| {
                 let blocks = Arc::clone(&rules.blocks.0);
-                // The listing mirror can lag a successfully published manifest.
-                if dir.join("checkpoint.json").try_exists()?
-                    || dir.join("level.json").try_exists()?
-                {
+                // Never resolve links in the open-or-create probe. Let the loader
+                // diagnose inaccessible entries, including dangling or looping links.
+                let present = |name: &str| {
+                    !dir.join(name).symlink_metadata().is_err_and(|error| {
+                        error.kind() == std::io::ErrorKind::NotFound
+                    })
+                };
+                if present("checkpoint.json") || present("level.json") {
                     Ok(WorldSave::open(dir.clone(), blocks)?)
                 } else {
                     Ok(WorldSave::create(
@@ -96,7 +100,7 @@ impl Cli {
             TerminalCtrlCHandlerPlugin,
         ));
         println!("Listening on {bound}");
-        // Preserve Bevy's process exit code, including the standard SIGINT status of 130.
+        // A clean SIGINT keeps Bevy's 130. A refused shutdown checkpoint reports 1.
         Ok(app.run())
     }
 }

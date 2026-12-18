@@ -78,9 +78,8 @@ if dot(sun.xyz, sun.xyz) == 0.0 {
         exposure_scale,
     );
 }
-let base_layer = surface_word(face);
-let frames = max(1u, surface_word(face + 2u));
-let duration = max(1u, surface_word(face + 3u));
-let frame = (u32(sim_params.virtual_time * 1000.0) / duration) % frames;
+// Match terrain across clock wraps. The update pass copies Bevy's wrapped seconds to f32_1.
+let animation = vec2<u32>(surface_word(face + 2u), surface_word(face + 3u));
+let layer = frame_layer(surface_word(face), animation, particle.f32_1);
 // The interpolated fourth channel is constant across the quad and carries its array layer.
-color = vec4<f32>(tint * illumination, f32(base_layer + frame));
+color = vec4<f32>(tint * illumination, f32(layer));

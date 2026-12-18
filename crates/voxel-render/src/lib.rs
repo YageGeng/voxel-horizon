@@ -26,9 +26,10 @@ pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
     ScreenSpaceOcclusion, StateLight,
 };
+// Horizon materials specialize the same terrain lighting and fog as voxel faces.
 pub use material::{
-    DebugView, FogLayers, ItemSurface, VoxelExt, VoxelFeatures, VoxelMaterial,
-    VoxelMaterials, WaterFeatures,
+    DebugView, FogLayers, ItemSurface, TerrainFeatures, VoxelExt,
+    VoxelFeatures, VoxelMaterial, VoxelMaterials, WaterFeatures,
 };
 pub use mesh::{
     FaceDirections, FaceRanges, IndexRuns, IntoEditableMesh, IntoPlantMesh,
@@ -115,6 +116,13 @@ impl Plugin for VoxelRenderPlugin {
         .init_resource::<WeatherMap>()
         .add_message::<ImageLayer>()
         .configure_sets(PostUpdate, RenderSet::Weather.after(RenderSet::Sky))
+        // The terrain upload and its shadow bound must reach the same render frame.
+        .add_systems(
+            PostUpdate,
+            VoxelMaterials::follow_peak
+                .before(bevy::asset::AssetEventSystems)
+                .run_if(resource_exists::<VoxelMaterials>.and_then(resource_exists_and_changed::<HeightMap>)),
+        )
         // Upload the texture and its origin in the same extraction frame, including
         // standalone renderers that initialize materials without a gameplay state.
         .add_systems(

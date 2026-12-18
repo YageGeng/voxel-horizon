@@ -1,0 +1,33 @@
+{
+  "rocks": [
+    "limestone", "shale", "sandstone", "slate", "marble", "gneiss", "granite", "basalt", "andesite"
+  ],
+  "hosts": {
+    "native_copper": ["basalt", "andesite"],
+    "malachite": ["limestone", "marble"],
+    "cassiterite": ["granite"],
+    "bismuthinite": ["limestone", "shale", "sandstone", "granite"],
+    "sphalerite": ["basalt", "andesite", "granite"],
+    "native_gold": ["granite", "basalt", "andesite"],
+    "native_silver": ["granite", "gneiss"],
+    "hematite": ["basalt", "andesite"],
+    "magnetite": ["limestone", "shale", "sandstone"],
+    "limonite": ["limestone", "shale", "sandstone"],
+    "lignite": ["limestone", "shale", "sandstone"],
+    "bituminous_coal": ["limestone", "shale", "sandstone"],
+    "graphite": ["slate", "marble", "gneiss"],
+    "sulfur": ["basalt", "andesite"],
+    "cinnabar": ["gneiss", "slate"],
+    "saltpeter": ["limestone", "shale", "sandstone"],
+    "sylvite": ["shale"],
+    "borax": ["limestone", "shale"],
+    "halite": ["limestone", "shale", "sandstone"],
+    "lapis_lazuli": ["limestone", "marble"],
+    "diamond": ["granite"],
+    "emerald": ["granite"]
+  },
+  "metals": [
+    "native_copper", "malachite", "cassiterite", "bismuthinite", "sphalerite",
+    "native_gold", "native_silver", "hematite", "magnetite", "limonite"
+  ]
+}

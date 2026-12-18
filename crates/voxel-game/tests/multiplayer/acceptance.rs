@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use voxel_assets::{Blocks, Items};
+use voxel_assets::{Blocks, Items, WorldgenSettings};
 use voxel_block::{BlockId, Face};
 use voxel_chunk::ChunkPos;
 use voxel_core::DayTime;
@@ -36,11 +36,16 @@ struct Peer {
 impl Peer {
     /// Installs the real player plugin and wraps the QUIC endpoint before sending Hello.
     fn join(addr: SocketAddr, seed: u64) -> Self {
-        Self::configured(addr, seed, false)
+        Self::configured(addr, seed, false, None)
     }
 
-    /// Installs optional headless rig assets for tests that inspect controller playback.
-    fn configured(addr: SocketAddr, seed: u64, avatars: bool) -> Self {
+    /// Install optional rig assets and select the arena's actual terrain before sending Hello.
+    fn configured(
+        addr: SocketAddr,
+        seed: u64,
+        avatars: bool,
+        terrain: Option<&WorldgenSettings>,
+    ) -> Self {
         let mut client = Client::configured(|app| {
             app.add_plugins((
                 InputPlugin,
@@ -56,6 +61,12 @@ impl Peer {
                     .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>().add_plugins(voxel_avatar::AvatarPlugin);
             }
         });
+        // Natural harvesting needs the shipped settings on both sides of the digest.
+        if let Some(settings) = terrain {
+            client
+                .app
+                .insert_resource(WorldgenSettings(Arc::clone(&settings.0)));
+        }
         let wire = Arc::new(Mutex::new(
             Traffic::builder()
                 .up(DatagramPath::seeded(seed))
@@ -560,6 +571,256 @@ fn authoritative_mining_and_placement() {
     );
 }
 
+impl Game {
+    /// Load a real deposit on a dedicated server, with both QUIC clients using the stock pack.
+    fn geology() -> Self {
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .expect("shipped pack");
+        let listener =
+            QuicServer::bind(([127, 0, 0, 1], 0).into()).expect("server");
+        let addr = listener.local_addr();
+        let a = Peer::configured(addr, 4, false, Some(&rules.worldgen));
+        let b = Peer::configured(addr, 17, false, Some(&rules.worldgen));
+        // A's scratch profile owns this world and cleans it up after the server drops.
+        let level = voxel_world::Level::builder()
+            .name("Geology".into())
+            .seed(20261128)
+            .spawn(Some([1872, 162, -1257]))
+            .build();
+        let save = voxel_world::WorldSave::create(
+            a.client.dir.join("shale"),
+            &level,
+            Arc::clone(&rules.blocks.0),
+        )
+        .expect("geology world");
+        let mut server = ServerConfig::builder()
+            .seed(level.seed)
+            .world_name(level.name)
+            .save(Some(save))
+            .view_radius(1)
+            .build()
+            .into_app(rules, ServerTransport::Dedicated(listener))
+            .expect("dedicated authority");
+        server.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
+        let mut game = Self { server, a, b };
+        let nugget = IVec3::new(1869, 162, -1255);
+        game.until(|g| {
+            g.a.block(nugget).is_some() && g.b.block(nugget).is_some()
+        });
+        let blocks = &game.server.world().resource::<Blocks>().0;
+        for (at, name) in [
+            (nugget, "ground_limonite_nugget"),
+            (IVec3::new(1869, 162, -1260), "loose_shale"),
+            (IVec3::new(1869, 131, -1255), "ore_limonite[host=shale]"),
+        ] {
+            let state = blocks.state_by_name(name).expect("natural state");
+            for peer in [&game.a, &game.b] {
+                assert_eq!(peer.block(at), Some(state), "natural {at} {name}");
+            }
+        }
+        game
+    }
+
+    /// Expose the natural ore and synchronize stone picks without a client-side inventory edit.
+    fn enter_mine(&mut self, cell: IVec3) {
+        let world = self.server.world_mut();
+        let pick = world
+            .resource::<Items>()
+            .0
+            .by_name(&"stone_pickaxe".parse().expect("pick ID"))
+            .expect("stone pick");
+        world
+            .run_system_once(move |mut terrain: VoxelWorld<'_, '_>| {
+                for x in 0..=3 {
+                    for y in 1..=2 {
+                        terrain
+                            .set_block(cell + IVec3::new(x, y, 0), BlockId::AIR)
+                            .expect("mine passage");
+                    }
+                }
+            })
+            .expect("clear headroom");
+        let feet = cell.as_vec3() + Vec3::new(3.5, 1., 0.5);
+        for (mut p, mut anchor) in world
+            .query::<(&mut ServerPlayer, &mut Transform)>()
+            .iter_mut(world)
+        {
+            assert_eq!(
+                p.inventory.insert(voxel_inventory::ItemStack::new(pick, 1)),
+                0
+            );
+            p.motion.position = feet;
+            p.motion.velocity = Vec3::ZERO;
+            anchor.translation = feet;
+        }
+        for peer in [&mut self.a, &mut self.b] {
+            for slot in [1, 0] {
+                peer.client
+                    .app
+                    .world_mut()
+                    .write_message(RemoteBlockAction::SelectHotbar { slot });
+            }
+        }
+        self.until(|g| {
+            g.a.count() == 1
+                && g.b.count() == 1
+                && g.a.observed(cell + IVec3::Y, BlockId::AIR)
+                && g.b.observed(cell + IVec3::Y, BlockId::AIR)
+        });
+    }
+
+    /// Arm both timers before either finish, then submit both finishes in the same client frame.
+    fn race_for(
+        &mut self,
+        cell: IVec3,
+        expected: BlockId,
+        ticks: usize,
+    ) -> usize {
+        let ready =
+            |peer: &Peer| !peer.wire.lock().expect("traffic").acks.is_empty();
+        for peer in [&mut self.a, &mut self.b] {
+            peer.client.app.world_mut().write_message(
+                RemoteBlockAction::StartMining {
+                    cell,
+                    expected,
+                    slot: 0,
+                },
+            );
+        }
+        self.until(|g| ready(&g.a) && ready(&g.b));
+        for _ in 0..ticks {
+            self.step();
+        }
+        for peer in [&mut self.a, &mut self.b] {
+            assert_eq!(
+                peer.wire.lock().expect("traffic").acks.pop_front(),
+                Some((cell.to_array(), true))
+            );
+            peer.client.app.world_mut().write_message(
+                RemoteBlockAction::FinishMining { cell, expected },
+            );
+        }
+        self.until(|g| {
+            ready(&g.a)
+                && ready(&g.b)
+                && g.a.observed(cell, BlockId::AIR)
+                && g.b.observed(cell, BlockId::AIR)
+                && g.a.drop_center().is_some()
+                && g.b.drop_center().is_some()
+        });
+        [&self.a, &self.b]
+            .into_iter()
+            .map(|peer| {
+                let (at, ok) = peer
+                    .wire
+                    .lock()
+                    .expect("traffic")
+                    .acks
+                    .pop_front()
+                    .expect("finish ack");
+                assert_eq!(at, cell.to_array());
+                usize::from(ok)
+            })
+            .sum()
+    }
+}
+
+/// Account for loose and mined items independently on two complete QUIC clients.
+#[test]
+fn geology_dual_quic_race_awards_once() {
+    use voxel_world::DroppedItem;
+    for (cell, name, recipient, ticks) in [
+        (IVec3::new(1869, 162, -1255), "limonite_nugget", 0, 0),
+        (IVec3::new(1869, 162, -1260), "shale_pebble", 1, 0),
+        (IVec3::new(1869, 131, -1255), "raw_limonite", 0, 40),
+    ] {
+        let mut game = Game::geology();
+        let expected = game.a.block(cell).unwrap();
+        let item = game
+            .server
+            .world()
+            .resource::<Items>()
+            .0
+            .by_name(&name.parse().unwrap())
+            .unwrap();
+        let drop = voxel_inventory::ItemStack::new(item, 1);
+        if ticks > 0 {
+            game.enter_mine(cell);
+        }
+        let before = game.a.count() + game.b.count();
+        let accepted = game.race_for(cell, expected, ticks);
+        assert_eq!(game.a.count() + game.b.count(), before);
+        for app in [
+            &mut game.server,
+            &mut game.a.client.app,
+            &mut game.b.client.app,
+        ] {
+            let world = app.world_mut();
+            assert_eq!(
+                world.query::<&DroppedItem>().single(world).unwrap().stack(),
+                drop
+            );
+        }
+        let id = [&game.a, &game.b][recipient]
+            .client
+            .app
+            .world()
+            .resource::<LocalIdentity>()
+            .0
+            .clone();
+        game.position(&id, cell.as_vec3() + Vec3::new(0.5, 0., 0.5));
+        game.until(|g| {
+            g.a.count() + g.b.count() > before
+                && g.a.drop_center().is_none()
+                && g.b.drop_center().is_none()
+        });
+        // Replay both finishes after collection. Reliable acks follow every earlier receipt.
+        for peer in [&mut game.a, &mut game.b] {
+            peer.client.app.world_mut().write_message(
+                RemoteBlockAction::FinishMining { cell, expected },
+            );
+        }
+        game.until(|g| {
+            [&g.a, &g.b]
+                .iter()
+                .all(|p| !p.wire.lock().unwrap().acks.is_empty())
+        });
+        let mut private_receipts = 0;
+        for (index, peer) in [&mut game.a, &mut game.b].into_iter().enumerate()
+        {
+            let wire = peer.wire.lock().unwrap();
+            assert_eq!(wire.acks, [(cell.to_array(), false)]);
+            private_receipts += wire.pickups.len();
+            let world = peer.client.app.world_mut();
+            assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 0);
+            let bag = world
+                .query_filtered::<&voxel_player::Inventory, With<LocalPlayer>>()
+                .single(world)
+                .unwrap();
+            if index == recipient {
+                assert_eq!(wire.pickups, [1]);
+                assert_eq!(bag.slots.stack(usize::from(ticks > 0)), Some(drop));
+            } else {
+                assert!(wire.pickups.is_empty());
+                assert!(
+                    bag.slots
+                        .as_ref()
+                        .iter()
+                        .flatten()
+                        .all(|stack| stack.item != item)
+                );
+            }
+        }
+        let awarded = game.a.count() + game.b.count() - before;
+        assert_eq!((accepted, awarded, private_receipts), (1, 1, 1));
+        let world = game.server.world_mut();
+        assert_eq!(world.query::<&DroppedItem>().iter(world).count(), 0);
+    }
+}
+
 /// Server fluid ticks reach both mirrors, whose clocks adopt the same fresh reliable sync.
 #[test]
 fn flowing_water_and_daytime() {
@@ -935,8 +1196,8 @@ fn public_actions_reach_live_and_late_client_rigs() {
     server.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
     let mut game = Game {
         server,
-        a: Peer::configured(addr, 4, true),
-        b: Peer::configured(addr, 17, true),
+        a: Peer::configured(addr, 4, true, None),
+        b: Peer::configured(addr, 17, true, None),
     };
     let id = game
         .a
@@ -1040,7 +1301,7 @@ fn public_actions_reach_live_and_late_client_rigs() {
             })
     };
     game.until(|g| sees(&mut g.b));
-    let mut late = Peer::configured(addr, 34, true);
+    let mut late = Peer::configured(addr, 34, true, None);
     game.until(|_| {
         late.client.app.update();
         sees(&mut late)

@@ -20,7 +20,7 @@ use voxel_chunk::Biome;
 use voxel_core::{AnimalKind, GameState};
 use voxel_render::ShaderOptions;
 use voxel_ui::theme::{EDGE_STRONG, RAIL, SHADOW_BAR};
-use voxel_world::{Generator, RemoteWorld};
+use voxel_world::{Generator, RemoteWorld, Rock};
 
 const VIEW: i32 = 96;
 pub(super) const HALF: i32 = VIEW / 2 + 1;
@@ -77,10 +77,16 @@ impl Colors {
             Surface::Earth => Vec3::new(138., 105., 76.),
             Surface::Wood => Vec3::new(179., 133., 85.),
             Surface::Sand => Vec3::new(207., 183., 127.),
-            Surface::Stone => Vec3::new(135., 131., 124.),
             Surface::Ice => Vec3::new(175., 202., 208.),
             Surface::Snow => Vec3::new(219., 227., 220.),
             Surface::Other => Vec3::new(136., 124., 112.),
+            // Shade the original host swatch like other terrain, retaining gray for legacy stone.
+            stone => Vec3::from_array(
+                stone
+                    .rock()
+                    .map_or([135, 131, 124], Rock::srgb)
+                    .map(f32::from),
+            ),
         };
         if !matches!(pixel.surface, Surface::Water | Surface::Empty) {
             let h = pixel.height;
@@ -579,6 +585,32 @@ impl Plugin for MinimapHud {
 mod tests {
     use super::super::{Tile, surface::AREA};
     use super::*;
+
+    /// Rock swatches share the stone vote, then receive the usual relief and history shading.
+    #[test]
+    fn rock_colors_precede_slope_and_history() {
+        let colors = Colors::new(None, true);
+        let mut pixel = Pixel {
+            height: 1,
+            surface: Surface::Stone,
+            biome: Biome::Plains,
+        };
+        let flat = |p| colors.rgb(p, true, IVec2::ZERO, None, None);
+        assert_eq!(flat(pixel), [135, 131, 124]);
+        assert_eq!(pixel.surface.rock(), None);
+        for rock in Rock::ALL {
+            pixel.surface = rock.into();
+            assert_eq!(pixel.surface.vote(), Surface::Stone);
+            assert_eq!(pixel.surface.rock(), Some(rock));
+            assert_eq!(flat(pixel), rock.srgb());
+        }
+        pixel.surface = Surface::Slate;
+        assert_eq!(flat(pixel), [89, 101, 114]);
+        let shaded = |live, pos| colors.rgb(pixel, live, pos, Some(0), None);
+        assert_eq!(shaded(true, IVec2::X), [92, 105, 118]);
+        assert_eq!(shaded(false, IVec2::X), [57, 60, 63]);
+        assert_eq!(shaded(false, IVec2::ZERO), [41, 43, 45]);
+    }
 
     /// A newly arrived western neighbor shades the seam. History stays anchored across scrolling.
     #[test]

@@ -284,7 +284,7 @@ fn checkpoint_retains_only_referenced_files() {
             .expect("create");
     let first = PlayerId::local();
     let second = PlayerId::new("guest").expect("id");
-    // A generation in format six includes the population even in an empty arena.
+    // The wildlife and region inventories must both be explicit, even in an empty arena.
     let entities =
         br#"{"chests":[],"furnaces":[],"drops":[],"animals":[],"fluid_ticks":[]}"#;
     let both = BTreeMap::from([
@@ -296,6 +296,22 @@ fn checkpoint_retains_only_referenced_files() {
             .expect("first"),
         1
     );
+    let manifest = dir.0.join("checkpoint.json");
+    let original = fs::read(&manifest).unwrap();
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&original).unwrap();
+    assert_eq!(
+        data.as_object_mut().unwrap().remove("regions"),
+        Some(serde_json::json!({}))
+    );
+    // An omitted inventory must never be interpreted as an empty one.
+    fs::write(&manifest, serde_json::to_vec(&data).unwrap()).unwrap();
+    let error = WorldSave::open(dir.0.clone(), Arc::clone(&blocks))
+        .err()
+        .expect("missing inventory was accepted")
+        .to_string();
+    assert!(error.contains("g1") && error.contains("regions"), "{error}");
+    fs::write(&manifest, original).unwrap();
     let changed = BTreeMap::from([(first.clone(), b"3".to_vec())]);
     // Fail after staging all generation files but before replacing the manifest.
     let temp_manifest = dir.0.join("checkpoint.json.tmp");

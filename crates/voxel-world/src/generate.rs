@@ -211,7 +211,8 @@ impl Streaming<'_> {
             .filter(|save| save.has(pos))
             .map_or_else(
                 || GenTask::spawn(generator, pos),
-                |save| save.restore(generator, pos),
+                // An indexed edit must never be replaced by a freshly generated layer.
+                |save| save.restore(pos),
             )
     }
 

@@ -57,5 +57,53 @@ fn bench_generate(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_generate);
+/// Time the surveyed slices cold, sharing a generator only within the crossing pair.
+fn bench_geology(c: &mut Criterion) {
+    // Source witnesses belong to the census. Only the timed requests are needed here.
+    #[derive(serde::Deserialize)]
+    struct Workload {
+        seed: i32,
+        chunks: Vec<[i32; 3]>,
+    }
+
+    let workloads: std::collections::BTreeMap<String, Workload> =
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/geology_workloads.json"
+        ))
+        .expect("surveyed geology workloads");
+    let rules = ContentRules::load_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+    )
+    .expect("bundled content");
+    let mut config: voxel_worldgen::WorldgenConfig =
+        serde_json::from_str(&rules.worldgen.0).expect("regional settings");
+    let mut group = c.benchmark_group("regional/geology");
+    for (name, workload) in workloads {
+        config.seed = workload.seed;
+        let positions: Vec<_> = workload
+            .chunks
+            .into_iter()
+            .map(|xyz| ChunkPos(IVec3::from_array(xyz)))
+            .collect();
+        group.throughput(Throughput::Elements(positions.len() as u64));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || {
+                    TerrainGenerator::new(config.clone(), &rules.blocks.0)
+                        .expect("compile terrain")
+                },
+                |g| {
+                    for &pos in &positions {
+                        black_box(g.generate_with_connections(pos));
+                    }
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
+    group.finish();
+}
+
+// Append the new group so the three historical measurements keep their exact order.
+criterion_group!(benches, bench_generate, bench_geology);
 criterion_main!(benches);

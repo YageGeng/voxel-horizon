@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:andesite_cobble"
+  },
+  "result": {
+    "id": "horizon:andesite_bricks",
+    "count": 4
+  }
+}

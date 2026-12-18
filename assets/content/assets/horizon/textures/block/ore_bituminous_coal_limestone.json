@@ -1,0 +1,10 @@
+{
+  "layers": [
+    {
+      "texture": "horizon:block/limestone_raw"
+    },
+    {
+      "texture": "horizon:ore_overlay/bituminous_coal"
+    }
+  ]
+}

@@ -530,6 +530,17 @@ impl Region {
             Ground::Bank if surface.water.is_some() => Cover::Sand,
             Ground::Bank | Ground::Grass => Cover::Meadow,
         };
+        // Override sand only after the cliff and water decisions. Dry banks,
+        // lakes, reefs and ocean floors retain their original habitat.
+        let cover = if config.geology.is_some()
+            && cover == Cover::Sand
+            && (biome == Biome::Beach
+                || matches!(surface.water, Some((WaterBody::River, _))))
+        {
+            Cover::Gravel
+        } else {
+            cover
+        };
         Surface::builder()
             .terrain(surface)
             .cover(cover)

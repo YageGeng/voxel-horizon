@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=granite": {
+      "model": "horizon:block/ore_native_silver_granite"
+    },
+    "host=gneiss": {
+      "model": "horizon:block/ore_native_silver_gneiss"
+    }
+  }
+}

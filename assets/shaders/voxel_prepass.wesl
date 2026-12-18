@@ -1,10 +1,12 @@
 // Prepass and shadow fragment stage. Only alpha-tested draws sample the texture for
-// coverage, and cutout shadows use the first animation frame. Items in the camera prepass
+// coverage, using the same clock and frame as the visible pass. Items in the camera prepass
 // also write their motion vectors.
 
-import super::voxel_io::VoxelOutput;
+import super::voxel_io::{VoxelOutput, block_base};
+import super::block_pages::{frame_layer, sample_block};
+import bevy_render::globals::Globals;
 @if(MAY_DISCARD && !VOXEL_PLANT)
-import super::horizon_transition::distant_pixel;
+import super::horizon_transition::face_margin;
 @if(VOXEL_PLANT)
 import super::plant::{PlantVertex, trace_plant};
 import bevy_pbr::prepass::io::FragmentOutput;
@@ -19,12 +21,18 @@ import voxel_render::screen_motion::screen_motion;
 var block_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var block_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<storage, read> animations: array<vec2<u32>>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(132)
+var extra_array: texture_2d_array<f32>;
+// Bevy's prepass view layout exposes the same Globals buffer at 1 instead of forward's 11.
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 // Opaque draws may still need a fragment stage for emulated depth.
 fn discard_transparent(in: VoxelOutput) {
     @if(MAY_DISCARD && !VOXEL_PLANT) {
-        // The main pass must see the identical holes in camera depth and motion vectors.
-        if distant_pixel(in.position.xy, in.world_position.xz, in.horizon.x) {
+        // Use the same flat plane as color so depth and motion retire the same pixels.
+        if face_margin(in.position, in.world_position.xyz, in.world_normal, in.horizon.z, in.horizon.x) <= 0.0 {
             discard;
         }
     }
@@ -34,7 +42,10 @@ fn discard_transparent(in: VoxelOutput) {
         if in.uv_b.x < 0.0 {
             discard;
         }
-        let texel = textureSample(block_array, block_sampler, in.uv, i32(in.uv_b.x + 0.5));
+        // The visible top can have its own animation and alpha on a different page.
+        let base = block_base(in, arrayLength(&animations) - 1u);
+        let layer = frame_layer(base, animations[base], prepass_globals.time);
+        let texel = sample_block(block_array, extra_array, block_sampler, layer, in.uv, dpdx(in.uv), dpdy(in.uv));
         if texel.a < 0.5 {
             discard;
         }

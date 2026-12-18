@@ -54,11 +54,14 @@ fn terrain_lighting(surface: PbrInput, wet: f32) -> vec4<f32> {
         && (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
         fill.directional_shadow_factor = 0.0;
         let ray = lights.directional_lights[0].direction_to_light;
-        let point = surface.world_position;
-        let response = reflected_beam(surface.material.base_color.rgb, surface.N, surface.V, ray, wet);
-        let view_z = (view.view_from_world * point).z;
-        let visible = fetch_directional_shadow(0u, point, surface.world_normal, view_z, surface.frag_coord.xy);
-        beam = response * sunlight(point.xyz) * (visible * surface.directional_shadow_factor * view.exposure);
+        // Every BRDF multiplies its beam by a clamped incidence cosine.
+        if dot(surface.N, ray) > 0.0 {
+            let point = surface.world_position;
+            let response = reflected_beam(surface.material.base_color.rgb, surface.N, surface.V, ray, wet);
+            let view_z = (view.view_from_world * point).z;
+            let visible = fetch_directional_shadow(0u, point, surface.world_normal, view_z, surface.frag_coord.xy);
+            beam = response * sunlight(point.xyz) * (visible * surface.directional_shadow_factor * view.exposure);
+        }
     }
     let indirect = apply_pbr_lighting(fill);
     return vec4(indirect.rgb + beam, indirect.a);

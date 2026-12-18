@@ -32,6 +32,8 @@ pub(super) enum Ground {
 pub(super) enum Cover {
     Meadow,
     Sand,
+    /// Only former sand on a beach or riverbed follows the local buried rock.
+    Gravel,
     Snow,
     Cliff,
     Ice,
@@ -52,6 +54,7 @@ pub(super) enum Scatter {
 }
 
 /// Store these immutable rules once, not in every cached horizontal cell.
+/// Mineral frequency belongs to ore windows and no longer varies by biome.
 #[derive(Debug, PartialEq, TypedBuilder)]
 pub(super) struct BiomeProfile {
     pub trees: f32,
@@ -61,8 +64,6 @@ pub(super) struct BiomeProfile {
     pub ground: Ground,
     #[builder(default=Scatter::Ordinary)]
     pub scatter: Scatter,
-    #[builder(default = 1.)]
-    pub richness: f32,
 }
 
 impl BiomeProfile {
@@ -123,14 +124,12 @@ impl From<Biome> for BiomeProfile {
                 .soil(3)
                 .ground(Ground::RedRock)
                 .scatter(Scatter::Badlands)
-                .richness(1.3)
                 .build(),
             RedCanyon => base
                 .trees(0.)
                 .crown(Crown::Flat)
                 .soil(3)
                 .ground(Ground::RedRock)
-                .richness(1.65)
                 .build(),
             Beach => base
                 .trees(0.28)
@@ -178,7 +177,6 @@ impl From<Biome> for BiomeProfile {
                 .soil(4)
                 .ground(Ground::Ice)
                 .scatter(Scatter::Bare)
-                .richness(1.3)
                 .build(),
             DeepOcean => base
                 .trees(0.)
@@ -192,7 +190,6 @@ impl From<Biome> for BiomeProfile {
                 .crown(Crown::Conifer)
                 .soil(0)
                 .ground(Ground::Rock)
-                .richness(1.65)
                 .build(),
         }
     }

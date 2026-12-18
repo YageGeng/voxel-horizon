@@ -68,8 +68,8 @@ impl Plugin for WorldParticlePlugin {
             .init_resource::<DebrisSurfaces>()
             .add_systems(
                 PostUpdate,
-                // Include newly spawned bursts and use this frame's projected sun.
-                Debris::light
+                // Include newly spawned bursts in this frame's sky and texture samples.
+                Debris::update_surfaces
                     .after(RenderSet::Sky)
                     .before(
                         bevy_hanabi::EffectSystems::UpdatePropertiesFromAsset,
@@ -207,7 +207,7 @@ impl FragmentEffects {
             properties.set("extent", burst.extent.into());
             properties.set("terrain_origin", binding.origin().into());
             properties.set("terrain_page", binding.page().into());
-            // Debris::light sets sunlight after all emitters and the sky are ready.
+            // Publish sunlight and the block animation time once all emitters and the sky are ready.
             let [terrain, shapes] = binding.textures();
             let images = vec![
                 terrain,
@@ -217,6 +217,8 @@ impl FragmentEffects {
                 // Keep Hanabi slots in lockstep with the biome ID and swatch bindings.
                 renderer.biome.image.clone(),
                 renderer.biome.palette.clone(),
+                // The upload gate waits for slot 6 as well, even when it aliases slot 2.
+                renderer.textures.extra().clone(),
             ];
             let (entity, instance) =
                 renderer.pool.claim(&mut renderer.commands, effect);
@@ -262,14 +264,24 @@ impl FragmentEffects {
 }
 
 impl Debris {
-    /// Propagates sky changes, including abrupt time-of-day edits, to living bursts.
-    fn light(
+    /// Propagates sky changes and the terrain shader's animation clock to living bursts.
+    fn update_surfaces(
         sun: FragmentSun<'_, '_>,
+        time: Res<'_, Time>,
         mut emitters: Query<'_, '_, &mut EffectProperties, With<Self>>,
     ) {
         let sunlight = sun.value().into();
+        // Use the same value as Bevy Globals, before cumulative seconds lose precision as f32.
+        let block_time = time.elapsed_secs_wrapped().into();
         for properties in &mut emitters {
-            EffectProperties::set_if_changed(properties, "sunlight", sunlight);
+            let properties = EffectProperties::set_if_changed(
+                properties, "sunlight", sunlight,
+            );
+            EffectProperties::set_if_changed(
+                properties,
+                "block_time",
+                block_time,
+            );
         }
     }
 }

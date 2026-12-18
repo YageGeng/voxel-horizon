@@ -249,3 +249,79 @@ impl SpawnSurvey {
         ranked
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use voxel_assets::ContentRules;
+
+    /// Vary only the cached final cells at the actual spawn, keeping the ranked survey fixed.
+    #[test]
+    fn geology_spawn_ignores_clues_but_requires_support_and_air() {
+        let rules = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let blocks = rules.blocks.0.as_ref();
+        let terrain =
+            Generator::from_settings(&rules.worldgen, blocks, None).unwrap();
+        let feet = terrain.spawn_cell(blocks);
+        let mut search = SpawnSearch {
+            terrain: &terrain,
+            blocks,
+            chunks: HashMap::new(),
+        };
+        let id = |name: &str| blocks.state_by_name(name).expect(name);
+        let set = |search: &mut SpawnSearch<'_>, cell, state| {
+            let (pos, local) = ChunkPos::from_world(cell);
+            search
+                .chunks
+                .entry(pos)
+                .or_insert_with(|| terrain.generate(pos))
+                .set(local, state);
+        };
+        let ground = feet - IVec3::Y;
+        let eye = feet + IVec3::Y;
+        let nugget = id("ground_malachite_nugget");
+        let loose = id("loose_slate");
+        for floor in [
+            "slate_raw",
+            "limestone_gravel",
+            "ore_malachite[host=marble]",
+        ] {
+            set(&mut search, ground, id(floor));
+            for cover in [BlockId::AIR, nugget, loose] {
+                set(&mut search, feet, cover);
+                assert_eq!(
+                    search.dry_site(feet.x, feet.z),
+                    Some(feet),
+                    "{floor}"
+                );
+                assert!(search.clear_view(feet));
+                assert_eq!(search.select(), feet);
+            }
+        }
+        // A selectable clue and a solid lower slab both lack a face at foot height.
+        set(&mut search, feet, BlockId::AIR);
+        for floor in [nugget, loose, id("stone_slab[half=bottom]")] {
+            set(&mut search, ground, floor);
+            assert_eq!(search.dry_site(feet.x, feet.z), None);
+        }
+        set(&mut search, ground, id("slate_raw"));
+        for cell in [feet, eye] {
+            for obstacle in [id("slate_raw"), id("water")] {
+                set(&mut search, cell, obstacle);
+                assert_eq!(search.dry_site(feet.x, feet.z), None);
+            }
+            set(&mut search, cell, BlockId::AIR);
+        }
+        // Non-colliding geometry is allowed at the feet, but eye level requires pure air.
+        for distance in 0..=5 {
+            let cell = eye - IVec3::Z * distance;
+            set(&mut search, cell, nugget);
+            assert_eq!(search.clear_view(feet), distance == 5);
+            set(&mut search, cell, BlockId::AIR);
+        }
+    }
+}

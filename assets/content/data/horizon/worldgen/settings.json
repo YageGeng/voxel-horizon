@@ -84,9 +84,342 @@
       [".......", "...W...", ".......", ".......", ".......", ".......", "......."]
     ]
   },
+  "geology": {
+    "namespace": "horizon",
+    "province_size": 320,
+    "site_jitter": 80,
+    "border_warp": 32,
+    "top_thickness": [20, 50],
+    "middle_thickness": [40, 100],
+    "mountain_above_sea": 135,
+    "mountain": [["basalt", "gneiss", "granite"], ["andesite", "slate", "granite"]],
+    "craton": [["gneiss", "granite", "granite"], ["marble", "granite", "granite"]],
+    "basin": [["sandstone", "gneiss", "granite"], ["shale", "slate", "granite"], ["limestone", "marble", "granite"]],
+    "indicators": {"depth": 32, "offset": 3, "one_in": 14, "cap": 12, "loose_one_in": 160}
+  },
   "ores": [
-    { "block": "horizon:veloren_coal", "salt": 74, "min_y": -128, "max_y": 920, "chance": 0.02 },
-    { "block": "horizon:veloren_iron", "salt": 75, "min_y": -128, "max_y": 300, "chance": 0.012 }
+    {
+      "block": "horizon:ore_native_copper",
+      "nugget": "horizon:ground_native_copper_nugget",
+      "salt": 1301, "priority": 1, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["basalt", "andesite"],
+          "min_depth": 0, "max_depth": 40,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.25, "rarity": 32
+        },
+        {
+          "key": "mountain", "hosts": ["basalt", "andesite"],
+          "min_depth": 0, "max_depth": 72,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.25, "rarity": 18
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_malachite",
+      "nugget": "horizon:ground_malachite_nugget",
+      "salt": 1302, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "marble"],
+          "min_depth": 0, "max_depth": 80,
+          "shape": "cluster", "size": 14, "half_height": 12,
+          "density": 0.35, "rarity": 48
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_cassiterite",
+      "nugget": "horizon:ground_cassiterite_nugget",
+      "salt": 1303, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "mountain", "hosts": ["granite"],
+          "min_depth": 0, "max_depth": 176,
+          "shape": "cluster", "size": 9, "half_height": 8,
+          "density": 0.40, "rarity": 40
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_bismuthinite",
+      "nugget": "horizon:ground_bismuthinite_nugget",
+      "salt": 1304, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 0, "max_depth": 40,
+          "shape": "cluster", "size": 12, "half_height": 10,
+          "density": 0.30, "rarity": 56
+        },
+        {
+          "key": "deep", "hosts": ["granite"],
+          "min_depth": 121, "max_depth": 232,
+          "shape": "cluster", "size": 14, "half_height": 14,
+          "density": 0.50, "rarity": 64
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_sphalerite",
+      "nugget": "horizon:ground_sphalerite_nugget",
+      "salt": 1305, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["basalt", "andesite"],
+          "min_depth": 0, "max_depth": 40,
+          "shape": "cluster", "size": 12, "half_height": 10,
+          "density": 0.30, "rarity": 48
+        },
+        {
+          "key": "deep", "hosts": ["granite"],
+          "min_depth": 121, "max_depth": 232,
+          "shape": "cluster", "size": 14, "half_height": 14,
+          "density": 0.50, "rarity": 64
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_native_gold",
+      "nugget": "horizon:ground_native_gold_nugget",
+      "salt": 1306, "priority": 3, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["granite", "basalt", "andesite"],
+          "min_depth": 40, "max_depth": 224,
+          "shape": "cluster", "size": 9, "half_height": 8,
+          "density": 0.25, "rarity": 128
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_native_silver",
+      "nugget": "horizon:ground_native_silver_nugget",
+      "salt": 1307, "priority": 3, "grade": null,
+      "windows": [
+        {
+          "key": "mountain", "hosts": ["granite", "gneiss"],
+          "min_depth": 0, "max_depth": 120,
+          "shape": "cluster", "size": 8, "half_height": 7,
+          "density": 0.20, "rarity": 112
+        },
+        {
+          "key": "deep", "hosts": ["granite", "gneiss"],
+          "min_depth": 121, "max_depth": 240,
+          "shape": "cluster", "size": 9, "half_height": 9,
+          "density": 0.36, "rarity": 144
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_hematite",
+      "nugget": "horizon:ground_hematite_nugget",
+      "salt": 1308, "priority": 1, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["basalt", "andesite"],
+          "min_depth": 0, "max_depth": 72,
+          "shape": "cluster", "size": 14, "half_height": 12,
+          "density": 0.40, "rarity": 32
+        },
+        {
+          "key": "mountain", "hosts": ["basalt", "andesite"],
+          "min_depth": 0, "max_depth": 96,
+          "shape": "cluster", "size": 14, "half_height": 12,
+          "density": 0.40, "rarity": 24
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_magnetite",
+      "nugget": "horizon:ground_magnetite_nugget",
+      "salt": 1309, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 0, "max_depth": 72,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.40, "rarity": 72
+        },
+        {
+          "key": "mountain", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 0, "max_depth": 88,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.40, "rarity": 48
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_limonite",
+      "nugget": "horizon:ground_limonite_nugget",
+      "salt": 1310, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 0, "max_depth": 72,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.40, "rarity": 72
+        },
+        {
+          "key": "mountain", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 0, "max_depth": 88,
+          "shape": "cluster", "size": 14, "half_height": 10,
+          "density": 0.40, "rarity": 48
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_lignite",
+      "salt": 1311, "priority": 1, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 8, "max_depth": 24,
+          "shape": "disc", "size": 26, "thickness": 2,
+          "density": 0.85, "rarity": 36
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_bituminous_coal",
+      "salt": 1312, "priority": 1, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 40, "max_depth": 50,
+          "shape": "disc", "size": 32, "thickness": 3,
+          "density": 0.90, "rarity": 28
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_graphite",
+      "salt": 1313, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["slate", "marble", "gneiss"],
+          "min_depth": 40, "max_depth": 120,
+          "shape": "cluster", "size": 14, "half_height": 12,
+          "density": 0.40, "rarity": 52
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_sulfur",
+      "salt": 1314, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["basalt", "andesite"],
+          "min_depth": 20, "max_depth": 60,
+          "shape": "disc", "size": 14, "thickness": 4,
+          "density": 0.32, "rarity": 40
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_cinnabar",
+      "salt": 1315, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "mountain", "hosts": ["gneiss", "slate"],
+          "min_depth": 8, "max_depth": 120,
+          "shape": "cluster", "size": 11, "half_height": 10,
+          "density": 0.50, "rarity": 48
+        },
+        {
+          "key": "deep", "hosts": ["gneiss", "slate"],
+          "min_depth": 121, "max_depth": 160,
+          "shape": "cluster", "size": 12, "half_height": 10,
+          "density": 0.50, "rarity": 48
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_saltpeter",
+      "salt": 1316, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 6, "max_depth": 36,
+          "shape": "disc", "size": 22, "thickness": 4,
+          "density": 0.40, "rarity": 76
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_sylvite",
+      "salt": 1317, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["shale"],
+          "min_depth": 8, "max_depth": 36,
+          "shape": "disc", "size": 22, "thickness": 4,
+          "density": 0.35, "rarity": 60
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_borax",
+      "salt": 1318, "priority": 3, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale"],
+          "min_depth": 6, "max_depth": 36,
+          "shape": "disc", "size": 16, "thickness": 3,
+          "density": 0.20, "rarity": 128
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_halite",
+      "salt": 1319, "priority": 2, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
+          "min_depth": 40, "max_depth": 60,
+          "shape": "disc", "size": 24, "thickness": 5,
+          "density": 0.85, "rarity": 56
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_lapis_lazuli",
+      "salt": 1320, "priority": 3, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["limestone", "marble"],
+          "min_depth": 6, "max_depth": 96,
+          "shape": "cluster", "size": 16, "half_height": 14,
+          "density": 0.12, "rarity": 112
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_diamond",
+      "salt": 1321, "priority": 4, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["granite"],
+          "min_depth": 64, "max_depth": 248,
+          "shape": "pipe", "size": 4, "half_height": 56,
+          "density": 0.15, "rarity": 240
+        }
+      ]
+    },
+    {
+      "block": "horizon:ore_emerald",
+      "salt": 1322, "priority": 4, "grade": null,
+      "windows": [
+        {
+          "key": "normal", "hosts": ["granite"],
+          "min_depth": 64, "max_depth": 248,
+          "shape": "pipe", "size": 4, "half_height": 56,
+          "density": 0.15, "rarity": 640
+        }
+      ]
+    }
   ],
   "biome_colors": {
     "plains": {"grass": [153, 188, 94], "foliage": [112, 165, 66], "water": [62, 126, 212]},
@@ -118,7 +451,7 @@
     "grass": "horizon:veloren_grass",
     "flora": "horizon:veloren_flora",
     "dirt": "horizon:veloren_earth",
-    "stone": "horizon:veloren_rock",
+    "stone": "horizon:granite_raw",
     "strata": [
       {"block": "horizon:red_terracotta", "thickness": 5},
       {"block": "horizon:brown_terracotta", "thickness": 2},

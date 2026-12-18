@@ -49,7 +49,7 @@ const NAMES: &[&str] = &[
     "grass",
     "gravel",
     "iron_ore",
-    // The shared stone-tier tag also includes source iron clusters.
+    // The fixture's local stone tier retains both original iron sources.
     "veloren_iron",
     "leaves",
     "sand",
@@ -305,15 +305,18 @@ pub fn registry_with_chest(chest: &str) -> BlockRegistry {
             TagFile::from_json(r#"{"values":["horizon:iron_ore"]}"#)
                 .expect("pickaxe tag parses"),
         ),
+        // The full pack also gates regional ores and gems that this small registry omits.
         (
             id("needs_stone_tool"),
-            TagFile::from_json(include_str!("../../../../assets/content/data/horizon/tags/block/needs_stone_tool.json"))
-                .expect("shipped tier tag"),
+            TagFile::from_json(
+                r#"{"values":["horizon:iron_ore","horizon:veloren_iron"]}"#,
+            )
+            .expect("fixture stone tier"),
         ),
         (
             id("incorrect_for_wooden_tool"),
-            TagFile::from_json(include_str!("../../../../assets/content/data/horizon/tags/block/incorrect_for_wooden_tool.json"))
-                .expect("shipped tier tag"),
+            TagFile::from_json(r##"{"values":["#horizon:needs_stone_tool"]}"##)
+                .expect("fixture wooden exclusions"),
         ),
     ]);
     let models = HashMap::from([

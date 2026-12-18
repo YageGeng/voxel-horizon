@@ -1,0 +1,7 @@
+{
+  "parent": "horizon:block/template_nugget",
+  "textures": {
+    "sample": "horizon:item/native_copper_nugget",
+    "particle": "horizon:item/native_copper_nugget"
+  }
+}

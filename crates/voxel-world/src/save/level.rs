@@ -43,9 +43,9 @@ pub struct Level {
 }
 
 impl Level {
-    /// Format six requires the wildlife registry and ordinary cache ordering in the
-    /// same generation as inventories, preserving which lives were active at save.
-    pub const VERSION: u32 = 6;
+    /// Format seven binds every published region to the same checkpoint as the
+    /// inventories and wildlife, so a lost edit cannot silently regenerate.
+    pub const VERSION: u32 = 7;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
 
@@ -62,31 +62,46 @@ impl Level {
     /// # Errors
     /// [`SaveError`] when the file is missing, malformed or from another version.
     pub fn read(dir: &Path) -> Result<Self, SaveError> {
-        let level: Self =
-            serde_json::from_slice(&std::fs::read(dir.join(Self::FILE))?)?;
-        // An old world can predate both wildlife and a terrain revision. Report both
-        // incompatibilities before opening any entity files or a writable checkpoint.
+        // A level alias into the working tree would disappear on the next writer setup.
+        let bytes = super::read_regular(&dir.join(Self::FILE))?;
+        let level = serde_json::from_slice::<Self>(&bytes);
+        // Old headers may predate terrain_revision. Recover only their format for the
+        // diagnostic, without making any field optional in the current schema.
+        let (version, revision) = match &level {
+            Ok(level) => (level.version, Some(level.terrain_revision)),
+            Err(_) => {
+                #[derive(Deserialize)]
+                struct Header {
+                    version: u32,
+                }
+                let header: Header = serde_json::from_slice(&bytes)?;
+                (header.version, None)
+            },
+        };
         let mut mismatches = Vec::new();
-        for (field, found, expected) in [
-            ("world format", level.version, Self::VERSION),
-            (
-                "terrain revision",
-                level.terrain_revision,
-                voxel_worldgen::TERRAIN_REVISION,
-            ),
-        ] {
-            if found != expected {
-                mismatches.push(format!(
-                    "unsupported {field} {found}, expected {expected}"
-                ));
-            }
+        if version != Self::VERSION {
+            mismatches.push(format!(
+                "unsupported world format {version}, expected {}",
+                Self::VERSION
+            ));
+        }
+        if let Some(revision) = revision
+            && revision != voxel_worldgen::TERRAIN_REVISION
+        {
+            mismatches.push(format!(
+                "unsupported terrain revision {revision}, expected {}",
+                voxel_worldgen::TERRAIN_REVISION
+            ));
         }
         if !mismatches.is_empty() {
-            let error = SaveError::Corrupt(mismatches.join(", "));
+            let error = SaveError::Corrupt(format!(
+                "{}. No automatic migration. Original files kept.",
+                mismatches.join(", ")
+            ));
             tracing::warn!("cannot open world at {}: {}", dir.display(), error);
             return Err(error);
         }
-        Ok(level)
+        Ok(level?)
     }
 }
 
@@ -151,10 +166,10 @@ struct SlotRecord {
     components: SavedComponents,
 }
 
-/// A flattened stack is a named JSON object. Serde's ordinary struct
-/// decoder also accepts positional arrays, so enter through the map API
+/// Stacks, animals and manifest records all require named JSON objects.
+/// Serde also accepts positional arrays, so enter through the map API
 /// and forward fields directly without allocating an intermediate JSON tree.
-pub(super) fn stack_record<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(super) fn named_record<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     input: D,
 ) -> Result<T, D::Error> {
     use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
@@ -170,7 +185,7 @@ pub(super) fn stack_record<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
             &self,
             f: &mut std::fmt::Formatter<'_>,
         ) -> std::fmt::Result {
-            f.write_str("a saved item object")
+            f.write_str("a named save object")
         }
 
         /// Preserve duplicate and unknown field checks on the original stream.
@@ -185,7 +200,8 @@ pub(super) fn stack_record<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 impl<'de> Deserialize<'de> for SavedSlot {
     /// Move the validated fields into the shared inventory representation.
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let record: SlotRecord = stack_record(input)?;
+        // Keep flattened slots on the map-only path shared with checkpoint metadata.
+        let record: SlotRecord = named_record(input)?;
         Ok(Self {
             slot: record.slot,
             stack: SavedStack {

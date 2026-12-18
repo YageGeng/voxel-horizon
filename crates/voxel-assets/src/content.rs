@@ -77,8 +77,11 @@ pub struct BlockTextures {
     /// Validated linear atlas, only present in packs with volume plants.
     #[builder(default)]
     pub plants: Option<Handle<Image>>,
-    /// Every block texture, one layer per texture or animation frame.
+    /// First physical page of the logical block and item texture array.
     pub array: Handle<Image>,
+    /// Remaining pages share a second ordinary array binding on limited devices.
+    #[builder(default)]
+    pub extra_array: Option<Handle<Image>>,
     /// `[frames, frame_ms]` per layer, read by the voxel shader.
     pub animations: Handle<ShaderBuffer>,
     /// `[strength, threshold]` per layer: how brightly a layer's bright texels glow.
@@ -87,6 +90,10 @@ pub struct BlockTextures {
     /// Frame count and duration per texture layer for particle material tables.
     #[builder(default)]
     pub layer_animations: Vec<[u32; 2]>,
+    /// Ground colors in logical layer order. Animated layers share the
+    /// cycle mean so distant terrain does not freeze on the first frame.
+    #[builder(default)]
+    pub layer_albedos: Arc<[[u8; 3]]>,
     /// Packed `FacePaint` entries indexed by a packed vertex's palette field.
     pub paints: Handle<ShaderBuffer>,
     /// Texture id to layer, for effects that sample the array outside block models.
@@ -109,6 +116,12 @@ impl BlockTextures {
     /// Kept outside the block and item arrays, even in a headless content scan.
     pub const PLANT_ATLAS: &'static str =
         "content/assets/horizon/textures/plant_atlas.png";
+
+    /// Reuse the first page when the pack fits, keeping the same bind group on every device.
+    #[must_use]
+    pub fn extra(&self) -> &Handle<Image> {
+        self.extra_array.as_ref().unwrap_or(&self.array)
+    }
 
     /// Resolve each optional grass top independently. A pack without turf or
     /// either decoration uses its authored top, including any original animation.

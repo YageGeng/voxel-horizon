@@ -30,7 +30,7 @@ use voxel_world::{
 };
 
 pub use player::ServerPlayer;
-pub use runtime::ServerHandle;
+pub use runtime::{ServerHandle, ShutdownError};
 
 /// Build the exact greeting fingerprint in one place for both endpoints.
 /// Use the live settings since a world can override the pack after loading.
@@ -189,6 +189,13 @@ impl Plugin for VoxelServerPlugin {
     fn build(&self, app: &mut App) {
         // Report phases describe measured work and must not alter system ordering.
         metrics::ServerTickMetrics::install(app);
+        // Read the acknowledgement after the world's deferred save observers have run.
+        app.add_systems(
+            Last,
+            runtime::ServerRuntime::finish
+                .after(bevy::app::OnAppExitSystems)
+                .run_if(on_message::<AppExit>),
+        );
         app.add_systems(
             Update,
             ysm::YsmCatalogStore::distribute

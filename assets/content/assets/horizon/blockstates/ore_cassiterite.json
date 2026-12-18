@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "host=granite": {
+      "model": "horizon:block/ore_cassiterite_granite"
+    }
+  }
+}

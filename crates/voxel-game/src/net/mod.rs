@@ -25,7 +25,8 @@ use voxel_protocol::ControlC2S;
 use voxel_server::{ServerConfig, ServerHandle, ServerTransport};
 use voxel_ui::{
     CancelConnection, ConnectionStatus, HostRequest, JoinRequest,
-    LanHostStatus, MultiplayerMenu, OpenToLanRequest,
+    LanHostStatus, MultiplayerMenu, OpenToLanRequest, SaveDecision,
+    UnsavedProgress,
 };
 use voxel_world::{RemoteWorld, StreamingConfig, StreamingSet};
 
@@ -34,6 +35,53 @@ use voxel_world::{RemoteWorld, StreamingConfig, StreamingSet};
 struct Connecting {
     task: Task<Result<NetSession, String>>,
     preparation: Option<Arc<voxel_world::WorldPreparation>>,
+}
+
+/// Keep the paused server independent of the disconnected client's terrain and UI.
+#[derive(Resource)]
+struct PendingSave {
+    server: ServerHandle,
+    quit: bool,
+}
+
+impl PendingSave {
+    /// Retain the live owner on a failed retry. Only an explicit discard skips publication.
+    fn resolve(mut self, world: &mut World, decision: SaveDecision) {
+        match decision {
+            SaveDecision::Retry => {
+                if let Err(error) = self.server.shutdown() {
+                    world.insert_resource(UnsavedProgress {
+                        last_generation: error.last_generation,
+                        reason: error.reason,
+                    });
+                    world.insert_resource(self);
+                    return;
+                }
+            },
+            SaveDecision::Discard => {
+                tracing::warn!(
+                    "discarding unsaved progress after a failed exit save"
+                );
+                drop(self.server);
+            },
+        }
+        world.remove_resource::<UnsavedProgress>();
+        if self.quit {
+            // Discard acknowledges the loss but cannot turn a failed save into success.
+            world.write_message(AppExit::from_code(u8::from(
+                decision == SaveDecision::Discard,
+            )));
+        }
+    }
+
+    /// Consume one title-screen decision only while this client still owns the failed save.
+    fn decide(world: &mut World) {
+        if let Some(decision) = world.remove_resource::<SaveDecision>()
+            && let Some(save) = world.remove_resource::<Self>()
+        {
+            save.resolve(world, decision);
+        }
+    }
 }
 
 /// Installs integrated and QUIC client sessions into a presentation app.
@@ -65,9 +113,10 @@ impl Plugin for ClientNetPlugin {
             .add_systems(
                 Update,
                 (
+                    PendingSave::decide.run_if(resource_exists::<SaveDecision>),
                     // Cancellation must win against a connection becoming ready this frame.
                     Self::cancel.run_if(resource_exists::<CancelConnection>),
-                    Self::begin.run_if(
+                    Self::begin.run_if(not(resource_exists::<PendingSave>)).run_if(
                         resource_exists::<HostRequest>
                             .or_else(resource_exists::<JoinRequest>),
                     ),
@@ -143,7 +192,12 @@ impl Plugin for ClientNetPlugin {
                 .run_if(resource_exists::<RemoteWorld>)
                 .run_if(resource_exists::<NetSession>))
             .add_systems(OnExit(GameState::InGame), NetSession::close)
-            .add_systems(Last, Self::stop
+            // Hold the primary window through the final synchronous attempt so a
+            // failed close can still show the retry/discard dialog on the title screen.
+            .add_systems(Last, Self::closing_window
+                .after(bevy::window::close_when_requested)
+                .before(bevy::window::ExitSystems))
+            .add_systems(Last, Self::exit
                 .in_set(bevy::app::OnAppExitSystems)
                 .run_if(on_message::<AppExit>))
             .add_observer(Self::open_lan);
@@ -151,6 +205,60 @@ impl Plugin for ClientNetPlugin {
 }
 
 impl ClientNetPlugin {
+    /// Intercept only a local host's closing window, before Bevy despawns it next frame.
+    fn closing_window(
+        primary: Query<
+            '_,
+            '_,
+            Entity,
+            (
+                With<bevy::window::PrimaryWindow>,
+                With<bevy::window::ClosingWindow>,
+            ),
+        >,
+        session: Option<Res<'_, NetSession>>,
+        connecting: Option<Res<'_, Connecting>>,
+        pending: Option<Res<'_, PendingSave>>,
+        mut commands: Commands<'_, '_>,
+        mut exits: MessageWriter<'_, AppExit>,
+    ) {
+        if let Ok(window) = primary.single()
+            && (pending.is_some()
+                || session.is_some_and(|s| s.integrated.is_some())
+                || connecting.is_some_and(|c| c.preparation.is_some()))
+        {
+            commands
+                .entity(window)
+                .remove::<bevy::window::ClosingWindow>();
+            exits.write(AppExit::Success);
+        }
+    }
+
+    /// Defer a normal window exit for an actionable save failure. Never swallow a fatal exit.
+    fn exit(world: &mut World) {
+        Self::stop(world);
+        if !world.contains_resource::<PendingSave>() {
+            return;
+        }
+        let has_window = world
+            .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+            .iter(world)
+            .next()
+            .is_some();
+        let mut exits = world.resource_mut::<Messages<AppExit>>();
+        if !has_window || exits.get_cursor().read(&exits).any(AppExit::is_error)
+        {
+            exits.write(AppExit::error());
+            return;
+        }
+        // Keep the window and frozen owner until the player chooses a recovery action.
+        exits.clear();
+        world.resource_mut::<PendingSave>().quit = true;
+        world
+            .resource_mut::<NextState<GameState>>()
+            .set(GameState::Title);
+    }
+
     /// Keep the save unavailable until its background owner has released it.
     fn cancel(world: &mut World) {
         if let Some(Connecting {
@@ -179,7 +287,11 @@ impl ClientNetPlugin {
             // launch. Signal cancellation before waiting for the last save owner.
             // A remote handshake is dropped without waiting for the peer.
             preparation.cancel();
-            drop(bevy::tasks::block_on(&mut launch.task));
+            // A launch that won the cancellation race still owns an authoritative
+            // server. Route its final result through the same close path as a live game.
+            if let Ok(session) = bevy::tasks::block_on(&mut launch.task) {
+                world.insert_resource(session);
+            }
         }
         world.remove_resource::<ConnectionStatus>();
         if cancelled {

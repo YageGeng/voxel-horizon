@@ -1,5 +1,13 @@
 //! Rules that must continue to hold across changes to regional terrain and decorations.
+// Exercise the same substrate through the public generator and horizon APIs.
+mod geology;
+// Exercise geological clues through the public generation and item registries.
+mod indicators;
+// Keep vein configuration and cave regression cases independently selectable.
+mod ore_config;
 mod ruins;
+// Exercise vein ownership through public generation and both bounded caches.
+mod veins;
 
 use glam::IVec3;
 use std::path::Path;
@@ -86,9 +94,9 @@ fn pack() -> (ContentRules, WorldgenConfig) {
     (rules, config)
 }
 
-/// Reordering non-overlapping ore bands must not reroll features or open holes in the topsoil.
+/// Even the widest tunnels must leave the roof and topsoil intact.
 #[test]
-fn minerals_stay_inside_their_bands_and_caves_under_the_surface() {
+fn caves_stay_under_the_surface() {
     let (rules, mut config) = pack();
     let registry = &rules.blocks.0;
     config.height_spline = vec![[-1., 24.], [1., 24.]];
@@ -97,23 +105,13 @@ fn minerals_stay_inside_their_bands_and_caves_under_the_surface() {
     config.detail_frequency = 0.;
     config.cave_threshold = 1.;
     config.cave_min_depth = 8;
-    let [coal, iron] = config.ores.as_mut_slice() else {
-        panic!("two shipped ores")
-    };
-    coal.chance = 1.;
-    coal.max_y = 100;
-    iron.chance = 1.;
-    iron.min_y = 101;
-    let g = TerrainGenerator::new(config.clone(), registry).expect("bands");
-    config.ores.reverse();
-    let reversed =
-        TerrainGenerator::new(config.clone(), registry).expect("reversed");
-    let mut minerals = 0;
+    // Isolate the cave roof from the independent solid-rock replacement pass.
+    config.ores.clear();
+    let g = TerrainGenerator::new(config, registry).expect("caves");
     let mut air = 0;
     for layer in 1..=5 {
         let pos = ChunkPos(IVec3::Y * layer);
         let chunk = g.generate(pos);
-        assert_eq!(chunk, reversed.generate(pos));
         for index in 0..Chunk::VOLUME {
             let local = LocalPos::from_index(index).expect("in bounds");
             let y = pos.origin().y + local.as_ivec3().y;
@@ -124,20 +122,14 @@ fn minerals_stay_inside_their_bands_and_caves_under_the_surface() {
             if y < 155 && id == BlockId::AIR {
                 air += 1;
             }
-            for rule in &config.ores {
-                if registry.block_of(id).name == rule.block {
-                    assert!((rule.min_y..=rule.max_y).contains(&y));
-                    minerals += 1;
-                }
-            }
         }
     }
-    assert!(air > 0 && minerals > 0);
+    assert!(air > 0);
 }
 
-/// Clear ground at known scatter sites while retaining nearby vegetation.
+/// Former branch sites may contain native plants or geological clues, never legacy debris.
 #[test]
-fn regional_surfaces_do_not_scatter_loose_items() {
+fn regional_surfaces_do_not_scatter_legacy_items() {
     let (rules, mut config) = pack();
     let registry = &rules.blocks.0;
     config.seed = 65;
@@ -162,10 +154,35 @@ fn regional_surfaces_do_not_scatter_loose_items() {
         );
     }
     assert!(trees > 0 && plants > 0);
+    let clues = indicators::states(terrain.config(), registry);
     for cell in [IVec3::new(118, 198, -499), IVec3::new(110, 198, -493)] {
         let (column, local) = ChunkPos::from_world(cell);
         assert_eq!(column, pos);
-        assert_eq!(chunk.get(local), BlockId::AIR, "{cell}");
+        let id = chunk.get(local);
+        // A source_sprite property alone also matches the retired cave minerals.
+        let native = matches!(
+            registry.property(id, "source_sprite"),
+            Some(
+                "ShortGrass"
+                    | "MediumGrass"
+                    | "LongGrass"
+                    | "Fern"
+                    | "LeafyPlant"
+                    | "BlueFlower"
+                    | "PinkFlower"
+                    | "PurpleFlower"
+                    | "RedFlower"
+                    | "WhiteFlower"
+                    | "YellowFlower"
+                    | "Blueberry"
+                    | "LingonBerry"
+            )
+        );
+        assert!(
+            id == BlockId::AIR || native || clues.contains(&id),
+            "unexpected {} at {cell}",
+            registry.state_name(id)
+        );
     }
 }
 

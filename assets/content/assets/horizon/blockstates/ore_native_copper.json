@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "host=basalt": {
+      "model": "horizon:block/ore_native_copper_basalt"
+    },
+    "host=andesite": {
+      "model": "horizon:block/ore_native_copper_andesite"
+    }
+  }
+}

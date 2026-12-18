@@ -258,7 +258,8 @@ fn moving_clients_converge_and_disconnect() {
             .next()
             .is_none()
     });
-    server.shutdown();
+    // The owner must see a successful final acknowledgement, not just a joined thread.
+    server.shutdown().expect("successful server shutdown");
     a.until(&mut b, |a, _| !a.playing());
     assert!(!a.app.world().contains_resource::<NetSession>());
 }
@@ -549,4 +550,170 @@ fn integrated_and_quic_clients_request_distant_columns() {
     }
     guest.leave();
     host.leave();
+}
+
+impl Client {
+    /// Start a real host and obstruct the final atomic switch, leaving the old listing readable.
+    fn obstruct_exit(&mut self) -> PathBuf {
+        self.press("title.new");
+        self.press("title.create");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self.playing() {
+            assert!(Instant::now() < deadline, "host never entered the world");
+            self.app.update();
+            std::thread::yield_now();
+        }
+        let (dir, _) = self
+            .app
+            .world()
+            .resource::<SaveRoot>()
+            .worlds()
+            .pop()
+            .expect("created test world");
+        std::fs::create_dir(dir.join("checkpoint.json.tmp"))
+            .expect("obstruct final publication");
+        dir
+    }
+}
+
+/// A launcher without a primary window must never receive success for a failed integrated save.
+#[test]
+fn integrated_failed_exit_is_nonzero() {
+    let mut host = Client::new();
+    let dir = host.obstruct_exit();
+    host.app.world_mut().write_message(AppExit::Success);
+    host.app.update();
+    assert_eq!(host.app.should_exit(), Some(AppExit::error()));
+    assert!(!dir.join("checkpoint.json").exists());
+}
+
+/// Failed save-and-quit retains the worker for a retry and blocks other actions on the same save.
+#[test]
+fn integrated_failed_exit_can_retry_at_the_title() {
+    let mut host = Client::new();
+    let dir = host.obstruct_exit();
+    host.leave();
+    host.app.update();
+    let world = host.app.world_mut();
+    let labels = world
+        .query::<&LocalizedText>()
+        .iter(world)
+        .map(|label| label.0)
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"title.save_failed"), "{labels:?}");
+    assert!(
+        labels.contains(&"title.retry_save")
+            && labels.contains(&"title.discard_save")
+    );
+    assert!(
+        !labels.contains(&"title.delete") && !labels.contains(&"title.play")
+    );
+    assert!(!dir.join("checkpoint.json").exists());
+    host.press("title.retry_save");
+    assert!(!dir.join("checkpoint.json").exists());
+    std::fs::remove_dir(dir.join("checkpoint.json.tmp")).unwrap();
+    host.press("title.retry_save");
+    assert!(dir.join("checkpoint.json").exists());
+    host.press("title.play");
+    host.cancel_world();
+}
+
+/// Exercise Bevy's close request and title controls without Winit, a surface or a native window.
+#[test]
+fn integrated_failed_exit_keeps_the_window_until_retry_or_discard() {
+    use bevy::window::{
+        ClosingWindow, PrimaryWindow, WindowCloseRequested, WindowPlugin,
+    };
+    use voxel_ui::UnsavedProgress;
+
+    for (retry, locale, language) in [
+        (
+            true,
+            "zh_cn",
+            include_str!(
+                "../../../../assets/content/assets/horizon/lang/zh_cn.json"
+            ),
+        ),
+        (
+            false,
+            "en_us",
+            include_str!(
+                "../../../../assets/content/assets/horizon/lang/en_us.json"
+            ),
+        ),
+    ] {
+        let mut host = Client::configured(|app| {
+            // Only the ECS window lifecycle is installed. No platform runner or renderer is used.
+            app.add_plugins(WindowPlugin::default());
+            app.world_mut().resource_mut::<GameSettings>().language =
+                locale.into();
+            app.world_mut().resource_mut::<Translations>().merge(
+                &format!("horizon:{locale}").parse().unwrap(),
+                serde_json::from_str(language).unwrap(),
+            );
+        });
+        let dir = host.obstruct_exit();
+        let obstruction = dir.join("checkpoint.json.tmp");
+        std::fs::remove_dir(&obstruction).unwrap();
+        host.leave();
+        let manifest = dir.join("checkpoint.json");
+        let before = std::fs::read(&manifest).unwrap();
+        let checkpoint: serde_json::Value =
+            serde_json::from_slice(&before).unwrap();
+        let generation = checkpoint
+            .get("generation")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap();
+        host.press("title.play");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !host.playing() {
+            assert!(
+                Instant::now() < deadline,
+                "did not reopen the published world"
+            );
+            host.app.update();
+            std::thread::yield_now();
+        }
+        std::fs::create_dir(&obstruction).unwrap();
+        let world = host.app.world_mut();
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        // Repeated close requests cannot bypass the confirmation or destroy the window.
+        for _ in 0..2 {
+            host.app
+                .world_mut()
+                .write_message(WindowCloseRequested { window });
+            host.app.update();
+            host.app.update();
+            assert!(host.app.should_exit().is_none());
+            let world = host.app.world_mut();
+            assert!(world.get::<Window>(window).is_some());
+            assert!(world.get::<ClosingWindow>(window).is_none());
+            assert_eq!(
+                world.resource::<UnsavedProgress>().last_generation,
+                Some(generation)
+            );
+            assert!(
+                world
+                    .query::<&Text>()
+                    .iter(world)
+                    .any(|text| text.0.contains(&format!("g{generation}")))
+            );
+            assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        }
+        // Even with storage healthy again, discard must not make an implicit second attempt.
+        std::fs::remove_dir(&obstruction).unwrap();
+        if retry {
+            host.press("title.retry_save");
+            assert_ne!(std::fs::read(&manifest).unwrap(), before);
+            assert_eq!(host.app.should_exit(), Some(AppExit::Success));
+        } else {
+            host.press("title.discard_save");
+            assert_eq!(std::fs::read(&manifest).unwrap(), before);
+            assert_eq!(host.app.should_exit(), Some(AppExit::error()));
+        }
+        assert!(!host.app.world().contains_resource::<UnsavedProgress>());
+    }
 }

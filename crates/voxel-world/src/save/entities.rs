@@ -29,7 +29,7 @@ pub struct EntitiesFile {
     furnaces: Vec<SavedFurnace>,
     /// Ground stacks, loaded or parked in unloaded chunks.
     drops: Vec<SavedDrop>,
-    /// Version six always writes this field, including a new world's empty population.
+    /// Required since format six, including a new world's empty population.
     #[serde(deserialize_with = "EntitiesFile::read_animals")]
     pub(super) animals: Vec<crate::animals::AnimalRecord>,
     /// Pending fluid ticks in due order: the cell and milliseconds until it falls due.
@@ -60,15 +60,15 @@ impl EntitiesFile {
         Ok((file, animals))
     }
 
-    /// Require named JSON objects just like saved stacks. Positional arrays cannot carry
-    /// stable field names across format changes and must not silently pass Serde's struct decoder.
+    /// Require named objects like stacks and checkpoint records. Positional arrays
+    /// cannot carry stable field names across format changes.
     fn read_animals<'de, D: Deserializer<'de>>(
         input: D,
     ) -> Result<Vec<crate::animals::AnimalRecord>, D::Error> {
         #[derive(Deserialize)]
         #[serde(transparent)]
         struct Entry(
-            #[serde(deserialize_with = "super::level::stack_record")]
+            #[serde(deserialize_with = "super::level::named_record")]
             crate::animals::AnimalRecord,
         );
         Vec::<Entry>::deserialize(input)
@@ -152,7 +152,8 @@ struct DropRecord {
 impl<'de> Deserialize<'de> for SavedDrop {
     /// Restore the nested stack after checking the complete ground record.
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let record: DropRecord = super::level::stack_record(input)?;
+        // Use the shared map-only decoder so arrays cannot bypass the drop fields.
+        let record: DropRecord = super::level::named_record(input)?;
         Ok(Self::builder()
             .stack(SavedStack {
                 item: record.item,

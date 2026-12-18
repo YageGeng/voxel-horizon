@@ -1,0 +1,14 @@
+{
+  "type": "horizon:crafting_shaped",
+  "pattern": [
+    "##",
+    "##"
+  ],
+  "key": {
+    "#": "horizon:shale_cobble"
+  },
+  "result": {
+    "id": "horizon:shale_bricks",
+    "count": 4
+  }
+}

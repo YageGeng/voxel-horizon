@@ -3,15 +3,34 @@
 use super::{
     SITE_SPACING, Terrain,
     erosion::{REGION, Region},
+    geology::{Layers, Stratigraphy},
     palette::Palette,
     profile::Cover,
     surface::LandSites,
     trees::{Species, TreeSite, Woodland},
 };
-use crate::Biome;
+use crate::{Biome, Rock};
 use glam::{I64Vec2, IVec2, IVec3, Vec3};
 use typed_builder::TypedBuilder;
 use voxel_block::BlockId;
+
+/// Absolute interfaces and top-to-bottom hosts exposed by a bare slope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DistantRock {
+    /// The block at each cut already belongs to the next lower layer.
+    pub cuts: [i32; 2],
+    pub rocks: [Rock; 3],
+}
+
+impl From<Layers> for DistantRock {
+    /// Leave the smoothed reference plane behind once both cuts are known.
+    fn from(layers: Layers) -> Self {
+        Self {
+            cuts: layers.cuts,
+            rocks: layers.rocks,
+        }
+    }
+}
 
 /// Inclusive uppermost natural block, using the same palette as terrain generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TypedBuilder)]
@@ -19,6 +38,9 @@ pub struct DistantPoint {
     pub height: i32,
     pub state: BlockId,
     pub biome: Biome,
+    /// Only bare rock changes material along a slope. Gravel keeps its buried host's color.
+    #[builder(default)]
+    pub rock: Option<DistantRock>,
     /// Draw the actual world-height bands even if a steep edge crosses several layers.
     #[builder(default)]
     pub stratified: bool,
@@ -134,6 +156,8 @@ impl Terrain {
         const SITES: usize =
             DistantTile::SIZE as usize / SITE_SPACING as usize + 2;
         let mut sites = LandSites::<SITES>::new(origin);
+        // Reuse the regional plane and province anchors without requesting any near tiles.
+        let mut strata = Stratigraphy::from((&self.config, region.as_ref()));
         // Refinement only inserts samples. The owner and climate lattice stay fixed.
         let side = resolution.side();
         let mut points = Vec::with_capacity(side.pow(2));
@@ -147,20 +171,32 @@ impl Terrain {
                 let terrain = surface.terrain;
                 // Share the tree floor and landmark waterline at both resolutions.
                 let height = terrain.top();
-                let state = if height > terrain.ground {
-                    self.palette.water
+                let (state, rock) = if height > terrain.ground {
+                    (self.palette.water, None)
                 } else {
-                    surface.substrate(
+                    // Use the same unmineralized substrate as the near field. Only bare
+                    // columns and gravel need a province lookup, never a vein replay.
+                    let depth = self.config.dirt_depth;
+                    let bare = height <= surface.raw_top(&self.palette, depth);
+                    let layers = if bare || surface.cover == Cover::Gravel {
+                        strata.layers(p)
+                    } else {
+                        None
+                    };
+                    let state = surface.substrate(
                         height,
                         &self.palette,
-                        self.config.dirt_depth,
-                    )
+                        depth,
+                        layers.as_ref(),
+                    );
+                    (state, layers.filter(|_| bare).map(DistantRock::from))
                 };
                 points.push(
                     DistantPoint::builder()
                         .height(height)
                         .state(state)
                         .biome(surface.biome)
+                        .rock(rock)
                         .stratified(
                             height == terrain.ground
                                 && surface.cover == Cover::RedRock

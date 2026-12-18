@@ -123,6 +123,8 @@ flate2 = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# Keep the exact manifest key when reporting malformed checkpoint records.
+serde_path_to_error = "0.1"
 # Community player models ship as zips; deflate only, through the flate2 already in the tree.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

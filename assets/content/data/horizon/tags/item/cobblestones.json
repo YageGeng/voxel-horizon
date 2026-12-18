@@ -1,0 +1,14 @@
+{
+  "values": [
+    "horizon:cobblestone",
+    "horizon:limestone_cobble",
+    "horizon:shale_cobble",
+    "horizon:sandstone_cobble",
+    "horizon:slate_cobble",
+    "horizon:marble_cobble",
+    "horizon:gneiss_cobble",
+    "horizon:granite_cobble",
+    "horizon:basalt_cobble",
+    "horizon:andesite_cobble"
+  ]
+}

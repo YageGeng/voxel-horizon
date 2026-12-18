@@ -8,9 +8,10 @@ use typed_builder::TypedBuilder;
 pub(super) const REGION: i32 = 512;
 pub(super) const STEP: i32 = 16;
 const CELLS: usize = (REGION / STEP) as usize;
-// A site touching one corner checks trees across its entire footprint.
-// Retain one more interval for the four-point stencil, without changing any passes.
+// The furthest competing vein center still fits five rings including
+// the extra interval for the four-point stencil. Keep all passes unchanged.
 const BORDER: usize = 1 + super::PROBE_REACH.div_ceil(STEP as usize);
+const _: () = assert!(BORDER == 5);
 const SIDE: usize = CELLS + 1 + 2 * BORDER;
 /// The live area shrinks by the true dependency radius of every update.
 #[derive(Clone, Copy)]
@@ -393,9 +394,10 @@ mod tests {
                             &config, &reference, tile
                         )
                     );
-                    // Exercise the farthest off-tile root and its climate anchor, too.
+                    // Full biome queries stay within the existing root budget.
+                    // At the outer mineral limit only the center ground is sampled.
                     let reach = super::super::PROBE_REACH as i64;
-                    for a in (-5..=5).chain([-reach, reach]) {
+                    for a in (-5..=5).chain([-54, 54, -reach, reach]) {
                         for b in 0..=240 {
                             for delta in [
                                 I64Vec2::new(a, b * (2 * dz + 1)),
@@ -412,11 +414,19 @@ mod tests {
                                     reference.basin.stencil(p),
                                     "different basin at {p:?}"
                                 );
-                                assert_eq!(
-                                    region.surface(&config, p),
-                                    reference.surface(&config, p),
-                                    "different block at {p:?}"
-                                );
+                                if a.abs() == reach {
+                                    assert_eq!(
+                                        region.sample(&config, p).0,
+                                        reference.sample(&config, p).0,
+                                        "different vein datum at {p:?}"
+                                    );
+                                } else {
+                                    assert_eq!(
+                                        region.surface(&config, p),
+                                        reference.surface(&config, p),
+                                        "different block at {p:?}"
+                                    );
+                                }
                             }
                         }
                     }

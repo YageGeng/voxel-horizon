@@ -1,6 +1,8 @@
 //! Public projection, work scheduling, history and frame costs on an installed client mirror.
 
 use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -16,7 +18,10 @@ use bevy::{
     time::TimeUpdateStrategy,
 };
 use voxel_assets::{Blocks, ContentRules};
-use voxel_block::BlockId;
+use voxel_block::{
+    BlockDataFile, BlockId, BlockStateFile, FromJson, ModelFile,
+    RegistryBuilder, TagEntry, TagFile, TextureRef, TextureTable,
+};
 use voxel_chunk::{Biome, BiomeTile, CellEdit, Chunk, ChunkPos, LocalPos};
 use voxel_core::AnimalKind;
 use voxel_player::{
@@ -24,7 +29,7 @@ use voxel_player::{
     MapPixel, MapProjection, MapSurface as Surface, MenuControls, MinimapHud,
     Screen,
 };
-use voxel_world::{ChunkData, ChunkMap, ChunkRevision, RemoteChunks};
+use voxel_world::{ChunkData, ChunkMap, ChunkRevision, RemoteChunks, Rock};
 
 /// One player, installed columns and a real background projector. There is no terrain generator.
 struct Mirror {
@@ -32,18 +37,13 @@ struct Mirror {
     player: Entity,
 }
 
-impl Mirror {
-    /// Give this test binary one worker so a queued barrier can hold outstanding snapshots.
-    fn new() -> Self {
+impl From<Blocks> for Mirror {
+    /// Install the chosen registry before resolving water or compiling the map materials.
+    fn from(blocks: Blocks) -> Self {
+        // Give this test binary one worker so a queued barrier can hold outstanding snapshots.
         AsyncComputeTaskPool::get_or_init(|| {
             TaskPoolBuilder::new().num_threads(1).build()
         });
-        let blocks = ContentRules::load_dir(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../assets/content"),
-        )
-        .expect("shipped map materials")
-        .blocks;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ChunkMap>()
@@ -59,6 +59,84 @@ impl Mirror {
         let mut mirror = Self { app, player };
         mirror.install(IVec2::ZERO, true);
         mirror
+    }
+}
+
+impl Mirror {
+    /// Load the unmodified pack for the ordinary projection and HUD tests.
+    fn new() -> Self {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        Self::from(
+            ContentRules::load_dir(&root)
+                .expect("shipped map materials")
+                .blocks,
+        )
+    }
+
+    /// Bake one pack tag against shipped block data without editing the shared pack.
+    fn with_tag(tag: &str, member: &str) -> Self {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        // Reuse one complete cube for water's six faces and the real block data for collision.
+        let cube = BlockStateFile::from_json(
+            r#"{"variants":{"":{"model":"block/stone"}}}"#,
+        )
+        .expect("cube state");
+        let mut models = HashMap::new();
+        for name in ["block", "cube", "cube_all", "stone"] {
+            let path =
+                root.join(format!("assets/horizon/models/block/{name}.json"));
+            let file = std::fs::read(path).expect(name);
+            models.insert(
+                format!("block/{name}").parse().expect(name),
+                serde_json::from_slice::<ModelFile>(&file).expect(name),
+            );
+        }
+        let textures = TextureTable(HashMap::from([(
+            "block/stone".parse().expect("texture id"),
+            TextureRef { base_layer: 0 },
+        )]));
+        let mut data = BTreeMap::new();
+        let mut states = BTreeMap::new();
+        for name in ["water", "limestone_raw", member] {
+            let path = root.join(format!("data/horizon/block/{name}.json"));
+            let file = std::fs::read(path).expect(name);
+            data.insert(
+                name.parse().expect(name),
+                serde_json::from_slice::<BlockDataFile>(&file).expect(name),
+            );
+            states.insert(name.parse().expect(name), cube.clone());
+        }
+        let tags = BTreeMap::from([(
+            tag.parse().expect(tag),
+            TagFile {
+                replace: false,
+                values: vec![TagEntry::Id(member.to_owned())],
+            },
+        )]);
+        let registry = RegistryBuilder::builder()
+            .states(&states)
+            .data(&data)
+            .models(&models)
+            .textures(&textures)
+            .tags(&tags)
+            .build()
+            .build()
+            .expect("cross-tagged map materials");
+        Self::from(Blocks(Arc::new(registry)))
+    }
+
+    /// Cover the origin's four samples at one height so a majority cannot hide a wrong color.
+    fn cover_origin(&mut self, y: u32, name: &str) -> MapPixel {
+        let blocks = &self.app.world().resource::<Blocks>().0;
+        let state = blocks.state_by_name(name).expect(name);
+        let mut layer = self.layer(ChunkPos::default());
+        let chunk = Arc::make_mut(&mut layer.0);
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            chunk.set(LocalPos::new(x, y, z).expect("origin sample"), state);
+        }
+        self.rescan()
     }
 
     /// Install every layer and the biome tile with an optional water surface at Y = -1.
@@ -240,6 +318,192 @@ fn exposed_materials_narrow_decks_and_clearings() {
             Arc::new(Chunk::Uniform(BlockId::AIR));
     }
     assert_eq!(mirror.rescan().surface, Surface::Empty);
+}
+
+/// Project only the visible rock at the winning sample, even after clues are collected.
+#[test]
+fn geology_map_hides_ore() {
+    assert_eq!(size_of::<MapPixel>(), 4);
+    assert_eq!(size_of::<Surface>(), 1);
+    let mut mirror = Mirror::new();
+    mirror.settle();
+    let blocks = Arc::clone(&mirror.app.world().resource::<Blocks>().0);
+    let id = |name: &str| blocks.state_by_name(name).expect(name);
+    let mut revision = 0;
+    let mut project = |edits: &[(u32, u32, u32, BlockId)]| {
+        // Exercise real incremental notifications and compare with a fresh baseline after pickup.
+        let writes = edits
+            .iter()
+            .map(|&(x, y, z, state)| {
+                let index = LocalPos::new(x, y, z).unwrap().index() as u16;
+                (index, CellEdit::Set(state))
+            })
+            .collect::<Vec<_>>();
+        let world = mirror.app.world_mut();
+        assert!(RemoteChunks(world).apply_delta(
+            ChunkPos::default(),
+            ChunkRevision(revision),
+            ChunkRevision(revision + 1),
+            &writes,
+        ));
+        revision += 1;
+        world
+            .resource_mut::<ExploredMap>()
+            .edit(IVec2::ZERO, 0, &writes);
+        mirror.settle();
+        let pixel = mirror.pixels()[0];
+        assert_eq!(pixel, mirror.rescan());
+        pixel
+    };
+    // An ordinary rock loses to three water samples. A raised cobble deck crosses them.
+    let slate = id("slate_raw");
+    assert_eq!(project(&[(0, 0, 0, slate)]).surface, Surface::Water);
+    let bridge = project(&[(0, 0, 0, id("slate_cobble"))]);
+    assert_eq!(project(&[(1, 0, 0, id("water"))]).surface, Surface::Water);
+    let winner = project(&[
+        (0, 0, 0, slate),
+        (1, 0, 0, id("limestone_raw")),
+        (0, 0, 1, id("sand")),
+        (1, 0, 1, id("grass")),
+    ]);
+    assert_eq!(winner.surface, Surface::Slate);
+    assert_eq!(winner, bridge);
+    // A taller sand column would steal the vote if different rocks split the stone vote.
+    assert_eq!(project(&[(0, 1, 1, id("sand"))]), winner);
+    let host_pixel = project(&[(1, 1, 0, id("limestone_raw"))]);
+    assert_eq!(host_pixel.surface, Surface::Limestone);
+    assert_eq!(host_pixel.height, 1);
+    let ore_pixel = project(&[(1, 1, 0, id("ore_malachite[host=limestone]"))]);
+    assert_eq!(ore_pixel, host_pixel);
+    for clue in ["ground_malachite_nugget", "loose_slate"] {
+        assert_eq!(project(&[(1, 2, 0, id(clue))]), host_pixel, "{clue}");
+        assert_eq!(project(&[(1, 2, 0, BlockId::AIR)]), host_pixel);
+    }
+}
+
+/// A leaf tag on the mineral must not replace either synchronized host color.
+#[test]
+fn geology_cross_tag_ore_keeps_its_host() {
+    let mut mirror = Mirror::with_tag("leaves", "ore_malachite");
+    let host = mirror.cover_origin(1, "limestone_raw");
+    assert_eq!((host.surface, host.height), (Surface::Limestone, 1));
+    assert_eq!(
+        mirror.cover_origin(1, "ore_malachite[host=limestone]"),
+        host
+    );
+    assert_eq!(
+        mirror.cover_origin(1, "ore_malachite[host=marble]").surface,
+        Surface::Marble
+    );
+}
+
+/// Placing and collecting a leaf-tagged nugget must leave the entire pixel unchanged.
+#[test]
+fn geology_cross_tag_nugget_stays_invisible() {
+    let clue = "ground_malachite_nugget";
+    let mut mirror = Mirror::with_tag("leaves", clue);
+    let host = mirror.cover_origin(1, "limestone_raw");
+    assert_eq!(mirror.cover_origin(2, clue), host);
+    assert_eq!(mirror.cover_origin(2, "air"), host);
+}
+
+/// A leaf-tagged pebble cannot raise the pixel or expose its own rock color.
+#[test]
+fn geology_cross_tag_pebble_stays_invisible() {
+    let clue = "loose_slate";
+    let mut mirror = Mirror::with_tag("leaves", clue);
+    let host = mirror.cover_origin(1, "limestone_raw");
+    assert_eq!(mirror.cover_origin(2, clue), host);
+    assert_eq!(mirror.cover_origin(2, "air"), host);
+}
+
+/// Every rock form retains its own color when a pack also marks it as foliage.
+#[test]
+fn geology_cross_tag_rocks_keep_their_color() {
+    for name in ["slate_raw", "slate_bricks", "slate_gravel", "slate_cobble"] {
+        let mut mirror = Mirror::with_tag("leaves", name);
+        assert_eq!(
+            mirror.cover_origin(1, name).surface,
+            Surface::Slate,
+            "{name}"
+        );
+    }
+}
+
+/// Packs can still designate non-colliding foliage as leaves outside the geology set.
+#[test]
+fn non_colliding_foliage_keeps_the_leaf_tag() {
+    let mut mirror = Mirror::with_tag("leaves", "fern");
+    let pixel = mirror.cover_origin(1, "fern");
+    assert_eq!((pixel.surface, pixel.height), (Surface::Leaves, 1));
+}
+
+/// Only raised cobble can beat three water samples, even when planks include other rocks.
+#[test]
+fn geology_cross_tag_planks_cannot_promote_rock_or_ore() {
+    for (name, surface) in [
+        ("slate_raw", Surface::Slate),
+        ("slate_bricks", Surface::Slate),
+        ("slate_gravel", Surface::Slate),
+        ("limestone_raw", Surface::Limestone),
+        ("ore_malachite", Surface::Limestone),
+        ("slate_cobble", Surface::Slate),
+    ] {
+        let mut mirror = Mirror::with_tag("planks", name);
+        let water = mirror.rescan();
+        assert_eq!(water.surface, Surface::Water);
+        let blocks = &mirror.app.world().resource::<Blocks>().0;
+        let state = blocks.state_by_name(name).unwrap();
+        Arc::make_mut(&mut mirror.layer(ChunkPos::default()).0)
+            .set(LocalPos::new(0, 0, 0).unwrap(), state);
+        let pixel = mirror.rescan();
+        if name == "slate_cobble" {
+            assert_eq!((pixel.surface, pixel.height), (Surface::Slate, 0));
+        } else {
+            assert_eq!(pixel, water, "{name}");
+        }
+        // Losing a one-to-three vote must not mean the cross-tagged rock became invisible.
+        assert_eq!(mirror.cover_origin(0, name).surface, surface, "{name}");
+    }
+}
+
+/// A single installed tile exercises every rock form, ore host and loose clue in the pack.
+#[test]
+fn geology_materials_use_the_synced_host() {
+    let mut mirror = Mirror::new();
+    let blocks = Arc::clone(&mirror.app.world().resource::<Blocks>().0);
+    let mut cases = Vec::new();
+    for rock in Rock::ALL {
+        for form in ["raw", "bricks", "gravel", "cobble"] {
+            let name = format!("{}_{form}", rock.key());
+            cases.push((blocks.state_by_name(&name).unwrap(), rock.into()));
+        }
+    }
+    // Include non-default hosts, which cannot be resolved from a mineral's name.
+    for i in 0..blocks.state_count() {
+        let id = BlockId(i as u16);
+        let name = blocks.block_of(id).name.path();
+        if name.starts_with("ore_") {
+            let host =
+                Rock::try_from(blocks.property(id, "host").unwrap()).unwrap();
+            cases.push((id, host.into()));
+        } else if name.starts_with("loose_") || name.ends_with("_nugget") {
+            cases.push((id, Surface::Water));
+        }
+    }
+    let mut layer = mirror.layer(ChunkPos::default());
+    let chunk = Arc::make_mut(&mut layer.0);
+    for (i, &(id, _)) in cases.iter().enumerate() {
+        let x = 2 * (i as u32 % 16);
+        let z = 2 * (i as u32 / 16);
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            chunk.set(LocalPos::new(x + dx, 0, z + dz).unwrap(), id);
+        }
+    }
+    mirror.settle();
+    for ((id, expected), pixel) in cases.into_iter().zip(mirror.pixels()) {
+        assert_eq!(pixel.surface, expected, "{}", blocks.state_name(id));
+    }
 }
 
 /// Arbitrary repeated edits, under-surface mining and cover writes match complete reprojection.

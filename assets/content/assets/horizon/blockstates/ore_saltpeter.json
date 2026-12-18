@@ -1,0 +1,13 @@
+{
+  "variants": {
+    "host=limestone": {
+      "model": "horizon:block/ore_saltpeter_limestone"
+    },
+    "host=shale": {
+      "model": "horizon:block/ore_saltpeter_shale"
+    },
+    "host=sandstone": {
+      "model": "horizon:block/ore_saltpeter_sandstone"
+    }
+  }
+}

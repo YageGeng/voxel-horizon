@@ -1,0 +1,7 @@
+{
+  "parent": "horizon:block/template_nugget",
+  "textures": {
+    "sample": "horizon:item/malachite_nugget",
+    "particle": "horizon:item/malachite_nugget"
+  }
+}

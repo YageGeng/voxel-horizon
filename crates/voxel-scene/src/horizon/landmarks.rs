@@ -2,6 +2,7 @@
 use super::{
     Horizon, HorizonCoverage, HorizonMaterial,
     mesh::{Geometry, LAMP, Painter, TEXTURED_WALL},
+    proxies::MeshStamp,
     transition::Transition,
 };
 use crate::{ChunkMeshes, eye::RenderAnchor};
@@ -10,6 +11,7 @@ use bevy::{
     light::NotShadowCaster,
     mesh::MeshTag,
     prelude::*,
+    shape::Aabb3d,
     tasks::{Task, futures::check_ready},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -25,7 +27,90 @@ use voxel_world::{
 
 struct Batch {
     entity: Entity,
-    job: Option<Task<TaskOutcome<Mesh>>>,
+    job: Option<Task<TaskOutcome<PaintedSlice>>>,
+}
+
+/// Keep one panel number per quad, grouped by its local axis and exact support coordinate.
+/// The worker records actual corners, so inset lamps need no special plane tolerance.
+#[derive(TypedBuilder)]
+pub(super) struct LandmarkPanels {
+    pub(super) stamp: MeshStamp,
+    pub(super) bounds: Aabb3d,
+    pub(super) groups:
+        bevy::platform::collections::HashMap<(usize, u32), Vec<u32>>,
+    #[builder(default)]
+    pub(super) retained: Option<Box<Mesh>>,
+}
+
+/// The worker owns both the independent quads and their certificate until registration.
+pub(super) struct PaintedSlice {
+    mesh: Mesh,
+    panels: Option<LandmarkPanels>,
+}
+
+impl From<Mesh> for PaintedSlice {
+    /// Index the two-triangle panels once on the worker, before the mesh leaves the painter.
+    fn from(mesh: Mesh) -> Self {
+        let panels = MeshStamp::read(&mesh).map(|stamp| {
+            // Only render-only sources lose their buffers on upload. Editable assets
+            // already retain the live geometry and must never fall back to a stale copy.
+            let retained = (mesh.asset_usage
+                == bevy::asset::RenderAssetUsages::RENDER_WORLD)
+                .then(|| Box::new(mesh.clone()));
+            let positions = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|v| v.as_float3())
+                .expect("painted positions");
+            let mut groups =
+                bevy::platform::collections::HashMap::<_, Vec<u32>>::default();
+            let mut min = Vec3A::INFINITY;
+            let mut max = Vec3A::NEG_INFINITY;
+            for (panel, &[a, _, c, _]) in
+                positions.as_chunks::<4>().0.iter().enumerate()
+            {
+                // Opposite corners bound each axis-aligned panel and agree on exactly one axis.
+                let (a, c) = (Vec3A::from_array(a), Vec3A::from_array(c));
+                min = min.min(a.min(c));
+                max = max.max(a.max(c));
+                let axis = a.cmpeq(c).bitmask().trailing_zeros() as usize;
+                groups
+                    .entry((axis, a[axis].to_bits()))
+                    .or_default()
+                    .push(panel as u32);
+            }
+            LandmarkPanels::builder()
+                .stamp(stamp)
+                .bounds(Aabb3d::from_min_max(min, max))
+                .groups(groups)
+                .retained(retained)
+                .build()
+        });
+        Self { mesh, panels }
+    }
+}
+
+/// Only this exact painter result has one face per cell and direction.
+#[derive(Component)]
+pub(super) struct LandmarkSlice(
+    pub(super) Option<(AssetId<Mesh>, LandmarkPanels)>,
+);
+
+impl LandmarkSlice {
+    /// Bind the snapshot to its original handle. Callers also verify the live mesh stamp.
+    pub(super) fn panels(&self, id: AssetId<Mesh>) -> Option<&LandmarkPanels> {
+        let (source, panels) = self.0.as_ref()?;
+        (*source == id).then_some(panels)
+    }
+
+    /// Bind the worker's mesh stamp to the asset ID, independently of the current draw.
+    pub(super) fn store(
+        painted: impl Into<PaintedSlice>,
+        meshes: &mut Assets<Mesh>,
+    ) -> (Self, Mesh3d) {
+        let PaintedSlice { mesh, panels } = painted.into();
+        let handle = meshes.add(mesh);
+        (Self(panels.map(|p| (handle.id(), p))), Mesh3d(handle))
+    }
 }
 
 #[derive(Default, Resource)]
@@ -57,7 +142,7 @@ impl Buildings<'_, '_> {
         &self,
         pos: ChunkPos,
         cells: &Arc<[LandmarkCell]>,
-    ) -> Task<TaskOutcome<Mesh>> {
+    ) -> Task<TaskOutcome<PaintedSlice>> {
         let cells = Arc::clone(cells);
         // Hold immutable face neighbors only for this worker. A seam edit
         // requeues both sides without resending the unchanged chunk.
@@ -70,11 +155,17 @@ impl Buildings<'_, '_> {
         let blocks = Arc::clone(&self.blocks.0);
         let generator = Generator(Arc::clone(&self.generator.0));
         TaskOutcome::spawn(tracing::debug_span!("landmark_mesh"), move || {
-            Painter {
+            let mut mesh = Painter {
                 blocks: &blocks,
                 generator: &generator,
+                // Landmarks fetch the selected mip on the GPU.
+                albedos: &[],
             }
-            .landmark(&cells, adjacent.each_ref().map(Option::as_deref))
+            .landmark(&cells, adjacent.each_ref().map(Option::as_deref));
+            // Hand the render asset off to the GPU after upload while keeping an immutable
+            // worker snapshot inside `LandmarkPanels` for any later coplanar clipping.
+            mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+            mesh.into()
         })
     }
 
@@ -91,7 +182,7 @@ impl Buildings<'_, '_> {
             .and_then(|&e| self.near.get(e).ok())
             .is_some_and(|v| *v != Visibility::Hidden);
         // Tag only the overlap with an installed layer. If a teleported viewer
-        // beats the new mesh, keep the full proxy visible instead of fading into a hole.
+        // beats the new mesh, keep the full proxy visible until the cut can be shared.
         let crossing =
             ready && transition.is_some_and(|edge| edge.contains(pos));
         let visibility = if ready && !crossing {
@@ -205,10 +296,14 @@ impl LandmarkView {
                 match done.value {
                     Ok(mesh) => {
                         // Edits can also grow the bounds of an already visible building.
+                        // Publish the unique-cell guarantee together with this exact source.
                         commands
                             .entity(batch.entity)
                             .remove::<bevy::camera::primitives::Aabb>()
-                            .insert(Mesh3d(scene.meshes.add(mesh)));
+                            .insert(LandmarkSlice::store(
+                                mesh,
+                                &mut scene.meshes,
+                            ));
                     },
                     Err(error) => tracing::warn!(
                         "landmark mesh failed for {:?}: {}",
@@ -312,6 +407,312 @@ mod tests {
     use std::collections::BTreeMap;
     use voxel_chunk::{LandmarkMask, LocalPos};
 
+    /// Editing the certified handle while it has no draw must still revoke the shortcut.
+    #[test]
+    fn detached_landmark_edits_are_clipped_on_first_reattachment() {
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let blocks = &rules.blocks.0;
+        let generator =
+            Generator::from_settings(&rules.worldgen, blocks, None).unwrap();
+        let painter = Painter {
+            blocks,
+            generator: &generator,
+            albedos: &[],
+        };
+        let (index, bits) = LocalPos::new(5, 7, 11).unwrap().landmark_address();
+        let cell = LandmarkCell {
+            index,
+            solids: LandmarkMask {
+                bits,
+                state: blocks
+                    .default_state(blocks.block_by_name("stone").unwrap()),
+            },
+            lights: default(),
+        };
+        let block = painter.landmark(&[cell], [None; 6]);
+        assert_eq!(block.triangles().unwrap().count(), 12);
+        #[derive(Debug)]
+        enum Edit {
+            Duplicate,
+            RemoveAndReinsert,
+            Reindex,
+        }
+        for (swap, edit) in [
+            (false, Edit::Duplicate),
+            (true, Edit::Duplicate),
+            (false, Edit::RemoveAndReinsert),
+            (false, Edit::Reindex),
+        ] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .add_plugins(super::super::HorizonMaterials);
+            let (marker, draw) = LandmarkSlice::store(
+                block.clone(),
+                &mut app.world_mut().resource_mut::<Assets<Mesh>>(),
+            );
+            let entity = app
+                .world_mut()
+                .spawn((
+                    marker,
+                    draw.clone(),
+                    MeshMaterial3d::<HorizonMaterial>::default(),
+                    Visibility::Inherited,
+                ))
+                .id();
+            app.update();
+            if swap {
+                let other = app
+                    .world_mut()
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(block.clone());
+                app.world_mut().entity_mut(entity).insert(Mesh3d(other));
+            } else {
+                app.world_mut().entity_mut(entity).remove::<Mesh3d>();
+            }
+            app.update();
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let expected = if !matches!(edit, Edit::Reindex) {
+                if matches!(edit, Edit::RemoveAndReinsert) {
+                    // Even equal contents cannot recertify an ID after removal.
+                    let removed = meshes.remove(draw.id()).unwrap();
+                    meshes.insert(draw.id(), removed).unwrap();
+                } else {
+                    meshes.get_mut(&draw.0).unwrap().merge(&block).unwrap();
+                }
+                // Deliver the event while A is absent. The marker must be revoked by ID.
+                app.update();
+                assert!(
+                    app.world()
+                        .get::<LandmarkSlice>(entity)
+                        .unwrap()
+                        .0
+                        .is_none()
+                );
+                12
+            } else {
+                // Simulate a missed notification: replace one face with a duplicate
+                // without changing the handle, counts or any attribute buffer.
+                let mesh = meshes.get_mut_untracked(&draw.0).unwrap();
+                match mesh.indices_mut().unwrap() {
+                    bevy::mesh::Indices::U16(v) => v.copy_within(..6, 6),
+                    bevy::mesh::Indices::U32(v) => v.copy_within(..6, 6),
+                }
+                10
+            };
+            app.update();
+            app.world_mut().entity_mut(entity).insert(draw);
+            app.update();
+            let world = app.world();
+            let result = world.get::<Mesh3d>(entity).unwrap();
+            let mesh =
+                world.resource::<Assets<Mesh>>().get(result.id()).unwrap();
+            assert_eq!(
+                mesh.triangles().unwrap().count(),
+                expected,
+                "swap={swap} edit={edit:?}"
+            );
+        }
+    }
+
+    impl Painter<'_> {
+        /// Use a valid solid and emissive mask so the readback exercises the real lamp inset.
+        pub(in crate::horizon) fn lamp_facade(&self) -> (u16, Mesh) {
+            let lamp = self
+                .blocks
+                .default_state(self.blocks.block_by_name("lamp").unwrap());
+            assert!(self.blocks.state(lamp).solid);
+            let mut cells = BTreeMap::new();
+            for y in 0..32 {
+                for x in 0..32 {
+                    let (index, bit) =
+                        LocalPos::new(x, y, 31).unwrap().landmark_address();
+                    let cell = cells
+                        .entry(index)
+                        .or_insert_with(|| LandmarkCell { index, ..default() });
+                    cell.solids = LandmarkMask {
+                        state: lamp,
+                        bits: cell.solids.bits | bit,
+                    };
+                    cell.lights = cell.solids;
+                }
+            }
+            let cells = cells.into_values().collect::<Vec<_>>();
+            assert!(
+                LandmarkCell::valid_slice(&cells)
+                    && LandmarkCell::valid_for(self.blocks, &cells)
+            );
+            (
+                self.paint(lamp, Biome::Plains, false).1,
+                self.landmark(&cells, [None; 6]),
+            )
+        }
+    }
+
+    /// Measure complete updates separately from the worker that emits each large valid slice.
+    #[test]
+    #[ignore = "CPU timing of large landmark installation and visibility changes"]
+    fn measure_large_landmark_updates() {
+        use std::time::Instant;
+        use voxel_world::DistantResolution;
+        let rules = voxel_assets::ContentRules::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/content"),
+        )
+        .unwrap();
+        let blocks = &rules.blocks.0;
+        let state =
+            blocks.default_state(blocks.block_by_name("stone").unwrap());
+        let generator = Generator::from_settings(
+            &rules.worldgen,
+            blocks,
+            Some(voxel_core::WorldSeed(20_261_128)),
+        )
+        .unwrap();
+        let painter = Painter {
+            blocks,
+            generator: &generator,
+            albedos: &[],
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .add_plugins(super::super::HorizonMaterials);
+        // Keep the original forest resident but transfer its vertex buffers before the edits.
+        let tile = painter
+            .build(IVec2::new(-6, 6), DistantResolution::Fine)
+            .unwrap();
+        let source = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(tile.mesh);
+        let tree = app
+            .world_mut()
+            .spawn((
+                Mesh3d(source.clone()),
+                tile.canopies,
+                MeshMaterial3d::<HorizonMaterial>::default(),
+                Visibility::Inherited,
+                Transform::from_xyz(-1536., 0., 1536.),
+            ))
+            .id();
+        app.update();
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&source)
+            .unwrap()
+            .take_gpu_data()
+            .unwrap();
+        app.update();
+        let mut slow = Vec::new();
+        let entity = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d::<HorizonMaterial>::default(),
+                Visibility::Inherited,
+                Transform::IDENTITY,
+            ))
+            .id();
+        for (checker, faces) in [(false, 34_816), (true, 98_304)] {
+            let mut masks = BTreeMap::new();
+            for i in 0..Chunk::VOLUME {
+                let pos = LocalPos::from_index(i).unwrap();
+                let IVec3 { x, y, z } = pos.as_ivec3();
+                let row = if checker { x + y + z } else { y };
+                if row % 2 == 0 {
+                    let (index, bit) = pos.landmark_address();
+                    *masks.entry(index).or_insert(0u8) |= bit;
+                }
+            }
+            let cells = masks
+                .into_iter()
+                .map(|(index, bits)| LandmarkCell {
+                    index,
+                    solids: LandmarkMask { bits, state },
+                    lights: default(),
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                LandmarkCell::valid_slice(&cells)
+                    && LandmarkCell::valid_for(blocks, &cells)
+            );
+
+            // Exercise disjoint bounds, overlapping bounds without shared planes, then real cuts.
+            for x in [-2048, -1504, -1536] {
+                app.world_mut()
+                    .entity_mut(entity)
+                    .insert(Transform::from_xyz(x as f32, 192., 1760.));
+                let clipped = checker && x == -1536;
+                // Discard the first sample, including initial system setup and allocation.
+                let mut timings = [[std::time::Duration::ZERO; 9]; 4];
+                for rep in 0..=9 {
+                    let start = Instant::now();
+                    // Include index creation in the worker time, not in the measured update.
+                    let mesh =
+                        PaintedSlice::from(painter.landmark(&cells, [None; 6]));
+                    let build = start.elapsed();
+                    assert_eq!(mesh.mesh.indices().unwrap().len(), 6 * faces);
+                    let world = app.world_mut();
+                    // Exercise the same source registration used by completed landmark jobs.
+                    let draw = LandmarkSlice::store(
+                        mesh,
+                        &mut world.resource_mut::<Assets<Mesh>>(),
+                    );
+                    world.entity_mut(entity).insert(draw);
+                    let start = Instant::now();
+                    app.update();
+                    let install = start.elapsed();
+                    let draw = |app: &App| {
+                        app.world().get::<Mesh3d>(tree).unwrap().id()
+                    };
+                    assert_eq!(draw(&app) != source.id(), clipped);
+                    app.world_mut()
+                        .entity_mut(entity)
+                        .insert(Visibility::Hidden);
+                    let start = Instant::now();
+                    app.update();
+                    let hide = start.elapsed();
+                    assert_eq!(draw(&app), source.id());
+                    app.world_mut()
+                        .entity_mut(entity)
+                        .insert(Visibility::Inherited);
+                    let start = Instant::now();
+                    app.update();
+                    let reveal = start.elapsed();
+                    assert_eq!(draw(&app) != source.id(), clipped);
+                    if rep > 0 {
+                        for (series, value) in timings
+                            .iter_mut()
+                            .zip([build, install, hide, reveal])
+                        {
+                            series[rep - 1] = value;
+                        }
+                    }
+                }
+                let [build, install, hide, reveal] =
+                    timings.map(|mut samples| {
+                        samples.sort_unstable();
+                        samples[4]
+                    });
+                eprintln!(
+                    "landmark faces={faces} x={x} build={build:?} install={install:?} hide={hide:?} reveal={reveal:?}"
+                );
+                // Compare against the actual mesh build on this host, without a hardware-specific deadline.
+                if install >= build || reveal >= build {
+                    slow.push((faces, x));
+                }
+            }
+        }
+        assert!(
+            slow.is_empty(),
+            "main-thread work exceeded full slice construction: {slow:?}"
+        );
+    }
+
     /// A sealed lamp has no visible faces. Opening a single window should
     /// expose exactly one illuminated face without duplicating the lamp's wall.
     #[test]
@@ -327,6 +728,8 @@ mod tests {
         let painter = Painter {
             blocks,
             generator: &generator,
+            // Landmarks fetch the selected mip on the GPU.
+            albedos: &[],
         };
         let stone =
             blocks.default_state(blocks.block_by_name("stone").unwrap());
@@ -390,6 +793,8 @@ mod tests {
         let painter = Painter {
             blocks,
             generator: &generator,
+            // Landmarks fetch the selected mip on the GPU.
+            albedos: &[],
         };
         let stone =
             blocks.default_state(blocks.block_by_name("stone").unwrap());

@@ -2,6 +2,8 @@
 //! fraction and density maxima follow Veloren's surface scatter model.
 //! Signed world coordinates and the regional forest field belong to this world.
 mod habitat;
+// Surface clues are resolved only after ordinary vegetation and ruin surveys.
+mod indicators;
 mod rules;
 
 use self::habitat::{Habitat, Niche};
@@ -11,6 +13,8 @@ use super::{
 };
 use crate::{WorldgenConfig, WorldgenError};
 use glam::I64Vec2;
+// The tile owns the final writes, while the survey and all outside probes are short-lived.
+pub(super) use indicators::Indicators;
 use noise::{NoiseFn, SuperSimplex};
 use voxel_block::BlockId;
 

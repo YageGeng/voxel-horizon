@@ -105,17 +105,15 @@ impl CameraMotion {
     pub(crate) fn register(render: &mut SubApp) {
         render
             .init_resource::<Reprojections>()
+            // Removal events still reach cameras hidden by the sky's default query filter.
+            .add_observer(CameraMotionBindings::release)
             .add_systems(RenderStartup, Self::initialize)
             .add_systems(
                 Render,
                 (
                     Reprojections::prepare
                         .in_set(RenderSystems::PrepareResources),
-                    (
-                        CameraMotionBindings::release,
-                        CameraMotionBindings::prepare,
-                    )
-                        .chain()
+                    CameraMotionBindings::prepare
                         .in_set(RenderSystems::PrepareBindGroups),
                 ),
             )
@@ -200,19 +198,12 @@ impl CameraMotion {
 }
 
 impl CameraMotionBindings {
-    /// Drops the bindings of views that stopped using motion vectors.
+    /// Suspension removes the extracted view even if the camera retains its motion prepass.
     fn release(
+        event: On<'_, '_, Remove<(ExtractedView, MotionVectorPrepass)>>,
         mut commands: Commands<'_, '_>,
-        views: Query<
-            '_,
-            '_,
-            Entity,
-            (With<Self>, Without<MotionVectorPrepass>),
-        >,
     ) {
-        for entity in &views {
-            commands.entity(entity).remove::<Self>();
-        }
+        commands.entity(event.entity).try_remove::<Self>();
     }
 
     /// Binds the scene depth, the prepass depth and the reprojection buffer for each view that
@@ -220,7 +211,13 @@ impl CameraMotionBindings {
     fn prepare(
         mut commands: Commands<'_, '_>,
         gpu: MotionResources<'_>,
-        views: Query<'_, '_, MotionViews<'_>, With<MotionVectorPrepass>>,
+        // Retained attachments alone cannot make a deactivated camera drawable again.
+        views: Query<
+            '_,
+            '_,
+            MotionViews<'_>,
+            (With<ExtractedView>, With<MotionVectorPrepass>),
+        >,
     ) {
         let MotionResources {
             motion,
@@ -233,8 +230,12 @@ impl CameraMotionBindings {
             return;
         };
         for (entity, depth, prepass, msaa, bound) in &views {
-            // Temporal anti-aliasing requires single-sampled views.
+            // A view can retain its motion prepass while switching to MSAA.
+            // Never use the previous single-sample binding with the new attachment.
             if *msaa != Msaa::Off {
+                if bound.is_some() {
+                    commands.entity(entity).remove::<Self>();
+                }
                 continue;
             }
             let (Some(scene), Some(entities)) = (
@@ -328,5 +329,103 @@ impl Reprojections {
                 .entity(entity)
                 .insert(ReprojectionOffset(writer.write(&reprojection)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        app::PluginsState,
+        camera::RenderTarget,
+        render::{
+            RenderApp, RenderPlugin,
+            pipelined_rendering::PipelinedRenderingPlugin,
+            renderer::RenderAdapterInfo, sync_world::RenderEntity,
+        },
+        window::ExitCondition,
+        winit::WinitPlugin,
+    };
+    use std::time::{Duration, Instant};
+
+    /// Read the render entity directly so a suspended camera cannot hide stale GPU bindings.
+    #[test]
+    #[ignore = "requires a graphics adapter for camera motion bindings"]
+    fn suspended_camera_releases_motion_bindings_until_single_sample_resume() {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets"
+                    )
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<WinitPlugin>()
+                .disable::<PipelinedRenderingPlugin>(),
+        )
+        .add_plugins(crate::VoxelRenderPlugin);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.plugins_state() == PluginsState::Adding {
+            assert!(Instant::now() < deadline, "renderer startup timed out");
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        eprintln!("motion on {}", world.resource::<RenderAdapterInfo>().name);
+        let target = world.resource_mut::<Assets<Image>>().add(
+            Image::new_target_texture(
+                64,
+                64,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ),
+        );
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                crate::CameraEnvironment::default(),
+                RenderTarget::Image(target.into()),
+                MotionVectorPrepass,
+                Msaa::Off,
+            ))
+            .id();
+        // Keep the prepass on the authoring camera throughout suspension and sample changes.
+        for _ in 0..5 {
+            app.update();
+        }
+        let view = app.world().get::<RenderEntity>(camera).unwrap().id();
+        let observed = [
+            (true, Msaa::Off),
+            (false, Msaa::Off),
+            (false, Msaa::Sample4),
+            (true, Msaa::Sample4),
+            (true, Msaa::Off),
+            (false, Msaa::Off),
+            (true, Msaa::Off),
+        ]
+        .map(|(active, samples)| {
+            let world = app.world_mut();
+            world.get_mut::<Camera>(camera).unwrap().is_active = active;
+            world.entity_mut(camera).insert(samples);
+            app.update();
+            let render = app.sub_app(RenderApp).world();
+            assert_eq!(render.get::<ExtractedView>(view).is_some(), active);
+            render.get::<CameraMotionBindings>(view).is_some()
+        });
+        assert_eq!(observed, [true, false, false, false, true, false, true]);
     }
 }

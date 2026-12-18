@@ -1,0 +1,13 @@
+{
+  "variants": {
+    "host=basalt": {
+      "model": "horizon:block/ore_sphalerite_basalt"
+    },
+    "host=andesite": {
+      "model": "horizon:block/ore_sphalerite_andesite"
+    },
+    "host=granite": {
+      "model": "horizon:block/ore_sphalerite_granite"
+    }
+  }
+}

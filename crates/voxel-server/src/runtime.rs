@@ -11,14 +11,45 @@ use super::{ServerConfig, ServerError, ServerTransport};
 use bevy::prelude::*;
 use voxel_assets::ContentRules;
 use voxel_net::{NetError, QuicServer};
+use voxel_world::{ExitCheckpoint, SaveWorld, WorldSave};
+
+/// A failed final publication must identify the rollback boundary, even on a fresh launch.
+#[derive(Debug)]
+pub struct ShutdownError {
+    pub last_generation: Option<u64>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for ShutdownError {
+    /// Distinguish a new world from an existing generation when reporting unsaved progress.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "progress was not saved. ")?;
+        match self.last_generation {
+            Some(generation) => {
+                write!(f, "Last published checkpoint: g{generation}. ")?
+            },
+            None => write!(f, "No published checkpoint confirmed. ")?,
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for ShutdownError {}
+
+type StopReply = mpsc::Sender<Result<(), ShutdownError>>;
 
 enum Command {
     Open(SocketAddr, mpsc::Sender<Result<SocketAddr, NetError>>),
-    Stop,
+    // No reply means the owner is gone. Make one final attempt if still running,
+    // or release an already failed world without silently attempting another save.
+    Stop(Option<StopReply>),
 }
 
 #[derive(Resource)]
-struct ServerRuntime(Mutex<mpsc::Receiver<Command>>);
+pub(crate) struct ServerRuntime {
+    commands: Mutex<mpsc::Receiver<Command>>,
+    stopping: Option<StopReply>,
+}
 
 impl ServerRuntime {
     /// Runs control requests on the simulation thread, including save-on-exit observers.
@@ -27,7 +58,11 @@ impl ServerRuntime {
         mut transport: ResMut<'_, ServerTransport>,
         mut exit: MessageWriter<'_, AppExit>,
     ) {
-        let rx = runtime.0.get_mut().unwrap_or_else(|e| e.into_inner());
+        let runtime = &mut *runtime;
+        let rx = runtime
+            .commands
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
         while let Ok(command) = rx.try_recv() {
             match command {
                 Command::Open(addr, reply) => {
@@ -44,12 +79,84 @@ impl ServerRuntime {
                     };
                     let _ = reply.send(result);
                 },
-                Command::Stop => {
+                Command::Stop(reply) => {
+                    // Stop admitting new gameplay before taking the final simulation snapshot.
+                    runtime.stopping = reply;
                     transport.host().shutdown();
                     exit.write(AppExit::Success);
                     break;
                 },
             }
+        }
+    }
+
+    /// Report the refusal before parking this thread. A second stop requests a retry,
+    /// whereas dropping the handle releases the paused simulation without saving again.
+    fn retry_after(&mut self, error: ShutdownError) -> bool {
+        let Some(owner) = self.stopping.take() else {
+            return false;
+        };
+        if owner.send(Err(error)).is_err() {
+            return false;
+        }
+        let commands =
+            self.commands.get_mut().unwrap_or_else(|e| e.into_inner());
+        while let Ok(command) = commands.recv() {
+            match command {
+                Command::Stop(reply) => {
+                    self.stopping = reply;
+                    return self.stopping.is_some();
+                },
+                Command::Open(_, reply) => {
+                    let _ = reply.send(Err(NetError::Disconnected));
+                },
+            }
+        }
+        false
+    }
+
+    /// Set the process exit status or return the failure to the host. While the player
+    /// decides, keep the exact simulation frozen here, including dirty chunks and players.
+    pub(crate) fn finish(world: &mut World) {
+        let mut runtime = world.remove_resource::<Self>();
+        while let Some(save) = world.get_resource::<WorldSave>() {
+            // A missing result means the chunk barrier never reached the publisher.
+            let reason = match world
+                .get_resource::<ExitCheckpoint>()
+                .and_then(|exit| exit.0.as_ref())
+            {
+                Some(Ok(_)) => break,
+                Some(Err(error)) => error.to_string(),
+                None => "Final chunk write did not complete".into(),
+            };
+            let error = ShutdownError {
+                last_generation: save.checkpoint_generation(),
+                reason,
+            };
+            tracing::error!("server shutdown: {}", error);
+            if !runtime
+                .as_mut()
+                .is_some_and(|server| server.retry_after(error))
+            {
+                // Dedicated servers and explicit discards have no caller awaiting a retry.
+                let mut exits = world.resource_mut::<Messages<AppExit>>();
+                // Bevy returns the first error. Appending another message would leave
+                // Ctrl+C indistinguishable from a normal 130. Preserve unrelated fatal codes.
+                for exit in exits.get_cursor().read_mut(&mut exits) {
+                    if exit.is_success() || *exit == AppExit::from_code(130) {
+                        *exit = AppExit::error();
+                    }
+                }
+                return;
+            }
+            // Retry through both real save observers without advancing a simulation tick.
+            world.insert_resource(ExitCheckpoint::default());
+            world.trigger(SaveWorld { wait: true });
+            world.flush();
+        }
+        // An in-memory server has no checkpoint to acknowledge.
+        if let Some(reply) = runtime.and_then(|server| server.stopping) {
+            let _ = reply.send(Ok(()));
         }
     }
 }
@@ -58,7 +165,7 @@ impl ServerRuntime {
 #[derive(Resource)]
 pub struct ServerHandle {
     commands: mpsc::Sender<Command>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<AppExit>>,
     addr: Option<SocketAddr>,
 }
 
@@ -89,14 +196,19 @@ impl ServerHandle {
         let worker = thread::Builder::new().name("voxel-server".into()).spawn(
             move || match config.into_app(rules, transport) {
                 Ok(mut app) => {
-                    app.insert_resource(ServerRuntime(Mutex::new(rx)))
-                        .add_systems(First, ServerRuntime::receive);
+                    app.insert_resource(ServerRuntime {
+                        commands: Mutex::new(rx),
+                        stopping: None,
+                    })
+                    .add_systems(First, ServerRuntime::receive);
                     if ready.send(Ok(())).is_ok() {
-                        app.run();
+                        return app.run();
                     }
+                    AppExit::error()
                 },
                 Err(error) => {
                     let _ = ready.send(Err(error));
+                    AppExit::error()
                 },
             },
         )?;
@@ -128,21 +240,36 @@ impl ServerHandle {
         self.addr
     }
 
-    /// Stops networking and joins the worker after its final save.
-    pub fn shutdown(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = self.commands.send(Command::Stop);
-            if worker.join().is_err() {
-                tracing::error!("server thread panicked during shutdown");
-            }
-        }
+    /// Stop networking and wait for the final publish. On failure, call again to retry
+    /// the frozen simulation, or explicitly discard it after notifying the player.
+    pub fn shutdown(&mut self) -> Result<(), ShutdownError> {
         self.addr = None;
+        let stopped = || ShutdownError {
+            last_generation: None,
+            reason: "Server stopped without confirming the final save".into(),
+        };
+        let (reply, result) = mpsc::channel();
+        self.commands
+            .send(Command::Stop(Some(reply)))
+            .map_err(|_closed| stopped())?;
+        result.recv().map_err(|_closed| stopped())??;
+        let worker = self.worker.take().ok_or_else(stopped)?;
+        if !worker.join().is_ok_and(|exit| exit.is_success()) {
+            return Err(stopped());
+        }
+        Ok(())
     }
 }
 
 impl Drop for ServerHandle {
-    /// Releases the world when the integrated client's handle is abandoned.
+    /// Dropping a failed handle is an explicit discard. A still-running server makes
+    /// its usual final attempt, with no interactive owner left to request a retry.
     fn drop(&mut self) {
-        self.shutdown();
+        if let Some(worker) = self.worker.take() {
+            let _ = self.commands.send(Command::Stop(None));
+            if worker.join().is_err() {
+                tracing::error!("server thread panicked during shutdown");
+            }
+        }
     }
 }

@@ -178,12 +178,15 @@ impl Woodland<'_> {
         let config = self.config;
         let region = self.region;
         let surface = region.surface(config, root);
+        // Warm beaches admit the same palms with either shoreline material.
+        let shore = matches!(surface.cover, Cover::Sand | Cover::Gravel);
         if surface.terrain.water.is_some()
-            || !matches!(
-                surface.cover,
-                Cover::Snow | Cover::Meadow | Cover::Mud | Cover::Sand
-            )
-            || (surface.cover == Cover::Sand
+            || !(shore
+                || matches!(
+                    surface.cover,
+                    Cover::Snow | Cover::Meadow | Cover::Mud
+                ))
+            || (shore
                 && (surface.biome != crate::Biome::Beach
                     || surface.temperature < 0.18))
             || surface.profile.trees == 0.

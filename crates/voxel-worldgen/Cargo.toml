@@ -18,6 +18,8 @@ noise = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
+# Defer ore field decoding until duplicate checks and diagnostic labels are available.
+serde_json = { workspace = true, features = ["raw_value"] }
 
 # Infrastructure
 thiserror = { workspace = true }
@@ -26,9 +28,6 @@ typed-builder = { workspace = true }
 [dev-dependencies]
 # Internal crates
 voxel-assets = { workspace = true }
-
-# Serialization
-serde_json = { workspace = true }
 
 # Development
 criterion = { workspace = true }

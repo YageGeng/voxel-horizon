@@ -388,7 +388,8 @@ impl SettingsPanel {
                 lists.toggle(control, &settings, &translations);
             },
             SettingControl::Done => lists.commands.trigger(CloseScreen),
-            // Everything is on disk before the exit systems take the world apart.
+            // A local world saves here. Integrated hosts acknowledge on session close
+            // and can retain their paused server behind the title's recovery dialog.
             SettingControl::Leave => {
                 tracing::info!(
                     "settings: saving and returning to the title screen"

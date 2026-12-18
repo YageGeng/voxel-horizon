@@ -1,4 +1,4 @@
-//! Only the outer columns need a coverage mask in both depth and color.
+//! Only the outer columns need the distance cut in both depth and color.
 //! Keep normal opaque submission and early depth rejection throughout the interior.
 use super::HorizonCoverage;
 use crate::{ChunkMeshes, eye::RenderAnchor, fog};
@@ -30,8 +30,8 @@ impl Transition {
             })
     }
 
-    /// Allow 1.5 chunks of overlap, 0.75 of fade and at most a full diagonal
-    /// between the actual eye and sample relative to their chunk centers.
+    /// Include the last 24 blocks of lighting interpolation, the 1.5-chunk
+    /// safety inset and another 1.5 for both chunk half-diagonals and wind.
     pub(super) fn contains(self, pos: ChunkPos) -> bool {
         !RenderAnchor::within(self.center, pos, self.radius as f32 - 3.75)
             && RenderAnchor::within(self.center, pos, self.radius as f32)
@@ -118,10 +118,10 @@ mod tests {
     use super::*;
     use voxel_world::StreamingAnchor;
 
-    /// Mirror the shader's worst-case corner calculation. Any visible sample
-    /// sharing the fade must come from a layer assigned the masked pipeline.
+    /// Every point inside the cut must have a resident column. Every
+    /// resident column that reaches the cut needs the masked pipeline.
     #[test]
-    fn coverage_band_contains_the_fade_for_all_eye_offsets() {
+    fn edge_layers_cover_the_cut_for_all_eye_offsets() {
         let anchor = ChunkPos(IVec3::new(-7, 3, -2));
         for r in [4, 6, 10, 12, 16] {
             let radius = r as f32;
@@ -142,14 +142,14 @@ mod tests {
                         {
                             let delta =
                                 Vec2::new(x as f32, z as f32) + sample - eye;
-                            let margin = (eye - 0.5).abs() + 0.5;
-                            let upper = (delta.abs() + margin).length();
+                            // The eye can move right up to the signed chunk seam.
+                            let outside = delta.length() >= radius - 1.5;
                             if !RenderAnchor::within(anchor, pos, radius) {
                                 assert!(
-                                    upper >= radius,
+                                    outside,
                                     "visible outside mesh disk: {pos:?}"
                                 );
-                            } else if upper > radius - 0.75 {
+                            } else if delta.length() >= radius - 2.25 {
                                 assert!(
                                     edge.contains(pos),
                                     "unmarked transition: {pos:?}"

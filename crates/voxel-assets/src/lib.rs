@@ -53,7 +53,7 @@ pub use sound::{
     PreparedSound, SoundBank, SoundClip, SoundClipError, SoundVariant,
 };
 #[cfg(feature = "client")]
-pub use texture_array::{TextureArray, TextureArrayBuilder};
+pub use texture_array::{TextureArray, TextureArrayBuilder, TexturePages};
 
 /// Loads content during `Loading` and enters the state chosen by [`voxel_core::AfterLoading`].
 /// The game chooses `Title`, while examples and tests default to `InGame`.

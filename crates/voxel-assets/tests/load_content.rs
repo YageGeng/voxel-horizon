@@ -1,6 +1,10 @@
 //! Loads content folders headlessly and checks the resulting resources.
 
-use std::{path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 use bevy::asset::AssetPlugin;
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
@@ -9,11 +13,13 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use bevy::state::app::StatesPlugin;
 use voxel_assets::{
     BlockTextures, Blocks, ContentFailure, ContentRules, Hotbar, ItemIcons,
-    ItemRegistry, Items, Recipes, SoundBank, Translations, VoxelAssetsPlugin,
-    WorldgenSettings,
+    ItemRegistry, Items, Recipes, SoundBank, Tool, Translations,
+    VoxelAssetsPlugin, WorldgenSettings,
 };
 use voxel_block::{
-    BiomeTint, BlockId, DisplayTransform, Face, Layer, SupportType,
+    Aabb, BakedFace, BiomeTint, BlockDef, BlockId, BlockRegistry, BlockState,
+    DisplayTransform, Face, Hardness, IngredientFile, Layer, RecipeFile,
+    ResourceLocation, SupportType, TagEntry, TagFile,
 };
 use voxel_core::GameState;
 use voxel_inventory::{Item, ItemStack};
@@ -71,6 +77,770 @@ fn run_until_settled(app: &mut App) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The approved rock and host lists are independent of the generator and the pack.
+#[derive(serde::Deserialize)]
+struct Geology {
+    rocks: Vec<String>,
+    hosts: BTreeMap<String, Vec<String>>,
+    metals: Vec<String>,
+}
+
+impl Geology {
+    /// Share the art contract's manifest without deriving expectations from shipped data.
+    fn manifest() -> Self {
+        serde_json::from_str(include_str!("fixtures/geology.json"))
+            .expect("geology test manifest")
+    }
+
+    /// Expand the expected block kinds and their single harvested item, regardless of host.
+    fn drops(&self) -> BTreeMap<String, String> {
+        let mut drops = BTreeMap::new();
+        for rock in &self.rocks {
+            drops.insert(format!("{rock}_raw"), format!("{rock}_cobble"));
+            for suffix in ["cobble", "bricks", "gravel"] {
+                let name = format!("{rock}_{suffix}");
+                drops.insert(name.clone(), name);
+            }
+            drops.insert(format!("loose_{rock}"), format!("{rock}_pebble"));
+        }
+        for mineral in self.hosts.keys() {
+            drops.insert(format!("ore_{mineral}"), format!("raw_{mineral}"));
+        }
+        for metal in &self.metals {
+            let nugget = format!("{metal}_nugget");
+            drops.insert(format!("ground_{nugget}"), nugget);
+        }
+        drops
+    }
+
+    /// Enumerate only the new, non-placeable materials, excluding automatic block items.
+    fn materials(&self) -> impl Iterator<Item = String> {
+        self.hosts
+            .keys()
+            .map(|m| format!("raw_{m}"))
+            .chain(self.metals.iter().map(|m| format!("{m}_nugget")))
+            .chain(self.rocks.iter().map(|r| format!("{r}_pebble")))
+    }
+
+    /// Expand the two approved vocabularies so a swapped or mistranslated label fails by ID.
+    fn labels(&self) -> BTreeMap<String, [String; 2]> {
+        let mut labels = BTreeMap::new();
+        for (en, zh) in [
+            ("Limestone", "石灰岩"),
+            ("Shale", "页岩"),
+            ("Sandstone", "砂岩"),
+            ("Slate", "板岩"),
+            ("Marble", "大理岩"),
+            ("Gneiss", "片麻岩"),
+            ("Granite", "花岗岩"),
+            ("Basalt", "玄武岩"),
+            ("Andesite", "安山岩"),
+        ] {
+            let r = en.to_ascii_lowercase();
+            labels.insert(
+                format!("{r}_raw"),
+                [format!("Raw {en}"), format!("{zh}原石")],
+            );
+            labels.insert(
+                format!("loose_{r}"),
+                [format!("Loose {en}"), format!("{zh}散石")],
+            );
+            for (suffix, english, chinese) in [
+                ("cobble", "Cobblestone", "圆石"),
+                ("bricks", "Bricks", "石砖"),
+                ("gravel", "Gravel", "砂砾"),
+                ("pebble", "Pebble", "石子"),
+            ] {
+                labels.insert(
+                    format!("{r}_{suffix}"),
+                    [format!("{en} {english}"), format!("{zh}{chinese}")],
+                );
+            }
+        }
+        for (en, zh) in [
+            ("Native Copper", "自然铜"),
+            ("Malachite", "孔雀石"),
+            ("Cassiterite", "锡石"),
+            ("Bismuthinite", "辉铋矿"),
+            ("Sphalerite", "闪锌矿"),
+            ("Native Gold", "自然金"),
+            ("Native Silver", "自然银"),
+            ("Hematite", "赤铁矿"),
+            ("Magnetite", "磁铁矿"),
+            ("Limonite", "褐铁矿"),
+            ("Lignite", "褐煤"),
+            ("Bituminous Coal", "烟煤"),
+            ("Graphite", "石墨"),
+            ("Sulfur", "硫磺"),
+            ("Cinnabar", "辰砂"),
+            ("Saltpeter", "硝石"),
+            ("Sylvite", "钾盐"),
+            ("Borax", "硼砂"),
+            ("Halite", "岩盐"),
+            ("Lapis Lazuli", "青金石"),
+            ("Diamond", "金刚石"),
+            ("Emerald", "祖母绿"),
+        ] {
+            let m = en.to_ascii_lowercase().replace(' ', "_");
+            // Only collapse adjacent copies of the ore suffix. Raw minerals keep the full name.
+            let stem = zh.trim_end_matches('矿');
+            labels.insert(
+                format!("ore_{m}"),
+                [format!("{en} Ore"), format!("{stem}矿石")],
+            );
+            labels.insert(
+                format!("raw_{m}"),
+                [format!("Raw {en}"), format!("{zh}原矿")],
+            );
+            if self.metals.contains(&m) {
+                labels.insert(
+                    format!("{m}_nugget"),
+                    [format!("{en} Nugget"), format!("{stem}矿粒")],
+                );
+                labels.insert(
+                    format!("ground_{m}_nugget"),
+                    [format!("Loose {en} Nugget"), format!("地表{stem}矿粒")],
+                );
+            }
+        }
+        labels
+    }
+
+    /// Verify the ordered host property and reject the entire complement of the host table.
+    fn check_hosts(&self, blocks: &BlockRegistry, def: &BlockDef) -> usize {
+        let name = def.name.path();
+        let Some(mineral) = name.strip_prefix("ore_") else {
+            assert!(def.properties.is_empty(), "{name}");
+            assert_eq!(def.state_count, 1, "{name}");
+            return 0;
+        };
+        let hosts = self.hosts.get(mineral).expect(name);
+        assert_eq!(
+            def.properties,
+            [("host".to_owned(), hosts.clone())],
+            "{name}"
+        );
+        assert_eq!(usize::from(def.state_count), hosts.len(), "{name}");
+        // A missing selector must never silently fall back to the first host.
+        for rock in &self.rocks {
+            let full = format!("horizon:{name}[host={rock}]");
+            let expected = hosts.iter().position(|r| r == rock).map(|i| {
+                BlockId(
+                    def.first_state.0 + u16::try_from(i).expect("host index"),
+                )
+            });
+            assert_eq!(blocks.state_by_name(&full), expected, "{full}");
+        }
+        usize::from(def.state_count)
+    }
+
+    /// Each ground find must expose its visible cuboids, never a rotated hull or a box across a gap.
+    fn check_ground_model(
+        name: &str,
+        nugget: bool,
+        state: &BlockState,
+        faces: &[BakedFace],
+    ) {
+        let (elements, remainder) = faces.as_chunks::<6>();
+        let count = if nugget { 2..=3 } else { 1..=1 };
+        assert!(
+            remainder.is_empty() && count.contains(&elements.len()),
+            "{name}"
+        );
+        assert_eq!(state.selection.len(), elements.len(), "{name}");
+        let edge = |a: Vec3, b: Vec3| {
+            [a.min(b), a.max(b)].map(|p| p.to_array().map(f32::to_bits))
+        };
+        let mut expected = BTreeSet::new();
+        for (i, (sides, bounds)) in
+            elements.iter().zip(&state.selection).enumerate()
+        {
+            // Every rendered vertex must be on a box corner. Matching only the
+            // extrema would also accept a rotated element's empty corners.
+            let mut corners = BTreeSet::new();
+            for face in sides {
+                for (a, b) in
+                    face.corners.iter().zip(face.corners.iter().cycle().skip(1))
+                {
+                    assert!(
+                        (a.cmpeq(bounds.min) | a.cmpeq(bounds.max)).all(),
+                        "{name} {a}"
+                    );
+                    assert_eq!(
+                        a.cmpne(*b).bitmask().count_ones(),
+                        1,
+                        "{name} diagonal edge"
+                    );
+                    corners.insert(a.to_array().map(f32::to_bits));
+                    expected.insert(edge(*a, *b));
+                }
+            }
+            assert_eq!(corners.len(), 8, "{name} incomplete cuboid");
+            for other in state.selection.iter().take(i) {
+                assert!(
+                    bounds.max.cmplt(other.min).any()
+                        || other.max.cmplt(bounds.min).any(),
+                    "{name} has no gap between lumps"
+                );
+            }
+        }
+        // The client's model outline must draw all twelve unique edges of every individual box.
+        let mut actual = BTreeSet::new();
+        assert!(
+            state.for_each_model_outline_edge(IVec3::ZERO, 0., |a, b| {
+                assert!(actual.insert(edge(a, b)), "{name} duplicated edge");
+            }),
+            "{name} missing outline"
+        );
+        assert_eq!(actual.len(), 12 * elements.len(), "{name}");
+        assert_eq!(actual, expected, "{name}");
+    }
+
+    /// Check automatic block items, their default models and each state's physical behavior.
+    fn check_block(&self, world: &World, name: &str, drop: &str) -> usize {
+        let blocks = &world.resource::<Blocks>().0;
+        let items = &world.resource::<Items>().0;
+        let kind = blocks
+            .block_by_name(&format!("horizon:{name}"))
+            .expect(name);
+        let def = blocks.block(kind);
+        let own = shipped(items, name);
+        assert_eq!(items.block_item(kind), Some(own), "{name}");
+        let item = items.get(own).expect(name);
+        assert_eq!(
+            item.block.expect(name).default_state(blocks),
+            def.first_state
+        );
+        assert_eq!(own.max_stack_size(), 64, "{name}");
+        assert!(item.tool.is_none() && item.model.sprite.is_none(), "{name}");
+        let host_states = self.check_hosts(blocks, def);
+        let ground = name.starts_with("ground_");
+        let loose = name.strip_prefix("loose_");
+        let small = ground || loose.is_some();
+        for offset in 0..def.state_count {
+            let id = BlockId(def.first_state.0 + offset);
+            let state = blocks.state(id);
+            let full = blocks.state_name(id);
+            assert_eq!(blocks.state_by_name(&full), Some(id), "{full}");
+            assert_eq!(
+                items.block_drop(id),
+                Some(shipped(items, drop)),
+                "{full}"
+            );
+            assert_eq!(blocks.needs_support(id), small, "{full}");
+            assert!(!blocks.waterloggable(id), "{full}");
+            for tag in ["ground_cover", "replaceable"] {
+                let key = tag.parse().expect("ground tag id");
+                assert!(
+                    !blocks.has_tag(id, blocks.tag(&key).expect(tag)),
+                    "{full}"
+                );
+            }
+            if small {
+                assert!(!state.solid && state.collision.is_empty(), "{full}");
+                assert_eq!(state.layer, Layer::Cutout, "{full}");
+            } else {
+                assert!(state.solid, "{full}");
+                assert_eq!(state.layer, Layer::Opaque, "{full}");
+                assert_eq!(state.collision, [Aabb::FULL], "{full}");
+                assert_eq!(state.selection, [Aabb::FULL], "{full}");
+            }
+
+            let texture = if let Some(host) = blocks.property(id, "host") {
+                format!("block/{name}_{host}")
+            } else if let Some(rock) = loose {
+                format!("block/{rock}_raw")
+            } else if ground {
+                format!("item/{drop}")
+            } else {
+                format!("block/{name}")
+            };
+            state.for_each_face_group(IVec3::ZERO, |faces| {
+                // Derive the visible count independently from picking and outline geometry.
+                if small {
+                    Self::check_ground_model(&full, ground, state, faces);
+                } else {
+                    assert_eq!(faces.len(), 6, "{full}");
+                    let corners = faces.iter().flat_map(|face| face.corners);
+                    assert_eq!(
+                        corners.clone().reduce(Vec3::min),
+                        Some(Vec3::ZERO),
+                        "{full}"
+                    );
+                    assert_eq!(
+                        corners.reduce(Vec3::max),
+                        Some(Vec3::ONE),
+                        "{full}"
+                    );
+                }
+                // Only the client assigns physical layers. Both loaders bake the same boxes.
+                if let Some(textures) = world.get_resource::<BlockTextures>() {
+                    let expected = textures
+                        .table
+                        .get(&texture.parse().expect("geology texture id"))
+                        .expect(&texture);
+                    assert!(
+                        faces.iter().all(|f| f.texture == expected),
+                        "{full}"
+                    );
+                }
+                if offset == 0 {
+                    assert_eq!(item.model.faces, faces, "{full} block item");
+                }
+            });
+        }
+        host_states
+    }
+}
+
+/// Exercise each contract first through the server rules and then through full asset assembly.
+fn check_both_packs(check: impl Fn(&World)) {
+    let mut server = World::new();
+    shipped_rules().insert(&mut server);
+    check(&server);
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    assert_eq!(
+        app.world().resource::<State<GameState>>().get(),
+        &GameState::InGame
+    );
+    check(app.world());
+}
+
+/// Check every geology ID without counting unrelated sprite or seasonal variants.
+#[test]
+fn geology_catalog() {
+    let geology = Geology::manifest();
+    let drops = geology.drops();
+    check_both_packs(|world| {
+        let blocks = &world.resource::<Blocks>().0;
+        let items = &world.resource::<Items>().0;
+        let recipes = &world.resource::<Recipes>().0;
+        let mut host_states = 0;
+        let mut added_states = 0;
+        let mut added_items = BTreeSet::new();
+        for (name, drop) in &drops {
+            host_states += geology.check_block(world, name, drop);
+            let kind = blocks.block_by_name(name).unwrap();
+            added_states += usize::from(blocks.block(kind).state_count);
+            assert!(added_items.insert(shipped(items, name).id()));
+        }
+        assert!(
+            blocks
+                .state_by_name("horizon:ore_malachite[host=granite]")
+                .is_none()
+        );
+        let mut independent_items = 0;
+        for name in geology.materials() {
+            let item = shipped(items, &name);
+            let def = items.get(item).unwrap();
+            assert!(added_items.insert(item.id()));
+            independent_items += 1;
+            assert_eq!(
+                (item.max_stack_size(), item.max_damage()),
+                (64, None),
+                "{name}"
+            );
+            assert_eq!((def.block, def.tool), (None, None), "{name}");
+            assert!(blocks.block_by_name(&name).is_none(), "{name}");
+            assert!(def.model.sprite.is_some(), "{name}");
+            assert_eq!(def.model.layer, Layer::Cutout, "{name}");
+            if let Some(textures) = world.get_resource::<BlockTextures>() {
+                let sprite = format!("item/{name}").parse().unwrap();
+                assert_eq!(
+                    def.model.sprite,
+                    textures.table.get(&sprite),
+                    "{name}"
+                );
+                assert!(def.model.faces.len() > 2, "{name}");
+            }
+        }
+        assert_eq!(
+            (blocks.block_count(), added_states, added_items.len()),
+            (232, 106, 118)
+        );
+        assert_eq!(
+            (host_states, independent_items, recipes.len()),
+            (51, 41, 98)
+        );
+
+        // Server rules deliberately omit languages and icon pixels.
+        if let Some(lang) = world.get_resource::<Translations>() {
+            let icons = world.resource::<ItemIcons>();
+            let images = world.resource::<Assets<Image>>();
+            let expected = geology.labels();
+            assert_eq!(expected.len(), added_items.len());
+            for def in
+                items.iter().filter(|d| added_items.contains(&d.item.id()))
+            {
+                let icon = images.get(icons.get(def.item).unwrap()).unwrap();
+                assert!(
+                    icon.data
+                        .as_ref()
+                        .unwrap()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[3] != 0),
+                    "{}",
+                    def.name
+                );
+                let labels = ["en_us", "zh_cn"]
+                    .map(|locale| lang.item_name(locale, def));
+                assert_eq!(labels, expected[def.name.path()], "{}", def.name);
+            }
+        }
+    });
+}
+
+/// A limited adapter receives all the same layer-major mip chains as an unrestricted one.
+#[test]
+fn stock_pack_keeps_every_layer() {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::image::{ImageSampler, ImageType};
+    use voxel_assets::TexturePages;
+
+    let mut app = app_for("../../assets");
+    run_until_settled(&mut app);
+    let textures = app.world().resource::<BlockTextures>();
+    let images = app.world().resource::<Assets<Image>>();
+    let image = images.get(&textures.array).unwrap();
+    assert_eq!(textures.extra(), &textures.array);
+    assert_eq!(textures.layer_animations.len(), 400);
+    let full = TexturePages::split(image.clone(), 4096, 8192).unwrap();
+    let limited = TexturePages::split(image.clone(), 256, 8192).unwrap();
+    let counts = |pages: &TexturePages| {
+        std::iter::once(&pages.first)
+            .chain(&pages.rest)
+            .map(|page| page.texture_descriptor.size.depth_or_array_layers)
+            .collect::<Vec<_>>()
+    };
+    let layer_counts = counts(&limited);
+    let full_counts = counts(&full);
+    assert_eq!(layer_counts, [256, 144]);
+    assert_eq!(full_counts, [400]);
+    let data = full.first.data.unwrap();
+    let stride = data.len() / 400;
+    let restored = [
+        limited.first.data.unwrap(),
+        limited.rest.unwrap().data.unwrap(),
+    ]
+    .concat();
+    for (i, layer) in data.chunks_exact(stride).enumerate() {
+        let mut offset = 0;
+        for edge in [32, 16, 8, 4, 2, 1] {
+            let end = offset + edge * edge * 4;
+            assert_eq!(
+                &restored[i * stride + offset..i * stride + end],
+                &layer[offset..end],
+                "layer {i}, edge {edge}"
+            );
+            offset = end;
+        }
+        assert_eq!(offset, stride);
+    }
+    let leaves = textures
+        .table
+        .0
+        .iter()
+        .filter(|(id, _)| id.path().ends_with("_leaves"))
+        .map(|(_, texture)| texture.base_layer)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(leaves.len(), 17);
+    assert!(
+        !leaves.contains(
+            &textures
+                .table
+                .get(&"block/canopy".parse().unwrap())
+                .unwrap()
+                .base_layer
+        )
+    );
+    assert!(
+        !textures
+            .table
+            .0
+            .keys()
+            .any(|id| id.path().starts_with("ore_overlay/"))
+    );
+    let pixels = |name: String| {
+        let texture = textures.table.get(&name.parse().unwrap()).expect(&name);
+        let start = usize::from(texture.base_layer) * stride;
+        restored[start..start + 32 * 32 * 4].as_chunks::<4>().0
+    };
+    for (mineral, hosts) in Geology::manifest().hosts {
+        // Decode the actual source mask, independently of the generated composite.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/content/assets/horizon/textures/ore_overlay")
+            .join(format!("{mineral}.png"));
+        let mask = Image::from_buffer(
+            &std::fs::read(path).unwrap(),
+            ImageType::Extension("png"),
+            CompressedImageFormats::empty(),
+            true,
+            ImageSampler::nearest(),
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .unwrap()
+        .data
+        .unwrap();
+        for host in hosts {
+            let rock = pixels(format!("block/{host}_raw"));
+            let ore = pixels(format!("block/ore_{mineral}_{host}"));
+            let mut transparent = 0;
+            for (i, rgba) in mask.as_chunks::<4>().0.iter().enumerate() {
+                // A fully opaque overlay replaces the rock, and the composite stays solid.
+                assert_eq!(ore[i][3], 255, "{mineral} in {host} at {i}");
+                if rgba[3] == 0 {
+                    assert_eq!(ore[i], rock[i], "{mineral} in {host} at {i}");
+                    transparent += 1;
+                } else if rgba[3] == 255 {
+                    assert_eq!(ore[i], *rgba, "{mineral} in {host} at {i}");
+                }
+            }
+            assert!(transparent > 0 && ore != rock, "{mineral} in {host}");
+        }
+    }
+}
+
+/// Verify both harvest eligibility and speed for every host and every ground find.
+#[test]
+fn geology_tool_matrix() {
+    let drops = Geology::manifest().drops();
+    check_both_packs(|world| {
+        let blocks = &world.resource::<Blocks>().0;
+        let items = &world.resource::<Items>().0;
+        let tool =
+            |name| items.get(shipped(items, name)).unwrap().tool.unwrap();
+        let [wood, stone, iron, axe, shovel] = [
+            "wooden_pickaxe",
+            "stone_pickaxe",
+            "iron_pickaxe",
+            "stone_axe",
+            "stone_shovel",
+        ]
+        .map(tool);
+        let tag = |name: &str| blocks.tag(&name.parse().unwrap()).expect(name);
+        assert_eq!(wood.incorrect, Some(tag("incorrect_for_wooden_tool")));
+        assert_eq!(stone.incorrect, Some(tag("incorrect_for_stone_tool")));
+        assert_eq!(iron.incorrect, None);
+        for name in drops.keys() {
+            let kind = blocks.block_by_name(name).expect(name);
+            let def = blocks.block(kind);
+            let ore = name.starts_with("ore_");
+            let gem = matches!(name.as_str(), "ore_diamond" | "ore_emerald");
+            let gravel = name.ends_with("_gravel");
+            let small =
+                name.starts_with("ground_") || name.starts_with("loose_");
+            let needs_pick = !gravel && !small;
+            let hardness = Hardness::try_from(if ore {
+                3.0
+            } else if small {
+                0.0
+            } else if gravel {
+                0.6
+            } else if name.ends_with("_cobble") {
+                2.0
+            } else {
+                1.5
+            })
+            .unwrap();
+            assert_eq!(def.hardness, hardness, "{name}");
+            assert_eq!(def.requires_tool, needs_pick, "{name}");
+            for offset in 0..def.state_count {
+                let id = BlockId(def.first_state.0 + offset);
+                let full = blocks.state_name(id);
+                for (key, member) in [
+                    ("mineable/pickaxe", needs_pick),
+                    ("mineable/shovel", gravel),
+                    ("mineable/axe", false),
+                    ("needs_stone_tool", ore && !gem),
+                    ("needs_iron_tool", gem),
+                    ("incorrect_for_wooden_tool", ore),
+                    ("incorrect_for_stone_tool", gem),
+                ] {
+                    assert_eq!(
+                        blocks.has_tag(id, tag(key)),
+                        member,
+                        "{full} {key}"
+                    );
+                }
+                // An under-tier pick still mines at pick speed but grants no drop.
+                for (held, speed, harvest) in [
+                    (None, 1., !needs_pick),
+                    (Some(axe), 1., !needs_pick),
+                    (Some(shovel), if gravel { 4. } else { 1. }, !needs_pick),
+                    (Some(wood), if needs_pick { 2. } else { 1. }, !ore),
+                    (Some(stone), if needs_pick { 4. } else { 1. }, !gem),
+                    (Some(iron), if needs_pick { 6. } else { 1. }, true),
+                ] {
+                    let expected = if small {
+                        Duration::ZERO
+                    } else {
+                        hardness.duration(speed, harvest)
+                    };
+                    assert_eq!(
+                        Tool::breaking(blocks, id, held),
+                        (expected, harvest),
+                        "{full} {held:?}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// Inspect each recipe slot, including nested item tags that a one-cell crafting probe misses.
+fn recipe_materials(
+    data: &Path,
+) -> Result<BTreeSet<ResourceLocation>, Box<dyn std::error::Error>> {
+    let mut used = BTreeSet::new();
+    let mut pending = Vec::new();
+    for entry in std::fs::read_dir(data.join("recipe"))? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let recipe: RecipeFile = serde_json::from_slice(&std::fs::read(path)?)?;
+        let (inputs, output) = match recipe {
+            RecipeFile::Shaped { key, result, .. } => {
+                (key.into_values().collect(), result.id)
+            },
+            RecipeFile::Shapeless {
+                ingredients,
+                result,
+            } => (ingredients, result.id),
+            RecipeFile::Smelting {
+                ingredient, result, ..
+            } => (vec![ingredient], result.id),
+        };
+        used.insert(output);
+        for input in inputs {
+            match input {
+                IngredientFile::One(name) => pending.push(name),
+                IngredientFile::AnyOf(names) => pending.extend(names),
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        let Some(tag) = name.strip_prefix('#') else {
+            used.insert(name.parse()?);
+            continue;
+        };
+        let tag: ResourceLocation = tag.parse()?;
+        if seen.insert(tag.clone()) {
+            let path = data.join(format!("tags/item/{}.json", tag.path()));
+            let file: TagFile = serde_json::from_slice(&std::fs::read(path)?)?;
+            for value in file.values {
+                let TagEntry::Id(id) = value else {
+                    return Err(
+                        format!("unsupported tag entry in {tag}").into()
+                    );
+                };
+                pending.push(id);
+            }
+        }
+    }
+    Ok(used)
+}
+
+/// Mixed cobbles work in tools and furnaces, while each brick recipe requires a single rock.
+#[test]
+fn geology_recipes() {
+    let geology = Geology::manifest();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/content/data/horizon");
+    let used = recipe_materials(&data).expect("shipped recipe materials");
+    // The tool-material alias is currently unused. Inspect the actual references as well
+    // as exercising the recipes so all three consumers continue to share one exact tag.
+    let source = |path: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(data.join(path)).expect(path))
+            .expect(path)
+    };
+    let mut expected = vec!["horizon:cobblestone".to_owned()];
+    expected
+        .extend(geology.rocks.iter().map(|r| format!("horizon:{r}_cobble")));
+    let tag = source("tags/item/cobblestones.json");
+    let mut actual: Vec<String> =
+        serde_json::from_value(tag["values"].clone()).unwrap();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+    for alias in ["stone_crafting_materials", "stone_tool_materials"] {
+        assert_eq!(
+            source(&format!("tags/item/{alias}.json"))["values"],
+            serde_json::json!(["#horizon:cobblestones"]),
+            "{alias}"
+        );
+    }
+    assert_eq!(
+        source("recipe/stone.json")["ingredient"],
+        "#horizon:cobblestones"
+    );
+    check_both_packs(|world| {
+        let items = &world.resource::<Items>().0;
+        let recipes = &world.resource::<Recipes>().0;
+        assert_eq!(recipes.len(), 98);
+        let one = |name: &str| ItemStack::new(shipped(items, name), 1);
+        let mut cobbles = vec![one("cobblestone")];
+        for rock in &geology.rocks {
+            let cobble = one(&format!("{rock}_cobble"));
+            let bricks = shipped(items, &format!("{rock}_bricks"));
+            assert_eq!(
+                recipes.craft(&[Some(cobble); 4], 2),
+                Some(ItemStack::new(bricks, 4)),
+                "{rock}"
+            );
+            cobbles.push(cobble);
+        }
+        assert_eq!(recipes.craft(&[Some(one("cobblestone")); 4], 2), None);
+        for (i, &cobble) in cobbles.iter().enumerate() {
+            let smelt = recipes.smelting(cobble).unwrap();
+            assert_eq!(smelt.result(), one("stone"));
+            assert_eq!(smelt.cooking_time(), 200);
+            for &other in &cobbles[..i] {
+                let mixed =
+                    [Some(cobble), Some(other), Some(other), Some(cobble)];
+                assert_eq!(recipes.craft(&mixed, 2), None, "{mixed:?}");
+            }
+            // Rotate the first cobble so every species also gets the shovel's single slot.
+            for (output, pattern) in [
+                ("stone_pickaxe", ["XXX", " # ", " # "]),
+                ("stone_axe", ["XX ", "X# ", " # "]),
+                ("stone_shovel", [" X ", " # ", " # "]),
+                ("furnace", ["XXX", "X X", "XXX"]),
+            ] {
+                let mut stones = cobbles.iter().cycle().skip(i);
+                let grid: Vec<_> = pattern
+                    .into_iter()
+                    .flat_map(str::bytes)
+                    .map(|cell| match cell {
+                        b'X' => stones.next().copied(),
+                        b'#' => Some(one("stick")),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    recipes.craft(&grid, 3),
+                    Some(one(output)),
+                    "{output} {i}"
+                );
+            }
+        }
+        for name in geology.materials() {
+            let stack = one(&name);
+            assert!(
+                !used.contains(&items.get(stack.item).unwrap().name),
+                "{name}"
+            );
+            assert_eq!(recipes.smelting(stack), None, "{name}");
+            assert_eq!(recipes.burn_time(stack.item), None, "{name}");
+        }
+        assert_eq!(recipes.burn_time(shipped(items, "oak_log")), Some(300));
+    });
 }
 
 /// Both load paths publish identical gameplay rules for the shipped pack.
@@ -186,8 +956,8 @@ fn real_content_reaches_in_game() {
     }
     let blocks = app.world().resource::<Blocks>();
     assert!(blocks.0.block_by_name("gravel").is_some());
-    // The sixth block in each tree family has bark on its ends as well.
-    assert_eq!(blocks.0.block_count(), 155);
+    // Geology contributes 77 kinds on top of the bark and foliage families.
+    assert_eq!(blocks.0.block_count(), 232);
     let slots = &app.world().resource::<Hotbar>().0;
     assert_eq!(blocks.0.block(slots[3]).name.to_string(), "horizon:lamp");
     let lamp = blocks.0.default_state(slots[3]);
@@ -473,16 +1243,15 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
     });
     // Every block kind of the pack; kind 0 is air.
     let kinds = || (1..=u16::MAX).take(blocks.block_count().saturating_sub(1));
-    let covered = tools.map(|(tool_kind, tool)| {
-        let mut names: Vec<_> = kinds()
-            .filter(|&kind| {
-                blocks.has_tag(blocks.default_state(kind), tool.blocks)
-            })
+    // Expand the actual tags over the whole registry so unexpected members also fail.
+    let members = |tag| {
+        kinds()
+            .filter(|&kind| blocks.has_tag(blocks.default_state(kind), tag))
             .map(|kind| blocks.block(kind).name.path())
-            .collect();
-        names.sort_unstable();
-        (tool_kind, names)
-    });
+            .collect::<BTreeSet<_>>()
+    };
+    let covered =
+        tools.map(|(tool_kind, tool)| (tool_kind, members(tool.blocks)));
     // Every species contributes five axe-mined blocks, including bark wood.
     let settings: serde_json::Value =
         serde_json::from_str(PACK_SETTINGS).unwrap();
@@ -496,89 +1265,80 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             timber.push(format!("{species}_{kind}"));
         }
     }
-    timber.sort_unstable();
-    assert_eq!(
-        covered,
-        [
-            (
-                "pickaxe",
-                vec![
-                    "brown_terracotta",
-                    "coal_ore",
-                    "cobblestone",
-                    "furnace",
-                    "iron_ore",
-                    "mossy_cobblestone",
-                    "orange_terracotta",
-                    "red_terracotta",
-                    "stone",
-                    "stone_slab",
-                    "veloren_coal",
-                    "veloren_glowing_rock",
-                    "veloren_glowing_weak_rock",
-                    "veloren_ice",
-                    "veloren_iron",
-                    "veloren_misc",
-                    "veloren_rock",
-                    "veloren_weak_rock",
-                    "weathered_stone_bricks",
-                    "white_terracotta",
-                    "yellow_terracotta"
-                ]
-            ),
-            ("axe", timber.iter().map(String::as_str).collect()),
-            (
-                "shovel",
-                vec![
-                    "dirt",
-                    "grass",
-                    "gravel",
-                    "sand",
-                    "snow",
-                    "snowy_grass",
-                    "veloren_art_snow",
-                    "veloren_earth",
-                    "veloren_grass",
-                    "veloren_sand",
-                    "veloren_snow"
-                ]
-            ),
-        ]
-    );
-    let mut needed: Vec<_> = kinds()
+    // The same 49 new kinds require and benefit from a pick. Only gravel is shovel-mined.
+    let mut pickaxe = BTreeSet::from([
+        "brown_terracotta",
+        "coal_ore",
+        "cobblestone",
+        "furnace",
+        "iron_ore",
+        "mossy_cobblestone",
+        "orange_terracotta",
+        "red_terracotta",
+        "stone",
+        "stone_slab",
+        "veloren_coal",
+        "veloren_glowing_rock",
+        "veloren_glowing_weak_rock",
+        "veloren_ice",
+        "veloren_iron",
+        "veloren_misc",
+        "veloren_rock",
+        "veloren_weak_rock",
+        "weathered_stone_bricks",
+        "white_terracotta",
+        "yellow_terracotta",
+    ]);
+    let mut shovel = BTreeSet::from([
+        "dirt",
+        "grass",
+        "gravel",
+        "sand",
+        "snow",
+        "snowy_grass",
+        "veloren_art_snow",
+        "veloren_earth",
+        "veloren_grass",
+        "veloren_sand",
+        "veloren_snow",
+    ]);
+    let geology = Geology::manifest().drops();
+    let mut too_hard = BTreeSet::from(["iron_ore", "veloren_iron"]);
+    for name in geology.keys().map(String::as_str) {
+        if name.starts_with("ore_") {
+            too_hard.insert(name);
+            pickaxe.insert(name);
+        } else if name.ends_with("_gravel") {
+            shovel.insert(name);
+        } else if !name.starts_with("loose_") && !name.starts_with("ground_") {
+            pickaxe.insert(name);
+        }
+    }
+    let needed = kinds()
         .map(|kind| blocks.block(kind))
         .filter(|def| def.requires_tool)
         .map(|def| def.name.path())
-        .collect();
-    needed.sort_unstable();
+        .collect::<BTreeSet<_>>();
+    assert_eq!(needed, pickaxe);
     assert_eq!(
-        needed,
+        covered,
         [
-            "brown_terracotta",
-            "coal_ore",
-            "cobblestone",
-            "furnace",
-            "iron_ore",
-            "mossy_cobblestone",
-            "orange_terracotta",
-            "red_terracotta",
-            "stone",
-            "stone_slab",
-            "veloren_coal",
-            "veloren_glowing_rock",
-            "veloren_glowing_weak_rock",
-            "veloren_ice",
-            "veloren_iron",
-            "veloren_misc",
-            "veloren_rock",
-            "veloren_weak_rock",
-            "weathered_stone_bricks",
-            "white_terracotta",
-            "yellow_terracotta"
+            ("pickaxe", pickaxe),
+            ("axe", timber.iter().map(String::as_str).collect()),
+            ("shovel", shovel),
         ]
     );
-    // Wooden tools, like vanilla `incorrect_for_wooden_tool`, mine only iron ore without
-    // harvesting it.
+
+    // The remaining wood exclusions are exactly the two legacy irons and twenty ores.
+    let gems = BTreeSet::from(["ore_diamond", "ore_emerald"]);
+    let tag =
+        |key: &str| members(blocks.tag(&key.parse().unwrap()).expect(key));
+    assert_eq!(tag("needs_iron_tool"), gems);
+    assert_eq!(tag("incorrect_for_stone_tool"), gems);
+    assert_eq!(
+        tag("needs_stone_tool"),
+        too_hard.difference(&gems).copied().collect()
+    );
     for tool_kind in ["pickaxe", "axe", "shovel"] {
         let item = shipped(items, &format!("wooden_{tool_kind}"));
         let incorrect = items
@@ -587,14 +1347,7 @@ fn shipped_tools_cover_their_blocks_and_mine_like_vanilla() {
             .tool
             .and_then(|tool| tool.incorrect)
             .expect("wooden tools have a tier");
-        let mut too_hard: Vec<_> = kinds()
-            .filter(|&kind| {
-                blocks.has_tag(blocks.default_state(kind), incorrect)
-            })
-            .map(|kind| blocks.block(kind).name.path())
-            .collect();
-        too_hard.sort_unstable();
-        assert_eq!(too_hard, ["iron_ore", "veloren_iron"], "{tool_kind}");
+        assert_eq!(members(incorrect), too_hard, "{tool_kind}");
     }
     for (name, bare, tooled, drop) in [
         ("stone", 7.5, 0.5625, "cobblestone"),
@@ -881,8 +1634,8 @@ fn shipped_recipes_craft_smelt_and_burn_like_vanilla() {
     let world = app.world();
     let items = &world.resource::<Items>().0;
     let recipes = &world.resource::<Recipes>().0;
-    // Each species adds one square-of-logs recipe, with no reverse conversion.
-    assert_eq!(recipes.len(), 89);
+    // One same-rock brick recipe per geology family augments the original 89 recipes.
+    assert_eq!(recipes.len(), 98);
     let one = |name: &str| Some(ItemStack::new(shipped(items, name), 1));
     let craft = |grid: &[Option<ItemStack>], width| {
         recipes.craft(grid, width).map(|stack| {
@@ -1803,6 +2556,8 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
     let world = app.world();
     let blocks = &world.resource::<Blocks>().0;
     let items = &world.resource::<Items>().0;
+    // Geology maps raw rock, ore and ground finds to distinct survival drops.
+    let geology = Geology::manifest().drops();
     for kind in (1..=u16::MAX).take(blocks.block_count() - 1) {
         let def = blocks.block(kind);
         if def.sprite_variants().is_some() {
@@ -1821,7 +2576,7 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
             "veloren_grass" => "grass",
             "veloren_earth" => "dirt",
             "veloren_sand" => "sand",
-            _ => name,
+            _ => geology.get(name).map_or(name, String::as_str),
         };
         let item = shipped(items, expected);
         for offset in 0..def.state_count {
@@ -1842,25 +2597,31 @@ fn ordinary_drops_share_materials_and_preserve_survival_conversions() {
                 "{name} + {offset}"
             );
         }
-        // Exclude intentional resource conversions, whose item appearance differs by design.
-        if !matches!(expected, "coal" | "raw_iron" | "stick" | "cobblestone") {
-            let entry = items.get(item).unwrap();
-            if blocks.item_model(kind).plant.is_some() {
-                // The persistent block layer describes the old fallback mesh, not the volume.
-                assert!(entry.model.faces.iter().all(|f| f.voxel.is_some()));
-                continue;
-            }
-            let mut textures = Vec::new();
-            blocks
-                .item_model(kind)
-                .for_each_face_group(IVec3::ZERO, |group| {
-                    textures.extend(group.iter().map(|f| f.texture));
-                });
-            assert!(
-                entry.model.faces.iter().map(|f| f.texture).eq(textures),
-                "{name}"
-            );
+        // Intentional conversions have a distinct block icon. Ordinary aliases such as
+        // the two snow blocks must still share the appearance of their survival drop.
+        let icon = if geology.contains_key(name)
+            || matches!(expected, "coal" | "raw_iron" | "stick" | "cobblestone")
+        {
+            items.block_item(kind).unwrap()
+        } else {
+            item
+        };
+        let entry = items.get(icon).unwrap();
+        if blocks.item_model(kind).plant.is_some() {
+            // The persistent block layer describes the old fallback mesh, not the volume.
+            assert!(entry.model.faces.iter().all(|f| f.voxel.is_some()));
+            continue;
         }
+        let mut textures = Vec::new();
+        blocks
+            .item_model(kind)
+            .for_each_face_group(IVec3::ZERO, |group| {
+                textures.extend(group.iter().map(|f| f.texture));
+            });
+        assert!(
+            entry.model.faces.iter().map(|f| f.texture).eq(textures),
+            "{name}"
+        );
     }
 }
 
@@ -2071,10 +2832,9 @@ fn terracotta_bands_keep_distinct_pickaxe_drops_and_fixed_colors() {
     }
 }
 
-/// Each recipe consumes the registered output of the preceding harvesting or crafting
-/// step. A name-only check would miss a changed terrain drop or incorrect tool tier.
+/// Natural logs and raw rock reach stone tools. New iron minerals and coal have no old uses.
 #[test]
-fn woodland_to_iron_uses_real_drops_and_recipe_results() {
+fn woodland_to_stone_uses_real_drops_and_recipe_results() {
     let rules = shipped_rules();
     let blocks = &rules.blocks.0;
     let items = &rules.items.0;
@@ -2118,18 +2878,104 @@ fn woodland_to_iron_uses_real_drops_and_recipe_results() {
     };
     let wood = make_pick(planks);
     assert_eq!(wood.item, shipped(items, "wooden_pickaxe"));
-    assert!(harvest("veloren_iron", Some(wood)).is_none());
-    let stone =
-        make_pick(harvest("veloren_rock", Some(wood)).expect("cobblestone"));
+    // Use a regional outcrop and actual vein states, since old clusters leave natural terrain.
+    let cobble = harvest("basalt_raw", Some(wood)).expect("local cobblestone");
+    assert_eq!(cobble.item, shipped(items, "basalt_cobble"));
+    let stone = make_pick(cobble);
     assert_eq!(stone.item, shipped(items, "stone_pickaxe"));
-    let ore = harvest("veloren_iron", Some(stone)).expect("stone tier harvest");
-    assert_eq!(ore.item, shipped(items, "raw_iron"));
-    let iron = recipes.smelting(ore).expect("smelt iron");
-    let fuel = harvest("veloren_coal", Some(wood)).expect("coal");
-    assert!(recipes.burn_time(fuel.item).unwrap() >= iron.cooking_time() * 3);
+    let mut ring = [Some(cobble); 9];
+    ring[4] = None;
     assert_eq!(
-        make_pick(iron.result()).item,
-        shipped(items, "iron_pickaxe")
+        recipes.craft(&ring, 3).unwrap().item,
+        shipped(items, "furnace")
+    );
+    for (mineral, host) in [
+        ("hematite", "basalt"),
+        ("magnetite", "limestone"),
+        ("limonite", "shale"),
+        ("lignite", "sandstone"),
+        ("bituminous_coal", "shale"),
+    ] {
+        let state = format!("ore_{mineral}[host={host}]");
+        assert!(harvest(&state, Some(wood)).is_none());
+        let raw = harvest(&state, Some(stone)).expect("stone-tier harvest");
+        assert_eq!(raw.item, shipped(items, &format!("raw_{mineral}")));
+        assert_eq!(recipes.smelting(raw), None, "{state}");
+        assert_eq!(recipes.burn_time(raw.item), None, "{state}");
+    }
+    for gem in ["diamond", "emerald"] {
+        assert!(
+            harvest(&format!("ore_{gem}[host=granite]"), Some(stone)).is_none()
+        );
+    }
+}
+
+/// A harvested trunk supplies both the first furnace fuel and the input for charcoal.
+#[test]
+fn harvested_wood_fuels_the_first_charcoal() {
+    let rules = shipped_rules();
+    let items = &rules.items.0;
+    let recipes = &rules.recipes.0;
+    let trunk = rules
+        .blocks
+        .0
+        .state_by_name("oak_log[axis=natural]")
+        .unwrap();
+    let wood = items.block_drop(trunk).unwrap();
+    assert_eq!(wood, shipped(items, "oak_wood"));
+    let charcoal = recipes.smelting(ItemStack::new(wood, 1)).unwrap();
+    assert_eq!(
+        charcoal.result(),
+        ItemStack::new(shipped(items, "charcoal"), 1)
+    );
+    assert_eq!(charcoal.cooking_time(), 200);
+    for fuel in [
+        wood,
+        shipped(items, "oak_log"),
+        shipped(items, "oak_planks"),
+    ] {
+        assert_eq!(recipes.burn_time(fuel), Some(300));
+        assert!(recipes.burn_time(fuel).unwrap() >= charcoal.cooking_time());
+    }
+    assert_eq!(recipes.burn_time(charcoal.result().item), Some(1600));
+}
+
+/// Explicitly supplied legacy materials still unlock iron without assuming natural deposits.
+#[test]
+fn supplied_legacy_coal_and_iron_still_make_an_iron_pickaxe() {
+    let rules = shipped_rules();
+    let blocks = &rules.blocks.0;
+    let items = &rules.items.0;
+    let recipes = &rules.recipes.0;
+    let coal = shipped(items, "coal");
+    let raw = shipped(items, "raw_iron");
+    let wood = items.get(shipped(items, "wooden_pickaxe")).unwrap().tool;
+    let stone = items.get(shipped(items, "stone_pickaxe")).unwrap().tool;
+    for (source, drop) in [
+        ("iron_ore", raw),
+        ("veloren_iron", raw),
+        ("coal_ore", coal),
+        ("veloren_coal", coal),
+    ] {
+        let id = blocks.state_by_name(source).unwrap();
+        assert_eq!(items.block_drop(id), Some(drop), "{source}");
+        assert_eq!(
+            Tool::breaking(blocks, id, wood).1,
+            drop == coal,
+            "{source}"
+        );
+        assert!(Tool::breaking(blocks, id, stone).1, "{source}");
+    }
+    let iron = recipes
+        .smelting(ItemStack::new(raw, 1))
+        .expect("legacy iron");
+    assert!(recipes.burn_time(coal).unwrap() >= iron.cooking_time() * 3);
+    let ingot = Some(iron.result());
+    let stick = Some(ItemStack::new(shipped(items, "stick"), 1));
+    let grid = [ingot, ingot, ingot, None, stick, None, None, stick, None];
+    assert_eq!(
+        recipes.craft(&grid, 3),
+        Some(ItemStack::new(shipped(items, "iron_pickaxe"), 1))
     );
 }
 
