@@ -266,7 +266,7 @@ impl TerrainInbox {
             };
             let [x, z] = data.key;
             let key = IVec2::new(x, z);
-            // One whole-column notification suffices even for a packet with 116 layers.
+            // One whole-column notification suffices even for a packet with 32 layers.
             let mut changed = false;
             for (y, (rev, chunk)) in (data.start..).zip(data.layers) {
                 let pos = ChunkPos(IVec3::new(x, y, z));

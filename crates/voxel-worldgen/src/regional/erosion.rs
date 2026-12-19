@@ -132,7 +132,13 @@ impl<const W: usize> Simulation<W> {
                     total += weight;
                     (j, weight)
                 });
-                let lift = if soil.elevation > 0. { rock.uplift } else { 0. };
+                // Revision 14 scales the per-step lift by k=0.6 without changing
+                // the raw uplift field that geology provinces classify.
+                let lift = if soil.elevation > 0. {
+                    rock.uplift * 0.6
+                } else {
+                    0.
+                };
                 if total <= f32::EPSILON || soil.elevation <= 0. {
                     next[i].elevation += soil.elevation + soil.sediment + lift;
                     continue;
@@ -150,8 +156,9 @@ impl<const W: usize> Simulation<W> {
                 // Creep and slope failure move rock directly to lower neighbors rather
                 // than adding it to the suspended load. Each transfer has a matching debit.
                 let slope = steepest / spacing;
+                // Revision 14: the failure slope is scaled by k=0.6 with all grades.
                 let creep =
-                    steepest * (0.012 + (slope - 0.64).clamp(0., 1.) * 0.11);
+                    steepest * (0.012 + (slope - 0.384).clamp(0., 1.) * 0.11);
                 next[i].elevation -= creep;
                 // Route suspended material with the water. Evaporation leaves rock mass intact.
                 for (j, weight) in slopes {

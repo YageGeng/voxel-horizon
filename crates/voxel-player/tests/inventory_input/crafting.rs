@@ -5,7 +5,7 @@ use voxel_inventory::{Container, ItemStack};
 use voxel_ui::GameSettings;
 use voxel_world::VoxelWorld;
 
-const CELL: IVec3 = IVec3::new(2, 1, 1);
+const CELL: IVec3 = IVec3::new(2, common::GROUND + 1, 1);
 /// Where the test layout draws the crafting result.
 pub(super) const RESULT: Vec2 = Vec2::new(660., 60.);
 
@@ -21,7 +21,7 @@ fn scene(bag: &[(usize, ItemStack)]) -> App {
             ..default()
         },
     ));
-    common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 4.5));
     common::inventory_mut(&mut app).slots = bag.iter().copied().collect();
     app.update();
     app

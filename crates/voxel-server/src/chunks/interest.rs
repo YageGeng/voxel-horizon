@@ -134,7 +134,7 @@ impl ChunkReplicator {
 
         // Evict complete columns on the ordered control stream, including any partly sent column.
         for batch in expired.chunks(MAX_COLUMN_UNLOADS) {
-            // One key retires the entire stack, avoiding 116 repeated coordinates.
+            // One key retires the entire stack, avoiding 32 repeated coordinates.
             ctx.host.send_control(
                 ctx.conn,
                 ControlS2C::UnloadColumns {

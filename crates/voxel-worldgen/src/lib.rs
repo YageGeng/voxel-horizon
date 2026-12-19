@@ -28,9 +28,14 @@ pub use terrain::TerrainGenerator;
 
 /// Identifies the seeded terrain layout used to check saved worlds for compatibility.
 /// Bump when the same seed and rules can produce different natural cells.
-/// Revision 13 ships regional strata, ore veins, nuggets and loose rocks together.
-/// Revision 12 saves need their original generator even though the save schema is unchanged.
-pub const TERRAIN_REVISION: u32 = 13;
+/// Revision 14 shrinks the world to Y 0..1024, keeps natural cells below 512 and
+/// rescales relief, caves, strata and ore windows for sea level 128.
+/// Revision 13 shipped regional strata, ore veins, nuggets and loose rocks together.
+pub const TERRAIN_REVISION: u32 = 14;
+
+/// Exclusive upper bound of every natural block, including crowns and ruins.
+/// Layers from here to `ChunkPos::MAX_Y` are reserved for player construction.
+pub const NATURAL_TOP: i32 = 512;
 
 /// Resident terrain entries and total completed builds for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -14,6 +14,10 @@ use voxel_world::{
     WorldSave,
 };
 
+/// Block y of the installed arena surface. Chunk layer 0 is stone and every layer above
+/// it is air, so animals and observers stand one layer above the world floor.
+const GROUND: i32 = Chunk::SIZE;
+
 /// Retain each fixed step across reporting windows only for this pressure fixture.
 #[derive(Resource, Default)]
 struct FixedSamples {
@@ -131,9 +135,9 @@ impl Scenario {
     /// The one-player arena spans nine habitat cells, the dispersed arenas meet at cell corners.
     fn center(self, player: usize) -> IVec3 {
         if self.players == 1 {
-            IVec3::new(32, 0, 32)
+            IVec3::new(32, GROUND, 32)
         } else {
-            IVec3::X * (player as i32 * 256)
+            IVec3::new(player as i32 * 256, GROUND, 0)
         }
     }
 
@@ -189,7 +193,7 @@ impl Scenario {
                 } else if i < self.animals {
                     self.position(i)
                 } else {
-                    Vec3::new((64 * home[0]) as f32, 0., 1088.)
+                    Vec3::new((64 * home[0]) as f32, GROUND as f32, 1088.)
                 };
                 let kind = AnimalKind::ALL.get(i % 3).expect("kind");
                 serde_json::json!({
@@ -247,8 +251,11 @@ impl Scenario {
                     let key = origin.xz() + IVec2::new(x, z);
                     for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
                         let pos = ChunkPos(IVec3::new(key.x, y, key.y));
-                        let data =
-                            Arc::clone(if y < 0 { &floor } else { &air });
+                        let data = Arc::clone(if y * Chunk::SIZE < GROUND {
+                            &floor
+                        } else {
+                            &air
+                        });
                         let entity = world
                             .spawn((
                                 ChunkCoord(pos),
@@ -647,7 +654,7 @@ fn wildlife_never_sends_poses_ahead_of_a_blocked_baseline() {
         player.motion.velocity = Vec3::ZERO;
         anchor.translation = player.motion.position;
     };
-    move_observer(&mut app, 65.);
+    move_observer(&mut app, GROUND as f32 + 65.);
     app.update();
     held.store(0, Ordering::Relaxed);
     for _ in 0..3 {
@@ -661,7 +668,7 @@ fn wildlife_never_sends_poses_ahead_of_a_blocked_baseline() {
                 | ControlS2C::AnimalDespawned { .. }
         ) | ClientEvent::Datagram(DatagramS2C::AnimalsSnapshot { .. })
     )));
-    move_observer(&mut app, 0.);
+    move_observer(&mut app, GROUND as f32);
     for _ in 0..65 {
         app.update();
         client.io.poll_events(&mut events);

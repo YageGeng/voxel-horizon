@@ -14,6 +14,8 @@ use voxel_player::{
 };
 use voxel_world::{ReadVoxels, VoxelReader, VoxelWorld};
 
+use common::{FEET, GROUND};
+
 /// Record only edits the standalone interaction path actually committed.
 #[derive(Default, Resource)]
 struct Confirmations(Vec<BlockCommitted>);
@@ -79,12 +81,12 @@ fn equip(app: &mut App, name: &str) {
 #[test]
 fn mining_leaves_a_drop_before_automatic_pickup() {
     let mut app = common::player_app(true);
-    standing(&mut app, Vec3::new(0.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(0.5, FEET, 0.5));
     look(&mut app, 0.0, -1.5);
     app.update();
     let previous_tick = common::inventory_ref(&app).last_changed();
     // A tap and a partial attempt must leave both the floor and the inventory intact.
-    let cell = IVec3::new(0, -1, 0);
+    let cell = IVec3::new(0, GROUND - 1, 0);
     let original = block(&mut app, cell);
     click(&mut app, MouseButton::Left);
     assert_eq!(block(&mut app, cell), original);
@@ -103,7 +105,10 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
     left(&mut app, ButtonState::Released);
     app.update();
     assert_eq!(common::inventory_ref(&app).last_changed(), previous_tick);
-    assert_eq!(block(&mut app, IVec3::new(0, -1, 0)), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(0, GROUND - 1, 0)),
+        Some(BlockId::AIR)
+    );
     let kind = app
         .world()
         .resource::<voxel_assets::Blocks>()
@@ -121,11 +126,14 @@ fn mining_leaves_a_drop_before_automatic_pickup() {
 fn placing_inside_player_is_rejected() {
     let mut app = common::player_app(true);
     equip(&mut app, "log");
-    standing(&mut app, Vec3::new(0.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(0.5, FEET, 0.5));
     look(&mut app, 0.0, -1.5);
     app.update();
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::ZERO), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(0, GROUND, 0)),
+        Some(BlockId::AIR)
+    );
     assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
     assert_eq!(gesture(&app), None, "a rejected placement does not gesture");
 }
@@ -138,8 +146,8 @@ fn gesture(app: &App) -> Option<(Gesture, Hand)> {
         .map(|(kind, hand, _)| (kind, hand))
 }
 
-/// A player at (4.5, 0, 0.5) holding `main` in the selected slot and `off` in the off hand,
-/// facing the east face of `target` at (2, 1, 0).
+/// A player at (4.5, GROUND, 0.5) holding `main` in the selected slot and `off` in the off hand,
+/// facing the east face of `target` at (2, GROUND + 1, 0).
 fn holding(main: (&str, u8), off: (&str, u8), target: &str) -> App {
     let mut app = common::player_app(true);
     let stack = |app: &App, (name, count): (&str, u8)| {
@@ -151,11 +159,11 @@ fn holding(main: (&str, u8), off: (&str, u8), target: &str) -> App {
     let target = common::id(&app, target);
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), target)
+            w.set_block(IVec3::new(2, GROUND + 1, 0), target)
         })
         .expect("system runs")
         .expect("edit applies");
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     // Yaw +90 degrees looks along -X, at the target's east face.
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
@@ -174,7 +182,7 @@ fn block_name(app: &mut App, cell: IVec3) -> String {
 fn offhand_torch_places_when_main_hand_has_a_tool() {
     let mut app = holding(("stone_pickaxe", 1), ("torch", 2), "stone");
     click(&mut app, MouseButton::Right);
-    assert_eq!(block_name(&mut app, IVec3::new(3, 1, 0)), "torch");
+    assert_eq!(block_name(&mut app, IVec3::new(3, GROUND + 1, 0)), "torch");
     let bag = common::inventory(&app);
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(1));
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1), "the pickaxe stays");
@@ -186,7 +194,7 @@ fn offhand_torch_places_when_main_hand_has_a_tool() {
 fn main_hand_block_wins_over_offhand() {
     let mut app = holding(("log", 2), ("torch", 2), "stone");
     click(&mut app, MouseButton::Right);
-    assert_eq!(block_name(&mut app, IVec3::new(3, 1, 0)), "log");
+    assert_eq!(block_name(&mut app, IVec3::new(3, GROUND + 1, 0)), "log");
     let bag = common::inventory(&app);
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1));
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
@@ -205,11 +213,14 @@ fn failed_main_placement_does_not_fall_back() {
     ]
     .into_iter()
     .collect();
-    standing(&mut app, Vec3::new(0.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(0.5, FEET, 0.5));
     look(&mut app, 0.0, -1.5);
     app.update();
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::ZERO), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(0, GROUND, 0)),
+        Some(BlockId::AIR)
+    );
     let bag = common::inventory(&app);
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
     assert_eq!(bag.stack(0).map(|s| s.count), Some(1));
@@ -220,7 +231,10 @@ fn failed_main_placement_does_not_fall_back() {
 fn chest_opens_regardless_of_hands() {
     let mut app = holding(("log", 2), ("torch", 2), "test_chest");
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(3, GROUND + 1, 0)),
+        Some(BlockId::AIR)
+    );
     let bag = common::inventory(&app);
     assert_eq!(bag.stack(0).map(|s| s.count), Some(2));
     assert_eq!(bag.stack(Inventory::OFFHAND).map(|s| s.count), Some(2));
@@ -232,7 +246,7 @@ fn chest_opens_regardless_of_hands() {
 fn slab_side_click_tracks_the_hit_half() {
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
     common::load_floor(&mut app);
-    let target = IVec3::new(2, 1, 2);
+    let target = IVec3::new(2, GROUND + 1, 2);
     let cell = target + IVec3::X;
     let stone = common::id(&app, "stone");
     app.world_mut()
@@ -240,14 +254,14 @@ fn slab_side_click_tracks_the_hit_half() {
             world.set_block(target, stone).unwrap();
         })
         .unwrap();
-    standing(&mut app, Vec3::new(5.5, 0., 2.5));
+    standing(&mut app, Vec3::new(5.5, FEET, 2.5));
     for (y, half) in [(0.76, "top"), (0.24, "bottom")] {
         equip(&mut app, "stone_slab");
         common::look_at(&mut app, target.as_vec3() + Vec3::new(1., y, 0.5));
         app.update();
         let hit = app.world().resource::<Target>().0.unwrap();
         assert_eq!(hit.face, voxel_block::Face::East);
-        assert!((hit.point.y - 1. - y).abs() < 0.001);
+        assert!((hit.point.y - target.y as f32 - y).abs() < 0.001);
         click(&mut app, MouseButton::Right);
         let id = block(&mut app, cell).expect("loaded");
         let blocks = &app.world().resource::<voxel_assets::Blocks>().0;
@@ -269,16 +283,16 @@ fn placing_log_on_east_face_sets_axis_x() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), stone)
+            w.set_block(IVec3::new(2, GROUND + 1, 0), stone)
         })
         .expect("system runs")
         .expect("edit applies");
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     // Yaw +90 degrees looks along -X, at the stone's east face.
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
     click(&mut app, MouseButton::Right);
-    let placed = block(&mut app, IVec3::new(3, 1, 0)).expect("loaded");
+    let placed = block(&mut app, IVec3::new(3, GROUND + 1, 0)).expect("loaded");
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(placed).name.to_string(), "horizon:log");
     assert_eq!(registry.property(placed, "axis"), Some("x"));
@@ -300,11 +314,11 @@ fn torches_hang_on_clicked_sides_and_stand_on_clicked_tops() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), stone)
+            w.set_block(IVec3::new(2, GROUND + 1, 0), stone)
         })
         .expect("system runs")
         .expect("edit applies");
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     // Yaw +90 degrees looks along -X, at the stone's east face.
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
@@ -312,8 +326,8 @@ fn torches_hang_on_clicked_sides_and_stand_on_clicked_tops() {
     look(&mut app, 0.0, -1.5);
     app.update();
     click(&mut app, MouseButton::Right);
-    let hung = block(&mut app, IVec3::new(3, 1, 0)).expect("loaded");
-    let stood = block(&mut app, IVec3::new(4, 0, 0)).expect("loaded");
+    let hung = block(&mut app, IVec3::new(3, GROUND + 1, 0)).expect("loaded");
+    let stood = block(&mut app, IVec3::new(4, GROUND, 0)).expect("loaded");
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(hung).name.path(), "torch");
     assert_eq!(
@@ -323,8 +337,8 @@ fn torches_hang_on_clicked_sides_and_stand_on_clicked_tops() {
     assert!(common::inventory(&app).stack(0).is_none());
 }
 
-/// Places the held kind against the east face of stone at (2,1,0) while the cell
-/// in front, (3,1,0), holds `occupant` on a stone below; returns that cell afterwards.
+/// Places the held kind against the east face of stone at (2, GROUND + 1, 0) while the cell
+/// in front, (3, GROUND + 1, 0), holds `occupant` on a stone below; returns that cell afterwards.
 fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
     let mut app = common::player_app(true);
     equip(&mut app, held);
@@ -332,19 +346,19 @@ fn place_into(occupant: &str, held: &str) -> (App, BlockId) {
     let occupant = common::id(&app, occupant);
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), stone)?;
+            w.set_block(IVec3::new(2, GROUND + 1, 0), stone)?;
             // Plants need a sturdy block below.
-            w.set_block(IVec3::new(3, 0, 0), stone)?;
-            w.set_block(IVec3::new(3, 1, 0), occupant)
+            w.set_block(IVec3::new(3, GROUND, 0), stone)?;
+            w.set_block(IVec3::new(3, GROUND + 1, 0), occupant)
         })
         .expect("system runs")
         .expect("edits apply");
-    standing(&mut app, Vec3::new(5.5, 0.0, 0.5));
-    // Leave (4,1,0) free so a direct hit on the occupant can also place against its east face.
+    standing(&mut app, Vec3::new(5.5, FEET, 0.5));
+    // Leave (4, GROUND + 1, 0) free so a direct hit on the occupant can also place against its east face.
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
     click(&mut app, MouseButton::Right);
-    let cell = block(&mut app, IVec3::new(3, 1, 0)).expect("loaded");
+    let cell = block(&mut app, IVec3::new(3, GROUND + 1, 0)).expect("loaded");
     (app, cell)
 }
 
@@ -368,8 +382,8 @@ fn only_marked_species_can_be_placed_in_a_water_cell() {
     app.init_resource::<Confirmations>()
         .add_observer(Confirmations::observe);
     common::load_floor(&mut app);
-    standing(&mut app, Vec3::new(5.5, 0., 2.5));
-    let cell = IVec3::new(3, 0, 2);
+    standing(&mut app, Vec3::new(5.5, FEET, 2.5));
+    let cell = IVec3::new(3, GROUND, 2);
     let water = app
         .world()
         .resource::<voxel_assets::Blocks>()
@@ -440,8 +454,8 @@ fn only_marked_species_can_be_placed_in_a_water_cell() {
 fn submerged_seagrass() -> (App, IVec3, BlockId, BlockId) {
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
     common::load_floor(&mut app);
-    standing(&mut app, Vec3::new(5.5, 0., 2.5));
-    let cell = IVec3::new(3, 0, 2);
+    standing(&mut app, Vec3::new(5.5, FEET, 2.5));
+    let cell = IVec3::new(3, GROUND, 2);
     let blocks = &app.world().resource::<voxel_assets::Blocks>().0;
     let water = blocks
         .state_by_name("water[level=3]")
@@ -458,7 +472,7 @@ fn submerged_seagrass() -> (App, IVec3, BlockId, BlockId) {
             terrain.plant_overlay(cell, plant).expect("submerged plant");
         })
         .expect("install underwater fixture");
-    common::look_at(&mut app, Vec3::new(3.5, 0.2, 2.5));
+    common::look_at(&mut app, Vec3::new(3.5, FEET + 0.2, 2.5));
     app.update();
     (app, cell, water, plant)
 }
@@ -476,7 +490,7 @@ fn submerged_plant_is_picked_and_mined_without_draining_its_cell() {
     let item = common::item(&app, "veloren_flora/seagrass");
     let hit = app.world().resource::<Target>().0.expect("plant in reach");
     assert_eq!(hit.cell, cell);
-    assert!(hit.point.y > 0.);
+    assert!(hit.point.y > FEET);
     click(&mut app, MouseButton::Left);
     assert_eq!(
         app.world().resource::<Confirmations>().0,
@@ -561,7 +575,7 @@ fn submerged_mining_intents_name_the_plant_and_leave_the_mirror_untouched() {
 fn placement_replaces_the_targeted_plant() {
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(65));
     common::load_floor(&mut app);
-    let cell = IVec3::new(3, 1, 0);
+    let cell = IVec3::new(3, GROUND + 1, 0);
     let behind = cell - IVec3::X;
     let stone = common::id(&app, "stone");
     app.world_mut()
@@ -571,7 +585,7 @@ fn placement_replaces_the_targeted_plant() {
         })
         .unwrap()
         .unwrap();
-    let feet = Vec3::new(5.5, 0., 0.5);
+    let feet = Vec3::new(5.5, FEET, 0.5);
     standing(&mut app, feet);
     // Aim low enough to enter even a three-voxel grass tuft through the east face.
     let aim = cell.as_vec3() + Vec3::new(0.5, 0.08, 0.5)
@@ -617,7 +631,7 @@ fn placement_replaces_the_targeted_plant() {
 fn placement_against_leaves_keeps_the_foliage() {
     let (mut app, leaves) = place_into("leaves", "log");
     assert_eq!(leaves, common::id(&app, "leaves"));
-    let adjacent = block(&mut app, IVec3::new(4, 1, 0)).unwrap();
+    let adjacent = block(&mut app, IVec3::new(4, GROUND + 1, 0)).unwrap();
     let registry = &app.world().resource::<voxel_assets::Blocks>().0;
     assert_eq!(registry.block_of(adjacent).name.path(), "log");
     assert_eq!(registry.property(adjacent, "axis"), Some("x"));
@@ -631,12 +645,12 @@ fn replacing_a_plant_inside_the_player_is_rejected() {
     let plant = common::id(&app, "tall_grass");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
-            world.set_block(IVec3::ZERO, plant)
+            world.set_block(IVec3::new(0, GROUND, 0), plant)
         })
         .unwrap()
         .unwrap();
     equip(&mut app, "stone");
-    standing(&mut app, Vec3::new(0.5, 0., 0.5));
+    standing(&mut app, Vec3::new(0.5, FEET, 0.5));
     look(&mut app, 0., -1.5);
     app.update();
     assert_eq!(
@@ -645,10 +659,10 @@ fn replacing_a_plant_inside_the_player_is_rejected() {
             .0
             .unwrap()
             .cell,
-        IVec3::ZERO
+        IVec3::new(0, GROUND, 0)
     );
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::ZERO), Some(plant));
+    assert_eq!(block(&mut app, IVec3::new(0, GROUND, 0)), Some(plant));
     assert_eq!(common::inventory(&app).stack(0).unwrap().count, 1);
 }
 
@@ -683,7 +697,7 @@ fn identical_connected_placement_keeps_the_item() {
 fn unloaded_placement_keeps_the_item() {
     let mut app = common::player_app(true);
     equip(&mut app, "log");
-    let edge = IVec3::new(voxel_chunk::Chunk::SIZE - 1, 1, 0);
+    let edge = IVec3::new(voxel_chunk::Chunk::SIZE - 1, GROUND + 1, 0);
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
@@ -691,7 +705,7 @@ fn unloaded_placement_keeps_the_item() {
         })
         .unwrap()
         .unwrap();
-    standing(&mut app, Vec3::new(edge.x as f32 + 2.5, 0., 0.5));
+    standing(&mut app, Vec3::new(edge.x as f32 + 2.5, FEET, 0.5));
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
     app.update();
     app.update();
@@ -715,15 +729,18 @@ fn empty_hand_cannot_place() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), stone)
+            w.set_block(IVec3::new(2, GROUND + 1, 0), stone)
         })
         .unwrap()
         .unwrap();
-    standing(&mut app, Vec3::new(4.5, 0., 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
     app.update();
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(3, GROUND + 1, 0)),
+        Some(BlockId::AIR)
+    );
 }
 
 /// A tool places nothing: the targeted cell stays air and the pickaxe stays in hand.
@@ -734,15 +751,18 @@ fn pickaxe_does_not_place_blocks() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut w: VoxelWorld<'_, '_>| {
-            w.set_block(IVec3::new(2, 1, 0), stone)
+            w.set_block(IVec3::new(2, GROUND + 1, 0), stone)
         })
         .unwrap()
         .unwrap();
-    standing(&mut app, Vec3::new(4.5, 0., 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.);
     app.update();
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(3, GROUND + 1, 0)),
+        Some(BlockId::AIR)
+    );
     let pick = common::item(&app, "stone_pickaxe");
     assert_eq!(
         common::inventory(&app).stack(0),
@@ -765,7 +785,7 @@ fn full_inventory_preserves_the_drop() {
         assert!(inventory.collect_one(Item::new(log, 64)));
     }
     assert!(!inventory.collect_one(Item::new(log, 64)));
-    standing(&mut app, Vec3::new(0.5, 0., 0.5));
+    standing(&mut app, Vec3::new(0.5, FEET, 0.5));
     look(&mut app, 0., -1.5);
     app.update();
     let previous_tick = common::inventory_ref(&app).last_changed();
@@ -775,7 +795,10 @@ fn full_inventory_preserves_the_drop() {
     }
     left(&mut app, ButtonState::Released);
     app.update();
-    assert_eq!(block(&mut app, IVec3::NEG_Y), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(0, GROUND - 1, 0)),
+        Some(BlockId::AIR)
+    );
     for _ in 0..64 {
         app.update();
     }
@@ -812,15 +835,18 @@ fn out_of_range_hotbar_selection_cannot_place_from_storage() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
-            world.set_block(IVec3::new(2, 1, 0), stone)
+            world.set_block(IVec3::new(2, GROUND + 1, 0), stone)
         })
         .unwrap()
         .unwrap();
-    standing(&mut app, Vec3::new(4.5, 0.0, 0.5));
+    standing(&mut app, Vec3::new(4.5, FEET, 0.5));
     look(&mut app, std::f32::consts::FRAC_PI_2, 0.0);
     app.update();
     click(&mut app, MouseButton::Right);
-    assert_eq!(block(&mut app, IVec3::new(3, 1, 0)), Some(BlockId::AIR));
+    assert_eq!(
+        block(&mut app, IVec3::new(3, GROUND + 1, 0)),
+        Some(BlockId::AIR)
+    );
     assert_eq!(common::inventory(&app).stack(9).unwrap().count, 1);
 }
 
@@ -844,10 +870,10 @@ fn partially_collected_stack_keeps_the_remainder() {
         );
     }
     inventory.slots.take_one(0);
-    standing(&mut app, Vec3::new(2.5, 0., 2.5));
+    standing(&mut app, Vec3::new(2.5, FEET, 2.5));
     let drop = voxel_world::DroppedItem::new(
         voxel_player::ItemStack::new(Item::new(block, 64), 8),
-        Vec3::new(2.5, 1., 2.5),
+        Vec3::new(2.5, FEET + 1., 2.5),
         Vec3::ZERO,
     )
     .unwrap();
@@ -900,10 +926,10 @@ fn pickup_skips_the_offhand() {
         .map(|cell| (cell, voxel_player::ItemStack::new(log, 64)))
         .chain([(Inventory::OFFHAND, voxel_player::ItemStack::new(stone, 1))])
         .collect();
-    standing(&mut app, Vec3::new(2.5, 0., 2.5));
+    standing(&mut app, Vec3::new(2.5, FEET, 2.5));
     let id = voxel_world::DroppedItem::new(
         voxel_player::ItemStack::new(stone, 1),
-        Vec3::new(2.5, 1., 2.5),
+        Vec3::new(2.5, FEET + 1., 2.5),
         Vec3::ZERO,
     )
     .unwrap()
@@ -928,8 +954,8 @@ fn distant_and_spectator_drops_wait_for_the_player() {
         .0
         .block_by_name("log")
         .unwrap();
-    standing(&mut app, Vec3::new(2., 0., 2.));
-    let distant = Vec3::new(15., 0.8, 15.);
+    standing(&mut app, Vec3::new(2., FEET, 2.));
+    let distant = Vec3::new(15., FEET + 0.8, 15.);
     let id = voxel_world::DroppedItem::new(
         voxel_player::ItemStack::new(Item::new(block, 64), 3),
         distant,
@@ -948,7 +974,7 @@ fn distant_and_spectator_drops_wait_for_the_player() {
     );
     app.world_mut()
         .insert_resource(voxel_player::CameraMode::Spectator);
-    standing(&mut app, distant.with_y(0.));
+    standing(&mut app, distant.with_y(FEET));
     assert!(common::inventory(&app).stack(0).is_none());
     app.world_mut()
         .insert_resource(voxel_player::CameraMode::Player);
@@ -966,7 +992,7 @@ fn distant_and_spectator_drops_wait_for_the_player() {
 fn mirrored_interactions_wait_for_confirmation() {
     use voxel_player::RemoteBlockAction;
     let mut app = holding(("log", 2), ("torch", 1), "stone");
-    let cell = IVec3::new(2, 1, 0);
+    let cell = IVec3::new(2, GROUND + 1, 0);
     let original = block(&mut app, cell).expect("stone");
     app.insert_resource(voxel_world::RemoteWorld);
     click(&mut app, MouseButton::Right);
@@ -1034,8 +1060,8 @@ fn plant_selection_matches_the_visible_specimen() {
                 .registry()
                 .with_property(family, "source_sprite", "Sunflower")
                 .unwrap();
-            let root = IVec3::ZERO;
-            let wall = IVec3::Z;
+            let root = IVec3::new(0, GROUND, 0);
+            let wall = root + IVec3::Z;
             world.set_block(wall, stone).unwrap();
             world.set_block(wall + IVec3::Y, stone).unwrap();
             for (plant, height, target) in [
@@ -1046,7 +1072,7 @@ fn plant_selection_matches_the_visible_specimen() {
                 world.set_block(root, plant).unwrap();
                 let view = world.view();
                 let ray = Ray {
-                    origin: Vec3::new(0.5, height, -1.),
+                    origin: Vec3::new(0.5, FEET + height, -1.),
                     dir: Vec3::Z,
                 };
                 let hit = VoxelCollider::new(&view)

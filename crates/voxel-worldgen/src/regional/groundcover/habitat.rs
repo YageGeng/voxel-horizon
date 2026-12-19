@@ -133,12 +133,13 @@ impl Habitat<'_> {
             Niche::Cotton => {
                 heat(0.4, 0.7).min(wet(0.75, 0.4))
                     * trees()
-                    * elevation(0., 500.)
+                    // Revision 14: absolute center remapped, half-width scaled by k=0.6.
+                    * elevation(44.6, 300.)
             },
             Niche::Flax => {
                 heat(-0.4, 0.7).min(wet(0.5, 0.4))
                     * trees()
-                    * elevation(600., 400.)
+                    * elevation(404.6, 240.)
             },
             Niche::Berry => heat(0.3, 0.4).min(wet(0.75, 0.5)),
             Niche::Leaf => heat(0.3, 0.4).min(wet(0.75, 0.3)),
@@ -162,7 +163,8 @@ impl Habitat<'_> {
                 let Some(sea) = sea else { return 0. };
                 // Reuse the regional channel's normalized bank instead of
                 // searching adjacent columns for the closest running water.
-                let inland = ((altitude - sea as f32) / 12.).clamp(0., 1.);
+                // Revision 14: the 12-block inland ramp scaled by k=0.6.
+                let inland = ((altitude - sea as f32) / 7.2).clamp(0., 1.);
                 let climate = match niche {
                     Niche::Bank => wet(0.75, 0.9),
                     _ => heat(0.2, 0.6).min(wet(0.75, 0.4)),

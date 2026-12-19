@@ -1,6 +1,6 @@
 # superpowers 文档状态索引
 
-> 最后更新于 2026-12-18。当前运行基线为地形修订 13、存档格式 7、联机协议 20，**需要新建世界**。[地质分区、岩层与矿脉](specs/2026-12-16-geology-and-ore-veins-design.md)已实施。[八种子统计与双端场景指纹](../../README.md#地形统计与双端回归)均采用修订 13。
+> 最后更新于 2026-12-18。当前运行基线为地形修订 14、存档格式 8、联机协议 21，**需要新建世界**。[紧凑世界高度](specs/2026-12-18-compact-world-height-design.md)已实施：世界 Y 为 0…1023，天然内容限 0…511，海平面 128。[八种子统计与双端场景指纹](../../README.md#地形统计与双端回归)均采用修订 14。
 >
 > 当前可运行行为以代码、测试和根 `README.md` / `README.en.md` 为准；本索引只说明 `docs/superpowers/` 中各文档的生命周期、取代关系和可信范围。
 
@@ -22,15 +22,16 @@
 - **服务端耗时**　每约 10 秒及正常停服时输出 `server ticks`，分别统计固定模拟步和服务端更新。任一阶段达到 8,192 个样本时在帧末提前汇总，并标出超出的样本数。字段含义见[运行说明](../../README.md#服务端耗时)。
 - **水声**：客户端按近处水流、水帘和落点播放空间环境声，复用现有流体、群系和水花数据。
 - **声音设置与材质反馈**　四项本机音量与独立静音开关。木、石、草土、雪各有脚步、落地、轻击、拆除和放置两套变体。采建成功声只跟随本人的确认结果。
-- **格式版本**　存档格式 `7`，地形修订 `13`，联机协议 `20`。格式 6 及更早或修订 12 及更早的世界均拒绝打开，原档保留。需新建世界并同步升级双端。
+- **格式版本**　存档格式 `8`，地形修订 `14`，联机协议 `21`。格式 7 及更早或修订 13 及更早的世界均拒绝打开，原档保留。需新建世界并同步升级双端。
+- **世界高度**　区块层 `[0,32)`，方块 Y 0…1023。天然地形、树木和遗址限 0…511，以上供玩家建造。海平面 128，雪线 299，山顶约 390。地上起伏按 0.6、地下深度按 0.5 换算，见 `specs/2026-12-18-compact-world-height-design.md`。
 - **地质与存档**　九种分层岩石、22 种矿物、十种金属矿粒和九种散石。散石反映当地覆盖层下的第一种原石。矿粒和矿脉可独立采收，正常读档不会补回已采走的方块。优先恢复内存编辑，其次读取磁盘编辑，读取失败重试，仅未编辑切片按种子生成。检查点的区域和切片须与已登记的编辑和本批写入完全一致。清单路径不得重复，目录和文件不得经符号链接访问。根目录同步成功后才可清理旧代，失败时保留两代并报告保存失败。冷启动按 `checkpoint.json` 的 `regions` 核对本代全部区域路径、字节数和 BLAKE3 校验值。冷启动和取得写锁后，清单都须指向本代写入的每份玩家记录，未重写的玩家可继承旧代记录。缺失或损坏时拒绝打开并指出代次和文件。退出保存失败时的回退范围和整代恢复方法见[数据位置](../../README.md#数据位置)。
 - **野生动物**　帆背草羚、卷尾榛狸和青冠苇鹭会觅食、闲逛和避人。主手展示合适食物引领，右键消耗一份。可靠基线含剩余冷却，同代检查点保留已互动个体、普通动物的活动身份和休眠次序。
 - **可拆遗址**　默认包有林地屋基、断桥头、瞭望塔、长屋、围场、枯井、石拱门、环形列石、石阶挡墙和孤烟囱十种布局。桥头只在合格河岸出现，挡墙沿坡而建。使用普通建材和已有植被，没有容器、额外战利品或自动补齐。手工拆建随区块编辑保存。
 - **游戏界面**　右下显示本人的拾取数量。右上显示本次连接探索的近景地表、本人位置与朝向，并按物种标出当前已同步的附近动物，不设路标。
 - **内容规模**　24 种群系、17 种树、98 条配方。新世界从木器起步，工具进度暂时止于石器。天然矿脉不提供旧煤和粗铁，燃料表不变，用木料点炉烧木炭。
-- **多人**：QUIC 权威服 + 进程内集成服，协议 20，动物生命周期与喂食结果走可靠通道，姿态按兴趣发送。私有拾取回执只发给拾取者。旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
+- **多人**：QUIC 权威服 + 进程内集成服，协议 21，动物生命周期与喂食结果走可靠通道，姿态按兴趣发送。私有拾取回执只发给拾取者。旧的 64 Hz / 20 Hz 时钟和敲石会话已经废弃。
 - **玩法移除**　旧版打制、燧石、枯枝和副手打制交互均已移除，通用副手栏保留。新石子和矿粒没有打制、合成、烧炼或燃料用途。
-- **架构总纲**　`specs/2026-12-13-infinite-landscape-design.md`，树材、采收见 `specs/2026-12-15-harvested-block-appearance-design.md`，拾取见 `specs/2026-12-15-pickup-receipts-design.md`，联机协议与动物保存见 `specs/2026-12-15-interactive-wildlife-design.md`，自然遗址见 `specs/2026-12-15-dismantlable-ruins-design.md`，纹理分页、岩层、矿脉、地表线索、地形修订和编辑保护见 `specs/2026-12-16-geology-and-ore-veins-design.md`。
+- **架构总纲**　`specs/2026-12-13-infinite-landscape-design.md`，树材、采收见 `specs/2026-12-15-harvested-block-appearance-design.md`，拾取见 `specs/2026-12-15-pickup-receipts-design.md`，联机协议与动物保存见 `specs/2026-12-15-interactive-wildlife-design.md`，自然遗址见 `specs/2026-12-15-dismantlable-ruins-design.md`，纹理分页、岩层、矿脉、地表线索、地形修订和编辑保护见 `specs/2026-12-16-geology-and-ore-veins-design.md`，世界高度与各高度数值见 `specs/2026-12-18-compact-world-height-design.md`。
 
 ## 主要取代链
 
@@ -106,7 +107,7 @@
 | `specs/2026-12-11-multiplayer-master-design.md` | 部分现行 | 多人架构和存档布局仍有效，旧时钟与敲石已于 12-13 取代。权威放置和覆盖增量见 `specs/2026-12-15-harvested-block-appearance-design.md`。协议 19 和私有入包事件见 `specs/2026-12-15-pickup-receipts-design.md`。握手摘要的地形修订校验见 `specs/2026-12-15-dismantlable-ruins-design.md`。协议 20 见 `specs/2026-12-15-interactive-wildlife-design.md`，存档格式 7 见 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 9 节。 |
 | `specs/2026-12-11-ysm-community-compat-design.md` | 现行 | YSM 社区模型兼容。 |
 | `specs/2026-12-11-ysm-controllers-design.md` | 部分现行 | 控制器与声音事件顺序保留。脚步、落地在播放层与默认音效去重，见 `specs/2026-12-15-material-sounds-design.md`。模型声音属子项目 6。 |
-| `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干与树材采收见 `specs/2026-12-15-harvested-block-appearance-design.md`。近景镜像的展示范围见 `specs/2026-12-15-explored-minimap-design.md`。当时的地形修订 12、采样外沿和整址净空见 `specs/2026-12-15-dismantlable-ruins-design.md`。修订 13 已替换单一地下原石、河床与海滩用材和洞底矿簇，新增散石并改变铁器进度，见 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 1、3–7 节。 |
+| `specs/2026-12-13-infinite-landscape-design.md` | 部分现行 | 区域地形、天气、光照和树木生成仍有效。天然树干与树材采收见 `specs/2026-12-15-harvested-block-appearance-design.md`。近景镜像的展示范围见 `specs/2026-12-15-explored-minimap-design.md`。当时的地形修订 12、采样外沿和整址净空见 `specs/2026-12-15-dismantlable-ruins-design.md`。修订 13 已替换单一地下原石、河床与海滩用材和洞底矿簇，新增散石并改变铁器进度，见 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 1、3–7 节。世界高度、海平面与起伏尺度由 `specs/2026-12-18-compact-world-height-design.md` 取代。 |
 | `specs/2026-12-14-distant-weather-design.md` | 部分现行 | 11×11 天气窗口实际使用协议 17，地标已占用 16。协议 18 新增的水下覆盖写入见 `specs/2026-12-15-harvested-block-appearance-design.md`。 |
 | `specs/2026-12-14-sharper-horizon-design.md` | 部分现行 | 远景与玩家地标差分仍有效。当时的地形修订 12 与天然遗址排除规则见 `specs/2026-12-15-dismantlable-ruins-design.md`。修订 13 的裸岩分层、砂砾和矿石母岩见 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 8.2 节。地表取色与交接见 `specs/2026-12-16-horizon-handover-design.md`。 |
 | `specs/2026-12-14-tree-hangings-design.md` | 部分现行 | 挂饰选择与承托不变。当时的地形修订 12 和遗址避让范围见 `specs/2026-12-15-dismantlable-ruins-design.md`。 |
@@ -119,8 +120,9 @@
 | `specs/2026-12-15-pickup-receipts-design.md` | 部分现行 | 协议 19 的私有拾取回执和合并显示不变。地形修订与握手摘要由 `specs/2026-12-15-dismantlable-ruins-design.md` 更新。协议 20 见 `specs/2026-12-15-interactive-wildlife-design.md`，存档格式 7 见 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 9 节。 |
 | `specs/2026-12-15-volume-settings-design.md` | 现行 | 本机声音子页、四项线性音量、静音与实时混音。偏好独立于协议、存档与地形版本。 |
 | `specs/2026-12-15-water-audio-design.md` | 现行 | 溪流、河道、水帘和瀑布落点的客户端空间环境声。 |
-| `specs/2026-12-16-geology-and-ore-veins-design.md` | 部分现行 | 已实施。地形修订 13，存档格式 7，联机协议 20。第 9 节规定检查点区域清单与冷启动校验。纹理分页、岩层、矿脉、地表线索、采收、存档与握手以此为准。第 10 节给出八种子统计、双端回归、性能和实机验收方法。仅第 2、8.2 节的远景代表色用法由 `specs/2026-12-16-horizon-handover-design.md` 取代。 |
-| `specs/2026-12-16-horizon-handover-design.md` | 现行 | 地表跨页取色、动画周期均色和暗岩色斑。近景与地标按同一射线与原方块面裁切，灯窗扩张不改交接面，边界内渐变台阶光照。跨批次只扫描共有平面，跨原点对齐分割点并保留真实深度。地标按源网格内容认证，显隐复用批内结果，原地编辑当帧生效。地标更新后，覆盖与分边不变的树冠可继续使用原绘制网格。停用视图释放单采样运动绑定。 |
+| `specs/2026-12-16-geology-and-ore-veins-design.md` | 部分现行 | 已实施。地形修订 13，存档格式 7，联机协议 20。第 9 节规定检查点区域清单与冷启动校验。纹理分页、岩层、矿脉、地表线索、采收、存档与握手以此为准。第 10 节给出八种子统计、双端回归、性能和实机验收方法。仅第 2、8.2 节的远景代表色用法由 `specs/2026-12-16-horizon-handover-design.md` 取代。世界 Y 范围、海平面、第 3.1 节海拔门槛、第 3.2–3.3 节层厚、第 4 节矿窗与深度带、第 6.1 节线索深度由 `specs/2026-12-18-compact-world-height-design.md` 取代。 |
+| `specs/2026-12-16-horizon-handover-design.md` | 现行 | 地表跨页取色、动画周期均色和暗岩色斑。近景与地标按同一射线与原方块面裁切，灯窗扩张不改交接面，边界内渐变台阶光照。跨批次只扫描共有平面，跨原点对齐分割点并保留真实深度。地标按源网格内容认证，显隐复用批内结果，原地编辑当帧生效。地标更新后，覆盖与分边不变的树冠可继续使用原绘制网格。停用视图释放单采样运动绑定。验收坐标已按修订 14 更新。 |
+| `specs/2026-12-18-compact-world-height-design.md` | 现行 | 已实施。世界 Y 收为 0…1023，天然内容限 0…511，海平面 128，山顶约 390。地上按 k=0.6、地下按 u=0.5 重调起伏、群系、洞穴、层厚与 30 个矿窗。实施后为地形修订 14、存档格式 8、联机协议 21，并取代 `specs/2026-12-16-geology-and-ore-veins-design.md` 与 `specs/2026-12-13-infinite-landscape-design.md` 中的高度相关数值。 |
 | `specs/2026-12-18-live-camera-format-design.md` | 现行 | 异步准备 MSAA、HDR 与 TAA 管线，保持场景实时更新，按相机切换并回收临时视图。 |
 
 ## 实施计划（plans）
@@ -163,6 +165,7 @@
 | `plans/2026-12-11-ysm-community-compat.md` | 历史 | 已完成。 |
 | `plans/2026-12-11-ysm-controllers.md` | 历史 | 已完成（含 1 个未勾选项）；子项目编号说明见 spec。 |
 | `plans/2026-12-16-geology-and-ore-veins.md` | 历史 | 已完成。计划中的修订 12（`6d395cd9`）是当时的基线，交付为修订 13。任务 9 的存档格式 6 已由 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 9 节的格式 7 区域清单取代。任务 4 的硫磺初值和任务 10 的深硫磺补样要求已由 `specs/2026-12-16-geology-and-ore-veins-design.md` 第 3.2、4.3、10.2 节的喷出岩普通窗（中心地面下 20–60 格）取代。 |
+| `plans/2026-12-18-compact-world-height.md` | 历史 | 已完成。实施 `specs/2026-12-18-compact-world-height-design.md`：修订 13 对照采样、世界边界、地上与地下重调、版本号与基线、性能与实机验收，共六个任务。 |
 
 ## 维护规则
 

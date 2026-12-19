@@ -227,7 +227,9 @@ mod tests {
         .unwrap();
         let mut config: WorldgenConfig =
             serde_json::from_str(&rules.worldgen.0).unwrap();
-        config.height_spline = vec![[0., 135.]];
+        // Hold the flat surface at Y=274 so depth 174 still centers every body on Y=100.
+        config.height_spline =
+            vec![[0., (274 - config.sea_level.unwrap()) as f32]];
         config.detail_frequency = 0.;
         config.mountain_frequency = 0.;
         config.cave_threshold = 0.;
@@ -256,7 +258,8 @@ mod tests {
             };
             let mut vein = replay.place(origin, ids.ores[i], draw).unwrap();
             // Sample the geometry in isolation, even for shallow discs forced down to Y=100.
-            vein.window = -128..=3583;
+            vein.window = ChunkPos::MIN_Y * Chunk::SIZE
+                ..=ChunkPos::MAX_Y * Chunk::SIZE - 1;
             vein.density = 1.;
             vein
         };
@@ -289,7 +292,8 @@ mod tests {
         thin.reach = 7;
         for sign in [-1, 1] {
             let end = p - I64Vec2::Y * (6 * i64::from(sign));
-            let y = 100 + 56 * sign;
+            // The shipped pipe window has a 42-block half-height (TERRAIN_REVISION 14).
+            let y = 100 + 42 * sign;
             assert!(pipe.hits(end, y, 0));
             assert!(!pipe.hits(end, y + sign, 0));
             assert!(!pipe.hits(p, y, 0));

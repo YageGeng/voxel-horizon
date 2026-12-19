@@ -272,6 +272,9 @@ impl Ground<'_> {
         // A cut one block below the floor keeps the entire world above it, even at minimum Y.
         const LOW: i32 = ChunkPos::MIN_Y * Chunk::SIZE - 1;
         const HIGH: i32 = ChunkPos::MAX_Y * Chunk::SIZE - 1;
+        // horizon.wesl subtracts this bias as a literal 1.0; keep both in step.
+        const _: () =
+            assert!(LOW == -1, "update the rock bias in horizon.wesl");
         const _: () = assert!(Rock::ALL.len() <= 16);
         let mut data = Vec::with_capacity(self.tile.points.len() * 8);
         for point in &self.tile.points {
@@ -668,13 +671,14 @@ mod tests {
         assert_eq!(Rock::Limestone.srgb(), [189, 182, 156]);
         assert_eq!(Rock::Basalt.srgb(), [70, 72, 77]);
         // Untinted cube faces are white multipliers. Rock and gravel need actual sRGB samples.
+        // Both cuts lie inside the world, which starts at y = 0, so neither clamps.
         let rock = DistantRock {
-            cuts: [21, -17],
+            cuts: [149, 111],
             rocks: [Rock::Limestone, Rock::Basalt, Rock::Andesite],
         };
         let point = |name, rock| {
             DistantPoint::builder()
-                .height(32)
+                .height(160)
                 .biome(Biome::Plains)
                 .state(blocks.state_by_name(name).unwrap())
                 .rock(rock)
@@ -725,8 +729,10 @@ mod tests {
         let data = grid.rock_data();
         assert_eq!(data.len(), 32);
         // Top, middle and bottom indices are the three nibbles of 0x870.
+        // Cuts are biased one block below the floor: 149 + 1 and 111 + 1.
         assert_eq!(&data[..8], &[150, 0, 112, 0, 0x70, 8, 1, 0]);
-        assert_eq!(&data[8..16], &[128, 14, 0, 0, 0x70, 8, 1, 0]);
+        // Out-of-range cuts clamp to the ceiling (1023 + 1 = 0x400) and the floor bias.
+        assert_eq!(&data[8..16], &[0, 4, 0, 0, 0x70, 8, 1, 0]);
         assert_eq!(&data[16..], &[0; 16]);
 
         let key = IVec2::new(-3, -19);

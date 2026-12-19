@@ -196,7 +196,8 @@ fn indicator_sampling_rates() {
     let (rules, mut config) = pack();
     let blocks = rules.blocks.0.as_ref();
     config.seed = 61_272;
-    config.height_spline = vec![[0., 20.]];
+    // Keep the flat ground at 159, so the ore plane stays at Y=143.
+    config.height_spline = vec![[0., 159. - config.sea_level.unwrap() as f32]];
     config.continent_frequency = 0.;
     config.mountain_frequency = 0.;
     config.detail_frequency = 0.;
@@ -319,19 +320,20 @@ fn natural_pebbles_match_the_first_unmined_rock() {
     config.ores.clear();
     let unmined = TerrainGenerator::new(config, blocks).unwrap();
     for (x, z, raw_y, rock) in [
-        (176, 0, 177, "shale"),
-        (207, 9, 186, "limestone"),
-        (-140, -512, 114, "marble"),
-        (-157, -11, 157, "sandstone"),
-        (733, -512, 221, "gneiss"),
-        (991, -511, 306, "basalt"),
-        (-402, 642, 383, "andesite"),
+        // TERRAIN_REVISION 14 sites on the shipped seed.
+        (-996, -1021, 137, "shale"),
+        (-660, -1016, 132, "limestone"),
+        (348, -903, 136, "marble"),
+        (-148, 21, 134, "sandstone"),
+        (968, -903, 170, "gneiss"),
+        (1013, -663, 209, "basalt"),
+        (-683, -4, 179, "andesite"),
         // The first two sites have 48 layers of terracotta. The last two
         // are grass-covered valleys below the shale and marble interfaces.
-        (-727, -993, 105, "slate"),
-        (-97, -512, 115, "granite"),
-        (-906, 633, 252, "slate"),
-        (4416, 1413, 206, "granite"),
+        (-858, -1023, 100, "slate"),
+        (-113, -664, 93, "granite"),
+        (1464, -1356, 134, "slate"),
+        (1239, 80, 174, "granite"),
     ] {
         let surface = terrain.surface_at(x, z);
         assert!(surface.water.is_none());
@@ -393,6 +395,8 @@ fn malachite_landings(
     config.tree_chance = 0.;
     config.blocks.flora = None;
     config.cave_threshold = 0.;
+    // Only ore within the configured clue depth may mark its column.
+    let reach = config.geology.as_ref().expect("geology").indicators.depth;
     let terrain =
         TerrainGenerator::new(config, blocks).expect("landing fixture");
     let ore = blocks
@@ -414,7 +418,7 @@ fn malachite_landings(
                 let y = surface.ground;
                 // Exclude the top itself so a cover bound to ore cannot qualify its own column.
                 if surface.water.is_some()
-                    || !(1..=32).any(|d| read(x, y - d, z) == ore)
+                    || !(1..=reach).any(|d| read(x, y - d, z) == ore)
                 {
                     continue;
                 }
@@ -435,20 +439,20 @@ fn nugget_landing_on_bare_red_rock_without_strata() {
     config.blocks.strata.clear();
     let counts = malachite_landings(config, &rules.blocks.0);
     let nugget = "ground_malachite_nugget";
-    assert_eq!(counts.get(&("veloren_grass", nugget)), Some(&1409));
-    assert_eq!(counts.get(&("limestone_raw", nugget)), Some(&956));
+    assert_eq!(counts.get(&("veloren_grass", nugget)), Some(&1371));
+    assert_eq!(counts.get(&("limestone_raw", nugget)), Some(&949));
 }
 
 /// A thin terracotta band keeps the same ore in range but permits only pebbles.
 #[test]
 fn nugget_landing_keeps_terracotta_for_pebbles_only() {
     let (rules, mut config) = dense_malachite();
-    // The full 48-block stack would bury every host below the 32-block clue range.
+    // The full 48-block stack would bury every host below the 16-block clue range.
     config.blocks.strata.truncate(1);
     let counts = malachite_landings(config, &rules.blocks.0);
     assert_eq!(
         counts.get(&("red_terracotta", "loose_limestone")),
-        Some(&956)
+        Some(&949)
     );
     assert!(
         !counts.contains_key(&("red_terracotta", "ground_malachite_nugget"))
@@ -464,7 +468,7 @@ fn nugget_landing_rejects_ore_bound_as_grass() {
     for ore in ["ore_malachite", "ore_diamond", "coal_ore", "iron_ore"] {
         config.blocks.grass = format!("horizon:{ore}").parse().unwrap();
         let counts = malachite_landings(config.clone(), &rules.blocks.0);
-        assert_eq!(counts.get(&(ore, "air")), Some(&1409), "{ore}");
+        assert_eq!(counts.get(&(ore, "air")), Some(&1371), "{ore}");
         assert!(!counts.contains_key(&(ore, "ground_malachite_nugget")));
     }
 }

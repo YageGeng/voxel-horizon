@@ -46,7 +46,8 @@ pub struct WorldgenConfig {
     pub height_spline: Vec<[f32; 2]>,
     /// Surface height from which the top block is snow.
     pub snow_line: i32,
-    /// Highest water block in an exposed column. Omission keeps the terrain dry.
+    /// Highest water block in an exposed column. Omission keeps the terrain dry
+    /// and measures relative heights from `WorldgenConfig::DRY_DATUM` instead.
     #[builder(default, setter(strip_option))]
     pub sea_level: Option<i32>,
     /// Number of soil blocks under the surface block.
@@ -281,6 +282,16 @@ pub enum RuinKind {
 }
 
 impl WorldgenConfig {
+    /// Height datum of a dry pack: 128 blocks above the world floor, the same
+    /// clearance revision 13 gave a dry pack's zero datum above its floor at -128.
+    pub const DRY_DATUM: i32 = 128;
+
+    /// Absolute height that relative terrain, caves, strata and mountain windows
+    /// are measured from: the sea level, or the dry datum when the pack has no sea.
+    pub fn datum(&self) -> i32 {
+        self.sea_level.unwrap_or(Self::DRY_DATUM)
+    }
+
     /// Buffer one mineral at a time so sibling maps still see every original JSON key.
     fn deserialize_ores<'de, D: Deserializer<'de>>(
         d: D,
@@ -677,11 +688,12 @@ impl OreWindow {
         {
             return Err("hosts must be nonempty and distinct");
         }
+        // Revision 14 halves the depth bands: deep windows start below 60 blocks.
         if self.min_depth < 0
-            || (self.key == WindowKey::Deep && self.min_depth < 121)
+            || (self.key == WindowKey::Deep && self.min_depth < 61)
         {
             return Err(
-                "min_depth must be nonnegative and at least 121 for deep windows",
+                "min_depth must be nonnegative and at least 61 for deep windows",
             );
         }
         let height = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) * Chunk::SIZE;

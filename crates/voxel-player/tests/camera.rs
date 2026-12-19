@@ -171,7 +171,7 @@ fn lens_offset(app: &mut App) -> Vec3 {
 fn rear_lens_stops_at_loaded_boundary_without_moving_body() {
     use voxel_player::{PhysicsPos, PlayerCamera};
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(2.5, 0., 30.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 30.5));
     app.update();
     let collider = |app: &mut App| {
         let w = app.world_mut();
@@ -195,11 +195,11 @@ fn rear_lens_stops_at_loaded_boundary_without_moving_body() {
 #[test]
 fn rear_lens_recovers_without_popping() {
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(2.5, 0., 30.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 30.5));
     key(&mut app, KeyCode::F5, Key::F5);
     let clipped = lens_offset(&mut app).z;
     assert!((1.2..1.5).contains(&clipped), "{clipped}");
-    common::place_player(&mut app, Vec3::new(2.5, 0., 8.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 8.5));
     app.update();
     let released = lens_offset(&mut app).z;
     assert!(released > clipped && released < 4.5, "{released}");
@@ -214,7 +214,7 @@ fn rear_lens_recovers_without_popping() {
 fn spectator_chords_and_first_person_reentry_restore_the_selected_lens() {
     use voxel_player::{PlayerCamera, PlayerView};
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(4.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 4.5));
     let f4 = (KeyCode::F4, Key::F4);
     let f5 = (KeyCode::F5, Key::F5);
     key(&mut app, KeyCode::F5, Key::F5);
@@ -241,7 +241,7 @@ fn spectator_chords_and_first_person_reentry_restore_the_selected_lens() {
 fn idle_feet_and_camera_keep_their_change_ticks() {
     use voxel_player::PlayerCamera;
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(4.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 4.5));
     key(&mut app, KeyCode::F5, Key::F5);
     let w = app.world_mut();
     let feet = w
@@ -275,7 +275,7 @@ fn idle_rear_lens_rechecks_edited_blocks_and_projection() {
     use voxel_world::VoxelWorld;
 
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(8.5, 0., 8.5));
+    common::place_player(&mut app, Vec3::new(8.5, common::FEET, 8.5));
     key(&mut app, KeyCode::F5, Key::F5);
     for _ in 0..4 {
         app.update();
@@ -284,7 +284,7 @@ fn idle_rear_lens_rechecks_edited_blocks_and_projection() {
     let wall = |app: &mut App, id| {
         app.world_mut()
             .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
-                world.set_block(IVec3::new(8, 1, 10), id)
+                world.set_block(IVec3::new(8, common::GROUND + 1, 10), id)
             })
             .unwrap()
             .unwrap();
@@ -322,7 +322,7 @@ fn front_view_faces_the_player() {
     use voxel_player::{PlayerCamera, PlayerView};
 
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(4.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 4.5));
     *app.world_mut().resource_mut::<PlayerView>() = PlayerView::Front;
     app.update();
     let world = app.world_mut();

@@ -64,10 +64,11 @@ impl GeologyConfig {
 
     /// Classify the uneroded field in priority order. Its altitude is already relative to sea.
     fn sequence(&self, field: Geology) -> ([Rock; 3], bool) {
-        if field.uplift >= 0.55 && field.altitude >= 90. {
+        // Revision 14: relative altitude thresholds scaled by k=0.6 (90 -> 54, 8 -> 4.8).
+        if field.uplift >= 0.55 && field.altitude >= 54. {
             let [hard, soft] = self.mountain;
             (if field.hardness >= 0.50 { hard } else { soft }, false)
-        } else if field.hardness >= 0.72 && field.altitude >= 8. {
+        } else if field.hardness >= 0.72 && field.altitude >= 4.8 {
             let [dry, wet] = self.craton;
             (if field.rain < 1. { dry } else { wet }, false)
         } else {
@@ -163,7 +164,7 @@ impl Stratigraphy<'_> {
     /// Read the broad eroded reference plane without consulting surface water or neighboring tiles.
     pub(super) fn smooth(&self, p: I64Vec2) -> i32 {
         let (nodes, phase) = self.region.basin.stencil(p);
-        let sea = self.config.sea_level.unwrap_or(0);
+        let sea = self.config.datum();
         (Self::filtered(&nodes, phase) + sea as f32).floor() as i32
     }
 
@@ -204,14 +205,14 @@ mod tests {
         let config = settings();
         let geology = config.geology.as_ref().unwrap();
         for (uplift, altitude, hardness, rain, rocks, basin) in [
-            (0.55, 90., 0.50, 1., [Basalt, Gneiss, Granite], false),
-            (0.65, 100., 0.72, 1.1, [Basalt, Gneiss, Granite], false),
-            (0.55, 90., 0.49, 0.8, [Andesite, Slate, Granite], false),
-            (0.55, 89., 0.72, 0.99, [Gneiss, Granite, Granite], false),
-            (0.54, 90., 0.72, 1., [Marble, Granite, Granite], false),
-            (0.1, 8., 0.72, 1., [Marble, Granite, Granite], false),
-            (0.1, 7., 0.72, 0.83, [Sandstone, Gneiss, Granite], true),
-            (0.1, 8., 0.71, 1.10, [Shale, Slate, Granite], true),
+            (0.55, 54., 0.50, 1., [Basalt, Gneiss, Granite], false),
+            (0.65, 60., 0.72, 1.1, [Basalt, Gneiss, Granite], false),
+            (0.55, 54., 0.49, 0.8, [Andesite, Slate, Granite], false),
+            (0.55, 53., 0.72, 0.99, [Gneiss, Granite, Granite], false),
+            (0.54, 54., 0.72, 1., [Marble, Granite, Granite], false),
+            (0.1, 4.8, 0.72, 1., [Marble, Granite, Granite], false),
+            (0.1, 4.7, 0.72, 0.83, [Sandstone, Gneiss, Granite], true),
+            (0.1, 4.8, 0.71, 1.10, [Shale, Slate, Granite], true),
             (0.1, 0., 0.8, 0.84, [Limestone, Marble, Granite], true),
         ] {
             let field = Geology::builder()
@@ -336,10 +337,16 @@ mod tests {
         let p = I64Vec2::ZERO;
         // All gradient fields vanish at the origin. 0.7 * 5 and 0.5 * 1 round up.
         let layers = Stratigraphy::from((&config, &region)).layers(p).unwrap();
-        assert_eq!(layers.smooth, 137);
-        assert_eq!(layers.cuts, [113, 72]);
+        // The smoothed surface sits floor(-1.5) = 2 blocks below the shipped sea datum.
+        let smooth = config.sea_level.unwrap() - 2;
+        assert_eq!(layers.smooth, smooth);
+        assert_eq!(layers.cuts, [smooth - 24, smooth - 24 - 41]);
         assert_eq!(layers.rocks, [Limestone, Marble, Granite]);
         config.sea_level = None;
-        assert_eq!(Stratigraphy::from((&config, &region)).smooth(p), -2);
+        // A dry pack measures the same surface from the dry datum.
+        assert_eq!(
+            Stratigraphy::from((&config, &region)).smooth(p),
+            WorldgenConfig::DRY_DATUM - 2
+        );
     }
 }

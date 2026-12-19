@@ -25,10 +25,11 @@ impl PartialOrd for ChunkPos {
 }
 
 impl ChunkPos {
-    /// Lowest chunk y that holds terrain (block y -128).
-    pub const MIN_Y: i32 = -4;
-    /// Leave room for the upstream mountain range without rescaling elevations.
-    pub const MAX_Y: i32 = 112;
+    /// Lowest chunk y that holds terrain (block y 0).
+    pub const MIN_Y: i32 = 0;
+    /// Exclusive top chunk y (block y 1024). Natural terrain stays below 512;
+    /// the remaining layers are reserved for player construction.
+    pub const MAX_Y: i32 = 32;
 
     /// Map an in-world layer to its bit in the streaming and occupancy masks.
     #[must_use]
@@ -242,8 +243,17 @@ mod tests {
         // Exercise the upper bound after opening the mountain layers.
         assert!(!ChunkPos(IVec3::new(0, ChunkPos::MAX_Y, 0)).in_world());
         assert!(ChunkPos(IVec3::new(0, ChunkPos::MAX_Y - 1, 0)).in_world());
-        assert!(ChunkPos(IVec3::new(0, -4, 0)).in_world());
-        assert!(!ChunkPos(IVec3::new(0, -5, 0)).in_world());
+        assert!(ChunkPos(IVec3::new(0, 0, 0)).in_world());
+        assert!(!ChunkPos(IVec3::new(0, -1, 0)).in_world());
+    }
+
+    /// Revision 14 worlds span block Y 0..=1023 in 32 chunk layers.
+    #[test]
+    fn world_spans_zero_to_1023() {
+        assert!(ChunkPos::from_world(IVec3::new(0, 1023, 0)).0.in_world());
+        assert!(!ChunkPos::from_world(IVec3::new(0, 1024, 0)).0.in_world());
+        assert!(!ChunkPos::from_world(IVec3::new(0, -1, 0)).0.in_world());
+        assert_eq!(ChunkPos(IVec3::new(0, 31, 0)).layer_bit(), 1u128 << 31);
     }
 
     /// Only horizontal chunks whose block coordinates fit in i32 are in the world.

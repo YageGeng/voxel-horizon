@@ -13,8 +13,9 @@ use voxel_worldgen::{
 fn ore_config_retires_clusters() {
     let (rules, mut config) = pack();
     let blocks = &rules.blocks.0;
-    // Flat ground at 163 and zero-frequency cave noise give three exact tunnels.
-    config.height_spline = vec![[-1., 24.], [1., 24.]];
+    // Flat ground at 188 and zero-frequency cave noise give three exact
+    // tunnels. This height lifts the two upper tunnels across slice seams.
+    config.height_spline = vec![[-1., 60.], [1., 60.]];
     config.continent_frequency = 0.;
     config.mountain_frequency = 0.;
     config.detail_frequency = 0.;
@@ -24,7 +25,7 @@ fn ore_config_retires_clusters() {
     let mut old_clusters = 0;
     let mut old_rock = 0;
     let mut mushrooms = Vec::new();
-    for layer in -2..=5 {
+    for layer in ChunkPos::MIN_Y..=5 {
         let pos = ChunkPos(IVec3::Y * layer);
         let chunk = g.generate(pos);
         for i in 0..Chunk::VOLUME {
@@ -41,8 +42,8 @@ fn ore_config_retires_clusters() {
             if mushroom {
                 mushrooms.push(p);
             }
-            // Check both solid boundaries and every open cell across the slice at -32.
-            for (floor, roof) in [(-34, -8), (41, 61), (101, 115)] {
+            // Check both solid boundaries and every open cell across the slices at 96 and 128.
+            for (floor, roof) in [(40, 60), (81, 97), (122, 132)] {
                 if p.y == floor || p.y == roof {
                     assert!(blocks.state(id).solid, "{p}");
                 } else if floor < p.y && p.y < roof {
@@ -55,9 +56,9 @@ fn ore_config_retires_clusters() {
         }
     }
     assert_eq!((old_clusters, old_rock), (0, 0));
-    // Check independent site % 100 == 3 examples on positive and negative floors.
-    assert_eq!(mushrooms.len(), 26);
-    for p in [[0, -33, 4], [0, 42, 1], [4, 102, 2]] {
+    // Check independent site % 100 == 3 examples on all three floors.
+    assert_eq!(mushrooms.len(), 24);
+    for p in [[0, 41, 11], [16, 82, 8], [2, 123, 2]] {
         assert!(mushrooms.contains(&IVec3::from_array(p)), "{p:?}");
     }
 }
@@ -106,81 +107,83 @@ fn ore_config_defaults() {
     );
     type Mineral = (u32, &'static str, u8, &'static [Window]);
     #[rustfmt::skip]
+    // Revision 14 defaults: depths halved, cluster and pipe half-heights x0.75,
+    // rarities refit so each mineral's yield matches revision 13.
     const CATALOG: &[Mineral] = &[
         (1301, "native_copper", 1, &[
-            (Normal, VOLCANIC, (0, 40), Cluster, (14, 10), 25, 32),
-            (Mountain, VOLCANIC, (0, 72), Cluster, (14, 10), 25, 18),
+            (Normal, VOLCANIC, (0, 20), Cluster, (14, 8), 25, 24),
+            (Mountain, VOLCANIC, (0, 36), Cluster, (14, 8), 25, 15),
         ]),
         (1302, "malachite", 2, &[
-            (Normal, &[Limestone, Marble], (0, 80), Cluster, (14, 12), 35, 48),
+            (Normal, &[Limestone, Marble], (0, 40), Cluster, (14, 9), 35, 35),
         ]),
         (1303, "cassiterite", 2, &[
-            (Mountain, &[Granite], (0, 176), Cluster, (9, 8), 40, 40),
+            (Mountain, &[Granite], (0, 88), Cluster, (9, 6), 40, 25),
         ]),
         (1304, "bismuthinite", 2, &[
-            (Normal, SEDIMENT, (0, 40), Cluster, (12, 10), 30, 56),
-            (Deep, &[Granite], (121, 232), Cluster, (14, 14), 50, 64),
+            (Normal, SEDIMENT, (0, 20), Cluster, (12, 8), 30, 43),
+            (Deep, &[Granite], (61, 116), Cluster, (14, 11), 50, 48),
         ]),
         (1305, "sphalerite", 2, &[
-            (Normal, VOLCANIC, (0, 40), Cluster, (12, 10), 30, 48),
-            (Deep, &[Granite], (121, 232), Cluster, (14, 14), 50, 64),
+            (Normal, VOLCANIC, (0, 20), Cluster, (12, 8), 30, 37),
+            (Deep, &[Granite], (61, 116), Cluster, (14, 11), 50, 48),
         ]),
         (1306, "native_gold", 3, &[
-            (Normal, &[Granite, Basalt, Andesite], (40, 224), Cluster, (9, 8), 25, 128),
+            (Normal, &[Granite, Basalt, Andesite], (20, 112), Cluster, (9, 6), 25, 92),
         ]),
         (1307, "native_silver", 3, &[
-            (Mountain, &[Granite, Gneiss], (0, 120), Cluster, (8, 7), 20, 112),
-            (Deep, &[Granite, Gneiss], (121, 240), Cluster, (9, 9), 36, 144),
+            (Mountain, &[Granite, Gneiss], (0, 60), Cluster, (8, 5), 20, 94),
+            (Deep, &[Granite, Gneiss], (61, 120), Cluster, (9, 7), 36, 105),
         ]),
         (1308, "hematite", 1, &[
-            (Normal, VOLCANIC, (0, 72), Cluster, (14, 12), 40, 32),
-            (Mountain, VOLCANIC, (0, 96), Cluster, (14, 12), 40, 24),
+            (Normal, VOLCANIC, (0, 36), Cluster, (14, 9), 40, 25),
+            (Mountain, VOLCANIC, (0, 48), Cluster, (14, 9), 40, 20),
         ]),
         (1309, "magnetite", 2, &[
-            (Normal, SEDIMENT, (0, 72), Cluster, (14, 10), 40, 72),
-            (Mountain, SEDIMENT, (0, 88), Cluster, (14, 10), 40, 48),
+            (Normal, SEDIMENT, (0, 36), Cluster, (14, 8), 40, 55),
+            (Mountain, SEDIMENT, (0, 44), Cluster, (14, 8), 40, 36),
         ]),
         (1310, "limonite", 2, &[
-            (Normal, SEDIMENT, (0, 72), Cluster, (14, 10), 40, 72),
-            (Mountain, SEDIMENT, (0, 88), Cluster, (14, 10), 40, 48),
+            (Normal, SEDIMENT, (0, 36), Cluster, (14, 8), 40, 55),
+            (Mountain, SEDIMENT, (0, 44), Cluster, (14, 8), 40, 40),
         ]),
         (1311, "lignite", 1, &[
-            (Normal, SEDIMENT, (8, 24), Disc, (26, 2), 85, 36),
+            (Normal, SEDIMENT, (4, 12), Disc, (26, 2), 85, 33),
         ]),
         (1312, "bituminous_coal", 1, &[
-            (Normal, SEDIMENT, (40, 50), Disc, (32, 3), 90, 28),
+            (Normal, SEDIMENT, (20, 25), Disc, (32, 3), 90, 23),
         ]),
         (1313, "graphite", 2, &[
-            (Normal, METAMORPHIC, (40, 120), Cluster, (14, 12), 40, 52),
+            (Normal, METAMORPHIC, (20, 60), Cluster, (14, 9), 40, 38),
         ]),
         (1314, "sulfur", 2, &[
             // Deep discs almost always miss the upper layer that hosts volcanic sulfur.
-            (Normal, VOLCANIC, (20, 60), Disc, (14, 4), 32, 40),
+            (Normal, VOLCANIC, (10, 30), Disc, (14, 4), 32, 40),
         ]),
         (1315, "cinnabar", 2, &[
-            (Mountain, &[Gneiss, Slate], (8, 120), Cluster, (11, 10), 50, 48),
-            (Deep, &[Gneiss, Slate], (121, 160), Cluster, (12, 10), 50, 48),
+            (Mountain, &[Gneiss, Slate], (4, 60), Cluster, (11, 8), 50, 37),
+            (Deep, &[Gneiss, Slate], (61, 80), Cluster, (12, 8), 50, 42),
         ]),
         (1316, "saltpeter", 2, &[
-            (Normal, SEDIMENT, (6, 36), Disc, (22, 4), 40, 76),
+            (Normal, SEDIMENT, (3, 18), Disc, (22, 4), 40, 70),
         ]),
         (1317, "sylvite", 2, &[
-            (Normal, &[Shale], (8, 36), Disc, (22, 4), 35, 60),
+            (Normal, &[Shale], (4, 18), Disc, (22, 4), 35, 56),
         ]),
         (1318, "borax", 3, &[
-            (Normal, &[Limestone, Shale], (6, 36), Disc, (16, 3), 20, 128),
+            (Normal, &[Limestone, Shale], (3, 18), Disc, (16, 3), 20, 117),
         ]),
         (1319, "halite", 2, &[
-            (Normal, SEDIMENT, (40, 60), Disc, (24, 5), 85, 56),
+            (Normal, SEDIMENT, (20, 30), Disc, (24, 5), 85, 52),
         ]),
         (1320, "lapis_lazuli", 3, &[
-            (Normal, &[Limestone, Marble], (6, 96), Cluster, (16, 14), 12, 112),
+            (Normal, &[Limestone, Marble], (3, 48), Cluster, (16, 11), 12, 87),
         ]),
         (1321, "diamond", 4, &[
-            (Normal, &[Granite], (64, 248), Pipe, (4, 56), 15, 240),
+            (Normal, &[Granite], (32, 124), Pipe, (4, 42), 15, 165),
         ]),
         (1322, "emerald", 4, &[
-            (Normal, &[Granite], (64, 248), Pipe, (4, 56), 15, 640),
+            (Normal, &[Granite], (32, 124), Pipe, (4, 42), 15, 437),
         ]),
     ];
 
@@ -255,9 +258,9 @@ fn ore_config_rejects_invalid_rules() {
         // Reusing a shallow host loses granite from the union without inventing a host.
         ("hosts", |w| w.hosts = vec![Rock::Limestone]),
         ("min_depth", |w| w.min_depth = -1),
-        ("min_depth", |w| w.min_depth = 120),
-        ("max_depth", |w| w.max_depth = 120),
-        ("max_depth", |w| w.max_depth = 3712),
+        ("min_depth", |w| w.min_depth = 60),
+        ("max_depth", |w| w.max_depth = 60),
+        ("max_depth", |w| w.max_depth = 1024),
         ("max_depth", |w| w.max_depth = i32::MAX),
         ("size", |w| w.size = 0),
         ("size", |w| w.size = 15),
@@ -566,8 +569,10 @@ fn ore_config_preserves_source_order_and_limits() {
     mountain.rarity = 6;
     ore.windows.push(mountain);
     let deep = &mut ore.windows[0];
-    deep.min_depth = 3711;
-    deep.max_depth = 3711;
+    // The deepest window still inside the world height.
+    let deepest = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) * Chunk::SIZE - 1;
+    deep.min_depth = deepest;
+    deep.max_depth = deepest;
     deep.shape = ShapeKind::Pipe;
     deep.size = 8;
     deep.half_height = Some(1);

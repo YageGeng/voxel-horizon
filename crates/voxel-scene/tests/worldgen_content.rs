@@ -223,14 +223,14 @@ fn regional_generation_reproduces_the_reference_chunks() {
         });
     }
 
-    // Revision 13 replaces the uniform rock, sand beds and cave clusters with local geology.
+    // Revision 14 compresses relief, caves, strata and ore windows into Y 0..512.
     let fingerprints = reference_fingerprints(registry, &chunks);
     assert_eq!(fingerprints, reference_fingerprints(blocks, &headless));
     let expected = [
-        6284361085364238860,
-        15522381928357207184,
-        1674728222746196851,
-        8437841630382452867,
+        7643472285818005437,
+        5452046913974286357,
+        15098203372610341813,
+        1378973443494013540,
     ];
     assert_eq!(fingerprints, expected);
 }

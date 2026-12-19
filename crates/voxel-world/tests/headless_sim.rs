@@ -17,7 +17,12 @@ use voxel_world::{
     VoxelWorldPlugin, WorldSave,
 };
 
-include!("../../voxel-worldgen/tests/fixtures/canopy.rs");
+/// TERRAIN_REVISION 14 on the shipping seed. The first link hangs one cell below its
+/// cherry leaf support, on the other side of a vertical chunk boundary, and the
+/// three-link chain ends on a ground plant. The shared canopy fixture no longer reaches
+/// a ground plant, and no seam-supported four-link chain does within 4096 blocks of
+/// the origin in this revision.
+const LIANA_TOP: IVec3 = IVec3::new(1897, 223, 3438);
 
 /// Creates a world with no asset server, graphics resources or client systems.
 fn headless_app() -> App {
@@ -684,8 +689,8 @@ fn canopy_attachments_break_downward_across_a_chunk_seam() {
     }
 }
 
-/// TERRAIN_REVISION 10. An edited canopy can load before its untouched lower slice. Rejoining the
-/// two must detach the original four-link vine and preserve the ground plant.
+/// TERRAIN_REVISION 14. An edited canopy can load before its untouched lower slice. Rejoining the
+/// two must detach the original three-link vine and preserve the ground plant.
 #[test]
 fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
     use voxel_world::{ChunkCoord, ReadVoxels};
@@ -712,7 +717,7 @@ fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
     let liana = vine.get(first);
     assert_eq!(
         registry.block_of(crown.get(at)).name.path(),
-        "mangrove_leaves"
+        "cherry_leaves"
     );
     assert_eq!(registry.property(liana, "source_sprite"), Some("Liana"));
     let load = |app: &mut App, pos, chunk| {
@@ -733,7 +738,7 @@ fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
     let world = app.world_mut();
     world
         .run_system_once(move |terrain: VoxelWorld<'_, '_>| {
-            for depth in 1..=4 {
+            for depth in 1..=3 {
                 assert_eq!(
                     terrain.block(leaf - depth * IVec3::Y),
                     Some(BlockId::AIR)
@@ -741,7 +746,7 @@ fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
             }
             assert!(
                 registry
-                    .state(terrain.block(leaf - 5 * IVec3::Y).unwrap())
+                    .state(terrain.block(leaf - 4 * IVec3::Y).unwrap())
                     .plant
                     .is_some()
             );
@@ -752,7 +757,7 @@ fn generated_liana_rechecks_a_missing_leaf_when_its_chunk_arrives() {
         .0
         .block_drop(liana)
         .unwrap();
-    assert_eq!(dropped(world, item), 4);
+    assert_eq!(dropped(world, item), 3);
 }
 
 /// Seams and arbitrary transaction order cannot turn a snowy harvest back into a summer item.

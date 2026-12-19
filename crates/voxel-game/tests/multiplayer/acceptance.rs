@@ -588,7 +588,7 @@ impl Game {
         let level = voxel_world::Level::builder()
             .name("Geology".into())
             .seed(20261128)
-            .spawn(Some([1872, 162, -1257]))
+            .spawn(Some([19117, 141, 4531]))
             .build();
         let save = voxel_world::WorldSave::create(
             a.client.dir.join("shale"),
@@ -606,15 +606,15 @@ impl Game {
             .expect("dedicated authority");
         server.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
         let mut game = Self { server, a, b };
-        let nugget = IVec3::new(1869, 162, -1255);
+        let nugget = IVec3::new(19114, 141, 4533);
         game.until(|g| {
             g.a.block(nugget).is_some() && g.b.block(nugget).is_some()
         });
         let blocks = &game.server.world().resource::<Blocks>().0;
         for (at, name) in [
             (nugget, "ground_limonite_nugget"),
-            (IVec3::new(1869, 162, -1260), "loose_shale"),
-            (IVec3::new(1869, 131, -1255), "ore_limonite[host=shale]"),
+            (IVec3::new(19120, 141, 4533), "loose_shale"),
+            (IVec3::new(19114, 126, 4533), "ore_limonite[host=shale]"),
         ] {
             let state = blocks.state_by_name(name).expect("natural state");
             for peer in [&game.a, &game.b] {
@@ -733,9 +733,9 @@ impl Game {
 fn geology_dual_quic_race_awards_once() {
     use voxel_world::DroppedItem;
     for (cell, name, recipient, ticks) in [
-        (IVec3::new(1869, 162, -1255), "limonite_nugget", 0, 0),
-        (IVec3::new(1869, 162, -1260), "shale_pebble", 1, 0),
-        (IVec3::new(1869, 131, -1255), "raw_limonite", 0, 40),
+        (IVec3::new(19114, 141, 4533), "limonite_nugget", 0, 0),
+        (IVec3::new(19120, 141, 4533), "shale_pebble", 1, 0),
+        (IVec3::new(19114, 126, 4533), "raw_limonite", 0, 40),
     ] {
         let mut game = Game::geology();
         let expected = game.a.block(cell).unwrap();

@@ -18,17 +18,18 @@ use voxel_world::{
     ReadVoxels, Retries, SaveWorld, TERRAIN_REVISION, WorldSave,
 };
 
-// The normal limonite draw at (116, -79) has just three surviving shale cells.
-// Only the middle column passes the 1/14 roll. Its depth is 30 and its offset is zero.
+// TERRAIN_REVISION 14: the normal limonite draw at (1194, 283) has just three
+// surviving shale cells. Only VEIN[1], the lowest cell in sorted order, passes the
+// 1/14 roll. Its depth is 14 and its offset is zero.
 const SEED: i32 = 20261128;
-const NUGGET: IVec3 = IVec3::new(1869, 162, -1255);
-const PEBBLE: IVec3 = IVec3::new(1869, 162, -1260);
-const SHAFT: IVec3 = IVec3::new(1869, 162, -1256);
-const SPAWN: IVec3 = IVec3::new(1869, 162, -1257);
+const NUGGET: IVec3 = IVec3::new(19114, 141, 4533);
+const PEBBLE: IVec3 = IVec3::new(19120, 141, 4533);
+const SHAFT: IVec3 = IVec3::new(19114, 141, 4532);
+const SPAWN: IVec3 = IVec3::new(19114, 141, 4531);
 const VEIN: [IVec3; 3] = [
-    IVec3::new(1868, 131, -1257),
-    IVec3::new(1869, 131, -1255),
-    IVec3::new(1869, 131, -1254),
+    IVec3::new(19116, 126, 4534),
+    IVec3::new(19114, 126, 4533),
+    IVec3::new(19116, 126, 4535),
 ];
 const ORE: &str = "horizon:ore_limonite[host=shale]";
 
@@ -157,10 +158,10 @@ impl RecoveryFolder {
 /// Pin the independent terrain, storage and protocol contracts and their wire fingerprint.
 #[test]
 fn geology_revision_and_digest() {
-    // Only the save format changes when the checkpoint starts recording its regions.
+    // The compact world height advances the terrain, storage and wire contracts together.
     assert_eq!(
         (TERRAIN_REVISION, Level::VERSION, PROTOCOL_VERSION),
-        (13, 7, 20)
+        (14, 8, 21)
     );
     let original = ContentRules::load_dir(&content()).expect("shipped rules");
     let folder = RecoveryFolder::geology_pack().expect("copy private pack");
@@ -184,11 +185,11 @@ fn geology_revision_and_digest() {
         digest(&ContentRules::load_dir(&folder.0).unwrap()),
         expected
     );
-    assert_eq!(fingerprint(&original, 13), expected);
-    let mut cases = vec![("revision", fingerprint(&original, 12), false)];
+    assert_eq!(fingerprint(&original, 14), expected);
+    let mut cases = vec![("revision", fingerprint(&original, 13), false)];
     folder.visit_variants(|id, pack, compatible| {
         let actual = digest(&pack);
-        assert_eq!(actual, fingerprint(&pack, 13), "{id}");
+        assert_eq!(actual, fingerprint(&pack, 14), "{id}");
         cases.push((id, actual, compatible));
     });
 
@@ -251,10 +252,10 @@ impl Simulation {
             for (cell, expected) in [
                 (NUGGET, "horizon:ground_limonite_nugget"),
                 (PEBBLE, "horizon:loose_shale"),
-                (NUGGET - IVec3::Y, "horizon:veloren_earth"),
-                (PEBBLE - IVec3::Y, "horizon:veloren_earth"),
+                (NUGGET - IVec3::Y, "horizon:veloren_grass"),
+                (PEBBLE - IVec3::Y, "horizon:veloren_grass"),
                 (SHAFT, "horizon:air"),
-                (SHAFT - IVec3::Y, "horizon:veloren_earth"),
+                (SHAFT - IVec3::Y, "horizon:veloren_grass"),
             ]
             .into_iter()
             .chain(VEIN.map(|p| (p, ORE)))
@@ -339,7 +340,7 @@ impl Simulation {
         self.app
             .world_mut()
             .run_system_once(|mut world: VoxelWorld<'_, '_>| {
-                for y in (132..SHAFT.y).rev() {
+                for y in (127..SHAFT.y).rev() {
                     world
                         .set_block(
                             IVec3::new(SHAFT.x, y, SHAFT.z),
@@ -347,9 +348,9 @@ impl Simulation {
                         )
                         .expect("clear shaft");
                 }
-                for y in 132..=133 {
-                    for z in -1257..=-1254 {
-                        for x in 1868..=1872 {
+                for y in 127..=128 {
+                    for z in 4532..=4535 {
+                        for x in 19114..=19117 {
                             world
                                 .set_block(IVec3::new(x, y, z), BlockId::AIR)
                                 .expect("clear mine headroom");
@@ -631,7 +632,7 @@ fn geology_selection_interruptions_and_support_loss() {
         sim.stand_at([near, guest]);
         sim.check_loot([&[], &[]], &[]);
 
-        // Leave the guest's timer armed while the host removes the supporting earth.
+        // Leave the guest's timer armed while the host removes the supporting turf.
         sim.guest.expect_action(&mut sim.app, start, cell, true);
         let [dig, remove] = sim.mining_requests(support);
         sim.host.expect_action(&mut sim.app, dig, support, true);
@@ -642,9 +643,9 @@ fn geology_selection_interruptions_and_support_loss() {
         sim.guest.expect_action(&mut sim.app, finish, cell, false);
         sim.host.expect_action(&mut sim.app, remove, support, false);
         assert_eq!(sim.block_at(support), BlockId::AIR);
-        let dirt = ItemStack::new(sim.item("dirt"), 1);
+        let turf = ItemStack::new(sim.item("grass"), 1);
         let clue = ItemStack::new(sim.item(name), 1);
-        sim.check_loot([&[], &[]], &[dirt, clue]);
+        sim.check_loot([&[], &[]], &[turf, clue]);
     }
 }
 
@@ -683,9 +684,9 @@ impl Simulation {
         let blocks = &world.resource::<Blocks>().0;
         let limonite = blocks.block_by_name("ore_limonite").expect("limonite");
         let mut cells = Vec::new();
-        // Origin (116, -79), salt 1310, normal cluster centered 36 below ground, radius 14.
-        let center = IVec3::new(1869, 125, -1256);
-        assert_eq!(g.surface_at(center.x, center.z).ground, center.y + 36);
+        // Origin (1194, 283), salt 1310, normal cluster centered 18 below ground, radius 14.
+        let center = IVec3::new(19109, 122, 4534);
+        assert_eq!(g.surface_at(center.x, center.z).ground, center.y + 18);
         let radius = IVec3::new(14, 10, 14);
         let lo = ChunkPos::from_world(center - radius).0.0;
         let hi = ChunkPos::from_world(center + radius).0.0;
@@ -707,9 +708,12 @@ impl Simulation {
             }
         }
         cells.sort_unstable();
-        assert_eq!(cells, VEIN.map(|p| p.to_array()));
+        // VEIN lists the sampled source second, so compare the sorted cell sets.
+        let mut expected = VEIN.map(|p| p.to_array());
+        expected.sort_unstable();
+        assert_eq!(cells, expected);
         // Independently check the origin's only sampled column, well within the whole-vein cap.
-        let channel = |k| g.0.animal_sample([116, -79], (1310_u64 << 32) | k);
+        let channel = |k| g.0.animal_sample([1194, 283], (1310_u64 << 32) | k);
         let source = VEIN
             .into_iter()
             .filter(|p| {
@@ -719,7 +723,7 @@ impl Simulation {
             .collect::<Vec<_>>();
         assert_eq!(source, [VEIN[1]]);
         assert_eq!(VEIN[1].xz(), NUGGET.xz());
-        assert_eq!(NUGGET.y - 1 - VEIN[1].y, 30);
+        assert_eq!(NUGGET.y - 1 - VEIN[1].y, 14);
         assert_eq!(
             g.0.animal_sample(NUGGET.xz().to_array(), channel(16)) & 1,
             0
@@ -806,13 +810,13 @@ impl Simulation {
                 Face::West,
             );
         }
-        assert_eq!(self.block_at(PEBBLE - IVec3::X), BlockId::AIR);
-        // The original mushroom remains in the walkable doorway below the new lintel.
-        let door = PEBBLE - 2 * IVec3::X;
+        assert_eq!(self.block_at(PEBBLE - 2 * IVec3::X), BlockId::AIR);
+        // The original flower remains in the walkable doorway below the new lintel.
+        let door = PEBBLE - IVec3::X;
         let blocks = &self.app.world().resource::<Blocks>().0;
         assert_eq!(
             blocks.state_name(self.block_at(door)),
-            "horizon:veloren_flora[source_sprite=LushMushroom]"
+            "horizon:veloren_flora[source_sprite=BlueFlower]"
         );
         assert_eq!(self.block_at(door + IVec3::Y), BlockId::AIR);
     }
@@ -947,15 +951,15 @@ impl MineSnapshot {
     /// Retain both edited layers and the unedited neighbor below the deposit.
     fn capture(sim: &Simulation, bag: Vec<ItemStack>) -> Self {
         let world = sim.app.world();
-        let layers = [3, 4, 5].map(|y| {
-            let pos = ChunkPos(IVec3::new(58, y, -40));
+        let layers = [2, 3, 4].map(|y| {
+            let pos = ChunkPos(IVec3::new(597, y, 141));
             let entity = *world
                 .resource::<ChunkMap>()
                 .0
                 .get(&pos)
                 .expect("site loaded");
             let data = &world.get::<ChunkData>(entity).expect("site data").0;
-            if y == 3 {
+            if y == 2 {
                 assert_eq!(**data, world.resource::<Generator>().generate(pos));
             }
             (pos, Arc::clone(data))
@@ -975,7 +979,7 @@ impl MineSnapshot {
             let loaded =
                 &world.get::<ChunkData>(entity).expect("restored terrain").0;
             assert_eq!(loaded, expected, "authority {pos:?}");
-            if pos.0.y == 3 {
+            if pos.0.y == 2 {
                 assert!(world.get::<voxel_world::Edited>(entity).is_none());
             }
             for event in baselines {
@@ -1105,9 +1109,9 @@ impl From<&[u8]> for MineRegion {
 }
 
 impl MineRegion {
-    const FILE: &str = "7.0.-5.region";
-    // Chunk (58, 4, -40) is local slot (2, 4, 0) in this region.
-    const ORE_SLOT: u16 = 258;
+    const FILE: &str = "74.0.17.region";
+    // Chunk (597, 3, 141) is local slot (5, 3, 5) in this region.
+    const ORE_SLOT: u16 = 237;
 
     /// Repack offsets for either a detached replacement or damage to a shared inode.
     fn bytes(&self) -> Vec<u8> {
@@ -2296,7 +2300,7 @@ fn geology_checkpoint_failed_exit_reports_unsaved_brick() {
         VEIN[1],
         &[],
     );
-    let marker = IVec3::new(1869, 194, -1255);
+    let marker = IVec3::new(19114, 173, 4533);
     let brick = sim
         .app
         .world()

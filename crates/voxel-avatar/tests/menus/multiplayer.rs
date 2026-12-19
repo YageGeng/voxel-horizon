@@ -13,8 +13,8 @@ use voxel_scene::LightFrom;
 use voxel_ui::GameSettings;
 
 use super::common::{
-    avatar_app, avatar_models, capture, click_named, copy_dir, local_player,
-    named, place_player, press, settle, tap,
+    FEET, avatar_app, avatar_models, capture, click_named, copy_dir,
+    local_player, named, place_player, press, settle, tap,
 };
 
 /// Spawns a remote before the first update so its rig can attach before the local one.
@@ -206,7 +206,7 @@ fn first_person_and_roulette_are_local_to_the_player() {
     let remote = remote(&mut app, "copy", "");
     let window = capture(&mut app);
     settle(&mut app);
-    place_player(&mut app, Vec3::new(0.5, 0., 0.5));
+    place_player(&mut app, Vec3::new(0.5, FEET, 0.5));
     app.insert_resource(PlayerView::First);
     app.update();
     let local = local_player(app.world());
@@ -275,7 +275,7 @@ fn first_person_and_roulette_are_local_to_the_player() {
             .animator_mut()
             .play_extra("extra1")
     );
-    place_player(&mut app, Vec3::new(0.5, 4., 0.5));
+    place_player(&mut app, Vec3::new(0.5, FEET + 4., 0.5));
     // Observe the airborne animation after a complete movement step.
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         voxel_core::DayTime::TICK,

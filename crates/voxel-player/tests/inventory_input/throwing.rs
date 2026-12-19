@@ -8,7 +8,7 @@ use voxel_player::{CameraMode, InventorySlot, Item, ItemStack, Look, Player};
 use voxel_world::{DroppedItem, VoxelWorld};
 
 /// Where the scene's player stands.
-const SPOT: Vec3 = Vec3::new(4.5, 0., 6.5);
+const SPOT: Vec3 = Vec3::new(4.5, common::FEET, 6.5);
 
 /// Two distinct hotbar stacks make a throw from the wrong cell observable.
 fn scene() -> App {
@@ -242,12 +242,12 @@ fn wall_throw_round_trips_a_full_inventory() {
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
-            for height in 0..3 {
+            for height in common::GROUND..common::GROUND + 3 {
                 world.set_block(IVec3::new(4, height, 5), stone).unwrap();
             }
         })
         .unwrap();
-    common::place_player(&mut app, Vec3::new(4.5, 0., 6.301));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 6.301));
     let mut bag = common::inventory_mut(&mut app);
     while bag.collect_one(Item::new(2, 64)) {}
     assert_eq!(bag.stack(1).unwrap().count, 64);
@@ -264,7 +264,7 @@ fn wall_throw_round_trips_a_full_inventory() {
         app.update();
     }
     assert!(
-        drops(&mut app)[0].position().y < 0.16,
+        drops(&mut app)[0].position().y < common::FEET + 0.16,
         "item should rest on the floor"
     );
     for _ in 0..50 {
@@ -302,7 +302,7 @@ fn unavailable_world_throws_do_not_charge_the_slot() {
             let stone = common::id(&app, "stone");
             app.world_mut()
                 .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
-                    world.set_block(IVec3::new(4, 1, 6), stone)
+                    world.set_block(IVec3::new(4, common::GROUND + 1, 6), stone)
                 })
                 .unwrap()
                 .unwrap();
@@ -485,7 +485,7 @@ fn capturing_click_does_not_mine_the_target() {
     use voxel_player::Target;
     use voxel_world::{ReadVoxels, VoxelReader};
     let mut app = scene();
-    let cell = IVec3::new(4, 1, 4);
+    let cell = IVec3::new(4, common::GROUND + 1, 4);
     let stone = common::id(&app, "stone");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {

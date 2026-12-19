@@ -6,7 +6,7 @@ Voxel Horizon is an editable voxel sandbox built with Rust (edition 2024) and Be
 
 This guide covers version `0.1.0` as of 2026-12-18. The project is under active development, so save, terrain and network protocol versions will change. Read [Versions and compatibility](#versions-and-compatibility) before upgrading.
 
-**Save format 7 and terrain revision 13 require a new world.** The network protocol remains at 20. Update the client and server together. Keep older saves with their matching build.
+**Save format 8, terrain revision 14 and network protocol 21 require a new world.** Update the client and server together. Keep older saves with their matching build.
 
 ## In-game screenshots
 
@@ -135,7 +135,7 @@ If the final save fails, the integrated server pauses and shows the last confirm
 
 **Back up and restore all files from the same checkpoint.** Stop the server and keep the whole world directory, including `checkpoint.json`, the generation's level, entities and all regions, plus every referenced player file even when it lives in an older generation directory. Avoid mixing regions from different generations. Do not modify or replace files in the world folder while the game or server is running, as integrity checks cover files lost or damaged while it is stopped.
 
-**When you open a world, format 7 checks each region’s path, byte length and BLAKE3 checksum against the manifest.** Each region path must be unique. The root manifest, checkpoint directories and referenced files cannot be symbolic links. Regular hard links are supported. If a file or slot is missing, truncated or corrupted, the game names the generation and file, refuses to open the world and leaves the save untouched. This prevents harvested ore, nuggets and loose stones from regenerating. If generation directories remain but the root manifest is missing, the game also refuses to open or create a world there. Restore a complete backup.
+**When you open a world, format 8 checks each region’s path, byte length and BLAKE3 checksum against the manifest.** Each region path must be unique. The root manifest, checkpoint directories and referenced files cannot be symbolic links. Regular hard links are supported. If a file or slot is missing, truncated or corrupted, the game names the generation and file, refuses to open the world and leaves the save untouched. This prevents harvested ore, nuggets and loose stones from regenerating. If generation directories remain but the root manifest is missing, the game also refuses to open or create a world there. Restore a complete backup.
 
 **The manifest must point to each player record written in the current generation.** If the manifest omits that player or points to an older record, the game refuses to open the world and leaves the save intact to prevent inventory loss. Players without a new record can still inherit an earlier one.
 
@@ -262,7 +262,7 @@ Run `cargo test --locked -p voxel-world --test simulation` to check chests, conn
 
 ### Terrain statistics and client/server regression
 
-The [revision 13 baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Run these commands from the repository root. The second command replays just one recorded seed.
+The [revision 14 baseline](crates/voxel-world/tests/worldgen_stats/baseline.txt) covers eight fixed seeds. Run these commands from the repository root. The second command replays just one recorded seed.
 
 ```sh
 cargo test --locked -p voxel-world --test worldgen_stats -- --nocapture
@@ -272,7 +272,7 @@ cargo test --locked -p voxel-scene --test worldgen_content regional_generation_r
 
 The regular survey samples a 17×17 biome grid at 32-block intervals around spawn. It counts resources in the surrounding 3×3×3 chunks and in chunk layer zero beneath the same footprint, counting overlapping chunks once. It reports logs, raw rock, gravel, ore, nuggets, loose rocks and five blocks that no longer generate naturally, including zero counts. Nearest distances use three-dimensional Manhattan distance within the sample. The digest encodes full block state names and underwater overlays in order of first appearance. Renumbering unrelated blocks leaves it unchanged.
 
-The [scene regression](crates/voxel-scene/tests/worldgen_content.rs) generates four surface chunks for seed `20261128` independently on the client and headless server. It compares full state names and overlays cell by cell, rebuilds the chunks concurrently in reverse order and checks the four revision 13 fingerprints. If a result changes, replay the seed, inspect the changed cells and confirm that both sides agree before updating the baseline.
+The [scene regression](crates/voxel-scene/tests/worldgen_content.rs) generates four surface chunks for seed `20261128` independently on the client and headless server. It compares full state names and overlays cell by cell, rebuilds the chunks concurrently in reverse order and checks the four revision 14 fingerprints. If a result changes, replay the seed, inspect the changed cells and confirm that both sides agree before updating the baseline.
 
 These two [extended surveys](docs/superpowers/specs/2026-12-16-geology-and-ore-veins-design.md) run all eight seeds and are skipped by default. The first reports yields, host rocks and percentiles for entire veins centered in `[-1024, 1024)²`, keeping supplemental samples separate. The second searches within ±256 blocks of spawn on each horizontal axis. It reports both the straight-line distance to the nearest nugget and the fewest steps to a reachable nugget over dry ground.
 
@@ -334,15 +334,15 @@ These version numbers are taken from the code constants and document this snapsh
 
 | Item | Current value | Defined in | On mismatch |
 |---|---:|---|---|
-| Save format `Level::VERSION` | 7 | `crates/voxel-world/src/save/level.rs` | Refuses to open without migrating or deleting files |
-| Terrain rules `TERRAIN_REVISION` | 13 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open. Requires a new world or matching pack and generator |
-| Network protocol `PROTOCOL_VERSION` | 20 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
+| Save format `Level::VERSION` | 8 | `crates/voxel-world/src/save/level.rs` | Refuses to open without migrating or deleting files |
+| Terrain rules `TERRAIN_REVISION` | 14 | `crates/voxel-worldgen/src/lib.rs` | Refuses to open. Requires a new world or matching pack and generator |
+| Network protocol `PROTOCOL_VERSION` | 21 | `crates/voxel-protocol/src/lib.rs` | Handshake/frame decode rejects; update client and server together |
 
-**Revision 13 changes the natural blocks generated by a given seed.** Format 7 adds a complete region inventory to each checkpoint alongside animal positions, feeding cooldowns and player inventories. The game leaves older saves untouched. It refuses to open any world with a save format below 7 or a terrain revision below 13. Start a new world. Never edit the format or revision number to bypass these checks.
+**Revision 14 shrinks the world to Y 0–1023.** Natural terrain, trees and ruins stay within Y 0–511, and everything above is reserved for building. Sea level is 128 and the highest peaks reach about 390. Caves, strata and ore windows are shallower; see the [compact world height spec](docs/superpowers/specs/2026-12-18-compact-world-height-design.md). Format 8 and protocol 21 assume the new chunk layer range. Since format 7, each checkpoint includes a complete region inventory alongside animal positions, feeding cooldowns and player inventories. The game leaves older saves untouched. It refuses to open any world with a save format below 8 or a terrain revision below 14. Start a new world. Never edit the format or revision number to bypass these checks.
 
 Loading a chunk uses edits in memory first, then edits on disk. Only unedited slices regenerate from the seed. The server retries failed reads of indexed edits to preserve mined areas and buildings.
 
-Protocol 20 adds feeding, animal visibility and pose updates. Both peers must use the same food tags. Omitting `tags/item/animal_food/<species>.json` disables that species in a custom pack and prevents opening saves that contain it. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`; the other eight layouts are optional.
+Protocol 21 assumes chunk layers 0–32 on both peers. The feeding, animal visibility and pose updates added in protocol 20 are unchanged. Both peers must use the same food tags. Omitting `tags/item/animal_food/<species>.json` disables that species in a custom pack and prevents opening saves that contain it. The handshake digest still includes the terrain revision and active ruin layouts. Custom packs may omit `ruins` to disable sites. Enabled packs must supply `cottage` and `bridgehead`; the other eight layouts are optional.
 
 Protocol 19 sends `PickupReceipt` only to the collector. Aquatic plants still use `SetOverlay` from protocol 18. The minimap uses replicated near terrain and animal positions. Natural trunks retain `*_log[axis=natural]`, while logs in ruins use ordinary placed axes.
 

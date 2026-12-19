@@ -12,33 +12,36 @@ use voxel_world::{
     SaveWorld, WorldSave,
 };
 
-// The floorboards now rest on the slope. Each broken stump is one log tall,
-// on opposite sides of X=0 and across Z=0 from the staged spawn.
-const FLOOR: IVec3 = IVec3::new(-2, 191, -1);
-const POSTS: [IVec3; 2] = [IVec3::new(-4, 190, 0), IVec3::new(0, 191, 1)];
+// TERRAIN_REVISION 14: the staged spawn stands on the floorboards at Y=159. Each
+// broken stump is one log tall, on opposite sides of X=0 and across Z=0 from it.
+const FLOOR: IVec3 = IVec3::new(-2, 160, -1);
+const POSTS: [IVec3; 2] = [IVec3::new(-4, 159, 0), IVec3::new(0, 159, 1)];
+// The same seed's chimney hangs two vines below a mossy lintel at the Y=160 seam.
+// The hearth is open toward +Z, so the miner stands two cells in front of it.
+const LINTEL: IVec3 = IVec3::new(1415, 160, -1561);
+const HEARTH: IVec3 = IVec3::new(1415, 158, -1559);
 
 impl Simulation {
-    /// Load the normal pack and connect to a real generated or previously dismantled site.
-    fn cottage(folder: &RecoveryFolder) -> Self {
+    /// Load the normal pack and connect at `spawn` to a generated or dismantled site.
+    fn ruin(folder: &RecoveryFolder, spawn: IVec3) -> Self {
         let rules =
             ContentRules::load_dir(&content()).expect("shipped content");
         let blocks = Arc::clone(&rules.blocks.0);
         let save = if folder.0.join("checkpoint.json").exists() {
-            WorldSave::open(folder.0.clone(), blocks)
-                .expect("reopen the cottage")
+            WorldSave::open(folder.0.clone(), blocks).expect("reopen the ruin")
         } else {
             let level = Level::builder()
                 .name("Cottage".into())
                 .seed(147_486)
-                .spawn(Some(FLOOR.to_array()))
+                .spawn(Some(spawn.to_array()))
                 .build();
             WorldSave::create(folder.0.clone(), &level, blocks)
-                .expect("new cottage save")
+                .expect("new ruin save")
         };
         let mut settings = config();
         settings.save = Some(save);
         settings.view_radius = 2;
-        Self::connect(rules, settings, FLOOR)
+        Self::connect(rules, settings, spawn)
     }
 
     /// Read both live baselines, including the separately decoded network column.
@@ -121,7 +124,7 @@ fn dismantling_and_rebuilding_survive_unload_and_restart() {
     let folder = RecoveryFolder(
         std::env::temp_dir().join(format!("vh-ruin-{}", std::process::id())),
     );
-    let mut sim = Simulation::cottage(&folder);
+    let mut sim = Simulation::ruin(&folder, FLOOR);
     let log = sim
         .app
         .world()
@@ -193,7 +196,7 @@ fn dismantling_and_rebuilding_survive_unload_and_restart() {
     sim.app.world_mut().flush();
     assert!(folder.0.join("checkpoint.json").exists());
     drop(sim);
-    let mut restored = Simulation::cottage(&folder);
+    let mut restored = Simulation::ruin(&folder, FLOOR);
     restored.check_posts(BlockId::AIR);
     restored.check_logs([0, 1]);
     let (pos, local) = ChunkPos::from_world(rebuilt);
@@ -202,14 +205,14 @@ fn dismantling_and_rebuilding_survive_unload_and_restart() {
     assert_eq!(world.get::<ChunkData>(entity).unwrap().0.get(local), log);
 }
 
-/// Mining the mossy lintel by hand must drop only its two vines across the Y=192 seam.
+/// Mining the mossy lintel by hand must drop only its two vines across the Y=160 seam.
 #[test]
 fn breaking_the_lintel_detaches_both_links_across_the_seam() {
     let folder = RecoveryFolder(
         std::env::temp_dir().join(format!("vh-lintel-{}", std::process::id())),
     );
-    let mut sim = Simulation::cottage(&folder);
-    let lintel = IVec3::new(-3, 192, -4);
+    let mut sim = Simulation::ruin(&folder, HEARTH);
+    let lintel = LINTEL;
     let blocks = &sim.app.world().resource::<voxel_assets::Blocks>().0;
     let stone = blocks.state_by_name("mossy_cobblestone").unwrap();
     let vine = blocks
@@ -337,16 +340,22 @@ fn incompatible_world_is_neither_opened_nor_replaced() {
     let blocks = &rules.blocks.0;
     let new = Level::builder().name("Replacement".into()).seed(42).build();
     // Isolate storage and terrain compatibility, including a real pre-inventory manifest.
+    // TERRAIN_REVISION 14 and format 8 are current. Format 7 with revision 14 is an
+    // older schema on current terrain, and format 8 with revision 13 the reverse.
     for (version, revision, published) in [
         (1, 0, false),
         (6, 13, true),
         (6, 13, false),
+        (7, 14, true),
+        (7, 14, false),
         (5, 10, false),
         (5, 11, false),
         (6, 12, false),
         (6, 12, true),
         (7, 12, false),
         (7, 12, true),
+        (8, 13, false),
+        (8, 13, true),
     ] {
         let folder =
             RecoveryFolder::private(&format!("ruins-r{revision}-{published}"));
@@ -401,10 +410,10 @@ fn incompatible_world_is_neither_opened_nor_replaced() {
             .err()
             .expect("incompatible world was accepted")
             .to_string();
-        if version < 7 {
+        if version < 8 {
             assert!(
                 error.contains(&format!(
-                    "unsupported world format {version}, expected 7"
+                    "unsupported world format {version}, expected 8"
                 )),
                 "{error}"
             );
@@ -413,7 +422,7 @@ fn incompatible_world_is_neither_opened_nor_replaced() {
         }
         assert_eq!(
             error.contains(&format!("unsupported terrain revision {revision}")),
-            (1..13).contains(&revision),
+            (1..14).contains(&revision),
             "{error}"
         );
         assert!(

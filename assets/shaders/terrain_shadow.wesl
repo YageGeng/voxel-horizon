@@ -41,7 +41,8 @@ fn relief_normal(point: vec2<f32>, step: f32) -> vec3<f32> {
 const HORIZON_START: f32 = 5.5;
 const GROWTH: f32 = 1.46;
 const MAX_TRAVEL: f32 = 1250.0;
-const MAX_ALTITUDE: f32 = 3670.0;
+// The world top (1024) plus the former 87-block margin; rays above it cannot hit terrain.
+const MAX_ALTITUDE: f32 = 1111.0;
 const CUTOFF: f32 = 0.02;
 const BASE_SOFTNESS: f32 = 1.8;
 const SPREAD: f32 = 0.022;

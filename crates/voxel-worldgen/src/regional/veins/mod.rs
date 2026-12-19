@@ -205,8 +205,7 @@ impl Replay<'_> {
             let geology =
                 self.config.geology.as_ref().expect("ore requires geology");
             self.config
-                .sea_level
-                .unwrap_or(0)
+                .datum()
                 .saturating_add(geology.mountain_above_sea)
         });
         if mountain.is_some_and(|limit| ground < limit) {
@@ -459,7 +458,8 @@ mod tests {
                 (draw.center.x, draw.center.y, draw.depth)
             },
         );
-        assert_eq!(draws, [(-19, -3, 208), (-499, 508, 21), (503, 500, 27)]);
+        // Depths fall inside the halved TERRAIN_REVISION 14 depth windows.
+        assert_eq!(draws, [(-19, -3, 11), (-499, 508, 9), (503, 500, 10)]);
         let pipe =
             &config.ores.iter().find(|o| o.salt == 1321).unwrap().windows[0];
         assert_eq!((pipe.reach(), PROBE_REACH), (10, 63));
@@ -508,8 +508,8 @@ mod tests {
         let w = &mut config.ores[0].windows[0];
         w.rarity = 2;
         w.density = 1.;
-        w.min_depth = 160;
-        w.max_depth = 176;
+        w.min_depth = 80;
+        w.max_depth = 88;
         // A second window makes an erroneous fallback observable. Its smaller
         // footprint must not grow to the mountain window's search radius.
         let mut normal = w.clone();
@@ -518,8 +518,12 @@ mod tests {
         config.ores[0].windows.insert(0, normal);
         let ids =
             Palette::try_from((&config, rules.blocks.0.as_ref())).unwrap();
-        for height in [273, 274] {
-            config.height_spline = vec![[0., (height - 139) as f32]];
+        // Straddle the mountain window's ground threshold above the sea datum.
+        let sea = config.sea_level.unwrap();
+        let threshold =
+            sea + config.geology.as_ref().unwrap().mountain_above_sea;
+        for height in [threshold - 1, threshold] {
+            config.height_spline = vec![[0., (height - sea) as f32]];
             let region = Region::build(&config, (0, 0));
             let mut replay = Replay::from((&config, &region, &ids));
             let veins =
@@ -534,7 +538,7 @@ mod tests {
                     .any(|v| v.key == ordinary)
             );
             let selected = veins.iter().find(|v| v.key.1 == 0 && v.key.2 == 0);
-            if height == 273 {
+            if height < threshold {
                 assert!(selected.is_none());
                 continue;
             }
@@ -549,11 +553,11 @@ mod tests {
             );
             let p = vein.center + I64Vec2::X;
             let mut column = replay.column_with(p, region.surface(&config, p));
-            assert_eq!(column.surface.terrain.ground, 274);
-            assert_eq!(vein.y, 106);
-            assert_eq!(column.winner(p, 106, [vein]).unwrap().0, vein.key);
-            column.surface.terrain.ground = 273;
-            assert_eq!(column.winner(p, 106, [vein]), None);
+            assert_eq!(column.surface.terrain.ground, threshold);
+            assert_eq!(vein.y, 125);
+            assert_eq!(column.winner(p, 125, [vein]).unwrap().0, vein.key);
+            column.surface.terrain.ground = threshold - 1;
+            assert_eq!(column.winner(p, 125, [vein]), None);
         }
     }
 
@@ -573,6 +577,8 @@ mod tests {
         w.density = 1.;
         w.min_depth = 0;
         w.max_depth = 6;
+        // Keep the body tall enough to reach below the depth window at its center.
+        w.half_height = Some(10);
         let ids =
             Palette::try_from((&config, rules.blocks.0.as_ref())).unwrap();
         let region = Region::build(&config, (0, 0));
@@ -624,8 +630,12 @@ mod tests {
         let w = &mut config.ores[0].windows[0];
         w.rarity = 1;
         w.density = 1.;
-        w.min_depth = 264;
-        w.max_depth = 264;
+        // Center every disc on the world floor below the flat surface at sea - 3.
+        let floor_y = ChunkPos::MIN_Y * Chunk::SIZE;
+        let top_y = ChunkPos::MAX_Y * Chunk::SIZE - 1;
+        let depth = config.sea_level.unwrap() - 3 - floor_y;
+        w.min_depth = depth;
+        w.max_depth = depth;
         let ids =
             Palette::try_from((&config, rules.blocks.0.as_ref())).unwrap();
         for edge in [i32::MIN, -512, 0, 511, i32::MAX] {
@@ -643,7 +653,7 @@ mod tests {
             assert!(!all.is_empty());
             assert!(all.iter().all(|v| i32::try_from(v.center.x).is_ok()
                 && i32::try_from(v.center.y).is_ok()
-                && v.y == -128));
+                && v.y == floor_y));
             assert!(replay.intersecting(origin, hi, true).is_empty());
             let mut expected = Vec::new();
             for z in p.y.div_euclid(16) - 2..=p.y.div_euclid(16) + 2 {
@@ -675,12 +685,12 @@ mod tests {
             // Compare the real bottom slice with a point scan through the entire
             // expanded list. No wrapped center beyond an i32 edge may contribute.
             let tile = Tile::build(&config, &region, &ids, origin);
-            let floor = tile.slice(-128, &ids, config.dirt_depth);
+            let floor = tile.slice(floor_y, &ids, config.dirt_depth);
             let mut hits = 0;
             for i in 0..BiomeTile::CELLS {
                 let p = origin + I64Vec2::new((i % 32) as i64, (i / 32) as i64);
                 let col = replay.column_with(p, region.surface(&config, p));
-                let expected = col.winner(p, -128, &all);
+                let expected = col.winner(p, floor_y, &all);
                 hits += usize::from(expected.is_some());
                 let raw = ids[Rock::Limestone].raw;
                 assert_eq!(
@@ -696,25 +706,28 @@ mod tests {
             }
             assert!(hits > 0);
             assert_eq!(
-                tile.slice(3552, &ids, config.dirt_depth),
+                tile.slice(top_y + 1 - Chunk::SIZE, &ids, config.dirt_depth),
                 Chunk::Uniform(voxel_block::BlockId::AIR)
             );
             // A completely clipped draw still counts for statistics, but must cause no slice work.
             let mut below = replay.intersecting(origin, hi, false);
             assert!(!below.is_empty());
             for v in &mut below {
-                v.y = -150;
-                v.window = -150..=-150;
+                v.y = floor_y - 22;
+                v.window = v.y..=v.y;
             }
             let empty = VeinIndex::new(origin, below);
             assert_eq!(empty.layers, 0);
             assert!(empty.at(column).next().is_none());
             let mut above = replay.intersecting(origin, hi, false);
             for v in &mut above {
-                v.y = 3583;
-                v.window = 3583..=3590;
+                v.y = top_y;
+                v.window = top_y..=top_y + 7;
             }
-            assert_eq!(VeinIndex::new(origin, above).layers, 1_u128 << 115);
+            assert_eq!(
+                VeinIndex::new(origin, above).layers,
+                1_u128 << (ChunkPos::MAX_Y - ChunkPos::MIN_Y - 1)
+            );
         }
     }
     /// A non-host at both ends of a slice must not hide a two-block valid middle bed.
@@ -723,7 +736,9 @@ mod tests {
         let (rules, mut config) = pack();
         config.mountain_frequency = 0.;
         config.detail_frequency = 0.;
-        config.height_spline = vec![[0., -3.]];
+        // Pin the smoothed surface at Y=136, putting the thin bed inside the Y=96 slice.
+        config.height_spline =
+            vec![[0., (136 - config.sea_level.unwrap()) as f32]];
         config.cave_threshold = 0.;
         config.tree_chance = 0.;
         config.ruins = None;
@@ -781,24 +796,32 @@ mod tests {
         assert!(hits.into_iter().all(|n| n > 0));
     }
 
-    /// The shipped lignite disc crosses the origin's province and region boundaries.
+    /// The shipped lignite disc crosses a region corner and a province boundary.
+    /// TERRAIN_REVISION 14 places such a disc at the corner (0, -1024).
     #[test]
     fn veins_one_natural_disc_crosses_provinces() {
         let (rules, config) = pack();
         let blocks = rules.blocks.0.as_ref();
         let ids = Palette::try_from((&config, blocks)).unwrap();
-        let reference = Region::build(&config, (-1, -1));
+        let corner = I64Vec2::new(0, -2 * i64::from(REGION));
+        let reference = Region::build(&config, (-1, -3));
         let mut replay = Replay::from((&config, &reference, &ids));
         // One broad query deliberately covers the entire seam from the negative region.
-        let all =
-            replay.intersecting(I64Vec2::splat(-32), I64Vec2::splat(31), false);
+        let all = replay.intersecting(
+            corner - I64Vec2::splat(32),
+            corner + I64Vec2::splat(31),
+            false,
+        );
         let mut bodies =
             BTreeMap::<VeinKey, (BTreeSet<Rock>, u8, usize)>::new();
         for (quadrant, (x, z)) in
             [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate()
         {
-            let region = Region::build(&config, (x, z));
-            let origin = I64Vec2::new(x.into(), z.into()) * 32;
+            let origin = corner + I64Vec2::new(x, z) * 32;
+            let region = Region::build(
+                &config,
+                Region::key(origin.x as i32, origin.y as i32),
+            );
             let tile = Tile::build(&config, &region, &ids, origin);
             let chunk = tile.slice(128, &ids, config.dirt_depth);
             for i in 0..BiomeTile::CELLS {
@@ -834,7 +857,8 @@ mod tests {
             }
         }
         println!("natural winners {bodies:?}");
-        assert!(bodies.iter().any(|(key, (rocks, mask, _))| key.0 == 1311
+        assert!(bodies.iter().any(|(key, (rocks, mask, _))| key
+            == &(1311, -64, 0, WindowKey::Normal)
             && rocks.contains(&Rock::Shale)
             && rocks.contains(&Rock::Limestone)
             && *mask == 0b1111));
@@ -1473,10 +1497,13 @@ mod tests {
         config.ruins = None;
         config.geology.as_mut().unwrap().basin = [[Rock::Limestone; 3]; 3];
         config.ores.retain(|o| matches!(o.salt, 1311 | 1312 | 1319));
+        // The flat surface at sea - 3 puts this depth exactly on the world floor.
+        let floor_y = ChunkPos::MIN_Y * Chunk::SIZE;
+        let depth = config.sea_level.unwrap() - 3 - floor_y;
         for ore in &mut config.ores {
             // Lignite lies entirely below the floor. Coal and salt compete on its last valid row.
             let w = &mut ore.windows[0];
-            w.min_depth = if ore.salt == 1311 { 265 } else { 264 };
+            w.min_depth = if ore.salt == 1311 { depth + 1 } else { depth };
             w.max_depth = w.min_depth;
             w.thickness = Some(1);
             w.rarity = 1;
@@ -1503,7 +1530,7 @@ mod tests {
                 for x in lo.x..lo.x + 64 {
                     let p = I64Vec2::new(x, z);
                     let column = replay.column(p);
-                    if let Some((key, _)) = column.winner(p, -128, &all) {
+                    if let Some((key, _)) = column.winner(p, floor_y, &all) {
                         if owned(key) {
                             *expected.entry(key).or_default() += 1;
                             rim += usize::from(
@@ -1513,7 +1540,7 @@ mod tests {
                         } else if column
                             .winner(
                                 p,
-                                -128,
+                                floor_y,
                                 all.iter().filter(|v| owned(v.key)),
                             )
                             .is_some()

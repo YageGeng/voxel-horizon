@@ -216,8 +216,10 @@ fn regional_land_has_both_level_building_sites_and_rare_peaks() {
                     continue;
                 };
                 dry += 1;
+                // Footprint flatness is a building-scale tolerance and does not scale.
                 flat += i32::from(high - low <= 4);
-                peaks += i32::from(high - sea >= 260);
+                // Revision 14 scales heights above sea by k = 0.6: 260 * 0.6 = 156.
+                peaks += i32::from(high - sea >= 156);
             }
         }
     }

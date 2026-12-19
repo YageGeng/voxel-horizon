@@ -332,8 +332,9 @@ fn fragment(in: HorizonVertex) -> @location(0) vec4<f32> {
         water = sample.a;
         let coverage = in.rock.z + in.rock.w;
         if coverage > 0.0 && water < 1.0 {
-            // Undo Ground::rock_data's bias. At a cut the lower layer already owns the cell.
-            let cuts = in.rock.xy / coverage - 129.0;
+            // Undo Ground::rock_data's bias of -(ChunkPos::MIN_Y * 32 - 1) = 1. At a cut
+            // the lower layer already owns the cell.
+            let cuts = in.rock.xy / coverage - 1.0;
             let y = natural.y - 1.0;
             let shift = select(0u, 4u, y <= cuts.x) + select(0u, 4u, y <= cuts.y);
             let local = clamp(in.color.xy, vec2(0.0), vec2(grid.x));

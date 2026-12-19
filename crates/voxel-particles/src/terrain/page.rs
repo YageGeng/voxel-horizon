@@ -258,14 +258,16 @@ mod tests {
     fn uploads_only_the_changed_intersection() {
         let mut world = World::new();
         world.init_resource::<ChunkMap>();
-        let pos = ChunkPos(IVec3::splat(-1));
+        // Negative horizontally, but on the world's lowest row: chunks below it are out of the
+        // world and read as empty instead of as unloaded solid.
+        let pos = ChunkPos(IVec3::new(-1, 0, -1));
         let block = world
             .spawn(ChunkData(Arc::new(Chunk::Uniform(BlockId(1)))))
             .id();
         world.resource_mut::<ChunkMap>().0.insert(pos, block);
         let mut state =
             SystemState::<PageSource<'static, 'static>>::new(&mut world);
-        let origin = IVec3::new(-8, -14, -8);
+        let origin = IVec3::new(-8, 18, -8);
         let mut page = TerrainPage::new(
             PageLocation::builder()
                 .origin(origin)

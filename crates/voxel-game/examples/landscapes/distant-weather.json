@@ -1,12 +1,12 @@
 [
-  {"name": "divide-clear", "ticks": 17500, "view": [[-980, 465, 642], [-1460, 355, 270]], "weather": "clear"},
-  {"name": "divide-front", "ticks": 17500, "view": [[-980, 465, 642], [-1460, 355, 270]], "storm_at": [-1792, 256]},
-  {"name": "shadow-early", "ticks": 17500, "view": [[-980, 465, 642], [-1460, 355, 270]], "weather": "cloudy"},
-  {"name": "shadow-late", "ticks": 18460, "view": [[-980, 465, 642], [-1460, 355, 270]], "weather": "cloudy"},
-  {"name": "valley-clear", "ticks": 21650, "view": [[-328, 450, -328], [-507, 438, -194]], "weather": "clear"},
-  {"name": "valley-front", "ticks": 21650, "view": [[-328, 450, -328], [-507, 438, -194]], "storm_at": [-1280, 256]},
+  {"name": "divide-clear", "ticks": 17500, "view": [[-980, 323.6, 642], [-1460, 257.6, 270]], "weather": "clear"},
+  {"name": "divide-front", "ticks": 17500, "view": [[-980, 323.6, 642], [-1460, 257.6, 270]], "storm_at": [-1792, 256]},
+  {"name": "shadow-early", "ticks": 17500, "view": [[-980, 323.6, 642], [-1460, 257.6, 270]], "weather": "cloudy"},
+  {"name": "shadow-late", "ticks": 18460, "view": [[-980, 323.6, 642], [-1460, 257.6, 270]], "weather": "cloudy"},
+  {"name": "valley-clear", "ticks": 21650, "view": [[-328, 314.6, -328], [-507, 307.4, -194]], "weather": "clear"},
+  {"name": "valley-front", "ticks": 21650, "view": [[-328, 314.6, -328], [-507, 307.4, -194]], "storm_at": [-1280, 256]},
   {"name": "valley-high-710", "ticks": 21650, "view": [[-328, 710, -328], [-507, 701, -194]], "storm_at": [-1280, 256]},
-  {"name": "natural-valley", "ticks": 28747200, "view": [[-328, 403, -328], [-256, 348, 768]]},
-  {"name": "natural-ridge", "ticks": 6507150, "view": [[-3840, 401, -1280], [-3840, 332, -256]]},
-  {"name": "alpine-front", "ticks": 17750, "view": [[-224, 532, -4656], [-139, 515, -4487]], "storm_at": [256, -3840]}
+  {"name": "natural-valley", "ticks": 28747200, "view": [[-328, 286.4, -328], [-256, 253.4, 768]]},
+  {"name": "natural-ridge", "ticks": 6507150, "view": [[-3840, 285.2, -1280], [-3840, 243.8, -256]]},
+  {"name": "alpine-front", "ticks": 17750, "view": [[-224, 363.8, -4656], [-139, 353.6, -4487]], "storm_at": [256, -3840]}
 ]

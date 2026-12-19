@@ -1442,30 +1442,31 @@ fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
     let biomes = Arc::new(BiomeTile {
         cells: [Biome::Plains; BiomeTile::CELLS],
     });
-    let column = |start, end, ground| {
+    // The bottom world layer is stone and the edited surface layer sits right above it.
+    // Join installed layer 0 as air at revision 1, so the ground uses revision 2 to replace
+    // it, while the surface layer starts at revision 1 to match the deltas' first base.
+    let surface = ChunkPos::MIN_Y + 1;
+    let column = |start, end| {
         ColumnData::builder()
             .key([0, 0])
             .start(start)
             .layers(
                 (start..end)
                     .map(|y| {
-                        (
-                            0,
-                            Arc::new(Chunk::Uniform(if y < 0 {
-                                ground
-                            } else {
-                                BlockId::AIR
-                            })),
-                        )
+                        if y < surface {
+                            (2, Arc::new(Chunk::Uniform(stone)))
+                        } else {
+                            (1, Arc::new(Chunk::Uniform(BlockId::AIR)))
+                        }
                     })
                     .collect(),
             )
             .build()
     };
-    // The upper fragment arrives first. Even all 116 layers are unknown until metadata is installed.
+    // The upper fragment arrives first. Even every layer is unknown until metadata is installed.
     for part in [
-        column(1, ChunkPos::MAX_Y, stone),
-        column(ChunkPos::MIN_Y, 0, stone),
+        column(surface, ChunkPos::MAX_Y),
+        column(ChunkPos::MIN_Y, surface),
     ] {
         replica
             .server
@@ -1483,7 +1484,7 @@ fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
             .0
             .ready(IVec2::ZERO)
     );
-    let mut metadata = column(ChunkPos::MIN_Y, ChunkPos::MIN_Y + 1, stone);
+    let mut metadata = column(ChunkPos::MIN_Y, ChunkPos::MIN_Y + 1);
     metadata.biomes = Some(Arc::clone(&biomes));
     replica
         .server
@@ -1495,7 +1496,7 @@ fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
         StreamS2C::ChunkDelta(
             ChunkDelta::builder()
                 .epoch(epoch)
-                .pos([0; 3])
+                .pos([0, surface, 0])
                 .base_rev(base)
                 .new_rev(base + 1)
                 .edits(
@@ -1519,8 +1520,13 @@ fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
     replica.wait_map(snow);
     let repair = |rev, state| {
         StreamS2C::ChunkSnapshot(
-            ChunkSnapshot::encode(epoch, [0; 3], rev, &Chunk::Uniform(state))
-                .unwrap(),
+            ChunkSnapshot::encode(
+                epoch,
+                [0, surface, 0],
+                rev,
+                &Chunk::Uniform(state),
+            )
+            .unwrap(),
         )
     };
     replica
@@ -1562,8 +1568,8 @@ fn minimap_follows_installs_repairs_late_biomes_and_reopens() {
     replica.server.send_stream(conn, repair(99, white)).unwrap();
     replica.client.app.update();
     assert_eq!(replica.map_color(), old);
-    // The new lifetime restarts at revision zero, this time through compressed wire decoding.
-    let mut fresh = column(ChunkPos::MIN_Y, ChunkPos::MAX_Y, stone);
+    // The new lifetime restarts from baseline revisions, now through compressed wire decoding.
+    let mut fresh = column(ChunkPos::MIN_Y, ChunkPos::MAX_Y);
     fresh.biomes = Some(biomes);
     for packet in fresh.encode_for(epoch, 1).unwrap() {
         replica.server.send_stream(conn, packet).unwrap();

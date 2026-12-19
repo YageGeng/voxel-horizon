@@ -31,6 +31,16 @@ use voxel_player::{
 };
 use voxel_world::{ChunkData, ChunkMap, ChunkRevision, RemoteChunks, Rock};
 
+/// The flooded chunk layer of a default mirror column. Its top cell, [`BASE`] - 1, is the
+/// water surface, and the air layer below it keeps the pool off the world floor at Y = 0.
+const POOL: i32 = 1;
+
+/// The air layer directly above the pool, where tests build decks, beds and canopies.
+const DECK: ChunkPos = ChunkPos(IVec3::new(0, POOL + 1, 0));
+
+/// Height of the first cell in [`DECK`]; a deck cell at local Y = `y` projects to `BASE + y`.
+const BASE: i16 = ((POOL + 1) * Chunk::SIZE) as i16;
+
 /// One player, installed columns and a real background projector. There is no terrain generator.
 struct Mirror {
     app: App,
@@ -131,7 +141,7 @@ impl Mirror {
     fn cover_origin(&mut self, y: u32, name: &str) -> MapPixel {
         let blocks = &self.app.world().resource::<Blocks>().0;
         let state = blocks.state_by_name(name).expect(name);
-        let mut layer = self.layer(ChunkPos::default());
+        let mut layer = self.layer(DECK);
         let chunk = Arc::make_mut(&mut layer.0);
         for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             chunk.set(LocalPos::new(x, y, z).expect("origin sample"), state);
@@ -139,7 +149,7 @@ impl Mirror {
         self.rescan()
     }
 
-    /// Install every layer and the biome tile with an optional water surface at Y = -1.
+    /// Install every layer and the biome tile with an optional water surface at Y = `BASE - 1`.
     fn install(&mut self, key: IVec2, water: bool) {
         let world = self.app.world_mut();
         let blocks = &world.resource::<Blocks>().0;
@@ -147,7 +157,7 @@ impl Mirror {
             .default_state(blocks.block_by_name("water").expect("water block"));
         let air = Arc::new(Chunk::Uniform(BlockId::AIR));
         for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
-            let chunk = if water && y == -1 {
+            let chunk = if water && y == POOL {
                 Arc::new(Chunk::Uniform(pool))
             } else {
                 Arc::clone(&air)
@@ -256,7 +266,7 @@ fn exposed_materials_narrow_decks_and_clearings() {
     assert_eq!(
         mirror.rescan(),
         MapPixel {
-            height: -1,
+            height: BASE - 1,
             surface: Surface::Water,
             biome: Biome::RiverValley
         }
@@ -269,8 +279,7 @@ fn exposed_materials_narrow_decks_and_clearings() {
         ("glass", Surface::Water),
         ("torch", Surface::Water),
     ] {
-        Arc::make_mut(&mut mirror.layer(ChunkPos::default()).0)
-            .set(cell(0, 0, 0), id(name));
+        Arc::make_mut(&mut mirror.layer(DECK).0).set(cell(0, 0, 0), id(name));
         assert_eq!(mirror.rescan().surface, expected, "{name}");
     }
     for (name, expected) in [
@@ -285,7 +294,7 @@ fn exposed_materials_narrow_decks_and_clearings() {
         ("snow", Surface::Snow),
         ("dirt", Surface::Earth),
     ] {
-        let mut layer = mirror.layer(ChunkPos::default());
+        let mut layer = mirror.layer(DECK);
         let bed = Arc::make_mut(&mut layer.0);
         for x in 0..2 {
             for z in 0..2 {
@@ -295,7 +304,11 @@ fn exposed_materials_narrow_decks_and_clearings() {
             }
         }
         let pixel = mirror.rescan();
-        assert_eq!((pixel.surface, pixel.height), (expected, 1), "{name}");
+        assert_eq!(
+            (pixel.surface, pixel.height),
+            (expected, BASE + 1),
+            "{name}"
+        );
     }
     // The canopy covers the roof, which covers the ground. Reveal one host at a time.
     for (y, state, expected) in [
@@ -307,15 +320,14 @@ fn exposed_materials_narrow_decks_and_clearings() {
     ] {
         for x in 0..2 {
             for z in 0..2 {
-                Arc::make_mut(&mut mirror.layer(ChunkPos::default()).0)
+                Arc::make_mut(&mut mirror.layer(DECK).0)
                     .set(cell(x, y, z), state);
             }
         }
         assert_eq!(mirror.rescan().surface, expected);
     }
-    for y in [-1, 0] {
-        mirror.layer(ChunkPos(IVec3::Y * y)).0 =
-            Arc::new(Chunk::Uniform(BlockId::AIR));
+    for pos in [ChunkPos(IVec3::Y * POOL), DECK] {
+        mirror.layer(pos).0 = Arc::new(Chunk::Uniform(BlockId::AIR));
     }
     assert_eq!(mirror.rescan().surface, Surface::Empty);
 }
@@ -341,7 +353,7 @@ fn geology_map_hides_ore() {
             .collect::<Vec<_>>();
         let world = mirror.app.world_mut();
         assert!(RemoteChunks(world).apply_delta(
-            ChunkPos::default(),
+            DECK,
             ChunkRevision(revision),
             ChunkRevision(revision + 1),
             &writes,
@@ -372,7 +384,7 @@ fn geology_map_hides_ore() {
     assert_eq!(project(&[(0, 1, 1, id("sand"))]), winner);
     let host_pixel = project(&[(1, 1, 0, id("limestone_raw"))]);
     assert_eq!(host_pixel.surface, Surface::Limestone);
-    assert_eq!(host_pixel.height, 1);
+    assert_eq!(host_pixel.height, BASE + 1);
     let ore_pixel = project(&[(1, 1, 0, id("ore_malachite[host=limestone]"))]);
     assert_eq!(ore_pixel, host_pixel);
     for clue in ["ground_malachite_nugget", "loose_slate"] {
@@ -386,7 +398,7 @@ fn geology_map_hides_ore() {
 fn geology_cross_tag_ore_keeps_its_host() {
     let mut mirror = Mirror::with_tag("leaves", "ore_malachite");
     let host = mirror.cover_origin(1, "limestone_raw");
-    assert_eq!((host.surface, host.height), (Surface::Limestone, 1));
+    assert_eq!((host.surface, host.height), (Surface::Limestone, BASE + 1));
     assert_eq!(
         mirror.cover_origin(1, "ore_malachite[host=limestone]"),
         host
@@ -435,7 +447,7 @@ fn geology_cross_tag_rocks_keep_their_color() {
 fn non_colliding_foliage_keeps_the_leaf_tag() {
     let mut mirror = Mirror::with_tag("leaves", "fern");
     let pixel = mirror.cover_origin(1, "fern");
-    assert_eq!((pixel.surface, pixel.height), (Surface::Leaves, 1));
+    assert_eq!((pixel.surface, pixel.height), (Surface::Leaves, BASE + 1));
 }
 
 /// Only raised cobble can beat three water samples, even when planks include other rocks.
@@ -454,11 +466,11 @@ fn geology_cross_tag_planks_cannot_promote_rock_or_ore() {
         assert_eq!(water.surface, Surface::Water);
         let blocks = &mirror.app.world().resource::<Blocks>().0;
         let state = blocks.state_by_name(name).unwrap();
-        Arc::make_mut(&mut mirror.layer(ChunkPos::default()).0)
+        Arc::make_mut(&mut mirror.layer(DECK).0)
             .set(LocalPos::new(0, 0, 0).unwrap(), state);
         let pixel = mirror.rescan();
         if name == "slate_cobble" {
-            assert_eq!((pixel.surface, pixel.height), (Surface::Slate, 0));
+            assert_eq!((pixel.surface, pixel.height), (Surface::Slate, BASE));
         } else {
             assert_eq!(pixel, water, "{name}");
         }
@@ -491,7 +503,7 @@ fn geology_materials_use_the_synced_host() {
             cases.push((id, Surface::Water));
         }
     }
-    let mut layer = mirror.layer(ChunkPos::default());
+    let mut layer = mirror.layer(DECK);
     let chunk = Arc::make_mut(&mut layer.0);
     for (i, &(id, _)) in cases.iter().enumerate() {
         let x = 2 * (i as u32 % 16);
@@ -536,7 +548,8 @@ fn incremental_and_complete_projection_match() {
             touched
                 [((cell.x / 2) + (cell.z / 2) * 16).cast_unsigned() as usize] =
                 true;
-            let pos = ChunkPos(IVec3::NEG_Y * (next() % 3) as i32);
+            // Edit the air layer below the pool, the pool itself or the deck above it.
+            let pos = ChunkPos(IVec3::Y * (POOL - 1 + (next() % 3) as i32));
             let state = states[next() as usize % states.len()];
             Arc::make_mut(&mut mirror.layer(pos).0).set(local, state);
             let writes = [
@@ -575,7 +588,7 @@ fn repeated_edits_only_publish_the_notified_footprint() {
         .state_by_name("oak_planks")
         .unwrap();
     // Stage two adjacent changes, but release only the first footprint to the projector.
-    let mut layer = mirror.layer(ChunkPos::default());
+    let mut layer = mirror.layer(DECK);
     for x in [0, 2] {
         Arc::make_mut(&mut layer.0).set(LocalPos::new(x, 0, 0).unwrap(), deck);
     }
@@ -623,14 +636,14 @@ fn negative_boundaries_do_not_transpose_wrap_or_extrapolate() {
         }
     }
     // The initial pool is not a part of this height-coded fixture.
-    mirror.layer(ChunkPos(IVec3::NEG_Y)).0 =
+    mirror.layer(ChunkPos(IVec3::Y * POOL)).0 =
         Arc::new(Chunk::Uniform(BlockId::AIR));
     let mut expected = Vec::new();
     for z in [-33_i32, -32, -1, 0, 31, 32] {
         for x in [-33_i32, -32, -1, 0, 31, 32] {
             let pixel = IVec2::new(x.div_euclid(2), z.div_euclid(2));
-            // Keep the lowest encoded seam sample above the world floor (-128).
-            let h = 3 * x + z + 8;
+            // Keep the lowest encoded seam sample above the world floor (0).
+            let h = 3 * x + z + 136;
             for dz in 0..2 {
                 for dx in 0..2 {
                     let (pos, local) = ChunkPos::from_world(IVec3::new(
@@ -847,13 +860,13 @@ fn captures_trim_empty_sky_without_shifting_heights() {
     for (y, chunk) in layers {
         assert_eq!(
             Arc::strong_count(&chunk),
-            if y < 0 { 3 } else { 2 },
+            if y <= POOL { 3 } else { 2 },
             "layer {y}"
         );
     }
     drop(barrier);
     mirror.settle();
-    assert_eq!(mirror.pixels()[0].height, -1);
+    assert_eq!(mirror.pixels()[0].height, BASE - 1);
     let world = mirror.app.world_mut();
     let entity = world.resource::<ChunkMap>().0[&top];
     world.entity_mut(entity).remove::<ChunkData>();
@@ -880,7 +893,7 @@ fn overlapping_revisions_publish_other_pixels_and_rescue_the_hot_one() {
         )];
         let world = mirror.app.world_mut();
         assert!(RemoteChunks(world).apply_delta(
-            ChunkPos::default(),
+            DECK,
             ChunkRevision(revision),
             ChunkRevision(revision + 1),
             &edits
@@ -1455,7 +1468,7 @@ fn minimap_frame_cost() {
             let key = IVec2::new(x, z);
             if key != IVec2::ZERO {
                 mirror.install(key, false);
-                mirror.layer(ChunkPos(IVec3::new(x, 0, z))).0 =
+                mirror.layer(ChunkPos(IVec3::new(x, DECK.0.y, z))).0 =
                     Arc::clone(&varied);
             }
         }
@@ -1523,7 +1536,7 @@ fn minimap_frame_cost() {
                 let state = if rev % 2 == 0 { deck } else { BlockId::AIR };
                 let edit = [(0, CellEdit::Set(state))];
                 assert!(RemoteChunks(world).apply_delta(
-                    ChunkPos::default(),
+                    DECK,
                     ChunkRevision(rev),
                     ChunkRevision(rev + 1),
                     &edit
@@ -1604,7 +1617,7 @@ fn continuous_conflicts_share_the_rescan_budget() {
     for revision in 0..64 {
         let world = mirror.app.world_mut();
         assert!(RemoteChunks(world).apply_delta(
-            ChunkPos::default(),
+            DECK,
             ChunkRevision(revision),
             ChunkRevision(revision + 1),
             &edits

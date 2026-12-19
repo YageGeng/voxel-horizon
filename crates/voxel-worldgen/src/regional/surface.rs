@@ -287,7 +287,9 @@ impl Grid<BASIN_SIDE, BASIN_STEP> {
         }
         if let Some(trunk) = reach {
             let valley = 1. - Band(0., 64.).weight(trunk.bank);
-            let floor = trunk.level + trunk.bank.max(0.) * 0.16;
+            // Valley floors rise 0.096 per block from the bank: revision 13's 0.16 at the
+            // 0.6 above-ground scale, so walls keep their slope relative to the lowered hills.
+            let floor = trunk.level + trunk.bank.max(0.) * 0.096;
             rock.altitude += (floor - rock.altitude) * valley;
             rock.uplift *= 1. - valley;
         }
@@ -314,7 +316,7 @@ impl TerrainSurface {
         lake: Option<f32>,
         channel: Option<&Channel>,
     ) -> Self {
-        let sea = sea_level.unwrap_or(0);
+        let sea = sea_level.unwrap_or(WorldgenConfig::DRY_DATUM);
         let mut ground = terrain.floor() as i32;
         let mut water = None;
         if sea_level.is_some() {
@@ -342,15 +344,14 @@ impl TerrainSurface {
             }
         }
         let bottom = ChunkPos::MIN_Y * Chunk::SIZE;
-        // Reserve room for crowns on land. Water itself can reach the last layer.
-        let top = ChunkPos::MAX_Y * Chunk::SIZE - super::TREE_HEADROOM;
+        // Reserve room for crowns on land below the natural ceiling.
+        let top = crate::NATURAL_TOP - super::TREE_HEADROOM;
         let ground = sea.saturating_add(ground).clamp(bottom, top);
         let water = water
             .map(|(kind, y)| {
                 (
                     kind,
-                    sea.saturating_add(y)
-                        .clamp(bottom, ChunkPos::MAX_Y * Chunk::SIZE - 1),
+                    sea.saturating_add(y).clamp(bottom, crate::NATURAL_TOP - 1),
                 )
             })
             .filter(|(_, y)| *y > ground);
@@ -469,7 +470,9 @@ impl Region {
         let climate_coord = coord * f64::from(config.biome_frequency);
         let warmth =
             noise(config.seed, climate_coord + glam::DVec2::new(2.7, 8.2), 40);
-        let temperature = warmth * 1.12 + 0.15 - (terrain.max(0.) * 0.0016);
+        // Revision 14 divides the lapse rate by k=0.6 so compressed peaks stay as cold.
+        let temperature =
+            warmth * 1.12 + 0.15 - (terrain.max(0.) * (0.0016 / 0.6));
         let moisture = (config.humidity(coord)
             + sample(|n| n.flux).min(14.) * 0.016
             - (temperature - 0.43).max(0.) * 0.62)

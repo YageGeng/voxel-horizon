@@ -15,8 +15,9 @@ use voxel_world::{
 use super::crafting::{RESULT, crafting_layout, grid};
 use super::*;
 
-/// Clearing on the hillside suitable for a workbench.
-const CLEARING: IVec3 = IVec3::new(118, 198, -499);
+/// TERRAIN_REVISION 14 clearing on seed 65, in the same chunk as the pine,
+/// suitable for a workbench.
+const CLEARING: IVec3 = IVec3::new(-29, 163, -91);
 
 /// A late column, crossing its boundary and switching to classic must all
 /// change the real hotbar and open panel without changing the underlying stack.
@@ -27,7 +28,7 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
     let mut app = common::shipped::player_app(WorldSeed(65));
     common::load_floor(&mut app);
     app.insert_resource(ShaderProfile::High.options());
-    common::place_player(&mut app, Vec3::new(2.5, 0., 2.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 2.5));
     let grass = common::item(&app, "grass");
     let fixed = app
         .world()
@@ -86,13 +87,13 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
     tap(&mut app, KeyCode::KeyE);
     assert_eq!(image(&mut app, "Inventory slot 1"), dry);
     let stamp = common::inventory_ref(&app).last_changed();
-    common::place_player(&mut app, Vec3::new(5.5, 0., 2.5));
+    common::place_player(&mut app, Vec3::new(5.5, common::FEET, 2.5));
     app.update();
     let wet = image(&mut app, "Inventory slot 1");
     assert_ne!(wet, dry);
     assert_eq!(toast(&mut app), wet);
     assert_eq!(image(&mut app, "Hotbar slot 1"), wet);
-    common::place_player(&mut app, Vec3::new(2.5, 0., 2.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 2.5));
     app.update();
     assert_eq!(image(&mut app, "Inventory slot 1"), dry);
     app.insert_resource(ShaderOptions::classic());
@@ -108,7 +109,7 @@ fn viewer_biome_recolors_stable_slots_and_reuses_the_cached_image() {
 fn survival_scene() -> App {
     let mut app = common::shipped::player_app(WorldSeed(65));
     // The woodland chunk includes the clearing and a mature pine.
-    let pos = ChunkPos(IVec3::new(3, 6, -16));
+    let pos = ChunkPos(IVec3::new(-1, 5, -3));
     let terrain = app.world().resource::<Generator>().generate(pos);
     let chunk = app
         .world_mut()
@@ -118,7 +119,7 @@ fn survival_scene() -> App {
         .resource_mut::<ChunkMap>()
         .0
         .insert(pos, chunk);
-    common::place_player(&mut app, Vec3::new(118.5, 198., -496.5));
+    common::place_player(&mut app, Vec3::new(-28.5, 163., -88.5));
     app.update();
     app
 }
@@ -152,8 +153,8 @@ fn face(app: &mut App, cell: IVec3) {
 fn empty_hands_to_a_pine_workbench() {
     let mut app = survival_scene();
     assert_eq!(*common::inventory(&app), Inventory::default());
-    let trunk = IVec3::new(112, 199, -486);
-    common::place_player(&mut app, Vec3::new(112.5, 199., -488.5));
+    let trunk = IVec3::new(-12, 163, -90);
+    common::place_player(&mut app, Vec3::new(-11.5, 163., -92.5));
     app.update();
     face(&mut app, trunk);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);
@@ -163,7 +164,7 @@ fn empty_hands_to_a_pine_workbench() {
     }
     button(&mut app, MouseButton::Left, ButtonState::Released);
     app.update();
-    common::place_player(&mut app, Vec3::new(112.5, 199., -486.5));
+    common::place_player(&mut app, Vec3::new(-11.5, 163., -90.5));
     for _ in 0..12 {
         app.update();
     }
@@ -196,7 +197,7 @@ fn empty_hands_to_a_pine_workbench() {
 fn planks_supply_sticks_for_a_stone_axe() {
     let mut app = survival_scene();
     let wood = common::item(&app, "pine_wood");
-    let trunk = IVec3::new(112, 199, -486);
+    let trunk = IVec3::new(-12, 163, -90);
     assert_eq!(*common::inventory(&app), Inventory::default());
     let planks = ItemStack::new(common::item(&app, "pine_planks"), 2);
     assert_eq!(common::inventory_mut(&mut app).slots.insert(planks), 0);
@@ -230,7 +231,7 @@ fn planks_supply_sticks_for_a_stone_axe() {
             world.set_block(CLEARING, table).unwrap();
         })
         .unwrap();
-    common::place_player(&mut app, Vec3::new(118.5, 198., -496.5));
+    common::place_player(&mut app, Vec3::new(-28.5, 163., -88.5));
     app.update();
     face(&mut app, CLEARING);
     click(&mut app, MouseButton::Right);
@@ -255,7 +256,7 @@ fn planks_supply_sticks_for_a_stone_axe() {
     tap(&mut app, KeyCode::Digit1);
 
     // At 10 Hz, one second is enough for the axe and well short of a bare hand's three.
-    common::place_player(&mut app, Vec3::new(112.5, 199., -488.5));
+    common::place_player(&mut app, Vec3::new(-11.5, 163., -92.5));
     app.update();
     face(&mut app, trunk);
     button(&mut app, MouseButton::Left, ButtonState::Pressed);

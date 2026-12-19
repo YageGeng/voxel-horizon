@@ -34,7 +34,7 @@ pub struct ColumnSnapshot {
     pub key: [i32; 2],
     pub start: i32,
     pub sections: Vec<ColumnSection>,
-    /// Compressed independently so a stack with 116 layers pays for the tile only once.
+    /// Compressed independently so a stack with 32 layers pays for the tile only once.
     #[builder(default)]
     pub biomes: Option<crate::PackedBiomes>,
 }

@@ -19,7 +19,7 @@ pub(super) fn avatar_scene(name: &str) -> (App, Entity) {
     let window = capture(&mut app);
     settle(&mut app);
     // Standing on the floor, so extra animations are not cut short by falling.
-    place_player(&mut app, Vec3::new(0.5, 0., 0.5));
+    place_player(&mut app, Vec3::new(0.5, common::FEET, 0.5));
     for _ in 0..4 {
         app.update();
     }

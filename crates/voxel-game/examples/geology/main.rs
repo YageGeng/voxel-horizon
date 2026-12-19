@@ -646,7 +646,7 @@ mod tests {
         let handover = find("handover");
         assert_eq!(sample(handover.target()), "marble_raw");
         assert_eq!(
-            sample(handover.target() - 12 * IVec3::X + 23 * IVec3::Y),
+            sample(handover.target() - 12 * IVec3::X + 10 * IVec3::Y),
             "limestone_raw"
         );
         // The two landscape targets lie inside the six-chunk near/far overlap.

@@ -19,6 +19,12 @@ use voxel_world::{
 
 use super::common::{rules, test_app};
 
+/// Block y of the test meadow surface. Chunk layer 0 is soil and every layer above it is air,
+/// so fixtures stand on a chunk boundary with the world floor (block y 0) one layer below.
+const GROUND: i32 = Chunk::SIZE;
+/// Feet height of an animal or visitor standing on the meadow surface.
+const FLOOR: f32 = GROUND as f32;
+
 /// Assemble complete stacks with compact air and soil slices and no mesh or rendering systems.
 fn meadow(biome: Biome, radius: i32) -> World {
     let mut world = World::new();
@@ -45,7 +51,11 @@ fn meadow(biome: Biome, radius: i32) -> World {
     for x in -radius..=radius {
         for z in -radius..=radius {
             for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
-                let chunk = if y < 0 { &soil } else { &air };
+                let chunk = if y * Chunk::SIZE < GROUND {
+                    &soil
+                } else {
+                    &air
+                };
                 let entity = world.spawn(ChunkData(Arc::clone(chunk))).id();
                 map.0.insert(ChunkPos(IVec3::new(x, y, z)), entity);
             }
@@ -83,7 +93,8 @@ fn edit(world: &mut World, cell: IVec3, id: BlockId) {
 #[test]
 fn shared_slots_survive_a_hundred_round_trips() {
     let mut world = meadow(Biome::Meadow, 3);
-    let saved = record([0, 0], Vec3::new(-4.5, 0., 52.5), AnimalKind::Sailbuck);
+    let saved =
+        record([0, 0], Vec3::new(-4.5, FLOOR, 52.5), AnimalKind::Sailbuck);
     let key = saved.key();
     world.insert_resource(Animals::try_from(vec![saved]).unwrap());
     let visit = world.register_system(
@@ -219,12 +230,12 @@ fn region_caps_and_eviction_preserve_interacted_animals() {
     // A fifth life just below both negative boundaries belongs to [-1, -2].
     let mut edge: Vec<_> = (0..4)
         .map(|n| {
-            record([n, 0], Vec3::new(-32., 0., -96.), AnimalKind::Sailbuck)
+            record([n, 0], Vec3::new(-32., FLOOR, -96.), AnimalKind::Sailbuck)
         })
         .collect();
     edge.push(record(
         [4, 0],
-        Vec3::new(-0.1, 0., -64.1),
+        Vec3::new(-0.1, FLOOR, -64.1),
         AnimalKind::Sailbuck,
     ));
     assert!(Animals::try_from(edge).is_err());
@@ -238,7 +249,7 @@ fn region_caps_and_eviction_preserve_interacted_animals() {
                 }
                 let mut saved = record(
                     key.home,
-                    Vec3::new(x as f32 * 64., 0., z as f32 * 64.),
+                    Vec3::new(x as f32 * 64., FLOOR, z as f32 * 64.),
                     AnimalKind::Hazelcurl,
                 );
                 saved.slot = slot;
@@ -250,13 +261,13 @@ fn region_caps_and_eviction_preserve_interacted_animals() {
     let mut overflow = records.clone();
     overflow.push(record(
         [1, 1],
-        Vec3::new(-1., 0., -1.),
+        Vec3::new(-1., FLOOR, -1.),
         AnimalKind::Sailbuck,
     ));
     assert!(Animals::try_from(overflow).is_err());
     // Move across a cell boundary inside the already-full region. Both old and new
     // cells count inward from zero, and the remaining records stay out of sensor range.
-    let start = Vec3::new(-64.5, 0., -2.5);
+    let start = Vec3::new(-64.5, FLOOR, -2.5);
     records[0].position = start;
     records[0].last_safe = start;
     records[0].roam_center = start;
@@ -282,8 +293,11 @@ fn region_caps_and_eviction_preserve_interacted_animals() {
         .unwrap();
     let mut ordinary = Vec::new();
     for x in 0..300 {
-        let mut saved =
-            record([x, 0], Vec3::X * (64 * x) as f32, AnimalKind::Sailbuck);
+        let mut saved = record(
+            [x, 0],
+            Vec3::new((64 * x) as f32, FLOOR, 0.),
+            AnimalKind::Sailbuck,
+        );
         saved.retained = x < 10;
         // This fixture exercises parked overflow, not active-at-save reservations.
         if !saved.retained {
@@ -328,19 +342,19 @@ fn blocked_wake_waits_for_replacement_geometry() {
     let stone = world.resource::<Blocks>().0.default_state(stone);
     for x in -4..=4 {
         for z in -4..=4 {
-            for y in 0..=3 {
+            for y in GROUND..=GROUND + 3 {
                 edit(&mut world, IVec3::new(x, y, z), stone);
             }
         }
     }
-    let position = Vec3::new(0.5, 0., 0.5);
+    let position = Vec3::new(0.5, FLOOR, 0.5);
     let animal = record([-1, -1], position, AnimalKind::Hazelcurl);
     world.insert_resource(Animals::try_from(vec![animal]).expect("record"));
     let run = |terrain: AnimalTerrain<'_, '_>,
                mut animals: ResMut<'_, Animals>| {
         let player = AnimalVisitor {
             id: 7,
-            position: Vec3::X * 10.,
+            position: Vec3::new(10., FLOOR, 0.),
             hand: None,
         };
         for tick in 1..=100 {
@@ -349,7 +363,7 @@ fn blocked_wake_waits_for_replacement_geometry() {
     };
     world.run_system_once(run).expect("blocked");
     assert_eq!(world.resource::<Animals>().dormant_count(), 1);
-    edit(&mut world, IVec3::ZERO, BlockId::AIR);
+    edit(&mut world, IVec3::Y * GROUND, BlockId::AIR);
     world.run_system_once(run).expect("opened");
     let animals = world.resource::<Animals>();
     assert_eq!(animals.dormant_count(), 0);
@@ -370,14 +384,14 @@ fn lane(obstacle: &str) -> World {
             if z == 0 && x != -1 && x != 6 {
                 continue;
             }
-            for y in 0..=2 {
+            for y in GROUND..=GROUND + 2 {
                 edit(&mut world, IVec3::new(x, y, z), wall);
             }
         }
     }
     edit(
         &mut world,
-        IVec3::X * 2,
+        IVec3::new(2, GROUND, 0),
         registry.state_by_name(obstacle).expect("obstacle"),
     );
     world
@@ -393,14 +407,14 @@ fn walk_lane(
         .run_system_once(
             move |terrain: AnimalTerrain<'_, '_>,
                   reader: VoxelReader<'_, '_>| {
-                // On the shipped seed, the first stroll from this key targets (4.5, 0, 0.5).
-                let start = Vec3::new(0.5, 0., 0.5);
+                // On the shipped seed, the first stroll from this key targets (4.5, FLOOR, 0.5).
+                let start = Vec3::new(0.5, FLOOR, 0.5);
                 let animal = record([283, 0], start, kind);
                 let mut animals =
                     Animals::try_from(vec![animal]).expect("valid record");
                 let visitor = AnimalVisitor {
                     id: 9,
-                    position: Vec3::X * 15.,
+                    position: Vec3::new(15., FLOOR, 0.),
                     hand: None,
                 };
                 let mut high = 0.0_f32;
@@ -442,21 +456,25 @@ fn gait_clearance_and_shallows_use_real_shapes() {
     use AnimalKind::*;
     let (feet, high, jumps) = walk_lane(&mut lane("stone_slab"), Sailbuck, 200);
     assert!(
-        feet.x > 4. && (high - 0.5).abs() < 0.01 && jumps == 0,
+        feet.x > 4. && (high - FLOOR - 0.5).abs() < 0.01 && jumps == 0,
         "{feet} {high} {jumps}"
     );
     // Launch and ceiling clearance depend on body width, height and actual walking speed.
     for kind in AnimalKind::ALL {
         let (feet, high, jumps) = walk_lane(&mut lane("stone"), kind, 240);
         assert!(
-            feet.x > 4. && high > 1.01 && jumps > 0,
+            feet.x > 4. && high > FLOOR + 1.01 && jumps > 0,
             "{kind:?} {feet} {high} {jumps}"
         );
         let mut low = lane("stone");
         for x in 1..=2 {
             edit(
                 &mut low,
-                IVec3::new(x, if kind == Hazelcurl { 1 } else { 2 }, 0),
+                IVec3::new(
+                    x,
+                    GROUND + if kind == Hazelcurl { 1 } else { 2 },
+                    0,
+                ),
                 rules().blocks.0.state_by_name("stone").unwrap(),
             );
         }
@@ -483,12 +501,13 @@ fn gait_clearance_and_shallows_use_real_shapes() {
 #[test]
 fn routes_expire_on_edits_or_reinstallation_and_unsupported_feet_fall() {
     let mut world = lane("stone_slab");
-    let record = record([0, 0], Vec3::new(0.5, 0., 0.5), AnimalKind::Sailbuck);
+    let record =
+        record([0, 0], Vec3::new(0.5, FLOOR, 0.5), AnimalKind::Sailbuck);
     let key = record.key();
     world.insert_resource(Animals::try_from(vec![record]).unwrap());
     let holder = AnimalVisitor {
         id: 4,
-        position: Vec3::new(5.5, 0., 0.5),
+        position: Vec3::new(5.5, FLOOR, 0.5),
         hand: rules().animal_foods.diet(record.kind).first().copied(),
     };
     let advance = world.register_system(
@@ -505,7 +524,7 @@ fn routes_expire_on_edits_or_reinstallation_and_unsupported_feet_fall() {
     }
     let before = world.resource::<Animals>().active()[&key].position();
     assert!(before.x > 0.5, "the original route must be usable");
-    let pos = ChunkPos::default();
+    let pos = ChunkPos::from_world(IVec3::Y * GROUND).0;
     let old = world.resource::<ChunkMap>().0[&pos];
     let replacement = world
         .spawn((
@@ -522,16 +541,16 @@ fn routes_expire_on_edits_or_reinstallation_and_unsupported_feet_fall() {
     assert!(expansions > 0 && moving.x > stopped.x);
     edit(
         &mut world,
-        IVec3::X * 3,
+        IVec3::new(3, GROUND, 0),
         rules().blocks.0.state_by_name("water").unwrap(),
     );
     let (blocked, _) = world.run_system_with(advance, 9).unwrap();
     assert_eq!(blocked.x, moving.x);
-    edit(&mut world, IVec3::X * 3, BlockId::AIR);
+    edit(&mut world, IVec3::new(3, GROUND, 0), BlockId::AIR);
     let (moving, expansions) = world.run_system_with(advance, 10).unwrap();
     assert!(expansions > 0 && moving.x > blocked.x);
     for x in 0..=1 {
-        for y in -3..0 {
+        for y in GROUND - 3..GROUND {
             edit(&mut world, IVec3::new(x, y, 0), BlockId::AIR);
         }
     }
@@ -542,7 +561,7 @@ fn routes_expire_on_edits_or_reinstallation_and_unsupported_feet_fall() {
         world.run_system_with(advance, tick).unwrap();
     }
     let feet = world.resource::<Animals>().active()[&key].position();
-    assert!((feet.y + 3.).abs() < 0.01, "{feet}");
+    assert!((feet.y - (FLOOR - 3.)).abs() < 0.01, "{feet}");
 }
 
 /// Water rescue swims to a reachable bank, but an isolated pool never kills or duplicates a life.
@@ -558,7 +577,7 @@ fn flooded_animals_recover_to_a_bank_or_remain_afloat() {
                 let id = registry
                     .state_by_name(if rim { "stone" } else { "water" })
                     .unwrap();
-                for y in 0..height {
+                for y in GROUND..GROUND + height {
                     edit(&mut world, IVec3::new(x, y, z), id);
                 }
             }
@@ -567,13 +586,13 @@ fn flooded_animals_recover_to_a_bank_or_remain_afloat() {
             .run_system_once(move |terrain: AnimalTerrain<'_, '_>| {
                 let r = record(
                     [0, 0],
-                    Vec3::new(0.5, 0., 0.5),
+                    Vec3::new(0.5, FLOOR, 0.5),
                     AnimalKind::Sailbuck,
                 );
                 let mut animals = Animals::try_from(vec![r]).unwrap();
                 let visitor = AnimalVisitor {
                     id: 4,
-                    position: Vec3::X * 20.,
+                    position: Vec3::new(20., FLOOR, 0.),
                     hand: None,
                 };
                 for tick in 1..=if sealed { 900 } else { 70 } {
@@ -588,7 +607,11 @@ fn flooded_animals_recover_to_a_bank_or_remain_afloat() {
                     animal.action,
                     animal.position()
                 );
-                assert!(animal.position().y > 0.55, "{}", animal.position());
+                assert!(
+                    animal.position().y > FLOOR + 0.55,
+                    "{}",
+                    animal.position()
+                );
             })
             .unwrap();
     }
@@ -602,7 +625,7 @@ fn flowing_water_advances_physical_chunk_revision() {
     let world = app.world_mut();
     world.run_schedule(StateTransition);
     for y in ChunkPos::MIN_Y..ChunkPos::MAX_Y {
-        let block = if y < 0 {
+        let block = if y * Chunk::SIZE < GROUND {
             rules().blocks.0.state_by_name("stone").unwrap()
         } else {
             BlockId::AIR
@@ -614,7 +637,7 @@ fn flowing_water_advances_physical_chunk_revision() {
             .0
             .insert(ChunkPos(IVec3::Y * y), entity);
     }
-    let source = IVec3::new(8, 0, 8);
+    let source = IVec3::new(8, GROUND, 8);
     let water = rules().blocks.0.state_by_name("water").unwrap();
     world
         .run_system_once(move |mut edit: VoxelWorld<'_, '_>| {
@@ -622,7 +645,7 @@ fn flowing_water_advances_physical_chunk_revision() {
             assert_eq!(edit.block(source + IVec3::X), Some(BlockId::AIR));
         })
         .unwrap();
-    let owner = world.resource::<ChunkMap>().0[&ChunkPos::default()];
+    let owner = world.resource::<ChunkMap>().0[&ChunkPos::from_world(source).0];
     let before = *world.get::<ChunkRevision>(owner).unwrap();
     world.resource_mut::<Time>().advance_by(FluidTicks::DELAY);
     world.run_schedule(FixedUpdate);
@@ -645,7 +668,7 @@ fn crowded_routes_share_a_fixed_budget_and_every_request_gets_service() {
         let mut visitors = Vec::new();
         // Four animals per habitat and one distant observer per group keep every life legal.
         for i in 0..64 {
-            let cell = IVec3::new(i % 8 * 32 - 112, 0, i / 8 * 32 - 112);
+            let cell = IVec3::new(i % 8 * 32 - 112, GROUND, i / 8 * 32 - 112);
             let position = cell.as_vec3() + Vec3::new(0.5, 0., 0.5);
             let mut life = record([i, 0], position, AnimalKind::Sailbuck);
             // A distant home supplies the same eastward return goal, independent of grazing draws.
@@ -720,7 +743,7 @@ fn grazing_and_flight_are_non_destructive() {
         .expect("short grass");
     for x in -7..=7 {
         for z in -7..=7 {
-            edit(&mut world, IVec3::new(x, 0, z), grass);
+            edit(&mut world, IVec3::new(x, GROUND, z), grass);
         }
     }
     world
@@ -729,13 +752,13 @@ fn grazing_and_flight_are_non_destructive() {
                   reader: VoxelReader<'_, '_>| {
                 let r = record(
                     [0, 0],
-                    Vec3::new(0.5, 0., 0.5),
+                    Vec3::new(0.5, FLOOR, 0.5),
                     AnimalKind::Sailbuck,
                 );
                 let mut animals = Animals::try_from(vec![r]).unwrap();
                 let mut visitor = AnimalVisitor {
                     id: 7,
-                    position: Vec3::X * 15.,
+                    position: Vec3::new(15., FLOOR, 0.),
                     hand: None,
                 };
                 let mut grazed = false;
@@ -753,7 +776,7 @@ fn grazing_and_flight_are_non_destructive() {
                 let animal = &animals.active()[&r.key()];
                 assert_eq!(animal.action, AnimalAction::Flee);
                 assert!(animal.position().x > feet.x + 2.);
-                assert_eq!(reader.block(IVec3::X), Some(grass));
+                assert_eq!(reader.block(IVec3::new(1, GROUND, 0)), Some(grass));
                 assert_eq!(animals.snapshot().unwrap().len(), 1);
             },
         )
@@ -767,7 +790,7 @@ fn visible_food_leads_over_cell_boundaries_and_stops_on_switch() {
     world
         .run_system_once(|terrain: AnimalTerrain<'_, '_>| {
             for kind in AnimalKind::ALL {
-                let start = Vec3::new(-3.5, 0., 0.5);
+                let start = Vec3::new(-3.5, FLOOR, 0.5);
                 let record = record([-1, 0], start, kind);
                 let mut animals = Animals::try_from(vec![record]).unwrap();
                 let mut player = AnimalVisitor {
@@ -854,19 +877,19 @@ fn leadership_has_a_limit_and_eating_expires_without_replaying() {
             for i in 0..4 {
                 records.push(record(
                     [i, 0],
-                    Vec3::new(i as f32 + 1.5, 0., 0.5),
+                    Vec3::new(i as f32 + 1.5, FLOOR, 0.5),
                     kind,
                 ));
             }
             let mut animals = Animals::try_from(records).unwrap();
             let a = AnimalVisitor {
                 id: 1,
-                position: Vec3::new(2., 0., 5.),
+                position: Vec3::new(2., FLOOR, 5.),
                 hand: Some(food),
             };
             let b = AnimalVisitor {
                 id: 2,
-                position: Vec3::new(2., 0., 3.),
+                position: Vec3::new(2., FLOOR, 3.),
                 hand: Some(food),
             };
             for tick in 1..=8 {
@@ -1007,12 +1030,12 @@ fn natural_habitats_accept_their_own_species() {
     )
     .unwrap();
     for (home, slot, kind, habitat) in [
-        ([1, -1], 0, Sailbuck, Meadow),
+        ([1, -2], 0, Sailbuck, Meadow),
         ([-1, -4], 0, Sailbuck, Savanna),
         ([0, 0], 1, Hazelcurl, Forest),
         ([-4, 1], 0, Hazelcurl, MixedForest),
         ([0, 0], 0, Reedheron, RiverValley),
-        ([-13, 23], 1, Reedheron, Lake),
+        ([-16, 8], 1, Reedheron, Lake),
     ] {
         let key = AnimalKey { home, slot };
         let record =
@@ -1052,7 +1075,7 @@ fn birth_at_first_point(
     let g = &world.resource::<Generator>().0;
     let point = IVec3::new(
         4 + (g.animal_sample(key.home, 800) % 56) as i32,
-        0,
+        GROUND,
         4 + (g.animal_sample(key.home, 801) % 56) as i32,
     );
     prepare(&mut world, point);
@@ -1154,7 +1177,7 @@ fn geology_spawn_and_habitat() {
         });
         assert_eq!(
             born,
-            expected.map(|kind| (kind, 0)),
+            expected.map(|kind| (kind, GROUND)),
             "{biome:?} on {floor}, neighbor {neighbor:?}"
         );
     }
@@ -1167,11 +1190,11 @@ fn a_led_heron_wades_without_resetting_its_action_each_tick() {
     world
         .run_system_once(|terrain: AnimalTerrain<'_, '_>| {
             let kind = AnimalKind::Reedheron;
-            let r = record([0, 0], Vec3::new(0.5, 0., 0.5), kind);
+            let r = record([0, 0], Vec3::new(0.5, FLOOR, 0.5), kind);
             let mut animals = Animals::try_from(vec![r]).unwrap();
             let player = AnimalVisitor {
                 id: 7,
-                position: Vec3::new(5.5, 0., 0.5),
+                position: Vec3::new(5.5, FLOOR, 0.5),
                 hand: rules().animal_foods.diet(kind).first().copied(),
             };
             let mut starts = BTreeSet::new();
@@ -1197,7 +1220,7 @@ fn raised_approach_cannot_walk_over_a_closed_gate() {
     let mut world = lane("oak_fence_gate[facing=east,open=false]");
     let stone = rules().blocks.0.state_by_name("stone").unwrap();
     for x in [1, 3] {
-        edit(&mut world, IVec3::X * x, stone);
+        edit(&mut world, IVec3::new(x, GROUND, 0), stone);
     }
     let (feet, _, _) = walk_lane(&mut world, AnimalKind::Sailbuck, 200);
     assert!(feet.x < 2., "crossed the closed gate at {feet}");
@@ -1215,7 +1238,7 @@ fn incomplete_probe_must_recheck_sky_before_birth() {
     };
     let point = IVec3::new(
         4 + (generator.0.animal_sample(key.home, 800) % 56) as i32,
-        0,
+        GROUND,
         4 + (generator.0.animal_sample(key.home, 801) % 56) as i32,
     );
     let visitor = AnimalVisitor {
@@ -1296,10 +1319,10 @@ fn authoritative_body_selection_keeps_reach_and_occlusion() {
 fn an_occluded_leader_expires_after_forty_five_ticks() {
     for kind in [AnimalKind::Sailbuck, AnimalKind::Hazelcurl] {
         let mut world = meadow(Biome::Plains, 1);
-        let r = record([0, 0], Vec3::new(0.5, 0., 0.5), kind);
+        let r = record([0, 0], Vec3::new(0.5, FLOOR, 0.5), kind);
         let holder = AnimalVisitor {
             id: 1,
-            position: Vec3::new(5.5, 0., 0.5),
+            position: Vec3::new(5.5, FLOOR, 0.5),
             hand: rules().animal_foods.diet(kind).first().copied(),
         };
         world.insert_resource(Animals::try_from(vec![r]).unwrap());
@@ -1322,9 +1345,9 @@ fn an_occluded_leader_expires_after_forty_five_ticks() {
             if kind == AnimalKind::Hazelcurl {
                 // The low animal can still walk under this screen. Only its line of sight
                 // is blocked, so blindly tracking a hidden visitor would visibly steer it.
-                edit(&mut world, IVec3::new(4, 1, z), wall);
+                edit(&mut world, IVec3::new(4, GROUND + 1, z), wall);
             } else {
-                for y in 0..=2 {
+                for y in GROUND..=GROUND + 2 {
                     edit(&mut world, IVec3::new(3, y, z), wall);
                 }
             }
@@ -1364,14 +1387,14 @@ fn an_occluded_leader_expires_after_forty_five_ticks() {
 fn a_rejected_cell_transfer_preserves_both_quotas() {
     let mut world = meadow(Biome::Plains, 1);
     let kind = AnimalKind::Sailbuck;
-    let from = Vec3::new(-0.5, 0., 2.);
-    let to = Vec3::new(0.5, 0., 2.);
+    let from = Vec3::new(-0.5, FLOOR, 2.);
+    let to = Vec3::new(0.5, FLOOR, 2.);
     let moving = record([-1, 0], from, kind);
     let mut records = vec![moving];
     for i in 0..4 {
         records.push(record(
             [i, 0],
-            Vec3::new(61.5, 0., 60.5 + i as f32),
+            Vec3::new(61.5, FLOOR, 60.5 + i as f32),
             kind,
         ));
     }
@@ -1409,10 +1432,10 @@ fn a_rejected_cell_transfer_preserves_both_quotas() {
 fn leading_marks_a_crossing_before_the_next_fixed_tick() {
     let mut world = meadow(Biome::Plains, 1);
     let kind = AnimalKind::Sailbuck;
-    let life = record([-1, 0], Vec3::new(-0.5, 0., 0.5), kind);
+    let life = record([-1, 0], Vec3::new(-0.5, FLOOR, 0.5), kind);
     let holder = AnimalVisitor {
         id: 5,
-        position: Vec3::new(5.5, 0., 0.5),
+        position: Vec3::new(5.5, FLOOR, 0.5),
         hand: rules().animal_foods.diet(kind).first().copied(),
     };
     world
@@ -1543,7 +1566,8 @@ fn blocked_ceiling_wake_cannot_escape_the_installed_world() {
 #[test]
 fn startup_preserves_active_keys_and_the_real_eviction_order() {
     let mut world = meadow(Biome::Plains, 1);
-    let local = record([-1, 0], Vec3::new(-1.5, 0., 0.5), AnimalKind::Sailbuck);
+    let local =
+        record([-1, 0], Vec3::new(-1.5, FLOOR, 0.5), AnimalKind::Sailbuck);
     let mut records = vec![local];
     // Reverse the parked ranks so birth-key sorting cannot reproduce the eviction order.
     for n in (1..=256).rev() {
@@ -1559,7 +1583,7 @@ fn startup_preserves_active_keys_and_the_real_eviction_order() {
                   mut commands: Commands<'_, '_>| {
                 let visitor = AnimalVisitor {
                     id: 4,
-                    position: Vec3::X * 10.,
+                    position: Vec3::new(10., FLOOR, 0.),
                     hand: None,
                 };
                 animals.step(&terrain, &[visitor], 0);
@@ -1573,7 +1597,7 @@ fn startup_preserves_active_keys_and_the_real_eviction_order() {
     let chunk = world.resource_mut::<ChunkMap>().0.remove(&pos).unwrap();
     let visitor = AnimalVisitor {
         id: 4,
-        position: Vec3::X * 10.,
+        position: Vec3::new(10., FLOOR, 0.),
         hand: None,
     };
     world
@@ -1671,7 +1695,7 @@ fn woodland_birth_requires_supported_ground_before_survey() {
         });
         assert_eq!(
             born,
-            supported.then_some((AnimalKind::Hazelcurl, height)),
+            supported.then_some((AnimalKind::Hazelcurl, GROUND + height)),
             "thickness={thickness}, persisted={persisted}, revision={revision}"
         );
     }
@@ -1690,7 +1714,7 @@ fn walking_leads_hold_along_diagonal_and_oblique_corridors() {
                     Vec3::new(1., 0., -3.),
                 ] {
                     let direction = heading.normalize();
-                    let start = Vec3::new(-3.5, 0., 0.5);
+                    let start = Vec3::new(-3.5, FLOOR, 0.5);
                     let life = record([-1, 0], start, kind);
                     let mut animals = Animals::try_from(vec![life]).unwrap();
                     let mut visitor = AnimalVisitor {
@@ -1739,7 +1763,7 @@ fn qualifying_lead_saves_its_refuge_without_releasing_the_live_leader() {
     let (animals, life, holder, feet) = world
         .run_system_once(|terrain: AnimalTerrain<'_, '_>| {
             let kind = AnimalKind::Sailbuck;
-            let start = Vec3::new(-3.5, 0., 0.5);
+            let start = Vec3::new(-3.5, FLOOR, 0.5);
             let life = record([-1, 0], start, kind);
             let mut animals = Animals::try_from(vec![life]).unwrap();
             let mut holder = AnimalVisitor {
@@ -1808,24 +1832,24 @@ fn full_cell_releases_the_lead_unless_a_slot_really_opens() {
         .run_system_once(|terrain: AnimalTerrain<'_, '_>| {
             for opens in [false, true] {
                 let kind = AnimalKind::Sailbuck;
-                let life = record([-1, 0], Vec3::new(-0.5, 0., 0.5), kind);
+                let life = record([-1, 0], Vec3::new(-0.5, FLOOR, 0.5), kind);
                 let mut records = vec![life];
                 for n in 0..4 {
                     records.push(record(
                         [n, 1],
-                        Vec3::new(61.5, 0., 60.5 + n as f32),
+                        Vec3::new(61.5, FLOOR, 60.5 + n as f32),
                         kind,
                     ));
                 }
                 let mut animals = Animals::try_from(records).unwrap();
                 let holder = AnimalVisitor {
                     id: 7,
-                    position: Vec3::new(5.5, 0., 0.5),
+                    position: Vec3::new(5.5, FLOOR, 0.5),
                     hand: rules().animal_foods.diet(kind).first().copied(),
                 };
                 let neighbor = AnimalVisitor {
                     id: 8,
-                    position: Vec3::new(68.5, 0., 60.5),
+                    position: Vec3::new(68.5, FLOOR, 60.5),
                     hand: holder.hand,
                 };
                 let mut first_failure = None;
@@ -1917,7 +1941,7 @@ fn legal_high_and_low_platforms_allow_walking() {
 fn an_invalid_refuge_cannot_leave_the_snapshot_boundary() {
     let mut world = meadow(Biome::Plains, 0);
     let mut life =
-        record([0, 0], Vec3::new(0.5, 0., 0.5), AnimalKind::Sailbuck);
+        record([0, 0], Vec3::new(0.5, FLOOR, 0.5), AnimalKind::Sailbuck);
     world.insert_resource(Animals::try_from(vec![life]).unwrap());
     world.init_resource::<Time<Fixed>>();
     let bytes = world
@@ -1982,8 +2006,8 @@ fn checkpoint_recency_is_a_bounded_permutation_of_parked_lives() {
 fn diagonal_shortcuts_require_the_entire_supported_corridor_and_live_revisions()
 {
     let kind = AnimalKind::Sailbuck;
-    let from = Vec3::new(0.5, 0., 0.5);
-    let to = Vec3::new(5.5, 0., 5.5);
+    let from = Vec3::new(0.5, FLOOR, 0.5);
+    let to = Vec3::new(5.5, FLOOR, 5.5);
     let life = record([0, 0], from, kind);
     let player = AnimalVisitor {
         id: 4,
@@ -1991,14 +2015,14 @@ fn diagonal_shortcuts_require_the_entire_supported_corridor_and_live_revisions()
         hand: rules().animal_foods.diet(kind).first().copied(),
     };
     for (at, name) in [
-        (IVec3::new(1, 0, 2), "stone"),
-        (IVec3::new(2, 1, 2), "stone"),
-        (IVec3::new(2, 0, 2), "water"),
+        (IVec3::new(1, GROUND, 2), "stone"),
+        (IVec3::new(2, GROUND + 1, 2), "stone"),
+        (IVec3::new(2, GROUND, 2), "water"),
         (
-            IVec3::new(1, 0, 2),
+            IVec3::new(1, GROUND, 2),
             "oak_fence_gate[facing=east,open=false]",
         ),
-        (IVec3::new(2, -1, 2), "air"),
+        (IVec3::new(2, GROUND - 1, 2), "air"),
     ] {
         let mut world = meadow(Biome::Plains, 1);
         world.insert_resource(Animals::try_from(vec![life]).unwrap());
@@ -2090,7 +2114,7 @@ fn a_snapshot_cannot_publish_a_transfer_that_bypassed_the_census() {
         .map(|n| {
             let mut life = record(
                 [n, 0],
-                Vec3::new(n as f32 - 0.5, 0., 0.5),
+                Vec3::new(n as f32 - 0.5, FLOOR, 0.5),
                 AnimalKind::Sailbuck,
             );
             life.retained = true;
@@ -2102,7 +2126,7 @@ fn a_snapshot_cannot_publish_a_transfer_that_bypassed_the_census() {
             let mut animals = Animals::try_from(records.clone()).unwrap();
             let observer = AnimalVisitor {
                 id: 1,
-                position: Vec3::X * 20.,
+                position: Vec3::new(20., FLOOR, 0.),
                 hand: None,
             };
             animals.step(&terrain, &[observer], 1);
@@ -2111,7 +2135,7 @@ fn a_snapshot_cannot_publish_a_transfer_that_bypassed_the_census() {
             // Two populations can each admit the life legally. Swapping their live bodies
             // bypasses a movement transaction without fabricating an invalid body or census.
             let mut moved = records[0];
-            moved.position = Vec3::new(4.5, 0., 0.5);
+            moved.position = Vec3::new(4.5, FLOOR, 0.5);
             let mut other = Animals::try_from(vec![moved]).unwrap();
             other.step(&terrain, &[observer], 1);
             let body = animals

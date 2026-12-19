@@ -312,11 +312,14 @@ mod tests {
     /// root and full graph must still veto construction below the support.
     #[test]
     fn clearance_preserves_incoming_wood_and_hanging_tips() {
+        // TERRAIN_REVISION 14 on the shipping seed. This four-link liana hangs
+        // from a leaf at Y=160, on the other side of a vertical chunk boundary.
+        const SEAM_LIANA_TOP: IVec3 = IVec3::new(1729, 159, -1349);
         let config: WorldgenConfig = serde_json::from_str(include_str!(
             "../../../../../assets/content/data/horizon/worldgen/settings.json"
         ))
         .unwrap();
-        let p = LIANA_TOP.xz();
+        let p = SEAM_LIANA_TOP.xz();
         let region = Region::build(&config, Region::key(p.x, p.y));
         let woods = Woodland {
             config: &config,
@@ -329,8 +332,12 @@ mod tests {
             !roots.is_empty()
                 && roots.iter().all(|r| r.abs().max_element() > 2)
         );
-        assert!(woods.obstructs(1, LIANA_TOP.y - 3, LIANA_TOP.y - 3));
-        assert!(!woods.obstructs(1, LIANA_TOP.y - 40, LIANA_TOP.y - 40));
+        assert!(woods.obstructs(1, SEAM_LIANA_TOP.y - 3, SEAM_LIANA_TOP.y - 3));
+        assert!(!woods.obstructs(
+            1,
+            SEAM_LIANA_TOP.y - 40,
+            SEAM_LIANA_TOP.y - 40
+        ));
         // A viable root within the two-cell setback wins even below any visible foliage.
         let root = Woodland {
             origin: woods.origin + roots[0].as_i64vec2() - I64Vec2::splat(2),
@@ -472,8 +479,8 @@ mod tests {
     /// independently generated octants must reproduce every natural tree voxel.
     #[test]
     fn crowns_match_a_shifted_volume_across_horizontal_and_vertical_cuts() {
-        check_crown_seams(65, IVec3::new(128, 224, -480), 0);
-        // Center the shifted volume on the chunk boundary through the leaf support.
+        check_crown_seams(65, IVec3::new(128, 192, -480), 0);
+        // Center the shifted volume on the chunk boundary the liana chain crosses.
         let corner = voxel_chunk::ChunkPos::from_world(LIANA_TOP + IVec3::Y)
             .0
             .origin();

@@ -43,9 +43,10 @@ pub struct Level {
 }
 
 impl Level {
-    /// Format seven binds every published region to the same checkpoint as the
-    /// inventories and wildlife, so a lost edit cannot silently regenerate.
-    pub const VERSION: u32 = 7;
+    /// Format eight stores worlds whose chunk layers span Y 0..1024. Format seven
+    /// bound every published region to the same checkpoint as the inventories
+    /// and wildlife, so a lost edit cannot silently regenerate.
+    pub const VERSION: u32 = 8;
     /// File name inside the world's folder.
     pub(crate) const FILE: &str = "level.json";
 

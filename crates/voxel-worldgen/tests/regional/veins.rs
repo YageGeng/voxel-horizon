@@ -6,7 +6,7 @@ use voxel_block::{BlockId, BlockRegistry};
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{Rock, TerrainGenerator, WorldgenConfig};
 
-/// A flat seafloor puts the center of a lapis cluster on the limestone/marble contact at Y=0.
+/// A flat seafloor puts the center of a lapis cluster on the limestone/marble contact at Y=32.
 struct Seam<'a> {
     config: WorldgenConfig,
     blocks: &'a BlockRegistry,
@@ -14,6 +14,9 @@ struct Seam<'a> {
 }
 
 impl<'a> Seam<'a> {
+    /// The lowest slice seam inside the world, where the two host rocks meet.
+    const CONTACT: i32 = Chunk::SIZE;
+
     /// Make every origin draw one cluster while retaining underwater plants in the upper slice.
     fn new(
         mut config: WorldgenConfig,
@@ -32,7 +35,8 @@ impl<'a> Seam<'a> {
         config.cave_threshold = 0.;
         let geology = config.geology.as_mut().expect("shipped geology");
         geology.basin = [[Rock::Limestone, Rock::Marble, Rock::Granite]; 3];
-        geology.top_thickness = [137; 2];
+        // The seafloor at 136 keeps limestone down to the contact.
+        geology.top_thickness = [137 - Self::CONTACT; 2];
         config.ores.retain(|o| o.salt == 1320);
         let window = config
             .ores
@@ -43,8 +47,9 @@ impl<'a> Seam<'a> {
         window.density = 1.;
         window.size = 6;
         window.half_height = Some(6);
-        window.min_depth = 130;
-        window.max_depth = 142;
+        // A window of exactly two half-heights pins the center at the contact.
+        window.min_depth = 136 - Self::CONTACT - 6;
+        window.max_depth = 136 - Self::CONTACT + 6;
         Self {
             config,
             blocks,
@@ -79,7 +84,7 @@ impl<'a> Seam<'a> {
         let mut reference = BTreeMap::new();
         for x in [tile - 1, tile] {
             for z in [tile - 1, tile] {
-                for y in [-1, 0, 4] {
+                for y in [0, 1, 4] {
                     let pos = ChunkPos(IVec3::new(x, y, z));
                     reference.insert(pos, first.generate(pos));
                 }
@@ -89,7 +94,7 @@ impl<'a> Seam<'a> {
         let mut hits = [[0; 2]; 4];
         for z in edge - 2..=edge + 1 {
             for x in edge - 2..=edge + 1 {
-                for y in -2..=1 {
+                for y in Self::CONTACT - 2..Self::CONTACT + 2 {
                     let (pos, local) =
                         ChunkPos::from_world(IVec3::new(x, y, z));
                     let state =
@@ -97,14 +102,18 @@ impl<'a> Seam<'a> {
                     if self.blocks.block_of(state).name.path()
                         == "ore_lapis_lazuli"
                     {
-                        let host = if y < 0 { "marble" } else { "limestone" };
+                        let host = if y < Self::CONTACT {
+                            "marble"
+                        } else {
+                            "limestone"
+                        };
                         assert_eq!(
                             self.blocks.property(state, "host"),
                             Some(host)
                         );
                         let quadrant =
                             usize::from(x >= edge) + 2 * usize::from(z >= edge);
-                        hits[quadrant][usize::from(y >= 0)] += 1;
+                        hits[quadrant][usize::from(y >= Self::CONTACT)] += 1;
                     }
                 }
             }
@@ -246,6 +255,8 @@ fn veins_replace_only_the_selected_windows_natural_hosts() {
     config.tree_chance = 0.;
     config.ruins = None;
     config.cave_threshold = 0.;
+    // The flat plain lies 160 blocks above sea level.
+    let ground = config.sea_level.unwrap() + 160;
     let mut catalog = std::mem::take(&mut config.ores);
     for ore in &mut catalog {
         let count = ore.windows.len() as u32;
@@ -259,7 +270,7 @@ fn veins_replace_only_the_selected_windows_natural_hosts() {
         config.geology.as_mut().unwrap().basin = [[rock; 3]; 3];
         config.ores.clear();
         let bare = TerrainGenerator::new(config.clone(), blocks).unwrap();
-        assert_eq!(bare.surface_height(0, 0), 299);
+        assert_eq!(bare.surface_height(0, 0), ground);
         let base: Vec<_> = (1..=9)
             .map(|layer| {
                 let pos = ChunkPos(IVec3::Y * layer);
@@ -276,7 +287,7 @@ fn veins_replace_only_the_selected_windows_natural_hosts() {
             for (pos, original) in &base {
                 let chunk = g.generate(*pos);
                 for (local, old, new) in chunk.changes_from(original) {
-                    let depth = 299 - pos.origin().y - local.as_ivec3().y;
+                    let depth = ground - pos.origin().y - local.as_ivec3().y;
                     // A later surface clue can occupy the cell above the ground.
                     if depth < 0 {
                         continue;

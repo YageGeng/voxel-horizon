@@ -238,7 +238,7 @@ fn default_radius_is_twelve() {
 /// An expensive transparent stack spans multiple budgets and retains edits to already scanned rays.
 #[test]
 fn incremental_sky_scan_keeps_edits_between_frames() {
-    use voxel_chunk::{Chunk, SkyBake, SkyScan};
+    use voxel_chunk::{Chunk, SkyBake, SkyHeights, SkyScan};
     let registry = common::registry();
     let stone =
         registry.default_state(registry.block_by_name("stone").unwrap());
@@ -268,7 +268,11 @@ fn incremental_sky_scan_keeps_edits_between_frames() {
     let heights = bake.advance(&scan, &mut budget).unwrap();
     // The topmost repeated layer now reaches the higher Veloren ceiling.
     assert_eq!(heights.height(ray), ChunkPos::MAX_Y * Chunk::SIZE);
-    assert_eq!(heights.height(LocalPos::new(1, 0, 0).unwrap()), -128);
+    // A clear column falls through to the world's floor.
+    assert_eq!(
+        heights.height(LocalPos::new(1, 0, 0).unwrap()),
+        SkyHeights::BOTTOM
+    );
 }
 
 /// Restoring nine complete glass stacks should unblock the anchor without hundreds of updates.

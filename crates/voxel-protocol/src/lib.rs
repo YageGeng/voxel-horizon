@@ -24,7 +24,8 @@ use voxel_block::{BlockId, BlockRegistry};
 /// Version nineteen delivers private ground pickup receipts after inventory sync.
 /// Version twenty includes the remaining feeding cooldown on each reliable wildlife
 /// baseline, independently of short meal playback and lossy movement snapshots.
-pub const PROTOCOL_VERSION: u32 = 20;
+/// Version twenty-one assumes chunk layers 0..32 (block Y 0..1024) on both ends.
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// Declares a scalar wire identity without permitting accidental ID conversions.
 macro_rules! wire_id {

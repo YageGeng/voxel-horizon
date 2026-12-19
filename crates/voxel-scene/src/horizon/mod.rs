@@ -2170,21 +2170,24 @@ mod tests {
     }
 
     /// Real contacts for which the tile and chunk origins round a split coordinate differently.
+    /// TERRAIN_REVISION 14: each block sits on a flat fine-tile crown cap whose diagonal
+    /// crosses the block edge at `aim`, where naive f32 tile-local and chunk-local
+    /// translations disagree.
     pub(super) const CONTACTS: [(i32, IVec3, Vec3); 3] = [
         (
             20_261_135,
-            IVec3::new(6413, 166, -60),
-            Vec3::new(6413., 167., -59.70125),
+            IVec3::new(423, 172, 3453),
+            Vec3::new(423.72885, 173., 3453.),
         ),
         (
-            20_261_177,
-            IVec3::new(-10, 191, 567),
-            Vec3::new(-9.65494, 192., 568.),
+            20_261_178,
+            IVec3::new(-61, 173, -3622),
+            Vec3::new(-60.296974, 174., -3621.),
         ),
         (
             20_261_199,
-            IVec3::new(-70, 218, -437),
-            Vec3::new(-69.04922, 219., -436.),
+            IVec3::new(-70, 180, -436),
+            Vec3::new(-69., 181., -435.95078),
         ),
     ];
 
@@ -2381,7 +2384,7 @@ mod tests {
             bounds: [low, high],
         } = Contact::new(
             20_261_128,
-            IVec3::new(-1511, 199, 1782),
+            IVec3::new(-1511, 167, 1782),
             world.resource(),
             world.resource(),
         );
@@ -2431,7 +2434,7 @@ mod tests {
                             .unwrap();
                         let hit = ray.origin
                             + ray.direction
-                                * ((200. - ray.origin.y) / ray.direction.y)
+                                * ((168. - ray.origin.y) / ray.direction.y)
                             - base;
                         // Leave at least one multisample footprint outside the measured region.
                         if (hit - low).xz().min((high - hit).xz()).min_element()

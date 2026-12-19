@@ -91,14 +91,16 @@ impl Surface {
             return [None, None, None];
         }
         let q = p.as_dvec2() * f64::from(config.cave_frequency);
-        let altitude = config.sea_level.unwrap_or(0) as f32;
+        let altitude = config.datum() as f32;
         let above = self.terrain.ground as f32 - altitude;
         // Center below sea level, relief coupling, wavelength multiplier, radius, noise channel.
+        // Revision 14: depths scaled by u=0.5 for the 128-block crust, radii by 0.75
+        // so tunnels stay walkable without the three networks merging.
         let width = config.cave_threshold * 1.5;
         [
-            (38., 0.31, 0.42, 7., 71),
-            (91., 0.13, 0.28, 10., 117),
-            (161., 0.04, 0.21, 13., 121),
+            (19., 0.31, 0.42, 5., 71),
+            (46., 0.13, 0.28, 8., 117),
+            (80., 0.04, 0.21, 10., 121),
         ]
         .map(|(depth, coupling, f, size, channel)| {
             let distance = noise(config.seed, q * f, channel).abs();
@@ -107,9 +109,9 @@ impl Surface {
             }
             let vertical = noise(config.seed, q * (f * 0.43), channel + 1);
             let center =
-                (altitude - depth + above * coupling + vertical * 52.) as i32;
+                (altitude - depth + above * coupling + vertical * 26.) as i32;
             let radius = ((1. - (distance / width).powi(2)).sqrt()
-                * (size + noise(config.seed, q * 0.12, channel + 2) * 4.))
+                * (size + noise(config.seed, q * 0.12, channel + 2) * 3.))
                 as i32;
             let floor = center.saturating_sub(radius).max(floor_limit);
             let roof = center.saturating_add(radius).min(ceiling);
@@ -179,6 +181,73 @@ mod tests {
             .bank(0.)
             .moisture(moisture)
             .build()
+    }
+
+    /// The deepest tunnel network sits above the world floor, so no passage
+    /// is ever cut flat by the floor clamp, even under the deepest seabed.
+    #[test]
+    fn deepest_tunnels_clear_the_world_floor() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let mut config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        config.seed = 20_261_128;
+        let terrain =
+            crate::regional::Terrain::new(config.clone(), &pack.blocks.0)
+                .unwrap();
+        let clamp = ChunkPos::MIN_Y * Chunk::SIZE + 1;
+        let mut tunnels = 0;
+        for z in (-2048..2048).step_by(16) {
+            for x in (-2048..2048).step_by(16) {
+                let site = terrain.surface(x, z);
+                let p = I64Vec2::new(x.into(), z.into());
+                for (floor, _) in
+                    site.passages(&config, p).into_iter().flatten()
+                {
+                    tunnels += 1;
+                    assert!(floor > clamp, "floor {floor} clamped at {x},{z}");
+                }
+            }
+        }
+        assert!(tunnels > 0);
+    }
+
+    /// A dry pack keeps the sea-relative datum above the world floor, so all
+    /// three tunnel networks still fit and none is flattened by the floor.
+    #[test]
+    fn dry_packs_keep_every_tunnel_network_above_the_floor() {
+        let pack = ContentRules::load_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
+        )
+        .unwrap();
+        let mut config: WorldgenConfig =
+            serde_json::from_str(&pack.worldgen.0).unwrap();
+        config.seed = 20_261_128;
+        config.sea_level = None;
+        let terrain =
+            crate::regional::Terrain::new(config.clone(), &pack.blocks.0)
+                .unwrap();
+        let clamp = ChunkPos::MIN_Y * Chunk::SIZE + 1;
+        let mut deepest = i32::MAX;
+        for z in (-2048..2048).step_by(16) {
+            for x in (-2048..2048).step_by(16) {
+                let site = terrain.surface(x, z);
+                let p = I64Vec2::new(x.into(), z.into());
+                for (floor, _) in
+                    site.passages(&config, p).into_iter().flatten()
+                {
+                    assert!(floor > clamp, "floor {floor} clamped at {x},{z}");
+                    deepest = deepest.min(floor);
+                }
+            }
+        }
+        // The deep network is centered 80 blocks below the dry datum.
+        assert!(
+            deepest < WorldgenConfig::DRY_DATUM - 60,
+            "deepest {deepest}"
+        );
     }
 
     /// Replacing the per-species habitat tests with a common grass lottery fails

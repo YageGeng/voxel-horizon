@@ -12,26 +12,28 @@ const MOUNTAINS: Band = Band(0.595, 0.78);
 const SUMMITS: Band = Band(0.80, 1.);
 
 // Additive uplift and broad noise amplitudes, in blocks before erosion.
-const HILL_RISE: f32 = 42.;
-const PLATEAU_RISE: f32 = 52.;
-const MOUNTAIN_RISE: f32 = 51.;
-const RIDGE_RISE: f32 = 75.;
-const SUMMIT_RISE: f32 = 75.;
-const HARD_ROCK_RISE: f32 = 140.;
-const PLAIN_ROUGHNESS: f32 = 1.15;
-const HILL_ROUGHNESS: f32 = 8.;
-const PLATEAU_ROUGHNESS: f32 = 1.8;
-const MOUNTAIN_ROUGHNESS: f32 = 27.;
+// Revision 14: scaled by k=0.6 from revision 13.
+const HILL_RISE: f32 = 25.2;
+const PLATEAU_RISE: f32 = 31.2;
+const MOUNTAIN_RISE: f32 = 30.6;
+const RIDGE_RISE: f32 = 45.;
+const SUMMIT_RISE: f32 = 45.;
+const HARD_ROCK_RISE: f32 = 84.;
+const PLAIN_ROUGHNESS: f32 = 0.69;
+const HILL_ROUGHNESS: f32 = 4.8;
+const PLATEAU_ROUGHNESS: f32 = 1.08;
+const MOUNTAIN_ROUGHNESS: f32 = 16.2;
 
 // After erosion the bands measure height above sea level. Each band adds
 // its amplitude to the previous one, flattening the top of the plateau.
-const HILL_DETAIL: Band = Band(35., 65.);
-const PLATEAU_DETAIL: Band = Band(82., 110.);
-const MOUNTAIN_DETAIL: Band = Band(135., 290.);
-const PLAIN_AMPLITUDE: f32 = 0.65;
-const HILL_GAIN: f32 = 1.4;
-const PLATEAU_DAMPING: f32 = 1.;
-const MOUNTAIN_GAIN: f32 = 6.;
+// Revision 14: scaled by k=0.6 from revision 13.
+const HILL_DETAIL: Band = Band(21., 39.);
+const PLATEAU_DETAIL: Band = Band(49.2, 66.);
+const MOUNTAIN_DETAIL: Band = Band(81., 174.);
+const PLAIN_AMPLITUDE: f32 = 0.39;
+const HILL_GAIN: f32 = 0.84;
+const PLATEAU_DAMPING: f32 = 0.6;
+const MOUNTAIN_GAIN: f32 = 3.6;
 
 /// The weathered face of a single column. The drainage solve and the
 /// erosion stencil stay immutable while small-scale ledges change soil retention.
@@ -60,8 +62,9 @@ impl Hillside {
             + HILL_GAIN * HILL_DETAIL.weight(self.height)
             - PLATEAU_DAMPING * PLATEAU_DETAIL.weight(self.height)
             + MOUNTAIN_GAIN * MOUNTAIN_DETAIL.weight(self.height);
-        let exposed = Band(0.27, 0.93).weight(self.slope)
-            * Band(21., 118.).weight(self.height)
+        // Revision 14: scaled by k=0.6 from revision 13: slope and height bands.
+        let exposed = Band(0.162, 0.558).weight(self.slope)
+            * Band(12.6, 70.8).weight(self.height)
             * (1. - Band(0., 0.6).weight(water - self.height));
         self.height += (variation + 0.28 * ripple) * scale;
         if exposed == 0. {
@@ -77,8 +80,8 @@ impl Hillside {
         let notch = 1. - Band(0.02, 0.33).weight(fracture);
         let shoulder = Band(-0.32, 0.30).weight(fold + 0.18 * ripple);
         self.height += exposed
-            * ((shoulder - 0.5) * 17.
-                - (notch - 0.35) * (2. + 4. * self.hardness));
+            * ((shoulder - 0.5) * 10.2
+                - (notch - 0.35) * (1.2 + 2.4 * self.hardness));
 
         // Flatten the shelves between scarps. The derivative of the smooth
         // step controls soil retention, so grass grows on ledges, not walls.
@@ -86,17 +89,18 @@ impl Hillside {
         // wider geological district. Both displacement and its derivative
         // agree on either side of each period boundary.
         let district = noise(config.seed, detail * 0.32, 50);
+        // Revision 14: scaled by k=0.6 from revision 13: bed offsets, the 37.8 cycle and its four beds.
         let bedding =
-            (self.height + variation * 8. + fold * 5. + district * 11.)
-                .rem_euclid(63.);
-        let (base, period) = if bedding < 11. {
-            (0., 11.)
-        } else if bedding < 36. {
-            (11., 25.)
-        } else if bedding < 44. {
-            (36., 8.)
+            (self.height + variation * 4.8 + fold * 3. + district * 6.6)
+                .rem_euclid(37.8);
+        let (base, period) = if bedding < 6.6 {
+            (0., 6.6)
+        } else if bedding < 21.6 {
+            (6.6, 15.)
+        } else if bedding < 26.4 {
+            (21.6, 4.8)
         } else {
-            (44., 19.)
+            (26.4, 11.4)
         };
         let layer = (bedding - base) / period;
         let u = ((layer - 0.24) / 0.52).clamp(0., 1.);

@@ -138,7 +138,7 @@ type OreLayer = Box<[OreCell]>;
 /// without retaining megabytes per tile or dropping a single winning cell.
 const ORE_BUDGET: usize = size_of::<[BlockId; Chunk::VOLUME]>();
 
-/// Store surface samples once rather than allocating all 116 vertical layers up front.
+/// Store surface samples once rather than allocating all 32 vertical layers up front.
 #[derive(TypedBuilder)]
 pub(super) struct Tile {
     // Both local indexing and density draws refer to the same world-space corner.
@@ -770,7 +770,14 @@ mod tests {
                     I64Vec2::new(target[0].into(), target[2].into())
                 );
                 let ground = column.surface.terrain.ground;
-                let winner = (ground - 32..=ground).rev().find_map(|h| {
+                let depth = terrain
+                    .config
+                    .geology
+                    .as_ref()
+                    .expect("ore requires geology")
+                    .indicators
+                    .depth;
+                let winner = (ground - depth..=ground).rev().find_map(|h| {
                     let (key, state) = column.winner(p, h, tile.veins.at(i))?;
                     (key == body).then_some((h, state))
                 });
@@ -791,12 +798,13 @@ mod tests {
             let skipped = (ChunkPos::MIN_Y..ChunkPos::MAX_Y)
                 .filter(|&y| mask & ChunkPos(pos.0.with_y(y)).layer_bit() == 0)
                 .count() as u32;
-            assert_eq!(skipped + visited, 116);
+            let layers = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) as u32;
+            assert_eq!(skipped + visited, layers);
             println!(
                 "seed={} chunk={} mask={mask:#x} skipped={skipped} visited={visited} skip={:.2}% peak_regions={} peak_tiles={}",
                 self.config.seed,
                 pos.0,
-                100. * f64::from(skipped) / 116.,
+                100. * f64::from(skipped) / f64::from(layers),
                 self.stats().peak_entries,
                 self.tiles.stats().peak_entries
             );
@@ -817,7 +825,8 @@ mod tests {
             serde_json::from_str(&rules.worldgen.0).unwrap();
         config.seed = 20_261_128;
         let terrain = Terrain::new(config, &rules.blocks.0).unwrap();
-        let pos = ChunkPos(IVec3::new(-3, 3, 4));
+        // TERRAIN_REVISION 14 resolves 2,343 ore cells in this layer.
+        let pos = ChunkPos(IVec3::new(-3, 4, 1));
         terrain.census(pos);
         let tile = terrain.tile(pos);
         let mask = pos.layer_bit();
@@ -874,7 +883,7 @@ mod tests {
         assert!(ore_cells > 0);
         println!("ore_cells={ore_cells}");
         // This exact cell was verified after moving sulfur to the normal window.
-        let (witness, local) = ChunkPos::from_world(IVec3::new(-843, 336, 755));
+        let (witness, local) = ChunkPos::from_world(IVec3::new(-852, 256, 750));
         assert_eq!(witness, pos);
         assert_eq!(
             blocks.state_name(chunk.get(local)),
@@ -976,6 +985,8 @@ mod tests {
     fn geology_solid_prefix_and_uniform_deep_layers() {
         let (rules, mut config) = pack();
         let blocks = rules.blocks.0.as_ref();
+        // Keep the flat surface at S=136, with a waterline inside the 128 slice.
+        config.sea_level = Some(139);
         config.height_spline = vec![[0., -3.]];
         config.mountain_frequency = 0.;
         config.detail_frequency = 0.;
@@ -991,7 +1002,10 @@ mod tests {
         let basalt = blocks.state_by_name("basalt_raw").unwrap();
         let slate = blocks.state_by_name("slate_raw").unwrap();
         let slice = |y| tile.slice(y, &ids, config.dirt_depth);
-        assert_eq!(slice(-128), Chunk::Uniform(basalt));
+        assert_eq!(
+            slice(ChunkPos::MIN_Y * Chunk::SIZE),
+            Chunk::Uniform(basalt)
+        );
         assert_eq!(slice(160), Chunk::Uniform(BlockId::AIR));
         let mixed = slice(96);
         assert_eq!(mixed.uniform(), None);
@@ -1172,8 +1186,11 @@ mod tests {
         let blocks = rules.blocks.0.as_ref();
         let mut config: WorldgenConfig =
             serde_json::from_str(&rules.worldgen.0).unwrap();
+        // S=136. Every cluster centers on the second layer's floor, so its
+        // body straddles the lowest in-world layer boundary.
         config.height_spline = vec![[0., -8.]];
         config.sea_level = Some(144);
+        let center = ChunkPos::MIN_Y * Chunk::SIZE + Chunk::SIZE;
         config.mountain_frequency = 0.;
         config.detail_frequency = 0.;
         config.cave_threshold = 0.;
@@ -1181,15 +1198,17 @@ mod tests {
         config.ruins = None;
         let geology = config.geology.as_mut().unwrap();
         geology.basin = [[Rock::Limestone, Rock::Marble, Rock::Granite]; 3];
-        geology.top_thickness = [137; 2];
+        geology.top_thickness = [136 - center + 1; 2];
+        // Keep marble through the entire lower slice, down to the world floor.
+        geology.middle_thickness = [Chunk::SIZE + 1; 2];
         config.ores.retain(|o| o.salt == 1320);
         let window = &mut config.ores[0].windows[0];
         window.rarity = 1;
         window.density = 1.;
         window.size = 6;
         window.half_height = Some(6);
-        window.min_depth = 130;
-        window.max_depth = 142;
+        window.min_depth = 136 - center - 6;
+        window.max_depth = 136 - center + 6;
         let states = ["marble", "limestone"].map(|host| {
             let raw = blocks.state_by_name(&format!("{host}_raw")).unwrap();
             let ore = blocks
@@ -1219,16 +1238,16 @@ mod tests {
                     Region::build(&config, Region::key(edge + dx, edge + dz));
                 let origin = corner + I64Vec2::new(dx.into(), dz.into());
                 let tile = Tile::build(&config, &region, &ids, origin);
-                let slices =
-                    [-32, 0].map(|y| tile.slice(y, &ids, config.dirt_depth));
+                let slices = [center - Chunk::SIZE, center]
+                    .map(|y| tile.slice(y, &ids, config.dirt_depth));
                 for (i, column) in tile.columns.iter().enumerate() {
                     let p =
                         origin + I64Vec2::new((i % 32) as i64, (i / 32) as i64);
                     let mut cut = [false; 2];
-                    for y in -32_i32..32 {
-                        let layer = usize::from(y >= 0);
+                    for y in center - Chunk::SIZE..center + Chunk::SIZE {
+                        let layer = usize::from(y >= center);
                         let (raw, ore) = states[layer];
-                        let owner = field.owner(p, y);
+                        let owner = field.owner(p, y - center);
                         let winner = column.winner(p, y, tile.veins.at(i));
                         let reference = owner.map(|q| {
                             ((1320, q.y, q.x, WindowKey::Normal), ore)
@@ -1270,6 +1289,9 @@ mod tests {
             serde_json::from_str(&rules.worldgen.0).unwrap();
         let mut lapis =
             defaults.ores.into_iter().find(|o| o.salt == 1320).unwrap();
+        // Rebuild the TERRAIN_REVISION 13 layout 128 blocks higher, above the
+        // Y=0 world floor: S=G=264 under a three-block sea.
+        config.sea_level = Some(267);
         config.height_spline = vec![[0., -3.]];
         config.mountain_frequency = 0.;
         config.detail_frequency = 0.;
@@ -1282,15 +1304,20 @@ mod tests {
         geology.middle_thickness = [101; 2];
         let region = Region::build(&config, (-1, -1));
         let origin = I64Vec2::splat(-32);
+        // With zero cave frequency the deep tunnel is a flat layer. Its floor
+        // and roof cells stay solid and can expose ore.
+        const CAVE_FLOOR: i32 = 176;
+        const CAVE_ROOF: i32 = 196;
+        const CAVE: i32 = (CAVE_FLOOR + CAVE_ROOF) / 2;
 
-        // S=G=136. Both the mixed 96..127 slice and the mineralized basement are
-        // below the cover. The last cluster has its center below the playable floor.
+        // Both the mixed 224..255 slice and the mineralized basement are below
+        // the cover. The last cluster has its center below the playable floor.
         for (center_y, half, caves) in [
             (None, 8, false),
-            (Some(-78), 8, false),
-            (Some(0), 8, false),
-            (Some(-22), 24, true),
-            (Some(-130), 8, false),
+            (Some(50), 8, false),
+            (Some(128), 8, false),
+            (Some(CAVE), 24, true),
+            (Some(-2), 8, false),
         ] {
             config.cave_threshold = if caves { 1. } else { 0. };
             config.ores.clear();
@@ -1300,8 +1327,8 @@ mod tests {
                 w.density = 1.;
                 w.size = 10;
                 w.half_height = Some(half);
-                w.min_depth = 136 - y - half;
-                w.max_depth = 136 - y + half;
+                w.min_depth = 264 - y - half;
+                w.max_depth = 264 - y + half;
                 config.ores.push(lapis.clone());
             }
             let ids = Palette::try_from((&config, blocks)).unwrap();
@@ -1309,8 +1336,8 @@ mod tests {
             let slice = |y| tile.slice(y, &ids, config.dirt_depth);
             let limestone = blocks.state_by_name("limestone_raw").unwrap();
             if center_y.is_none() {
-                assert_eq!(slice(-128), Chunk::Uniform(limestone));
-                assert!(slice(96).uniform().is_none());
+                assert_eq!(slice(0), Chunk::Uniform(limestone));
+                assert!(slice(224).uniform().is_none());
             }
             let field = LapisField::around(config.seed, 0, 10, half);
             let mut reference = vec![BlockId::AIR; 288 * BiomeTile::CELLS];
@@ -1324,13 +1351,13 @@ mod tests {
                     let layers = strata.layers(p).unwrap();
                     assert_eq!(
                         (surface.terrain.ground, layers.cuts),
-                        (136, [100, -1])
+                        (264, [228, 127])
                     );
                     let passages = surface.caves(&config, p, &ids);
-                    for y in -128..160 {
-                        let mut state = if y > 139 {
+                    for y in 0..288 {
+                        let mut state = if y > 267 {
                             BlockId::AIR
-                        } else if y > 136 {
+                        } else if y > 264 {
                             ids.water
                         } else {
                             surface.substrate(
@@ -1354,18 +1381,18 @@ mod tests {
                             && field.owner(p, y - cy).is_some()
                         {
                             let host =
-                                if y < 0 { "limestone" } else { "marble" };
+                                if y < 128 { "limestone" } else { "marble" };
                             state = blocks
                                 .state_by_name(&format!(
                                     "ore_lapis_lazuli[host={host}]"
                                 ))
                                 .unwrap();
                             ore += 1;
-                            exposed[0] += usize::from(y == -35);
-                            exposed[1] += usize::from(y == -9);
+                            exposed[0] += usize::from(y == CAVE_FLOOR);
+                            exposed[1] += usize::from(y == CAVE_ROOF);
                         }
                         let column = usize::try_from(z * 32 + x).unwrap();
-                        let height = usize::try_from(y + 128).unwrap();
+                        let height = usize::try_from(y).unwrap();
                         reference[column + height * BiomeTile::CELLS] = state;
                     }
                 }
@@ -1375,10 +1402,9 @@ mod tests {
                 assert!(exposed.iter().all(|&n| n > 0));
             }
             // The second half of each offset slice crosses a layer mask boundary.
-            for start in (-128..160).step_by(32).chain([-106, -11, 15]) {
+            for start in (0..288).step_by(32).chain([22, 117, 143]) {
                 let actual = slice(start);
-                let base =
-                    usize::try_from(start + 128).unwrap() * BiomeTile::CELLS;
+                let base = usize::try_from(start).unwrap() * BiomeTile::CELLS;
                 for i in 0..Chunk::VOLUME {
                     let local = LocalPos::from_index(i).unwrap();
                     assert_eq!(
@@ -1394,29 +1420,30 @@ mod tests {
         }
     }
 
-    /// The default seed has extrusive rock 126 blocks below a ridge, one cell above slate.
+    /// The default seed has extrusive rock 83 blocks below a ridge, one cell above slate.
+    /// TERRAIN_REVISION 14 puts the deepest such sample on this andesite ridge.
     #[test]
     fn geology_natural_ridge_exposes_a_deep_extrusive_layer() {
         let (rules, config) = pack();
         let blocks = rules.blocks.0.as_ref();
         let ids = Palette::try_from((&config, blocks)).unwrap();
-        let (x, z) = (4536, -5072);
+        let (x, z) = (4820, 1104);
         let region = Region::build(&config, Region::key(x, z));
         let point = I64Vec2::new(i64::from(x), i64::from(z));
         let strata = Stratigraphy::from((&config, &region))
             .layers(point)
             .unwrap();
-        assert_eq!((strata.smooth, strata.cuts), (280, [241, 175]));
+        assert_eq!((strata.smooth, strata.cuts), (305, [283, 251]));
         assert_eq!(strata.rocks, [Rock::Andesite, Rock::Slate, Rock::Granite]);
         let origin = point.div_euclid(I64Vec2::splat(32)) * 32;
         let tile = Tile::build(&config, &region, &ids, origin);
         let ground = tile.at(x, z).terrain.ground;
-        assert_eq!(ground, 368);
+        assert_eq!(ground, 367);
         for (y, material) in [
-            (ground - 126, "andesite_raw"),
-            (241, "slate_raw"),
-            (176, "slate_raw"),
-            (175, "granite_raw"),
+            (ground - 83, "andesite_raw"),
+            (283, "slate_raw"),
+            (252, "slate_raw"),
+            (251, "granite_raw"),
         ] {
             let (pos, local) = ChunkPos::from_world(glam::IVec3::new(x, y, z));
             let chunk = tile.slice(pos.origin().y, &ids, config.dirt_depth);

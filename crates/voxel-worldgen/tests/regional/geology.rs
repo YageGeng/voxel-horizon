@@ -15,15 +15,16 @@ fn geology_river_and_beach_gravel_follows_buried_rock() {
     let blocks = &rules.blocks.0;
     let g = TerrainGenerator::new(config, blocks).unwrap();
     for (x, z, biome, ground, water, thickness) in [
+        // TERRAIN_REVISION 14 sites: a wet riverbed and a dry beach.
         (
-            -901,
-            586,
+            1313,
+            -1262,
             Biome::RiverValley,
-            255,
-            Some((WaterBody::River, 256)),
+            159,
+            Some((WaterBody::River, 160)),
             6,
         ),
-        (-4720, -5104, Biome::Beach, 139, None, 5),
+        (-4720, -5104, Biome::Beach, 128, None, 5),
     ] {
         let (terrain, actual) = g.habitat_at(x, z);
         assert_eq!(
@@ -60,9 +61,9 @@ fn geology_rock_keys_colors_and_defaults() {
         ),
         (320, 80, 32)
     );
-    assert_eq!(geology.top_thickness, [20, 50]);
-    assert_eq!(geology.middle_thickness, [40, 100]);
-    assert_eq!(geology.mountain_above_sea, 135);
+    assert_eq!(geology.top_thickness, [10, 25]);
+    assert_eq!(geology.middle_thickness, [20, 50]);
+    assert_eq!(geology.mountain_above_sea, 81);
     let clues = &geology.indicators;
     assert_eq!(
         (
@@ -72,7 +73,7 @@ fn geology_rock_keys_colors_and_defaults() {
             clues.cap,
             clues.loose_one_in
         ),
-        (32, 3, 14, 12, 160)
+        (16, 3, 14, 12, 160)
     );
     for (index, (key, color)) in [
         ("limestone", 0xBDB69Cu32),
@@ -114,6 +115,10 @@ fn geology_rejects_invalid_settings() {
     let blocks = &rules.blocks.0;
     let source: serde_json::Value =
         serde_json::from_str(&rules.worldgen.0).unwrap();
+    // The thickest shipped top layer plus the deepest middle layer may fill
+    // the whole world height, but not one block more.
+    let height = (ChunkPos::MAX_Y - ChunkPos::MIN_Y) * voxel_chunk::Chunk::SIZE;
+    let deepest = height - config.geology.as_ref().unwrap().top_thickness[1];
     for (key, value) in [
         ("province_size", json!(0)),
         ("province_size", json!(-2)),
@@ -126,7 +131,7 @@ fn geology_rejects_invalid_settings() {
         ("top_thickness", json!([55, 50])),
         ("middle_thickness", json!([-1, 3])),
         ("middle_thickness", json!([100, 99])),
-        ("middle_thickness", json!([1, 3663])),
+        ("middle_thickness", json!([1, deepest + 1])),
         ("middle_thickness", json!([1, i32::MAX])),
         ("namespace", json!("")),
         ("namespace", json!("bad:prefix")),
@@ -158,7 +163,7 @@ fn geology_rejects_invalid_settings() {
     }
     let geology = config.geology.as_mut().unwrap();
     geology.border_warp = 40;
-    geology.middle_thickness = [3662, 3662];
+    geology.middle_thickness = [deepest, deepest];
     TerrainGenerator::new(config.clone(), blocks)
         .expect("inclusive world height and warp limit");
     config.geology.as_mut().unwrap().namespace = "missing".into();
@@ -181,7 +186,7 @@ fn geology_single_rock_pack_keeps_sand() {
     config.cave_threshold = 0.;
     let blocks = &rules.blocks.0;
     let g = TerrainGenerator::new(config, blocks).unwrap();
-    for (x, z, depth) in [(-901, 586, 6), (-4720, -5104, 5)] {
+    for (x, z, depth) in [(1313, -1262, 6), (-4720, -5104, 5)] {
         let ground = g.surface_height(x, z);
         for d in 0..=depth {
             let (pos, local) =
@@ -192,7 +197,8 @@ fn geology_single_rock_pack_keeps_sand() {
                 expected
             );
         }
-        let bottom = ChunkPos::from_world(IVec3::new(x, -128, z)).0;
+        let floor = ChunkPos::MIN_Y * voxel_chunk::Chunk::SIZE;
+        let bottom = ChunkPos::from_world(IVec3::new(x, floor, z)).0;
         assert_eq!(g.generate(bottom).uniform(), blocks.state_by_name("stone"));
     }
 }
@@ -290,36 +296,37 @@ fn geology_other_covers_and_water_levels_stay_intact() {
     let blocks = &rules.blocks.0;
     let g = TerrainGenerator::new(config, blocks).unwrap();
     for (x, z, biome, ground, water, name) in [
-        (-883, 560, RiverValley, 258, None, "veloren_grass"),
-        (-4032, -5120, Desert, 148, None, "veloren_sand"),
+        // TERRAIN_REVISION 14 grounds; the dry river bank keeps its grass.
+        (-933, 558, RiverValley, 197, None, "veloren_grass"),
+        (-4032, -5120, Desert, 133, None, "veloren_sand"),
         (
-            2400,
-            -5088,
+            4528,
+            -4784,
             Lake,
-            201,
-            Some((LakeWater, 204)),
+            142,
+            Some((LakeWater, 144)),
             "veloren_sand",
         ),
         (
             -4864,
             -5120,
             ShallowOcean,
-            132,
-            Some((Ocean, 139)),
+            121,
+            Some((Ocean, 128)),
             "veloren_sand",
         ),
         (
-            -80,
-            -5088,
+            -96,
+            -5072,
             CoralReef,
-            123,
-            Some((Ocean, 139)),
+            120,
+            Some((Ocean, 128)),
             "veloren_sand",
         ),
-        (-224, -4656, RockyMountain, 372, None, "andesite_raw"),
-        (-5104, -4752, Snowy, 162, None, "veloren_snow"),
-        (4704, -5120, IceCap, 464, None, "veloren_ice"),
-        (-4384, 256, Glacier, 510, None, "veloren_ice"),
+        (-224, -4656, RockyMountain, 268, None, "andesite_raw"),
+        (-5104, -4752, Snowy, 142, None, "veloren_snow"),
+        (4704, -5120, IceCap, 328, None, "veloren_ice"),
+        (-4384, 256, Glacier, 350, None, "veloren_ice"),
     ] {
         let (terrain, actual) = g.habitat_at(x, z);
         assert_eq!(

@@ -4,7 +4,7 @@ use bevy::window::{WindowFocused, WindowScaleFactorChanged};
 use voxel_inventory::{Container, ItemStack};
 use voxel_world::{Chests, DroppedItem, VoxelWorld};
 
-const CELL: IVec3 = IVec3::new(2, 1, 1);
+const CELL: IVec3 = IVec3::new(2, common::GROUND + 1, 1);
 
 /// Opens a real world block with the player's hotbar occupied.
 fn scene() -> App {
@@ -23,7 +23,7 @@ fn scene_holding(held: fn(&App) -> Item, count: usize) -> App {
             ..default()
         },
     ));
-    common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 4.5));
     let chest = common::id(&app, "test_chest");
     app.world_mut()
         .run_system_once(move |mut world: VoxelWorld<'_, '_>| {
@@ -168,11 +168,12 @@ fn chest_drag_cancellation_keeps_every_item() {
                 app.world_mut()
                     .resource_mut::<voxel_world::ChunkMap>()
                     .0
-                    .remove(&voxel_chunk::ChunkPos::default());
+                    .remove(&voxel_chunk::ChunkPos::from_world(CELL).0);
             },
-            "distance" => {
-                common::place_player(&mut app, Vec3::new(2.5, 0., 15.5))
-            },
+            "distance" => common::place_player(
+                &mut app,
+                Vec3::new(2.5, common::FEET, 15.5),
+            ),
             "spectator" => key(&mut app, KeyCode::F4, ButtonState::Pressed),
             "dpi" => {
                 app.world_mut().write_message(WindowEvent::from(

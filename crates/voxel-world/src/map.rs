@@ -164,7 +164,7 @@ impl ChunkIndex {
             .filter_map(|pos| self.entities.get(&pos).copied())
     }
 
-    /// Iterate occupied horizontal keys only, without visiting all 116 layers.
+    /// Iterate occupied horizontal keys only, without visiting all 32 layers.
     pub(crate) fn columns(&self) -> impl Iterator<Item = IVec2> + '_ {
         self.columns.keys().copied()
     }

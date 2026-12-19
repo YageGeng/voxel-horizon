@@ -135,14 +135,14 @@ fn distribution() {
         "chimney",
     ];
     for (seed, expected) in [
-        (i32::MIN, [34, 63, 28, 51, 19, 27, 28, 30, 31, 40]),
-        (-1_980_697_397, [64, 42, 19, 20, 16, 18, 9, 13, 32, 35]),
-        (-1, [41, 41, 29, 14, 12, 13, 17, 15, 42, 30]),
-        (0, [47, 64, 34, 24, 17, 16, 15, 14, 34, 30]),
-        (1, [23, 46, 14, 14, 9, 24, 13, 18, 17, 21]),
-        (20_261_128, [27, 57, 23, 28, 20, 27, 6, 13, 46, 29]),
-        (123_456_789, [34, 42, 25, 26, 16, 14, 21, 21, 32, 29]),
-        (i32::MAX, [29, 37, 18, 19, 9, 13, 9, 10, 28, 28]),
+        (i32::MIN, [40, 76, 37, 58, 24, 35, 33, 32, 23, 52]),
+        (-1_980_697_397, [78, 39, 25, 27, 22, 20, 18, 17, 22, 53]),
+        (-1, [61, 55, 34, 24, 15, 28, 25, 21, 41, 42]),
+        (0, [59, 66, 44, 32, 28, 26, 23, 22, 38, 49]),
+        (1, [37, 51, 21, 21, 13, 33, 17, 25, 28, 31]),
+        (20_261_128, [45, 74, 33, 44, 24, 34, 13, 17, 45, 45]),
+        (123_456_789, [43, 51, 37, 32, 18, 27, 28, 24, 26, 37]),
+        (i32::MAX, [37, 45, 29, 26, 11, 21, 10, 12, 21, 34]),
     ] {
         config.seed = seed;
         let survey = Survey::new(config.clone(), &rules.blocks.0);
@@ -238,9 +238,7 @@ fn optional_layouts_preserve_the_two_plan_pack() {
     }
     let generator = TerrainGenerator::new(config, blocks).unwrap();
     // These real plots draw a tower and a longhouse with all plans enabled.
-    for (x, z, expected) in
-        [(-100_350, -242_176, Some(Cottage)), (18, -107, None)]
-    {
+    for (x, z, expected) in [(-516, -403, Some(Cottage)), (96, -182, None)] {
         let survey = generator.survey_ruin(x, z).unwrap();
         assert_eq!(survey.anchor, IVec2::new(x, z));
         assert_eq!(survey.site.ok().map(|site| site.kind), expected);
@@ -255,16 +253,16 @@ fn shipped_seed_selects_all_ten_sites_without_flattening_their_foundations() {
     let generator =
         TerrainGenerator::new(config.clone(), &rules.blocks.0).unwrap();
     for (kind, x, z, expected, budget) in [
-        (Cottage, 37, -902, 47, 53),
-        (Bridgehead, -400, -492, 28, 36),
-        (Watchtower, 1575, -1672, 101, 107),
-        (Longhouse, 18, -107, 89, 96),
+        (Cottage, 74, -88, 50, 53),
+        (Bridgehead, 252, 83, 25, 36),
+        (Watchtower, -516, -403, 98, 107),
+        (Longhouse, 96, -182, 82, 96),
         (Enclosure, -136, -45, 60, 64),
-        (Well, 161, -1115, 54, 55),
-        (Gateway, -26, 1299, 46, 63),
-        (StandingStones, -1706, 1585, 53, 55),
-        (Terrace, -1207, -83, 65, 104),
-        (Chimney, 1498, -1880, 44, 45),
+        (Well, -544, -199, 44, 55),
+        (Gateway, 255, -102, 45, 63),
+        (StandingStones, 65, 186, 52, 55),
+        (Terrace, 276, 283, 65, 104),
+        (Chimney, 25, 190, 43, 45),
     ] {
         let site = generator
             .survey_ruin(x, z)
@@ -544,20 +542,21 @@ fn rotations_preserve_breaches_burial_beams_and_grounded_debris() {
     let (rules, mut config) = pack();
     let mut variants = BTreeSet::new();
     let mut sloped = BTreeSet::new();
-    // Twelve surveyed 512x512 windows cover all 80 combinations in revision 12.
+    // Thirteen surveyed 512x512 windows cover all 80 combinations in TERRAIN_REVISION 14.
     for (seed, rx, rz) in [
         (20_261_128, 2, -4),
-        (0, 1, -2),
-        (i32::MIN, -1, -3),
-        (123_456_789, -2, -3),
-        (123_456_789, 1, 1),
-        (i32::MIN, 3, -3),
-        (-1_980_697_397, -3, 2),
+        (20_261_128, 0, -4),
+        (0, 1, -1),
         (-1, 3, -3),
-        (0, 2, -2),
-        (20_261_128, 0, 1),
-        (i32::MIN, 1, -4),
+        (1, -1, -4),
+        (123_456_789, -1, -4),
+        (i32::MAX, -1, -2),
+        (-1_980_697_397, -2, -2),
+        (i32::MIN, 1, -2),
         (i32::MAX, -3, -4),
+        (i32::MIN, 3, -3),
+        (123_456_789, -3, -4),
+        (1, -2, -4),
     ] {
         config.seed = seed;
         let window = Survey::new(config.clone(), &rules.blocks.0);
@@ -705,7 +704,9 @@ fn bridge_clearance_reuses_scatter_without_rerolling_the_landing() {
             assert_eq!(result.unwrap_err(), RuinRejection::Obstructed);
         }
         for x in [-52_768, -52_736] {
-            let pos = ChunkPos::from_world(IVec3::new(x, 160, 148_480)).0;
+            // Compare the slice holding the deck on both sides of the region seam.
+            let pos =
+                ChunkPos::from_world(IVec3::new(x, site.center.y, 148_480)).0;
             assert_eq!(
                 generator.generate(pos) != natural.generate(pos),
                 clear,
@@ -726,16 +727,16 @@ fn wall_weathering_preserves_seeded_courses_and_fixed_caps() {
     // These chimney and tower columns include both fixed ends and all five random courses.
     for (foot, expected) in [
         (
-            IVec3::new(1498, 152, -1882),
-            [moss, brick, moss, brick, brick, moss, brick],
+            IVec3::new(27, 143, 190),
+            [moss, moss, brick, brick, moss, brick, brick],
         ),
         (
-            IVec3::new(1578, 153, -1673),
-            [moss, brick, brick, moss, moss, brick, brick],
+            IVec3::new(-513, 143, -404),
+            [moss, brick, brick, moss, brick, brick, brick],
         ),
         (
-            IVec3::new(1578, 153, -1671),
-            [moss, brick, moss, brick, brick, brick, brick],
+            IVec3::new(-513, 143, -402),
+            [moss, brick, brick, brick, brick, brick, brick],
         ),
     ] {
         let slice = generator.generate(ChunkPos::from_world(foot).0);
@@ -789,20 +790,23 @@ fn shallowest_cave_roofs_leave_all_three_foundation_cells_intact() {
         serde_json::from_str(include_str!("../fixtures/flat.json"))
             .expect("flat fixture");
     // Lower a dry plain into the upper tunnel network so the depth clamp is exercised.
+    // TERRAIN_REVISION 14 halves the old 50-block drop below the dry datum.
     config.sea_level = None;
-    config.height_spline = vec![[0., -50.]];
+    config.height_spline = vec![[0., -25.]];
     config.cave_min_depth = 0;
     config.cave_threshold = 1.;
     let generator =
         TerrainGenerator::new(config.clone(), &rules.blocks.0).unwrap();
     config.cave_threshold = 0.;
     let intact = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
-    let pos = ChunkPos(IVec3::NEG_Y * 2);
+    let ground = WorldgenConfig::DRY_DATUM - 25;
+    let pos = ChunkPos::from_world(IVec3::new(0, ground, 0)).0;
     let chunk = generator.generate(pos);
     let baseline = intact.generate(pos);
     let mut reached_limit = false;
-    for z in 0..Chunk::SIZE {
-        for x in 0..Chunk::SIZE {
+    for dz in 0..Chunk::SIZE {
+        for dx in 0..Chunk::SIZE {
+            let (x, z) = (pos.origin().x + dx, pos.origin().z + dz);
             let ground = generator.surface_height(x, z);
             // Contrast an actual carved cell immediately under the foundation with a cave-free slice.
             for y in ground - 3..=ground {
@@ -913,38 +917,38 @@ fn natural_sites_reassemble_across_region_corners_and_vertical_cuts() {
     for (seed, corner, center, kind, expected) in [
         (
             147_486,
-            IVec3::new(0, 192, 0),
-            IVec3::new(-2, 191, -2),
+            IVec3::new(0, 160, 0),
+            IVec3::new(-2, 159, -2),
             Cottage,
-            45,
+            48,
         ),
         (
             20_261_128,
-            IVec3::new(-52_736, 160, 148_480),
-            IVec3::new(-52_735, 163, 148_481),
+            IVec3::new(-52_736, 128, 148_480),
+            IVec3::new(-52_735, 143, 148_481),
             Bridgehead,
-            26,
+            29,
         ),
         (
             20_261_128,
-            IVec3::new(114_176, 160, -250_880),
-            IVec3::new(114_176, 160, -250_881),
+            IVec3::new(-38_912, 160, 512),
+            IVec3::new(-38_912, 160, 515),
             Longhouse,
-            73,
+            78,
         ),
         (
             20_261_128,
-            IVec3::new(-100_352, 160, -242_176),
-            IVec3::new(-100_350, 155, -242_176),
+            IVec3::new(-15_872, 160, -180_224),
+            IVec3::new(-15_873, 156, -180_223),
             Watchtower,
-            84,
+            88,
         ),
         (
             20_261_128,
-            IVec3::new(-17_408, 160, -86_528),
-            IVec3::new(-17_408, 161, -86_526),
+            IVec3::new(20_480, 256, 236_032),
+            IVec3::new(20_482, 255, 236_034),
             Terrace,
-            63,
+            71,
         ),
     ] {
         let (_, radius, height) = kind.shape();
@@ -1069,7 +1073,7 @@ fn regeneration_after_eviction_keeps_the_complete_site() {
     let (rules, mut config) = pack();
     config.seed = 147_486;
     let generator = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
-    let at = ChunkPos::from_world(IVec3::new(-2, 191, -2)).0;
+    let at = ChunkPos::from_world(IVec3::new(-2, 159, -2)).0;
     let first = generator.generate(at);
     assert!(generator.resident_tile((-1, -1)).is_some());
     for index in 0..1024 {
@@ -1190,7 +1194,7 @@ fn geology_bridgehead_retains_its_dry_gravel_landing() {
     let site = layered.survey_ruin(x, z).unwrap().site.unwrap();
     let original = sand.survey_ruin(x, z).unwrap().site.unwrap();
     assert_eq!(site.kind, RuinKind::Bridgehead);
-    assert_eq!(site.center, IVec3::new(x, 142, z));
+    assert_eq!(site.center, IVec3::new(x, 130, z));
     assert_eq!(site.blocks, original.blocks);
     let (terrain, biome) = layered.habitat_at(x, z);
     assert_eq!((biome, terrain.water), (Biome::Beach, None));

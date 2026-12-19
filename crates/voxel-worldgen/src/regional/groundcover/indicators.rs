@@ -274,7 +274,9 @@ mod tests {
         // Flatten only this fixture so the canyon regression keeps its natural top blocks.
         let (rules, mut config) = limestone();
         config.seed = 61_272;
-        config.height_spline = vec![[0., 20.]];
+        // Hold the flat ground at Y=159, directly below the 160 slice boundary.
+        config.height_spline =
+            vec![[0., (159 - config.sea_level.unwrap()) as f32]];
         config.continent_frequency = 0.;
         config.mountain_frequency = 0.;
         config.detail_frequency = 0.;
@@ -335,16 +337,18 @@ mod tests {
         }
     }
 
-    /// A one-cell cluster at (-2, 127, 6) projects to (0, 160, 7) across X and Y boundaries.
+    /// A one-cell cluster at (-2, 143, 6) projects to (0, 160, 7) across X and Y boundaries.
+    /// It sits exactly at the shipped clue depth below the flat Y=159 ground.
     fn isolated() -> (ContentRules, WorldgenConfig) {
         let (rules, mut config) = corner();
         config.seed = 72_881;
         config.ores.retain(|ore| ore.salt == 1302);
+        let depth = config.geology.as_ref().unwrap().indicators.depth;
         let window = &mut config.ores[0].windows[0];
         window.size = 1;
         window.half_height = Some(1);
-        window.min_depth = 32;
-        window.max_depth = 32;
+        window.min_depth = depth;
+        window.max_depth = depth;
         (rules, config)
     }
 
@@ -498,8 +502,9 @@ mod tests {
             let source = replay.column(p);
             let source_ground = source.surface.terrain.ground;
             let target_ground = replay.column(target).surface.terrain.ground;
-            assert!((0..=32).contains(&(source_ground - y_star)));
-            assert!((0..=32).contains(&(target_ground - y_star)));
+            let depth = config.geology.as_ref().unwrap().indicators.depth;
+            assert!((0..=depth).contains(&(source_ground - y_star)));
+            assert!((0..=depth).contains(&(target_ground - y_star)));
             let (pos, local) =
                 ChunkPos::from_world(IVec3::new(x as i32, y_star, z as i32));
             let generated_ore = lower[&pos].get(local);
@@ -534,8 +539,8 @@ mod tests {
         let west = Region::build(&config, (-1, 0));
         let source_tile =
             Tile::build(&config, &west, &ids, I64Vec2::new(-32, 0));
-        let lower = source_tile.slice(96, &ids, config.dirt_depth);
-        let (_, source) = ChunkPos::from_world(IVec3::new(-2, 127, 6));
+        let lower = source_tile.slice(128, &ids, config.dirt_depth);
+        let (_, source) = ChunkPos::from_world(IVec3::new(-2, 143, 6));
         assert_eq!(
             blocks.block_of(lower.get(source)).name.path(),
             "ore_malachite"
@@ -543,28 +548,29 @@ mod tests {
         let mut fixture =
             Fixture::from((Replay::from((&config, &region, &ids)), origin));
         assert_eq!(fixture.veins.layers, 0);
-        for depth in [32, 33, -1, 0] {
+        let limit = config.geology.as_ref().unwrap().indicators.depth;
+        for depth in [limit, limit + 1, -1, 0] {
             let col = &mut fixture.columns[target];
-            col.surface.terrain.ground = 127 + depth;
+            col.surface.terrain.ground = 143 + depth;
             col.surface.cover = Cover::Cliff;
-            col.raw_top = 127 + depth;
+            col.raw_top = 143 + depth;
             let writes = fixture.indicators().collect();
             assert_eq!(
                 writes.len(),
-                usize::from((0..=32).contains(&depth)),
+                usize::from((0..=limit).contains(&depth)),
                 "target depth {depth}"
             );
             if let Some(w) = writes.first() {
                 assert_eq!(
                     (w.y, w.state, usize::from(w.column)),
-                    (128 + depth, nugget, target)
+                    (144 + depth, nugget, target)
                 );
             }
         }
         // Keep ground and target unchanged while moving the actual source one layer too deep.
         let window = &mut config.ores[0].windows[0];
-        window.min_depth = 33;
-        window.max_depth = 33;
+        window.min_depth = limit + 1;
+        window.max_depth = limit + 1;
         let deep = Tile::build(&config, &region, &ids, origin);
         assert_eq!(
             deep.slice(160, &ids, config.dirt_depth).uniform(),
@@ -593,17 +599,17 @@ mod tests {
         let layers = tile.columns[index].layers.unwrap();
         for (ground, rock, cave) in [
             (160, Rock::Limestone, false),
-            (126, Rock::Limestone, false),
+            (142, Rock::Limestone, false),
             (159, Rock::Granite, false),
             (159, Rock::Limestone, true),
-            (127, Rock::Limestone, false),
+            (143, Rock::Limestone, false),
         ] {
             let mut s = tile.columns[index].surface;
             s.terrain.ground = ground;
             s.cover = Cover::Cliff;
             let hole = cave.then_some(Cave {
-                floor: 125,
-                roof: 130,
+                floor: 141,
+                roof: 146,
                 feature: BlockId::AIR,
             });
             tile.columns[index] = Column::builder()
@@ -618,7 +624,7 @@ mod tests {
                 .build();
             let ranked = tile.indicators().ranked(&veins[0]);
             // Only the exposed cell wins, but it is no longer a raw rock support.
-            assert_eq!(ranked.len(), usize::from(ground == 127));
+            assert_eq!(ranked.len(), usize::from(ground == 143));
             assert!(tile.indicators().collect().is_empty());
         }
         // Make the first rock exactly the ore cell but outside the clue window.
@@ -631,21 +637,21 @@ mod tests {
         let col = &mut tile.columns[index];
         col.surface.cover = Cover::Meadow;
         col.surface.profile = BiomeProfile::get(Biome::Plains);
-        col.surface.terrain.ground = 131;
+        col.surface.terrain.ground = 147;
         col.raw_top = col.surface.raw_top(&ids, config.dirt_depth);
         col.layers = Some(Layers {
-            smooth: 147,
-            cuts: [126, 86],
+            smooth: 163,
+            cuts: [142, 102],
             rocks: [Rock::Limestone, Rock::Slate, Rock::Granite],
         });
-        assert_eq!(col.raw_top, 127);
-        assert!(col.winner(source, 127, &veins).is_some());
+        assert_eq!(col.raw_top, 143);
+        assert!(col.winner(source, 143, &veins).is_some());
         let writes = tile.indicators().collect();
         let w = writes
             .iter()
             .find(|w| usize::from(w.column) == index)
             .unwrap();
-        assert_eq!((w.y, w.state), (132, ids[Rock::Limestone].loose));
+        assert_eq!((w.y, w.state), (148, ids[Rock::Limestone].loose));
     }
 
     /// Sharing a state with dirt cannot promote a canyon's terracotta to nugget support.
@@ -662,6 +668,8 @@ mod tests {
         geology.indicators.offset = 0;
         geology.indicators.cap = 1024;
         geology.indicators.loose_one_in = 1;
+        // Count only sources the shipped clue window can actually report.
+        let depth = geology.indicators.depth;
         config.ores.retain(|ore| ore.salt == 1302);
         let window = &mut config.ores[0].windows[0];
         window.min_depth = 12;
@@ -689,7 +697,7 @@ mod tests {
                     let y = surface.ground;
                     // Count only dry columns with a real buried ore source in range.
                     if surface.water.is_some()
-                        || !(1..=32).any(|d| read(x, y - d, z) == ore)
+                        || !(1..=depth).any(|d| read(x, y - d, z) == ore)
                     {
                         continue;
                     }
@@ -703,8 +711,8 @@ mod tests {
         assert_eq!(
             counts,
             BTreeMap::from([
-                (("red_terracotta", "loose_limestone"), 956),
-                (("veloren_grass", "ground_malachite_nugget"), 1409),
+                (("red_terracotta", "loose_limestone"), 949),
+                (("veloren_grass", "ground_malachite_nugget"), 1371),
                 (("veloren_sand", "ground_malachite_nugget"), 28),
             ])
         );
@@ -866,7 +874,7 @@ mod tests {
             let vein = veins.iter().find(|v| v.center == source).unwrap();
             let ranked = tile.indicators().ranked(vein);
             assert_eq!(ranked.len(), 1);
-            assert_eq!((ranked[0].1, ranked[0].2), (source, 127));
+            assert_eq!((ranked[0].1, ranked[0].2), (source, 143));
             let bits = hash(seed, source, vein.channel(16));
             let delta = config
                 .geology
@@ -914,7 +922,8 @@ mod tests {
             let w = &mut ore.windows[0];
             w.rarity = 1;
             w.density = 1.;
-            w.min_depth = if ore.salt == 1302 { 16 } else { 18 };
+            // Both cells stay inside the 16-block clue window below Y=159.
+            w.min_depth = if ore.salt == 1302 { 12 } else { 14 };
             w.max_depth = w.min_depth;
         }
         let region = Region::build(&config, (0, 0));
@@ -943,7 +952,7 @@ mod tests {
                 let at = |h: usize| {
                     lower.get(LocalPos::from_index(i + 1024 * h).unwrap())
                 };
-                if at(15) == states[0].0 && at(13) == states[1].0 {
+                if at(19) == states[0].0 && at(17) == states[1].0 {
                     let winner = states[usize::from(priority > 2)].1;
                     assert_eq!(
                         upper.get(LocalPos::from_index(i).unwrap()),
@@ -1000,6 +1009,7 @@ mod tests {
                 .caves([cave, None, None])
                 .build()
         };
+        let floor = ChunkPos::MIN_Y * voxel_chunk::Chunk::SIZE;
         let mut columns = [205, 184, 144]
             .map(|g| column(g, Cover::Meadow, None))
             .into_iter()
@@ -1021,14 +1031,14 @@ mod tests {
                     feature: BlockId::AIR,
                 }),
             ),
-            column(-128, Cover::Sand, None),
+            column(floor, Cover::Sand, None),
         ]);
         // The cave consumes the entire one-cell slate bed. Skipping its void
         // to the first surviving stone would wrongly display granite.
         columns[8].layers.as_mut().unwrap().cuts = [180, 179];
         // The material just below the world differs from the last playable cell.
         columns.last_mut().unwrap().layers.as_mut().unwrap().cuts =
-            [-129, -130];
+            [floor - 1, floor - 2];
         let writes = Indicators::builder()
             .origin(I64Vec2::ZERO)
             .replay(&mut replay)

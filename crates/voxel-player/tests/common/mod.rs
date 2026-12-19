@@ -1,4 +1,4 @@
-//! Headless player fixture: a stone floor below y=0 and air above.
+//! Headless player fixture: a stone floor below y = [`GROUND`] and air above.
 #![allow(dead_code, reason = "each test binary uses a subset of the helpers")]
 
 pub mod shipped;
@@ -57,6 +57,14 @@ const NAMES: &[&str] = &[
     "snowy_grass",
     "stone",
 ];
+
+/// Feet height of a player standing on the fixture floor. The stone fills chunk layer 0, so
+/// its top block sits at `GROUND - 1`, and the clear chunk above starts here; the whole
+/// fixture stays inside the world's non-negative vertical bounds.
+pub const GROUND: i32 = Chunk::SIZE;
+
+/// [`GROUND`] as a feet position component.
+pub const FEET: f32 = GROUND as f32;
 
 /// Shipped ground cover represented by selectable, non-solid blocks in the player fixture.
 pub const GROUND_COVER: [&str; 10] = [
@@ -624,8 +632,8 @@ pub fn inventory_mut(app: &mut App) -> Mut<'_, Inventory> {
 pub fn load_floor(app: &mut App) {
     let stone = id(app, "stone");
     for (pos, chunk) in [
-        (IVec3::NEG_Y, Chunk::Uniform(stone)),
-        (IVec3::ZERO, Chunk::Uniform(BlockId::AIR)),
+        (IVec3::ZERO, Chunk::Uniform(stone)),
+        (IVec3::Y, Chunk::Uniform(BlockId::AIR)),
     ] {
         let e = app
             .world_mut()

@@ -479,15 +479,24 @@ fn a_fully_enclosing_edit_preserves_the_cell_and_item() {
 #[test]
 fn loading_air_below_a_sleeping_stack_removes_its_temporary_support() {
     let mut app = scene();
-    let id = spawn(&mut app, "glass", 1, Vec3::new(12.5, 1., 12.5));
+    // Rest the stack on the unloaded row 1 from row 2: row -1 is now outside the world.
+    load(
+        &mut app,
+        ChunkPos(IVec3::new(0, 2, 0)),
+        Arc::new(Chunk::Uniform(BlockId::AIR)),
+    );
+    let floor = (2 * Chunk::SIZE) as f32;
+    let id = spawn(&mut app, "glass", 1, Vec3::new(12.5, floor + 1., 12.5));
     for _ in 0..64 {
         app.update();
     }
     assert!(
-        (app.world().get::<DroppedItem>(id).unwrap().position().y - 0.15).abs()
+        (app.world().get::<DroppedItem>(id).unwrap().position().y
+            - (floor + 0.15))
+            .abs()
             < 0.001
     );
-    let below = ChunkPos(IVec3::NEG_Y);
+    let below = ChunkPos(IVec3::Y);
     let chunk = app
         .world_mut()
         .spawn((
@@ -502,7 +511,9 @@ fn loading_air_below_a_sleeping_stack_removes_its_temporary_support() {
     for _ in 0..32 {
         app.update();
     }
-    assert!(app.world().get::<DroppedItem>(id).unwrap().position().y < -1.);
+    assert!(
+        app.world().get::<DroppedItem>(id).unwrap().position().y < floor - 1.
+    );
 }
 
 /// A previously full, sleeping stack re-enters the merge index after a partial pickup.

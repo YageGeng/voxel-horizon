@@ -18,7 +18,7 @@ fn roundtrip<T: WireMessage + std::fmt::Debug + PartialEq>(message: T) {
 /// Reject pre-wildlife clients before decoding any gameplay command or greeting.
 #[test]
 fn wildlife_requires_version_twenty() {
-    assert_eq!(PROTOCOL_VERSION, 20);
+    assert_eq!(PROTOCOL_VERSION, 21);
     let hello = ControlC2S::Hello {
         content_digest: ContentDigest([0; 32]),
         player_id: PlayerId::local(),

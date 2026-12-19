@@ -230,7 +230,7 @@ fn inventory_clicks_move_items_without_changing_the_world() {
     for _ in 0..3 {
         common::inventory_mut(&mut app).collect_one(Item::new(log, 64));
     }
-    common::place_player(&mut app, Vec3::new(0.5, 0., 0.5));
+    common::place_player(&mut app, Vec3::new(0.5, common::FEET, 0.5));
     let world = app.world_mut();
     world
         .query_filtered::<&mut Look, With<Player>>()
@@ -297,7 +297,7 @@ fn inventory_clicks_move_items_without_changing_the_world() {
     assert!(bag.stack(10).is_none());
     let cell = world
         .run_system_once(|reader: VoxelReader<'_, '_>| {
-            reader.block(IVec3::NEG_Y)
+            reader.block(IVec3::new(0, common::GROUND - 1, 0))
         })
         .unwrap();
     assert_eq!(cell, Some(common::id(&app, "stone")));
@@ -328,12 +328,12 @@ fn wildlife_clicks_consume_the_edge_without_predicting_inventory_or_building() {
     use voxel_player::{AnimalTarget, RemoteBlockAction};
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(20261128));
     common::load_floor(&mut app);
-    common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 6.5));
     let item = common::item(&app, "veloren_flora/shortgrass");
     let stack = ItemStack::new(item, 2);
     app.insert_resource(voxel_world::RemoteWorld);
     common::inventory_mut(&mut app).slots = [(1, stack)].into_iter().collect();
-    common::look_at(&mut app, Vec3::new(9., 1.6, 6.5));
+    common::look_at(&mut app, Vec3::new(9., common::FEET + 1.6, 6.5));
     app.update();
     let body = app
         .world_mut()
@@ -343,7 +343,7 @@ fn wildlife_clicks_consume_the_edge_without_predicting_inventory_or_building() {
                 kind: AnimalKind::Sailbuck,
                 full: false,
             },
-            Transform::from_xyz(4.5, 0., 4.5),
+            Transform::from_xyz(4.5, common::FEET, 4.5),
             Visibility::Inherited,
         ))
         .id();
@@ -356,7 +356,7 @@ fn wildlife_clicks_consume_the_edge_without_predicting_inventory_or_building() {
     // Aim just below the back so the ray stays shallow: it must hit the body,
     // but once the body is hidden it must run out of reach before the floor.
     let back = AnimalKind::Sailbuck.size().y - 0.15;
-    common::look_at(&mut app, Vec3::new(4.5, back, 4.5));
+    common::look_at(&mut app, Vec3::new(4.5, common::FEET + back, 4.5));
     key(&mut app, KeyCode::Digit2, ButtonState::Pressed);
     click(&mut app, MouseButton::Right);
     let sent = events(&mut app);
@@ -377,7 +377,7 @@ fn wildlife_clicks_consume_the_edge_without_predicting_inventory_or_building() {
     app.world_mut().get_mut::<AnimalTarget>(body).unwrap().kind =
         AnimalKind::Hazelcurl;
     let fox_mid = AnimalKind::Hazelcurl.size().y * 0.5;
-    common::look_at(&mut app, Vec3::new(4.5, fox_mid, 4.5));
+    common::look_at(&mut app, Vec3::new(4.5, common::FEET + fox_mid, 4.5));
     click(&mut app, MouseButton::Right);
     assert!(events(&mut app).is_empty());
     // Switch to an ordinary placeable item and aim through the body at the floor.
@@ -399,7 +399,7 @@ fn wildlife_reticle_tracks_the_current_food_and_language() {
     use voxel_ui::GameSettings;
     let mut app = common::shipped::player_app(voxel_core::WorldSeed(20261128));
     common::load_floor(&mut app);
-    common::place_player(&mut app, Vec3::new(4.5, 0., 6.5));
+    common::place_player(&mut app, Vec3::new(4.5, common::FEET, 6.5));
     app.world_mut().resource_mut::<GameSettings>().language = "en_us".into();
     let item = common::item(&app, "veloren_flora/shortgrass");
     common::inventory_mut(&mut app).slots =
@@ -412,11 +412,11 @@ fn wildlife_reticle_tracks_the_current_food_and_language() {
                 kind: voxel_core::AnimalKind::Sailbuck,
                 full: false,
             },
-            Transform::from_xyz(4.5, 0., 4.5),
+            Transform::from_xyz(4.5, common::FEET, 4.5),
             Visibility::Inherited,
         ))
         .id();
-    common::look_at(&mut app, Vec3::new(4.5, 1., 4.5));
+    common::look_at(&mut app, Vec3::new(4.5, common::FEET + 1., 4.5));
     let check = |app: &mut App, fragment: &str| {
         app.update();
         let world = app.world_mut();
@@ -448,7 +448,7 @@ fn wildlife_reticle_tracks_the_current_food_and_language() {
     app.world_mut().get_mut::<AnimalTarget>(body).unwrap().full = false;
     common::inventory_mut(&mut app).slots = default();
     check(&mut app, "喜欢 ");
-    common::look_at(&mut app, Vec3::new(8., 1., 6.5));
+    common::look_at(&mut app, Vec3::new(8., common::FEET + 1., 6.5));
     app.update();
     let world = app.world_mut();
     assert!(

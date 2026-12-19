@@ -13,7 +13,8 @@ use voxel_player::{HotbarSelection, Item, Target};
 use voxel_render::MiningCracks;
 use voxel_world::{DroppedItem, ReadVoxels, VoxelReader, VoxelWorld};
 
-const FRONT: IVec3 = IVec3::new(2, 1, 2);
+/// The cell one block above the fixture floor that the scene's player faces.
+const FRONT: IVec3 = IVec3::new(2, common::GROUND + 1, 2);
 
 struct Scene(App);
 
@@ -36,7 +37,7 @@ impl Scene {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_secs_f64(1. / f64::from(hz)),
         ));
-        common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
+        common::place_player(&mut app, Vec3::new(2.5, common::FEET, 4.5));
         app.update();
         app.update();
         Self(app)
@@ -334,7 +335,7 @@ fn a_different_cell_or_state_never_inherits_elapsed_time() {
     scene.place(FRONT + IVec3::X, "stone");
     scene.press();
     scene.frames(80);
-    common::place_player(&mut scene.0, Vec3::new(3.5, 0., 4.5));
+    common::place_player(&mut scene.0, Vec3::new(3.5, common::FEET, 4.5));
     scene.frames(30);
     assert_eq!(
         scene.0.world().resource::<Target>().0.unwrap().cell,
@@ -542,7 +543,7 @@ fn focus_loss_cancels_the_hand_until_a_new_press() {
 fn a_block_behind_the_player_cannot_be_mined_in_rear_view() {
     use voxel_player::PlayerView;
     let mut scene = Scene::new(32);
-    let behind = IVec3::new(2, 1, 6);
+    let behind = IVec3::new(2, common::GROUND + 1, 6);
     scene.place(behind - IVec3::Y, "dirt");
     let original = scene.place(behind, "tall_grass");
     scene.0.insert_resource(PlayerView::Rear);

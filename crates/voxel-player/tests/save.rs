@@ -49,7 +49,7 @@ fn the_player_comes_back_as_they_left() {
         let mut inventory = common::inventory_mut(&mut app);
         assert!(inventory.collect_one(pick));
         assert_eq!(inventory.stack(0), Some(ItemStack::new(pick, 1)));
-        common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
+        common::place_player(&mut app, Vec3::new(3.5, common::FEET, 4.5));
         let world = app.world_mut();
         let mut looks = world.query_filtered::<&mut Look, With<Player>>();
         *looks.single_mut(world).expect("one player") = Look {
@@ -146,7 +146,7 @@ fn the_player_leaves_for_the_title_and_returns_once() {
         "a new survival world starts with both hands and the bag empty"
     );
     assert!(inventory.collect_one(pick));
-    common::place_player(&mut app, Vec3::new(3.5, 0.0, 4.5));
+    common::place_player(&mut app, Vec3::new(3.5, common::FEET, 4.5));
     app.update();
     let feet = common::feet(&mut app);
     app.world_mut().trigger(SaveWorld { wait: true });
@@ -218,7 +218,7 @@ fn players_keep_separate_inputs_cameras_and_save_records() {
 
     // A player already in the world must not prevent the local player from spawning.
     let alice = PlayerId::new("alice").unwrap();
-    let remote_feet = Vec3::new(9.5, 0., 5.5);
+    let remote_feet = Vec3::new(9.5, common::FEET, 5.5);
     let remote = app
         .world_mut()
         .spawn((
@@ -237,7 +237,7 @@ fn players_keep_separate_inputs_cameras_and_save_records() {
         .id();
     app.update();
     let local = common::local_player(app.world());
-    let local_feet = Vec3::new(2.5, 0., 5.5);
+    let local_feet = Vec3::new(2.5, common::FEET, 5.5);
     common::place_player(&mut app, local_feet);
     let stone = common::item(&app, "stone");
     let dirt = common::item(&app, "dirt");

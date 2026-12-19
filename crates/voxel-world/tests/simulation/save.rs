@@ -50,8 +50,8 @@ impl Folder {
     }
 
     // This non-default host sits directly below the natural limonite clue.
-    const ORE: IVec3 = IVec3::new(1869, 131, -1255);
-    const CLUE: IVec3 = IVec3::new(1869, 162, -1255);
+    const ORE: IVec3 = IVec3::new(1875, 127, -1263);
+    const CLUE: IVec3 = IVec3::new(1875, 142, -1263);
 
     /// Stream the real deposit with the saved seed so a fallback would visibly refill the hole.
     fn geology(&self) -> App {
@@ -107,7 +107,7 @@ impl Folder {
         let generation = save
             .commit_checkpoint(&level, &entities, &default())
             .expect("publish mined layer");
-        // The two known slices (58, 4/5, -40) share this 8x8x8 region.
+        // The two known slices (58, 3/4, -40) share this 8x8x8 region.
         self.0
             .join(format!("checkpoints/g{generation}/regions/7.0.-5.region"))
     }
@@ -239,7 +239,7 @@ fn geology_damaged_edit_retries_without_regenerating_ore() {
     let original = std::fs::read(&path).unwrap();
     let mut damaged = original.clone();
     // Format 1 has an eight-byte header and ten-byte (slot, offset, length) entries.
-    // The ore is at local chunk (2, 4, 0), slot 258. The surface and any flowing
+    // The ore is at local chunk (2, 3, 0), slot 194. The surface and any flowing
     // water may occupy later slots, so the last byte of the file is not its checksum.
     assert_eq!(&original[..6], b"VHRG\x01\x00");
     let count = u16::from_le_bytes(original[6..8].try_into().unwrap());
@@ -247,7 +247,7 @@ fn geology_damaged_edit_retries_without_regenerating_ore() {
         original[8..8 + usize::from(count) * 10].as_chunks::<10>();
     let entry = entries
         .iter()
-        .find(|bytes| u16::from_le_bytes(bytes[..2].try_into().unwrap()) == 258)
+        .find(|bytes| u16::from_le_bytes(bytes[..2].try_into().unwrap()) == 194)
         .expect("indexed ore edit");
     let offset = u32::from_le_bytes(entry[2..6].try_into().unwrap()) as usize;
     let length = u32::from_le_bytes(entry[6..10].try_into().unwrap()) as usize;

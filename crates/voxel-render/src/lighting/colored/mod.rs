@@ -504,10 +504,11 @@ mod tests {
     #[test]
     fn jumping_far_resets_the_volume() {
         let mut volume = volume(&[CLEAR]);
-        volume.recenter(Vec3::ZERO);
+        // Stay high enough that the floor of the world never cuts the window.
+        volume.recenter(Vec3::new(0., 64., 0.));
         volume.take_uploads();
-        volume.write_chunk(IVec3::ZERO, Arc::from([0u8; 4]));
-        let all = volume.recenter(Vec3::new(3200., 0., 0.));
+        volume.write_chunk(IVec3::new(0, 2, 0), Arc::from([0u8; 4]));
+        let all = volume.recenter(Vec3::new(3200., 64., 0.));
         assert_eq!(all.len(), 4 * 2 * 4);
         let uploads = volume.take_uploads();
         assert!(uploads.reset);

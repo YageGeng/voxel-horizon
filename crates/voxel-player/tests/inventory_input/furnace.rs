@@ -4,7 +4,7 @@ use super::*;
 use voxel_inventory::{Furnace, FurnaceTimers, ItemStack};
 use voxel_world::{BlockEntityId, Furnaces, VoxelWorld};
 
-const CELL: IVec3 = IVec3::new(2, 1, 1);
+const CELL: IVec3 = IVec3::new(2, common::GROUND + 1, 1);
 
 /// A furnace at [`CELL`], opened by a right click, over a bag holding `bag`; its slots are
 /// laid out in a row right of the bag.
@@ -19,7 +19,7 @@ fn furnace(bag: &[(usize, ItemStack)]) -> App {
             ..default()
         },
     ));
-    common::place_player(&mut app, Vec3::new(2.5, 0., 4.5));
+    common::place_player(&mut app, Vec3::new(2.5, common::FEET, 4.5));
     common::inventory_mut(&mut app).slots = bag.iter().copied().collect();
     let furnace = common::id(&app, "furnace");
     app.world_mut()

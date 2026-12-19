@@ -5,9 +5,9 @@
   "detail_frequency": 0.018,
   "mountain_frequency": 0.0011,
   "biome_frequency": 0.0008,
-  "height_spline": [[-1.0, -90.0], [-0.45, -54.0], [-0.20, -4.0], [-0.18, 0.0], [-0.12, 12.0], [0.0, 18.0], [0.35, 29.0], [1.0, 45.0]],
-  "snow_line": 424,
-  "sea_level": 139,
+  "height_spline": [[-1.0, -54.0], [-0.45, -32.4], [-0.20, -2.4], [-0.18, 0.0], [-0.12, 7.2], [0.0, 10.8], [0.35, 17.4], [1.0, 27.0]],
+  "snow_line": 299,
+  "sea_level": 128,
   "dirt_depth": 3,
   "cave_frequency": 0.03,
   "cave_threshold": 0.08,
@@ -89,13 +89,13 @@
     "province_size": 320,
     "site_jitter": 80,
     "border_warp": 32,
-    "top_thickness": [20, 50],
-    "middle_thickness": [40, 100],
-    "mountain_above_sea": 135,
+    "top_thickness": [10, 25],
+    "middle_thickness": [20, 50],
+    "mountain_above_sea": 81,
     "mountain": [["basalt", "gneiss", "granite"], ["andesite", "slate", "granite"]],
     "craton": [["gneiss", "granite", "granite"], ["marble", "granite", "granite"]],
     "basin": [["sandstone", "gneiss", "granite"], ["shale", "slate", "granite"], ["limestone", "marble", "granite"]],
-    "indicators": {"depth": 32, "offset": 3, "one_in": 14, "cap": 12, "loose_one_in": 160}
+    "indicators": {"depth": 16, "offset": 3, "one_in": 14, "cap": 12, "loose_one_in": 160}
   },
   "ores": [
     {
@@ -105,15 +105,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["basalt", "andesite"],
-          "min_depth": 0, "max_depth": 40,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.25, "rarity": 32
+          "min_depth": 0, "max_depth": 20,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.25, "rarity": 24
         },
         {
           "key": "mountain", "hosts": ["basalt", "andesite"],
-          "min_depth": 0, "max_depth": 72,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.25, "rarity": 18
+          "min_depth": 0, "max_depth": 36,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.25, "rarity": 15
         }
       ]
     },
@@ -124,9 +124,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "marble"],
-          "min_depth": 0, "max_depth": 80,
-          "shape": "cluster", "size": 14, "half_height": 12,
-          "density": 0.35, "rarity": 48
+          "min_depth": 0, "max_depth": 40,
+          "shape": "cluster", "size": 14, "half_height": 9,
+          "density": 0.35, "rarity": 35
         }
       ]
     },
@@ -137,9 +137,9 @@
       "windows": [
         {
           "key": "mountain", "hosts": ["granite"],
-          "min_depth": 0, "max_depth": 176,
-          "shape": "cluster", "size": 9, "half_height": 8,
-          "density": 0.40, "rarity": 40
+          "min_depth": 0, "max_depth": 88,
+          "shape": "cluster", "size": 9, "half_height": 6,
+          "density": 0.40, "rarity": 25
         }
       ]
     },
@@ -150,15 +150,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 0, "max_depth": 40,
-          "shape": "cluster", "size": 12, "half_height": 10,
-          "density": 0.30, "rarity": 56
+          "min_depth": 0, "max_depth": 20,
+          "shape": "cluster", "size": 12, "half_height": 8,
+          "density": 0.30, "rarity": 43
         },
         {
           "key": "deep", "hosts": ["granite"],
-          "min_depth": 121, "max_depth": 232,
-          "shape": "cluster", "size": 14, "half_height": 14,
-          "density": 0.50, "rarity": 64
+          "min_depth": 61, "max_depth": 116,
+          "shape": "cluster", "size": 14, "half_height": 11,
+          "density": 0.50, "rarity": 48
         }
       ]
     },
@@ -169,15 +169,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["basalt", "andesite"],
-          "min_depth": 0, "max_depth": 40,
-          "shape": "cluster", "size": 12, "half_height": 10,
-          "density": 0.30, "rarity": 48
+          "min_depth": 0, "max_depth": 20,
+          "shape": "cluster", "size": 12, "half_height": 8,
+          "density": 0.30, "rarity": 37
         },
         {
           "key": "deep", "hosts": ["granite"],
-          "min_depth": 121, "max_depth": 232,
-          "shape": "cluster", "size": 14, "half_height": 14,
-          "density": 0.50, "rarity": 64
+          "min_depth": 61, "max_depth": 116,
+          "shape": "cluster", "size": 14, "half_height": 11,
+          "density": 0.50, "rarity": 48
         }
       ]
     },
@@ -188,9 +188,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["granite", "basalt", "andesite"],
-          "min_depth": 40, "max_depth": 224,
-          "shape": "cluster", "size": 9, "half_height": 8,
-          "density": 0.25, "rarity": 128
+          "min_depth": 20, "max_depth": 112,
+          "shape": "cluster", "size": 9, "half_height": 6,
+          "density": 0.25, "rarity": 92
         }
       ]
     },
@@ -201,15 +201,15 @@
       "windows": [
         {
           "key": "mountain", "hosts": ["granite", "gneiss"],
-          "min_depth": 0, "max_depth": 120,
-          "shape": "cluster", "size": 8, "half_height": 7,
-          "density": 0.20, "rarity": 112
+          "min_depth": 0, "max_depth": 60,
+          "shape": "cluster", "size": 8, "half_height": 5,
+          "density": 0.20, "rarity": 94
         },
         {
           "key": "deep", "hosts": ["granite", "gneiss"],
-          "min_depth": 121, "max_depth": 240,
-          "shape": "cluster", "size": 9, "half_height": 9,
-          "density": 0.36, "rarity": 144
+          "min_depth": 61, "max_depth": 120,
+          "shape": "cluster", "size": 9, "half_height": 7,
+          "density": 0.36, "rarity": 105
         }
       ]
     },
@@ -220,15 +220,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["basalt", "andesite"],
-          "min_depth": 0, "max_depth": 72,
-          "shape": "cluster", "size": 14, "half_height": 12,
-          "density": 0.40, "rarity": 32
+          "min_depth": 0, "max_depth": 36,
+          "shape": "cluster", "size": 14, "half_height": 9,
+          "density": 0.40, "rarity": 25
         },
         {
           "key": "mountain", "hosts": ["basalt", "andesite"],
-          "min_depth": 0, "max_depth": 96,
-          "shape": "cluster", "size": 14, "half_height": 12,
-          "density": 0.40, "rarity": 24
+          "min_depth": 0, "max_depth": 48,
+          "shape": "cluster", "size": 14, "half_height": 9,
+          "density": 0.40, "rarity": 20
         }
       ]
     },
@@ -239,15 +239,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 0, "max_depth": 72,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.40, "rarity": 72
+          "min_depth": 0, "max_depth": 36,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.40, "rarity": 55
         },
         {
           "key": "mountain", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 0, "max_depth": 88,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.40, "rarity": 48
+          "min_depth": 0, "max_depth": 44,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.40, "rarity": 36
         }
       ]
     },
@@ -258,15 +258,15 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 0, "max_depth": 72,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.40, "rarity": 72
+          "min_depth": 0, "max_depth": 36,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.40, "rarity": 55
         },
         {
           "key": "mountain", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 0, "max_depth": 88,
-          "shape": "cluster", "size": 14, "half_height": 10,
-          "density": 0.40, "rarity": 48
+          "min_depth": 0, "max_depth": 44,
+          "shape": "cluster", "size": 14, "half_height": 8,
+          "density": 0.40, "rarity": 40
         }
       ]
     },
@@ -276,9 +276,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 8, "max_depth": 24,
+          "min_depth": 4, "max_depth": 12,
           "shape": "disc", "size": 26, "thickness": 2,
-          "density": 0.85, "rarity": 36
+          "density": 0.85, "rarity": 33
         }
       ]
     },
@@ -288,9 +288,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 40, "max_depth": 50,
+          "min_depth": 20, "max_depth": 25,
           "shape": "disc", "size": 32, "thickness": 3,
-          "density": 0.90, "rarity": 28
+          "density": 0.90, "rarity": 23
         }
       ]
     },
@@ -300,9 +300,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["slate", "marble", "gneiss"],
-          "min_depth": 40, "max_depth": 120,
-          "shape": "cluster", "size": 14, "half_height": 12,
-          "density": 0.40, "rarity": 52
+          "min_depth": 20, "max_depth": 60,
+          "shape": "cluster", "size": 14, "half_height": 9,
+          "density": 0.40, "rarity": 38
         }
       ]
     },
@@ -312,7 +312,7 @@
       "windows": [
         {
           "key": "normal", "hosts": ["basalt", "andesite"],
-          "min_depth": 20, "max_depth": 60,
+          "min_depth": 10, "max_depth": 30,
           "shape": "disc", "size": 14, "thickness": 4,
           "density": 0.32, "rarity": 40
         }
@@ -324,15 +324,15 @@
       "windows": [
         {
           "key": "mountain", "hosts": ["gneiss", "slate"],
-          "min_depth": 8, "max_depth": 120,
-          "shape": "cluster", "size": 11, "half_height": 10,
-          "density": 0.50, "rarity": 48
+          "min_depth": 4, "max_depth": 60,
+          "shape": "cluster", "size": 11, "half_height": 8,
+          "density": 0.50, "rarity": 37
         },
         {
           "key": "deep", "hosts": ["gneiss", "slate"],
-          "min_depth": 121, "max_depth": 160,
-          "shape": "cluster", "size": 12, "half_height": 10,
-          "density": 0.50, "rarity": 48
+          "min_depth": 61, "max_depth": 80,
+          "shape": "cluster", "size": 12, "half_height": 8,
+          "density": 0.50, "rarity": 42
         }
       ]
     },
@@ -342,9 +342,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 6, "max_depth": 36,
+          "min_depth": 3, "max_depth": 18,
           "shape": "disc", "size": 22, "thickness": 4,
-          "density": 0.40, "rarity": 76
+          "density": 0.40, "rarity": 70
         }
       ]
     },
@@ -354,9 +354,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["shale"],
-          "min_depth": 8, "max_depth": 36,
+          "min_depth": 4, "max_depth": 18,
           "shape": "disc", "size": 22, "thickness": 4,
-          "density": 0.35, "rarity": 60
+          "density": 0.35, "rarity": 56
         }
       ]
     },
@@ -366,9 +366,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale"],
-          "min_depth": 6, "max_depth": 36,
+          "min_depth": 3, "max_depth": 18,
           "shape": "disc", "size": 16, "thickness": 3,
-          "density": 0.20, "rarity": 128
+          "density": 0.20, "rarity": 117
         }
       ]
     },
@@ -378,9 +378,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "shale", "sandstone"],
-          "min_depth": 40, "max_depth": 60,
+          "min_depth": 20, "max_depth": 30,
           "shape": "disc", "size": 24, "thickness": 5,
-          "density": 0.85, "rarity": 56
+          "density": 0.85, "rarity": 52
         }
       ]
     },
@@ -390,9 +390,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["limestone", "marble"],
-          "min_depth": 6, "max_depth": 96,
-          "shape": "cluster", "size": 16, "half_height": 14,
-          "density": 0.12, "rarity": 112
+          "min_depth": 3, "max_depth": 48,
+          "shape": "cluster", "size": 16, "half_height": 11,
+          "density": 0.12, "rarity": 87
         }
       ]
     },
@@ -402,9 +402,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["granite"],
-          "min_depth": 64, "max_depth": 248,
-          "shape": "pipe", "size": 4, "half_height": 56,
-          "density": 0.15, "rarity": 240
+          "min_depth": 32, "max_depth": 124,
+          "shape": "pipe", "size": 4, "half_height": 42,
+          "density": 0.15, "rarity": 165
         }
       ]
     },
@@ -414,9 +414,9 @@
       "windows": [
         {
           "key": "normal", "hosts": ["granite"],
-          "min_depth": 64, "max_depth": 248,
-          "shape": "pipe", "size": 4, "half_height": 56,
-          "density": 0.15, "rarity": 640
+          "min_depth": 32, "max_depth": 124,
+          "shape": "pipe", "size": 4, "half_height": 42,
+          "density": 0.15, "rarity": 437
         }
       ]
     }

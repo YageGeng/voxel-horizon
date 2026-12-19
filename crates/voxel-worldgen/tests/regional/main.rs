@@ -6,6 +6,8 @@ mod indicators;
 // Keep vein configuration and cave regression cases independently selectable.
 mod ore_config;
 mod ruins;
+// World-scale height and habitat distributions for vertical tuning.
+mod survey;
 // Exercise vein ownership through public generation and both bounded caches.
 mod veins;
 
@@ -16,7 +18,7 @@ use voxel_block::BlockId;
 use voxel_chunk::{Chunk, ChunkPos, LocalPos};
 use voxel_worldgen::{TerrainGenerator, WorldgenConfig};
 
-/// TERRAIN_REVISION 10 fixture for the shipped seed. Recheck the lake and spillway
+/// TERRAIN_REVISION 14 fixture for the shipped seed. Recheck the lake and spillway
 /// coordinates when the terrain changes. The outlet must remain one block deep.
 #[test]
 fn lake_has_a_shallow_spillway_above_the_river() {
@@ -24,7 +26,7 @@ fn lake_has_a_shallow_spillway_above_the_river() {
 
     let (rules, config) = pack();
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
-    assert_eq!(g.water_at(-900, 406), Some((WaterBody::Lake, 266)));
+    assert_eq!(g.water_at(-900, 406), Some((WaterBody::Lake, 202)));
     let mut outlets = 0;
     // Include the opposite bank, where weathering can lower a previously dry surface.
     for z in 350..=500 {
@@ -57,21 +59,24 @@ fn lake_has_a_shallow_spillway_above_the_river() {
 fn basin_spill_stays_level_across_independent_tiles() {
     let (rules, config) = pack();
     let lake = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
-    for z in (568..=696).step_by(8) {
-        for x in (-1096..=-968).step_by(8) {
+    // TERRAIN_REVISION 14: this grid spans the region seam at x=-1024.
+    for z in (568..=600).step_by(8) {
+        for x in (-1104..=-976).step_by(8) {
             let surface = lake.surface_at(x, z);
             assert_eq!(
                 surface.water,
-                Some((voxel_worldgen::WaterBody::Lake, 256))
+                Some((voxel_worldgen::WaterBody::Lake, 198))
             );
-            assert!(surface.ground < 256);
+            assert!(surface.ground < 198);
         }
     }
-    for x in [-1025, -1024] {
-        for y in [255, 256, 257] {
+    // The deepest pocket straddles the tile seam at x=-1088, and its water
+    // fills both sides of the slice seam at y=192 up to the shared level.
+    for x in [-1089, -1088] {
+        for y in [191, 192, 198, 199] {
             let (pos, local) = ChunkPos::from_world(IVec3::new(x, y, 632));
             let state = lake.generate(pos).get(local);
-            if y <= 256 {
+            if y <= 198 {
                 assert_eq!(
                     rules.blocks.0.block_of(state).name,
                     *lake.config().blocks.water.as_ref().unwrap()
@@ -105,6 +110,9 @@ fn caves_stay_under_the_surface() {
     config.detail_frequency = 0.;
     config.cave_threshold = 1.;
     config.cave_min_depth = 8;
+    // The flat plain lies 24 blocks above sea level; keep the minimum roof solid.
+    let ground = config.sea_level.unwrap() + 24;
+    let roof = ground - config.cave_min_depth;
     // Isolate the cave roof from the independent solid-rock replacement pass.
     config.ores.clear();
     let g = TerrainGenerator::new(config, registry).expect("caves");
@@ -116,10 +124,10 @@ fn caves_stay_under_the_surface() {
             let local = LocalPos::from_index(index).expect("in bounds");
             let y = pos.origin().y + local.as_ivec3().y;
             let id = chunk.get(local);
-            if (155..=163).contains(&y) {
+            if (roof..=ground).contains(&y) {
                 assert!(registry.state(id).solid);
             }
-            if y < 155 && id == BlockId::AIR {
+            if y < roof && id == BlockId::AIR {
                 air += 1;
             }
         }
@@ -136,7 +144,7 @@ fn regional_surfaces_do_not_scatter_legacy_items() {
     let terrain =
         TerrainGenerator::new(config, registry).expect("shipping pack");
     // Include the two former fallen branches and the forest canopy in the same chunk.
-    let pos = ChunkPos(IVec3::new(3, 6, -16));
+    let pos = ChunkPos(IVec3::new(3, 5, -16));
     let chunk = terrain.generate(pos);
     let mut trees = 0;
     let mut plants = 0;
@@ -155,7 +163,8 @@ fn regional_surfaces_do_not_scatter_legacy_items() {
     }
     assert!(trees > 0 && plants > 0);
     let clues = indicators::states(terrain.config(), registry);
-    for cell in [IVec3::new(118, 198, -499), IVec3::new(110, 198, -493)] {
+    // TERRAIN_REVISION 14: both former branch sites rest on ground at 163.
+    for cell in [IVec3::new(118, 164, -499), IVec3::new(110, 164, -493)] {
         let (column, local) = ChunkPos::from_world(cell);
         assert_eq!(column, pos);
         let id = chunk.get(local);

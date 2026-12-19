@@ -41,6 +41,10 @@ use voxel_world::{
     ChunkCoord, ChunkData, ChunkEntity, ChunkMap, Generator, WorldgenConfig,
 };
 
+/// Feet height of a player standing on the staged floor. Stone fills chunk layer 0, so its top
+/// block sits just below this height and the clear layer above starts here.
+pub const FEET: f32 = Chunk::SIZE as f32;
+
 /// Bakes the stone floor and the torch used for held light.
 fn registry() -> BlockRegistry {
     let id = |name: &str| name.parse::<ResourceLocation>().expect("block id");
@@ -149,14 +153,15 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
         Duration::from_secs_f64(1.0 / 64.0),
     ));
 
-    // Spawn selection uses the same flat terrain as the staged chunks, with feet at y = 0.
+    // Spawn selection uses the same flat terrain as the staged chunks: its surface at y = 31
+    // puts the selected feet at y = FEET.
     let config = WorldgenConfig::from_json(
         r#"{
         "generator_version": "regional",
         "seed": 20261128,
         "continent_frequency": 0.0, "detail_frequency": 0.0,
         "mountain_frequency": 0.0, "biome_frequency": 0.0,
-        "height_spline": [[-1.0, -1.0], [1.0, -1.0]],
+        "height_spline": [[-1.0, 31.0], [1.0, 31.0]],
         "snow_line": 255, "dirt_depth": 1, "tree_chance": 0.0,
         "cave_frequency": 0.0, "cave_threshold": 0.0, "cave_min_depth": 1,
         "ores": [],
@@ -201,7 +206,7 @@ fn player_app_prepared(prepare: impl FnOnce(&mut App)) -> App {
     app.insert_resource(translations);
 
     let mut chunks = ChunkMap::default();
-    for (pos, block) in [(IVec3::NEG_Y, stone), (IVec3::ZERO, BlockId::AIR)] {
+    for (pos, block) in [(IVec3::ZERO, stone), (IVec3::Y, BlockId::AIR)] {
         let pos = ChunkPos(pos);
         let entity = app
             .world_mut()

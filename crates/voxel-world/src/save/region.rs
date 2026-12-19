@@ -983,24 +983,33 @@ mod tests {
             }
             fs::remove_file(path).unwrap();
         }
-        // The bottom region is only partially inside the world.
+        // The lowest and highest world layers are writable, but the layers just
+        // outside them are refused whether or not they share an edge region.
         let bottom = ChunkPos(IVec3::Y * ChunkPos::MIN_Y);
-        store
-            .write(
-                RegionPos::from(bottom),
-                &BTreeMap::from([(RegionPos::slot(bottom), vec![7])]),
-            )
-            .unwrap();
-        assert_eq!(store.scan().unwrap(), HashSet::from([bottom]));
-        assert_eq!(store.read(bottom).unwrap(), Some(vec![7]));
-        assert!(matches!(
-            store.write(
-                RegionPos::from(bottom),
-                &BTreeMap::from([(0, vec![1])])
-            ),
-            Err(SaveError::Corrupt(_))
-        ));
-        assert_eq!(store.read(bottom).unwrap(), Some(vec![7]));
+        let top = ChunkPos(IVec3::Y * (ChunkPos::MAX_Y - 1));
+        for edge in [bottom, top] {
+            store
+                .write(
+                    RegionPos::from(edge),
+                    &BTreeMap::from([(RegionPos::slot(edge), vec![7])]),
+                )
+                .unwrap();
+        }
+        assert_eq!(store.scan().unwrap(), HashSet::from([bottom, top]));
+        for (edge, outside) in [(bottom, -IVec3::Y), (top, IVec3::Y)] {
+            let outside = ChunkPos(edge.0 + outside);
+            assert!(!outside.in_world());
+            assert!(matches!(
+                store.write(
+                    RegionPos::from(outside),
+                    &BTreeMap::from([(RegionPos::slot(outside), vec![1])])
+                ),
+                Err(SaveError::Corrupt(_))
+            ));
+            assert_eq!(store.read(edge).unwrap(), Some(vec![7]));
+        }
+        // A rejected write must not leave a region file for scan to find.
+        assert_eq!(store.scan().unwrap(), HashSet::from([bottom, top]));
         fs::remove_dir_all(dir).unwrap();
     }
 

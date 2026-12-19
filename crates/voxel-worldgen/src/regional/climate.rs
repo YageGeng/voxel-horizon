@@ -44,33 +44,34 @@ impl Climate {
     // Altitudes, depth and the snow-line offset use blocks. Slopes use rise over run.
     // Climate and hardness bands use the normalized fields in the regional sampler.
     // Jitter the shared sites, never the individual block decisions.
+    // Revision 14: every block height, depth and slope band is scaled by k=0.6.
     const EDGE_SCALE: f64 = 48.;
     const PATCH_WEIGHT: f32 = 0.42;
-    const DEEP_WATER: Band = Band(18., 38.);
+    const DEEP_WATER: Band = Band(10.8, 22.8);
     const REEF_WARMTH: Band = Band(0.30, 0.56);
-    const REEF_MIN_DEPTH: Band = Band(1., 5.);
-    const REEF_MAX_DEPTH: Band = Band(11., 20.);
-    const REEF_SLOPE: Band = Band(0.3, 1.1);
+    const REEF_MIN_DEPTH: Band = Band(0.6, 3.);
+    const REEF_MAX_DEPTH: Band = Band(6.6, 12.);
+    const REEF_SLOPE: Band = Band(0.18, 0.66);
     // Reserve exposed peaks and alpine habitats for the new, lower mountain belts.
-    const ALPINE_HEIGHT: Band = Band(135., 210.);
-    const STEEP_SLOPE: Band = Band(0.58, 1.38);
-    const COAST_HEIGHT: Band = Band(1., 5.);
+    const ALPINE_HEIGHT: Band = Band(81., 126.);
+    const STEEP_SLOPE: Band = Band(0.348, 0.828);
+    const COAST_HEIGHT: Band = Band(0.6, 3.);
     const TROPICAL_WARMTH: Band = Band(0.26, 0.52);
     const DESERT_WARMTH: Band = Band(0.31, 0.52);
     const DESERT_MOISTURE: Band = Band(0.20, 0.36);
     const SNOW_TEMPERATURE: Band = Band(-0.88, -0.66);
     const SATURATION: Band = Band(0.64, 0.9);
-    const DRAINING_SLOPE: Band = Band(0.06, 0.35);
+    const DRAINING_SLOPE: Band = Band(0.036, 0.21);
     // Habitat eligibility uses the actual post-erosion height and slope.
-    const PLAIN_SLOPE: Band = Band(0.06, 0.22);
-    const PLAIN_HEIGHT: Band = Band(40., 90.);
+    const PLAIN_SLOPE: Band = Band(0.036, 0.132);
+    const PLAIN_HEIGHT: Band = Band(24., 54.);
     const PLAIN_COVERAGE: f32 = 0.74;
-    const LOWLAND_HEIGHT: Band = Band(18., 90.);
-    const GLACIER_HEIGHT: Band = Band(318., 390.);
+    const LOWLAND_HEIGHT: Band = Band(10.8, 54.);
+    const GLACIER_HEIGHT: Band = Band(190.8, 234.);
     const ICE_TEMPERATURE: Band = Band(-1.09, -0.84);
-    const SNOW_LINE_OFFSET: Band = Band(-24., 0.);
+    const SNOW_LINE_OFFSET: Band = Band(-14.4, 0.);
     const SWAMP_WARMTH: Band = Band(0.02, 0.30);
-    const CANYON_SLOPE: Band = Band(0.27, 0.88);
+    const CANYON_SLOPE: Band = Band(0.162, 0.528);
     const BADLANDS_HARDNESS: Band = Band(0.49, 0.73);
     const TUNDRA_WARMTH: Band = Band(-0.63, -0.37);
     const TUNDRA_MOISTURE: Band = Band(0.28, 0.57);

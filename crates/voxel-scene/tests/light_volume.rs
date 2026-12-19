@@ -138,8 +138,10 @@ fn codes_follow_the_registry() {
 #[test]
 fn unloaded_chunks_in_the_window_start_clear() {
     let mut app = app();
+    // Lift the anchor two rows so the world's floor does not cut the window.
+    common::move_anchor(&mut app, Vec3::new(0., 64., 0.));
     app.update();
     let seen = app.world().resource::<Seen>();
-    // The near window: 4 × 2 × 4 chunks around the anchor at the origin.
+    // The near window: 4 × 2 × 4 chunks around the anchor.
     assert_eq!(seen.all.len(), 4 * 2 * 4);
 }

@@ -1,5 +1,5 @@
 //! Natural water should flow through normal authoritative edits without a player interaction.
-//! These seed coordinates are acceptance fixtures for TERRAIN_REVISION 10. Recheck the
+//! These seed coordinates are acceptance fixtures for TERRAIN_REVISION 14. Recheck the
 //! sampled lips, banks and pools against generated terrain when the revision changes.
 use std::{
     path::{Path, PathBuf},
@@ -23,7 +23,7 @@ struct River(App);
 
 impl River {
     const SEED: i32 = 20_261_128;
-    const LIP: IVec3 = IVec3::new(1499, 144, 607);
+    const LIP: IVec3 = IVec3::new(-3329, 144, -269);
 
     /// Bound the generation of the nine columns by updates while the clock is stopped.
     fn load(eye: IVec3, save: Option<&Path>) -> Self {
@@ -124,24 +124,29 @@ impl River {
 
     /// Wait only for the reach under test. Unloaded edges do not need to become active.
     fn settle(&mut self, cell: IVec3) {
+        self.settle_within(cell, 12);
+    }
+
+    /// Wait until no tick is pending within `radius` blocks of the cell.
+    fn settle_within(&mut self, cell: IVec3, radius: u32) {
         let settled = (0..100).any(|_| {
             self.0.update();
             !self
                 .0
                 .world()
                 .resource::<FluidTicks>()
-                .pending_near(cell, 12)
+                .pending_near(cell, radius)
         });
         assert!(settled, "water near {cell} did not settle");
     }
 }
 
-/// The three-block drop crosses z=608. Its lip, falling states and pool must form one run.
+/// The three-block drop crosses x=-3328. Its lip, falling states and pool must form one run.
 #[test]
 fn generated_river_spills_into_the_lower_reach() {
     let lip = River::LIP;
     let mut river = River::load(lip, None);
-    assert_eq!(river.water(lip - IVec3::X), Some(FluidLevel::SOURCE));
+    assert_eq!(river.water(lip + IVec3::X), Some(FluidLevel::SOURCE));
     assert_eq!(river.water(lip), None);
     assert_eq!(river.water(lip - 3 * IVec3::Y), Some(FluidLevel::SOURCE));
     assert!(
@@ -250,13 +255,13 @@ fn clean_sources_wait_for_regeneration_after_reopening_elsewhere() {
             .resource::<FluidTicks>()
             .pending_near(lip, 1)
     );
-    assert!(!river.chunk(lip - IVec3::X).contains::<Edited>());
+    assert!(!river.chunk(lip + IVec3::X).contains::<Edited>());
     river.0.world_mut().trigger(SaveWorld { wait: true });
     river.0.world_mut().flush();
     drop(river);
 
     // The lake is far outside the river's streaming area. Nothing has ticked yet.
-    let lake = River::load(IVec3::new(-1024, 256, 632), Some(&folder.0));
+    let lake = River::load(IVec3::new(-1064, 198, 600), Some(&folder.0));
     assert!(!lake.0.world().resource::<FluidTicks>().pending_near(lip, 1));
     drop(lake);
     let mut river = River::load(lip, Some(&folder.0));
@@ -282,7 +287,9 @@ fn overflow_survives_a_mid_fall_checkpoint_without_reseeding_the_pool() {
     let mut river = River::load(lip, Some(&folder.0));
     assert_eq!(river.water(lip), Some(FluidLevel::flowing(7)));
     assert_eq!(river.water(lip - 2 * IVec3::Y), None);
-    river.settle(lip);
+    // The snapshot covers the whole chunk, and this reach spreads up to 28 blocks
+    // west of the lip, so wait for every cell of the chunk to settle.
+    river.settle_within(lip, Chunk::SIZE.unsigned_abs());
     assert_eq!(river.water(lip - 2 * IVec3::Y), Some(FluidLevel::FALLING));
     let snapshot: Arc<Chunk> =
         Arc::clone(&river.chunk(lip).get::<ChunkData>().unwrap().0);
@@ -298,31 +305,36 @@ fn overflow_survives_a_mid_fall_checkpoint_without_reseeding_the_pool() {
     assert!(!entity.contains::<Unsaved>());
 }
 
-/// The old 17-block source wall now falls over three ledges and through the y=256 seam.
+/// The 12-block lake outlet falls over three ledges and through the y=192 seam.
 #[test]
 fn lake_outlet_cascades_to_the_river_without_an_air_gap() {
-    let lake = IVec3::new(-972, 266, 459);
-    let pool = IVec3::new(-976, 249, 459);
+    let lake = IVec3::new(-434, 202, 2014);
+    let pool = IVec3::new(-437, 190, 2015);
     let mut river = River::load(lake, None);
     assert_eq!(river.water(lake), Some(FluidLevel::SOURCE));
     assert_eq!(river.water(pool), Some(FluidLevel::SOURCE));
     // Neighboring sources refill this supported sill only after streaming.
     assert_eq!(river.water(lake - IVec3::X), None);
-    let falls = [(-974, 266, 262), (-975, 262, 255), (-976, 255, 250)];
-    for (x, top, _) in falls {
-        assert_eq!(river.water(IVec3::new(x, top, lake.z)), None);
+    // Each lip and the bottom of its fall. The next lip starts where the previous fall lands,
+    // and the last fall turns south onto the pool.
+    let falls = [
+        (IVec3::new(-436, 202, 2014), 200),
+        (IVec3::new(-437, 200, 2014), 196),
+        (IVec3::new(-437, 196, 2015), 191),
+    ];
+    for (lip, _) in falls {
+        assert_eq!(river.water(lip), None);
     }
 
-    river.settle(lake.with_y(258));
+    river.settle(lake.with_y(196));
     assert_eq!(river.water(lake - IVec3::X), Some(FluidLevel::SOURCE));
-    for (x, top, bottom) in falls {
-        let lip = IVec3::new(x, top, lake.z);
+    for (lip, bottom) in falls {
         assert_eq!(river.water(lip), Some(FluidLevel::flowing(7)));
-        for y in bottom..top {
+        for y in bottom..lip.y {
             assert_eq!(
                 river.water(lip.with_y(y)),
                 Some(FluidLevel::FALLING),
-                "{x}, {y}"
+                "{lip}, {y}"
             );
         }
     }
@@ -332,26 +344,28 @@ fn lake_outlet_cascades_to_the_river_without_an_air_gap() {
 /// A steep bend drains over its downstream ledge while its diagonal outer bank retains the river.
 #[test]
 fn stepped_bend_does_not_flood_the_outer_slope() {
-    let lip = IVec3::new(1428, 201, 816);
+    let lip = IVec3::new(2031, 147, 1445);
     let mut river = River::load(lip, None);
     assert_eq!(river.water(lip + IVec3::Z), Some(FluidLevel::SOURCE));
     assert_eq!(river.water(lip), None);
     river.settle(lip);
-    for y in 197..=201 {
+    for y in 144..=147 {
         assert!(river.water(lip.with_y(y)).is_some(), "gap at y={y}");
     }
+    // The dry outer bank east of the lip sits level with the spill and must stay dry.
     let generator = river.0.world().resource::<Generator>();
-    for x in 1425..=1429 {
-        let bank = generator.surface_at(x, 810);
+    for x in 2035..=2036 {
+        let bank = generator.surface_at(x, lip.z);
         assert!(bank.water.is_none());
-        assert_eq!(river.water(IVec3::new(x, bank.ground + 1, 810)), None);
+        assert_eq!(bank.ground + 1, lip.y);
+        assert_eq!(river.water(IVec3::new(x, bank.ground + 1, lip.z)), None);
     }
 }
 
 /// Open sky alone cannot start a tick or create a save record in a lake or deep ocean.
 #[test]
 fn still_water_stays_unmodified_when_its_neighbors_stream_in() {
-    for eye in [IVec3::new(-1024, 256, 632), IVec3::new(-1552, 139, -4656)] {
+    for eye in [IVec3::new(-1064, 198, 600), IVec3::new(-1552, 128, -4656)] {
         let mut river = River::load(eye, None);
         assert_eq!(river.water(eye), Some(FluidLevel::SOURCE));
         for _ in 0..8 {

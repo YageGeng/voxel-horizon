@@ -195,8 +195,9 @@ fn flooded_origin_relocates_spawn_and_chest_independently_of_stream_order() {
             false,
             common::registry_with_chest("chest"),
             |config| {
-                // The first dry site is one block east of this flooded origin.
-                config.seed = 0;
+                // TERRAIN_REVISION 14: the first dry site is one block east of this flooded
+                // origin, and the first chest candidate north of it is dry.
+                config.seed = 13;
                 // Keep the shoreline within the reduced lowland detail amplitude.
                 config.height_spline = vec![[-1., -0.06], [1., -0.06]];
                 config.detail_frequency = 0.1;
@@ -271,8 +272,9 @@ fn flooded_origin_relocates_spawn_and_chest_independently_of_stream_order() {
 /// Every candidate in the bounded ocean fixture is wet, so the player starts above the sea.
 #[test]
 fn all_water_search_falls_back_above_the_origin() {
-    // Extreme water settings clamp to the extended Veloren world ceiling.
-    let top = ChunkPos::MAX_Y * voxel_chunk::Chunk::SIZE - 1;
+    // Extreme water settings clamp to the natural terrain ceiling; the layers above it
+    // are reserved for player construction.
+    let top = voxel_worldgen::NATURAL_TOP - 1;
     for (configured, surface) in [(48, 48), (i32::MAX, top)] {
         let mut app = common::player_app_with_settings(
             false,
@@ -308,8 +310,9 @@ fn relocated_chest_faces_the_spawn_on_an_edited_site() {
         false,
         common::registry_with_chest("chest"),
         |config| {
-            // The first dry site is one block east of this flooded origin.
-            config.seed = 0;
+            // TERRAIN_REVISION 14: the first dry site is one block east of this flooded
+            // origin, and the first chest candidate north of it is dry.
+            config.seed = 13;
             // Keep the shoreline within the reduced lowland detail amplitude.
             config.height_spline = vec![[-1., -0.06], [1., -0.06]];
             config.detail_frequency = 0.1;

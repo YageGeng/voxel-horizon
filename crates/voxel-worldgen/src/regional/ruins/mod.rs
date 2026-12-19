@@ -403,7 +403,7 @@ impl<'a> Survey<'a> {
                 || (p == plot.center && !suitable)
                 || high - low > grade
                 || low - FOUNDATION_DEPTH < ChunkPos::MIN_Y * Chunk::SIZE
-                || high + plot.layout.height >= ChunkPos::MAX_Y * Chunk::SIZE
+                || high + plot.layout.height >= crate::NATURAL_TOP
             {
                 return None;
             }

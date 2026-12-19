@@ -25,7 +25,7 @@ fn all_classes_are_reachable_in_one_world() {
     let (rules, config) = pack();
     let g = TerrainGenerator::new(config, &rules.blocks.0).unwrap();
     let sites = [
-        (-5120, -5120), // Plains
+        (-5136, -5136), // Plains
         (-4912, -5120), // Forest
         (-4032, -5120), // Desert
         (-5104, -4752), // Snowy
@@ -38,13 +38,13 @@ fn all_classes_are_reachable_in_one_world() {
         (-4112, -5120), // Savanna
         (-2512, -4688), // Badlands
         (-2096, -4672), // RedCanyon
-        (240, -5104),   // Swamp
-        (-4944, -5120), // Wetland
+        (208, -5136),   // Swamp
+        (-4960, -5136), // Wetland
         (-5088, -5120), // RiverValley
-        (2400, -5088),  // Lake
+        (4528, -4784),  // Lake
         (-4864, -5120), // ShallowOcean
         (-1552, -4656), // DeepOcean
-        (-80, -5088),   // CoralReef
+        (-96, -5072),   // CoralReef
         (-4720, -5104), // Beach
         (-1952, -4976), // AlpineMeadow
         (-224, -4656),  // RockyMountain
@@ -87,8 +87,9 @@ fn wild_plants_survive_the_complete_terrain_pipeline() {
     }
 }
 
-/// Revision 10 fixtures cover a hanging support on a seam, a chain split across
-/// that seam, and branches reaching into a neighboring tile at negative Z.
+/// TERRAIN_REVISION 14 fixtures at negative Z cover supports directly above a
+/// vertical chunk seam and chains split across a seam, including one that ends
+/// above a ground plant, across all four hanging sprites and leaf holders.
 #[test]
 fn canopy_plants_are_supported_in_either_generation_order() {
     let (rules, config) = pack();
@@ -96,58 +97,60 @@ fn canopy_plants_are_supported_in_either_generation_order() {
     let ascending = TerrainGenerator::new(config.clone(), registry).unwrap();
     let descending = TerrainGenerator::new(config, registry).unwrap();
     for (top, holder, sprite, length, ground_plant) in [
-        (LIANA_TOP, "mangrove_leaves", "Liana", 4, true),
+        (LIANA_TOP, "chestnut_leaves", "Liana", 4, false),
+        // The chain crosses the seam below its support and ends on a ground plant.
+        (IVec3::new(1938, 160, -928), "oak_leaves", "Liana", 4, true),
         (
-            IVec3::new(1962, 161, -1383),
+            IVec3::new(3847, 159, -2533),
             "mangrove_leaves",
             "Liana",
-            4,
+            2,
             false,
         ),
         (
-            IVec3::new(3840, 170, -2720),
+            IVec3::new(-2252, 162, -5256),
             "mangrove_leaves",
             "Liana",
             3,
             false,
         ),
         (
-            IVec3::new(3908, 164, -2793),
+            IVec3::new(1889, 142, -1366),
             "mangrove_leaves",
             "EnsnaringVines",
             1,
             false,
         ),
         (
-            IVec3::new(-2360, 192, -5166),
+            IVec3::new(-2364, 160, -5161),
             "birch_leaves",
             "Liana",
-            3,
+            4,
             false,
         ),
         (
-            IVec3::new(3736, 196, -2828),
+            IVec3::new(-2543, 195, -4929),
             "kapok_leaves",
             "Liana",
             4,
             false,
         ),
         (
-            IVec3::new(3712, 241, -2552),
+            IVec3::new(3907, 159, -2939),
             "kapok_leaves",
             "CeilingJungleLeafyPlant",
             1,
             false,
         ),
         (
-            IVec3::new(3773, 191, -2533),
+            IVec3::new(3773, 163, -2533),
             "birch_leaves",
             "Beehive",
             1,
             false,
         ),
         (
-            IVec3::new(1736, 204, -1140),
+            IVec3::new(1736, 169, -1140),
             "oak_leaves",
             "Beehive",
             1,
@@ -204,7 +207,7 @@ fn river_reed_occupies_an_overlay_at_a_chunk_boundary() {
     let (rules, config) = pack();
     let registry = &rules.blocks.0;
     let g = TerrainGenerator::new(config, registry).unwrap();
-    let root = IVec3::new(-901, 256, 586);
+    let root = IVec3::new(1313, 160, -1262);
     assert_eq!(g.surface_height(root.x, root.z), root.y - 1);
     assert_eq!(
         g.water_at(root.x, root.z),
@@ -379,8 +382,8 @@ fn canyon_bands_are_real_blocks_aligned_across_chunk_boundaries() {
     let g = TerrainGenerator::new(config, registry).unwrap();
     // The two provinces expose different rocks at depth 48, neither the fallback granite.
     for (x, z, biome, rock) in [
-        (-2512, -4688, Biome::Badlands, "limestone_raw"),
-        (-2096, -4672, Biome::RedCanyon, "andesite_raw"),
+        (-2512, -4688, Biome::Badlands, "marble_raw"),
+        (-2096, -4672, Biome::RedCanyon, "slate_raw"),
     ] {
         assert_eq!(g.biome(x, z), biome);
         let top = g.surface_height(x, z);
@@ -676,7 +679,7 @@ fn nested_horizon_rock_cuts() {
     let (rules, mut config) = pack();
     let blocks = &rules.blocks.0;
     let g = TerrainGenerator::new(config.clone(), blocks).unwrap();
-    let key = IVec2::new(-3, -19);
+    let key = IVec2::new(-2, -19);
     let coarse = g.sample_horizon(key, DistantResolution::Coarse).unwrap();
     let fine = g.sample_horizon(key, DistantResolution::Fine).unwrap();
     let side = fine.resolution.side();
@@ -799,7 +802,7 @@ fn horizon_cover_masks_rock_layers() {
         tile.points[local.y as usize * DistantTile::SIDE + local.x as usize]
     };
     let water = sample(&g, IVec2::new(-4864, -5120));
-    assert_eq!(water.height, 139);
+    assert_eq!(Some(water.height), g.config().sea_level);
     assert!(blocks.state(water.state).fluid.is_some());
     let beach = sample(&g, IVec2::new(-4720, -5104));
     assert_eq!(beach.state, blocks.state_by_name("shale_gravel").unwrap());

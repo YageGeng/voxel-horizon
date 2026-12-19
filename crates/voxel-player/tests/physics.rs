@@ -20,12 +20,12 @@ fn on_ground(app: &mut App) -> bool {
 #[test]
 fn player_falls_and_lands() {
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(0.5, 5.0, 0.5));
+    common::place_player(&mut app, Vec3::new(0.5, common::FEET + 5.0, 0.5));
     for _ in 0..200 {
         app.update();
     }
     assert!(
-        common::feet(&mut app).y.abs() < 0.01,
+        (common::feet(&mut app).y - common::FEET).abs() < 0.01,
         "{}",
         common::feet(&mut app)
     );
@@ -47,17 +47,18 @@ fn physics_frozen_without_chunk_data() {
 #[test]
 fn jump_reaches_about_one_and_a_quarter_blocks() {
     let mut app = common::player_app(true);
-    common::place_player(&mut app, Vec3::new(0.5, 0.5, 0.5));
+    common::place_player(&mut app, Vec3::new(0.5, common::FEET + 0.5, 0.5));
     for _ in 0..64 {
         app.update();
     }
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::Space);
+    // Track the jump height above the floor surface.
     let mut max_y: f32 = 0.0;
     for _ in 0..40 {
         app.update();
-        max_y = max_y.max(common::feet(&mut app).y);
+        max_y = max_y.max(common::feet(&mut app).y - common::FEET);
     }
     assert!((1.1..1.4).contains(&max_y), "{max_y}");
 }
@@ -84,7 +85,7 @@ fn build(app: &mut App, cells: impl IntoIterator<Item = (IVec3, Option<u8>)>) {
         .world()
         .resource::<ChunkMap>()
         .0
-        .get(&ChunkPos(IVec3::ZERO))
+        .get(&ChunkPos(IVec3::Y))
         .expect("the air chunk above the floor");
     app.world_mut()
         .entity_mut(entity)
@@ -107,11 +108,11 @@ fn velocity(app: &mut App) -> Vec3 {
     q.iter(world).next().expect("player").0
 }
 
-/// Runs `steps` fixed steps, returning the highest feet height on the way.
+/// Runs `steps` fixed steps, returning the highest feet height above the floor on the way.
 fn run(app: &mut App, steps: usize) -> f32 {
     (0..steps).fold(f32::MIN, |high, _| {
         app.update();
-        high.max(common::feet(app).y)
+        high.max(common::feet(app).y - common::FEET)
     })
 }
 
@@ -124,11 +125,11 @@ fn water_slows_sinking_and_jumping_swims_up() {
         &mut app,
         cells(IVec3::ZERO, IVec3::new(15, 3, 15)).map(|c| (c, Some(0))),
     );
-    common::place_player(&mut app, Vec3::new(8.5, 1.5, 8.5));
+    common::place_player(&mut app, Vec3::new(8.5, common::FEET + 1.5, 8.5));
     run(&mut app, 64);
     let sinking = velocity(&mut app).y;
     assert!((-0.55..-0.45).contains(&sinking), "{sinking}");
-    assert!(common::feet(&mut app).y > 1.0);
+    assert!(common::feet(&mut app).y > common::FEET + 1.0);
     let world = app.world_mut();
     let wet = world
         .query::<&InWater>()
@@ -157,7 +158,7 @@ fn current_pushes_swimmers_downstream() {
         cells(IVec3::ZERO, IVec3::new(7, 0, 15))
             .map(|c| (c, Some(c.x.unsigned_abs() as u8))),
     );
-    common::place_player(&mut app, Vec3::new(3.5, 0.0, 8.5));
+    common::place_player(&mut app, Vec3::new(3.5, common::FEET, 8.5));
     run(&mut app, 64);
     let drift = velocity(&mut app);
     assert!((1.25..1.45).contains(&drift.x), "{drift}");
@@ -179,7 +180,7 @@ fn waterfall_push_accelerates_a_swimmer_down_the_wall() {
                 ]
             }),
         );
-        common::place_player(&mut app, Vec3::new(8.5, 8., 8.5));
+        common::place_player(&mut app, Vec3::new(8.5, common::FEET + 8., 8.5));
         run(&mut app, 48);
         velocity(&mut app)
     };
@@ -202,7 +203,7 @@ fn swimmers_hop_onto_a_one_block_shore() {
         cells(IVec3::ZERO, IVec3::new(15, 0, 15))
             .map(|c| (c, (c.x < 8).then_some(0))),
     );
-    common::place_player(&mut app, Vec3::new(6.5, 0.0, 8.5));
+    common::place_player(&mut app, Vec3::new(6.5, common::FEET, 8.5));
     {
         let world = app.world_mut();
         let mut q = world.query_filtered::<&mut Look, With<Player>>();
@@ -218,7 +219,7 @@ fn swimmers_hop_onto_a_one_block_shore() {
         Some(common::feet(&mut app)).filter(|feet| feet.x > 8.5)
     });
     let feet = ashore.expect("the swimmer leaves the water");
-    assert!(feet.y >= 0.99, "{feet}");
+    assert!(feet.y >= common::FEET + 0.99, "{feet}");
 }
 
 /// Water up to 0.4 deep still lets a grounded player jump out normally.
@@ -230,7 +231,7 @@ fn shallow_water_still_allows_a_normal_jump() {
         &mut app,
         cells(IVec3::ZERO, IVec3::new(15, 0, 15)).map(|c| (c, Some(6))),
     );
-    common::place_player(&mut app, Vec3::new(8.5, 0.0, 8.5));
+    common::place_player(&mut app, Vec3::new(8.5, common::FEET, 8.5));
     run(&mut app, 64);
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()

@@ -1925,6 +1925,8 @@ mod tests {
                 .unwrap()
                 .take_gpu_data()
                 .unwrap();
+            // TERRAIN_REVISION 14: world cell (-1511, 167, 1782) rests on the flat
+            // crown cap whose dropped top lies at y = 168.
             let mut block = mesh::Geometry::default();
             for face in voxel_block::Face::ALL {
                 block.landmark_face(
@@ -1945,7 +1947,7 @@ mod tests {
                     draw,
                     MeshMaterial3d::<HorizonMaterial>::default(),
                     Visibility::Inherited,
-                    Transform::from_xyz(-1536., 192., 1760.),
+                    Transform::from_xyz(-1536., 160., 1760.),
                 ))
                 .id();
             app.update();

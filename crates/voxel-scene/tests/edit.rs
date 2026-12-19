@@ -350,17 +350,19 @@ fn light_edits_remesh_reachable_neighbors() {
 #[test]
 fn editing_corner_cell_marks_seven_neighbors() {
     let mut app = common::test_app(2);
+    // The lowest corner of chunk row 1, so all seven neighbors lie inside the world.
+    let corner = IVec3::new(0, voxel_chunk::Chunk::SIZE, 0);
     let around: Vec<IVec3> = (0..8)
-        .map(|i| -IVec3::new(i & 1, (i >> 1) & 1, (i >> 2) & 1))
+        .map(|i| IVec3::Y - IVec3::new(i & 1, (i >> 1) & 1, (i >> 2) & 1))
         .collect();
     settle(&mut app, &around);
     // Pick a value different from what is there so the edit is real.
-    let id = if get(&mut app, IVec3::ZERO) == Some(BlockId::AIR) {
+    let id = if get(&mut app, corner) == Some(BlockId::AIR) {
         stone(&app)
     } else {
         BlockId::AIR
     };
-    set(&mut app, IVec3::ZERO, id).expect("test setup");
+    set(&mut app, corner, id).expect("test setup");
     for c in around {
         let e = entity(&app, c).expect("test setup");
         assert!(app.world().get::<NeedsMesh>(e).is_some(), "{c}");
