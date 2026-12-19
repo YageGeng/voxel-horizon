@@ -330,4 +330,11 @@ seed=2147483647 min=60 p01=78 p10=119 p50=182 p90=319 p99=423 p999=486 max=537 g
 
 **性能**（`cargo bench --locked -p voxel-worldgen --bench worldgen`，中位数，修订 13 → 14）：`cold_surface` 13.01 → 12.44 ms，`warm_surface` 33.67 → 33.33 µs，`full_stack/cold` 13.72 → 13.35 ms，`geology/empty_deep` 12.11 → 11.28 ms，`geology/real_ore` 13.61 → 13.62 ms。`geology/nuggets_cross_boundary` 23.32 → 24.65 ms，其工作负载区块已随地形迁到修订 14 的新位置，不是同一负载。
 
-**实机**：在当前桌面用 `landscapes` 示例按 `h' = 128 + (h − 139)·0.6` 换算后的机位复拍分水岭、河流、河谷、高山、红岩峡谷、海湾、雪地和海岸八个场景。雪线与山顶、红岩色带、河道、远景、云影和地形阴影正常，没有露底或空洞。在 Y 1000 附近放置方块未做交互式实机验证，由 `world_spans_zero_to_1023` 单元测试和 `natural_content_stays_below_natural_top` 覆盖边界。随后 `landscapes` 的 `route.json`（22 张）、`distant-weather.json`（10 张）、`groundcover.json`（9 张）和 `geology` 的 `route.json`（7 张）都已改为修订 14 的机位并逐张复拍：远景按上式换算，近景改为相对新地面的高度。地质路线重新找了洞壁矿纹、矿粒及其剖面和散石的天然位置，示例内置的 `natural_geology_route` 校验通过。`bay`、`shoreline`、`landmarks`、`scenery` 等更早的示例本来就停在修订 7 前后的机位，不在本次范围内。
+**实机**：在当前桌面用 `landscapes` 示例按 `h' = 128 + (h − 139)·0.6` 换算后的机位复拍分水岭、河流、河谷、高山、红岩峡谷、海湾、雪地和海岸八个场景。雪线与山顶、红岩色带、河道、远景、云影和地形阴影正常，没有露底或空洞。在 Y 1000 附近放置方块未做交互式实机验证，由 `world_spans_zero_to_1023` 单元测试和 `natural_content_stays_below_natural_top` 覆盖边界。随后 `landscapes` 的 `route.json`（22 张）、`distant-weather.json`（10 张）、`groundcover.json`（9 张）和 `geology` 的 `route.json`（7 张）都已改为修订 14 的机位并逐张复拍：远景按上式换算，近景改为相对新地面的高度。地质路线重新找了洞壁矿纹、矿粒及其剖面和散石的天然位置，示例内置的 `natural_geology_route` 校验通过。更早的 `bay`、`shoreline`、`landmarks`、`scenery` 示例也已迁到修订 14，都在当前桌面运行，退出码均为 0：
+
+- `bay`：机位 `(848.5, 127.5, -2451.5)`，朝西南看海湾。校验按海平面 128 重新取值，并改用渲染器现在的计时段名 `underwater attenuation`。
+- `shoreline`：横切行改为 `Z = -2808`，从干滩的石灰岩砂砾过渡到水下沙底。示例把云层移出拍摄相机，因为晴天的云也会画在半透明通道里。
+- `landmarks`：机位本来就是相对塔基的偏移，塔址 `(-1360, 336)` 在修订 14 是 Y≈252 的平缓山脊，不需要改。
+- `scenery`：13 个机位都按新地形重新取景。修订 14 里平原与沙漠之间隔着稀树草原，森林与雪原之间隔着苔原和高山带，雪原旁也没有湖，所以相应画面改拍过渡带和雪原河段。
+
+12-04 水体、光照等旧规格里记录的示例机位是当时的验收记录，以示例代码为准。

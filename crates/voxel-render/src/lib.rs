@@ -20,7 +20,7 @@ pub use classic::ClassicView;
 pub use environment::{
     BorderFog, CameraEnvironment, CameraPose, DayTimeVisuals, Daylight,
     EyeAdaptation, FogBuffer, FogSettings, ForecastCache, HeightLayer,
-    SkyFrame, SkyLight, TerrainFog, WeatherFrame, WeatherMap,
+    SkyClouds, SkyFrame, SkyLight, TerrainFog, WeatherFrame, WeatherMap,
 };
 pub use lighting::{
     ColoredLightUploads, ColoredLightVolume, HandLight, HeldLight, LightCodes,
@@ -48,8 +48,8 @@ pub use pipeline::{LightShafts, ScaledFrame};
 pub use terrain_map::upload::ImageLayer;
 pub use terrain_map::{BiomeMap, BiomeWindow, HeightMap, HeightPatch};
 pub use water::{
-    WaterCaustics, WaterGpu, WaterPixelEstimates, WaterRegion,
-    WaterSceneBindings,
+    UNDERWATER_ATTENUATION_PASS, WaterCaustics, WaterGpu, WaterPixelEstimates,
+    WaterRegion, WaterSceneBindings,
 };
 
 /// Systems that prepare render resources when the world starts.

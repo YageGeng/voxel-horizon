@@ -17,6 +17,12 @@ use voxel_world::{
     StreamingConfig, VoxelWorld,
 };
 
+// The tower site's footprint and sight lines were surveyed on terrain revision 14.
+const _: () = assert!(
+    voxel_world::TERRAIN_REVISION == 14,
+    "re-survey the watchtower site for the new terrain"
+);
+
 /// All edits use the gameplay path, including removing the lanterns on the return flight.
 struct Tower {
     base: IVec3,
@@ -27,6 +33,8 @@ struct Tower {
 impl Tower {
     /// One column straddling several vertical slices, with open arches and a stepped roof.
     fn plan(generator: &Generator, registry: &BlockRegistry) -> Self {
+        // A flat ridge with clear sight lines to every shot. Keep x and z at 16 mod 32
+        // so the shot offsets keep their chunk positions.
         let (x, z) = (-1360, 336);
         let base = IVec3::new(x, generator.surface_at(x, z).ground + 1, z);
         let block = |name| {
@@ -166,8 +174,11 @@ struct TowerScene<'w, 's> {
 }
 
 impl Tour {
+    /// Eye offset from the tower base for the distant views.
     const FAR: Vec3 = Vec3::new(380., 83., 306.);
     const LIGHTS_OFF: usize = 7;
+    /// Eye offsets from the tower base, which follows the generated ground, so only
+    /// the relief between the site and each eye can block a view.
     const SHOTS: [(&str, Vec3, u64); 10] = [
         ("01-near", Vec3::new(88., 45., 69.), 21_900),
         // This frame includes the complementary near and distant masks.

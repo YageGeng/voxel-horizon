@@ -131,6 +131,12 @@ impl From<BayMode> for RenderPlugin {
     }
 }
 
+// The camera and validated distances were surveyed on terrain revision 14.
+const _: () = assert!(
+    voxel_world::TERRAIN_REVISION == 14,
+    "re-survey the bay camera and validation for the new terrain"
+);
+
 /// Run settings are shared by camera setup and readback.
 #[derive(Resource)]
 struct Bay {
@@ -145,8 +151,9 @@ impl Bay {
     const WARMUP: usize = 40;
 
     const SEED: i32 = 20261128;
-    const EYE: Vec3 = Vec3::new(-967.5, 47.5, -1359.5);
-    const DIRECTION: Vec3 = Vec3::new(-1., 0.12, 0.1);
+    /// One block below the sea surface of this seed's bay.
+    const EYE: Vec3 = Vec3::new(848.5, 127.5, -2451.5);
+    const DIRECTION: Vec3 = Vec3::new(-0.5, 0.12, -0.87);
 
     /// Gates both GPU collectors on the one-time inspection of actual streamed blocks.
     fn ready(bay: Res<'_, Self>) -> bool {
@@ -204,15 +211,19 @@ impl Bay {
             [-0.65, -0.35, 0., 0.35, 0.65].map(|s| reach(forward + s * right));
         let arms = [reach(-right), reach(right)];
         let mouth = reach(-forward);
+        // The pack's sea level is the inclusive top cell of the ocean above the eye.
+        let sea = generator.0.config().sea_level;
         let water = generator.0.water_at(cell.x, cell.z);
-        let depth = (0..=64)
-            .take_while(|dy| is_water(cell.with_y(48 - *dy)))
-            .count();
+        let depth = sea.map_or(0, |level| {
+            (0..=64)
+                .take_while(|dy| is_water(cell.with_y(level - *dy)))
+                .count()
+        });
         if !env.underwater
-            || water != Some((WaterBody::Ocean, 48))
-            || depth != 8
-            || shore != [29, 28, 26, 28, 30]
-            || arms != [94, 93]
+            || water != sea.map(|level| (WaterBody::Ocean, level))
+            || depth != 7
+            || shore != [26, 26, 26, 25, 26]
+            || arms != [100, 106]
             || mouth < 70
         {
             tracing::error!(

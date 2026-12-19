@@ -2,7 +2,7 @@
 #[path = "../../examples/shoreline/coast.rs"]
 mod coast;
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use coast::Coast;
@@ -14,6 +14,9 @@ use voxel_world::{
     ChunkData, ChunkMap, Generator, StreamingAnchor, StreamingStats,
 };
 
+/// Sea level of the shipped pack, the top water cell of the reference transect.
+const SEA: i32 = 128;
+
 /// The actual capture camera must frame the wet bed and the dry beach together.
 #[test]
 fn capture_camera_frames_both_sides_of_the_shore() {
@@ -23,8 +26,9 @@ fn capture_camera_frames_both_sides_of_the_shore() {
         world.query_filtered::<&Transform, With<StreamingAnchor>>();
     let view = camera.single(&world).unwrap().compute_affine().inverse();
     let half_height = (PerspectiveProjection::default().fov * 0.5).tan();
-    for x in [-1153., -1146., -1134., -1133.] {
-        let p = view.transform_point3(Vec3::new(x + 0.5, 48.5, -305.5));
+    for (x, bed, _) in Coast::TRANSECT {
+        let sample = IVec3::new(x, bed, Coast::ROW).as_vec3() + 0.5;
+        let p = view.transform_point3(sample);
         assert!(
             p.z < 0.
                 && p.y.abs() < -p.z * half_height
@@ -36,42 +40,45 @@ fn capture_camera_frames_both_sides_of_the_shore() {
 
 /// The example's reference transect, independent of changes to the terrain generator.
 fn reference(p: IVec3) -> Option<&'static str> {
-    let (bed, ground) = match (p.x, p.z) {
-        (-1153 | -1152, -306) => (43, "gravel"),
-        (-1146, -306) => (45, "dirt"),
-        (-1134, -306) => (47, "sand"),
-        (-1133, -306) => (48, "sand"),
-        _ => return None,
-    };
+    let &(_, bed, ground) = Coast::TRANSECT
+        .iter()
+        .find(|&&(x, _, _)| p.x == x && p.z == Coast::ROW)?;
     Some(if p.y <= bed {
         ground
-    } else if p.y > 48 {
+    } else if p.y > SEA {
         "air"
     } else {
         "water"
     })
 }
 
+/// Every cell the validation reads: each bed, its water column and the air above.
+fn transect_cells() -> impl Iterator<Item = IVec3> {
+    Coast::TRANSECT.into_iter().flat_map(|(x, bed, _)| {
+        (bed..=bed.max(SEA) + 1).map(move |y| IVec3::new(x, y, Coast::ROW))
+    })
+}
+
 /// The presence of water elsewhere cannot qualify an empty, dry or incorrectly layered capture site.
 #[test]
 fn water_pass_alone_cannot_qualify_the_transect() {
-    Coast::check_transect(reference).unwrap();
+    Coast::check_transect(SEA, reference).unwrap();
     for (cell, replacement) in [
-        (IVec3::new(-1152, 43, -306), Some("sand")),
-        (IVec3::new(-1146, 47, -306), None),
-        (IVec3::new(-1134, 48, -306), Some("air")),
-        (IVec3::new(-1133, 49, -306), Some("water")),
+        (IVec3::new(-1569, 129, Coast::ROW), Some("veloren_sand")),
+        (IVec3::new(-1545, 127, Coast::ROW), None),
+        (IVec3::new(-1551, 128, Coast::ROW), Some("air")),
+        (IVec3::new(-1552, 129, Coast::ROW), Some("water")),
     ] {
-        let result = Coast::check_transect(|p| {
+        let result = Coast::check_transect(SEA, |p| {
             if p == cell { replacement } else { reference(p) }
         });
         assert!(result.is_err(), "accepted incorrect block at {cell}");
     }
 }
 
-/// The example must validate real voxel reads across the seam and reject a missing layer.
+/// The example must validate real voxel reads across the seams and reject a missing chunk.
 #[test]
-fn capture_requires_both_installed_chunks() {
+fn capture_requires_every_installed_chunk() {
     let rules = ContentRules::load_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content"),
     )
@@ -82,28 +89,26 @@ fn capture_requires_both_installed_chunks() {
         Some(WorldSeed(Coast::SEED)),
     )
     .unwrap();
+    // The transect crosses horizontal seams and the vertical seam at sea level.
+    let mut owned: BTreeMap<_, Chunk> = BTreeMap::new();
+    for at in transect_cells() {
+        let (owner, local) = ChunkPos::from_world(at);
+        let block = rules
+            .blocks
+            .0
+            .block_by_name(reference(at).unwrap())
+            .unwrap();
+        owned
+            .entry(owner.0.to_array())
+            .or_insert(Chunk::Uniform(BlockId::AIR))
+            .set(local, rules.blocks.0.default_state(block));
+    }
+    assert!(owned.len() > 2, "the transect must cross chunk seams");
     let mut world = World::new();
     let mut chunks = ChunkMap::default();
-    // The wet and dry samples straddle a chunk boundary, at the same vertical level.
-    for x in [-1153, -1133] {
-        let pos = ChunkPos::from_world(IVec3::new(x, 48, -306)).0;
-        let mut chunk = Chunk::Uniform(BlockId::AIR);
-        for x in [-1153, -1152, -1146, -1134, -1133] {
-            for y in 43..=48 {
-                let at = IVec3::new(x, y, -306);
-                let (owner, local) = ChunkPos::from_world(at);
-                if owner == pos {
-                    let block = rules
-                        .blocks
-                        .0
-                        .block_by_name(reference(at).unwrap())
-                        .unwrap();
-                    chunk.set(local, rules.blocks.0.default_state(block));
-                }
-            }
-        }
+    for (pos, chunk) in owned {
         let entity = world.spawn(ChunkData(Arc::new(chunk))).id();
-        chunks.0.insert(pos, entity);
+        chunks.0.insert(ChunkPos(IVec3::from_array(pos)), entity);
     }
     world.insert_resource(chunks);
     world.insert_resource(generator);
@@ -115,8 +120,8 @@ fn capture_requires_both_installed_chunks() {
             coast.validate().expect("complete reference shore");
         })
         .unwrap();
-    let dry = ChunkPos::from_world(IVec3::new(-1133, 48, -306)).0;
-    world.resource_mut::<ChunkMap>().0.remove(&dry);
+    let deep = ChunkPos::from_world(IVec3::new(-1533, 124, Coast::ROW)).0;
+    world.resource_mut::<ChunkMap>().0.remove(&deep);
     let result = world
         .run_system_once(|coast: Coast<'_, '_>| coast.validate())
         .unwrap();

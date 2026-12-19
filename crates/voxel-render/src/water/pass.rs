@@ -18,6 +18,9 @@ use super::{
     pipeline::{WaterBindings, WaterPipeline, WaterPixelEstimates},
 };
 
+/// GPU span label of the underwater attenuation pass. Benchmarks match their timings by it.
+pub const UNDERWATER_ATTENUATION_PASS: &str = "underwater attenuation";
+
 /// All views use the same volume geometry; bindings follow the lifetime of the depth target.
 type WaterView<'a> = (
     Option<&'a CameraEnvironment>,
@@ -80,7 +83,7 @@ impl WaterPipeline {
         // Both stages share the camera's viewport and dynamic view uniform.
         let offsets = [offset.offset];
         let pass = FullscreenPass::builder()
-            .label("underwater attenuation")
+            .label(UNDERWATER_ATTENUATION_PASS)
             .group(&bindings.group)
             .offsets(&offsets)
             .viewport(viewport.as_ref())

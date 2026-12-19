@@ -18,25 +18,26 @@ use bevy::{
     },
 };
 
+/// GPU span wrapping all of a frame's camera work.
+const FRAME_SPAN: &str = "bay_frame";
+
 /// Finds the paired GPU spans even when Bevy changes their parent diagnostic paths.
 trait FrameTimings {
     /// Selects measurements delivered with the newest full-frame timestamp.
     fn frame_timings(&self) -> Option<(Instant, [f64; 2])>;
-    /// Returns the latest measurement on every path matching this span.
+    /// Returns the latest GPU time on every path ending in this span label.
     fn measurements(
         &self,
-        suffix: &str,
+        span: &str,
     ) -> impl Iterator<Item = &DiagnosticMeasurement>;
 }
 
 impl FrameTimings for DiagnosticsStore {
     /// The frame span anchors the water measurement to the same readback.
     fn frame_timings(&self) -> Option<(Instant, [f64; 2])> {
-        let frame = self
-            .measurements("/bay_frame/elapsed_gpu")
-            .max_by_key(|m| m.time)?;
+        let frame = self.measurements(FRAME_SPAN).max_by_key(|m| m.time)?;
         let water = self
-            .measurements("/underwater_attenuation/elapsed_gpu")
+            .measurements(voxel_render::UNDERWATER_ATTENUATION_PASS)
             .find(|m| m.time == frame.time)?;
         Some((frame.time, [frame.value, water.value]))
     }
@@ -44,10 +45,11 @@ impl FrameTimings for DiagnosticsStore {
     /// Bevy keeps old diagnostic paths after a span changes render threads.
     fn measurements(
         &self,
-        suffix: &str,
+        span: &str,
     ) -> impl Iterator<Item = &DiagnosticMeasurement> {
+        let suffix = format!("/{span}/elapsed_gpu");
         self.iter()
-            .filter(move |d| d.path().as_str().ends_with(suffix))
+            .filter(move |d| d.path().as_str().ends_with(&suffix))
             .filter_map(|d| d.measurement())
     }
 }
@@ -102,7 +104,7 @@ impl Samples {
         let recorder = ctx.diagnostic_recorder();
         recorder
             .as_deref()
-            .begin_time_span(ctx.command_encoder(), "bay_frame".into());
+            .begin_time_span(ctx.command_encoder(), FRAME_SPAN.into());
     }
 
     /// Closes the span on the same thread before resolving the frame's queries.
@@ -176,8 +178,8 @@ mod tests {
     use voxel_world::{StreamingAnchor, StreamingStats};
 
     const FRAME: &str = "render/bay_frame/elapsed_gpu";
-    const WATER: &str = "render/underwater_attenuation/elapsed_gpu";
-    const NESTED: &str = "render/bay_frame/underwater_attenuation/elapsed_gpu";
+    const WATER: &str = "render/underwater attenuation/elapsed_gpu";
+    const NESTED: &str = "render/bay_frame/underwater attenuation/elapsed_gpu";
 
     /// Drives the actual collector with timestamped diagnostic batches, without a graphics adapter.
     fn fixture(mode: BayMode, paths: &[&'static str]) -> App {
@@ -230,15 +232,13 @@ mod tests {
         let mut app =
             fixture(BayMode::Timing(Msaa::Sample4), &[FRAME, WATER, NESTED]);
         let now = Instant::now();
+        // The fixture paths must name the renderer's real span.
+        assert!(WATER.contains(voxel_render::UNDERWATER_ATTENUATION_PASS));
         let first = app
             .world()
             .resource::<DiagnosticsStore>()
             .iter()
-            .find(|d| {
-                d.path()
-                    .as_str()
-                    .ends_with("underwater_attenuation/elapsed_gpu")
-            })
+            .find(|d| [WATER, NESTED].contains(&d.path().as_str()))
             .unwrap();
         let (stale, fresh) = if first.path().as_str() == WATER {
             (WATER, NESTED)

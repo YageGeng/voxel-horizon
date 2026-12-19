@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bevy::app::ScheduleRunnerPlugin;
+use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageFormat;
@@ -23,9 +24,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use voxel_assets::VoxelAssetsPlugin;
-use voxel_core::{GameState, WorldSeed};
-use voxel_render::VoxelRenderPlugin;
-use voxel_scene::{ChunkMeshes, VoxelScenePlugin};
+use voxel_core::{GameState, WeatherKind, WorldSeed};
+use voxel_render::{SkyClouds, VoxelRenderPlugin};
+use voxel_scene::{ChunkMeshes, VoxelScenePlugin, WeatherPreset};
 use voxel_world::StreamingConfig;
 
 /// Runs the production render and streaming plugins with one offscreen camera.
@@ -70,12 +71,18 @@ fn main() -> AppExit {
             VoxelScenePlugin,
         ))
         .insert_resource(WorldSeed(Coast::SEED))
+        // Clear weather never spawns blended rain, and keeps the frames reproducible.
+        .insert_resource(WeatherPreset(Some(WeatherKind::Clear)))
         .insert_resource(StreamingConfig::builder().radius(6).build())
         .add_systems(
             OnEnter(GameState::InGame),
             Scene::spawn
                 .with_input(output)
                 .run_if(resource_exists::<voxel_world::Generator>),
+        )
+        .add_systems(
+            Update,
+            Scene::hide_clouds.run_if(in_state(GameState::InGame)),
         )
         .add_systems(Last, Samples::collect.run_if(in_state(GameState::InGame)))
         .run()
@@ -116,7 +123,7 @@ struct Scene {
 }
 
 impl Scene {
-    /// Places the anchor and camera above the default seed's bay, looking at the forested peninsula.
+    /// Places the anchor and camera above the default seed's gravel beach, looking across the shoreline transect.
     fn spawn(
         InMut(output): InMut<'_, PathBuf>,
         mut commands: Commands<'_, '_>,
@@ -140,6 +147,17 @@ impl Scene {
             },
             started: Instant::now(),
         });
+    }
+
+    /// Moves the cloud layer off the capture camera's render layer. Even clear
+    /// skies blend clouds in the transparent pass, which must time water alone.
+    fn hide_clouds(
+        mut commands: Commands<'_, '_>,
+        clouds: Query<'_, '_, Entity, Added<SkyClouds>>,
+    ) {
+        for cloud in &clouds {
+            commands.entity(cloud).insert(RenderLayers::layer(1));
+        }
     }
 
     /// Sets the shader clock only for this screenshot before extraction; normal time resumes next frame.

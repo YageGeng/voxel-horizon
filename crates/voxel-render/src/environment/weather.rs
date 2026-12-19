@@ -419,6 +419,11 @@ impl WeatherUpload<'_, '_> {
     }
 }
 
+/// Marks the camera-centred sky cloud entity, so a capture can move it to another
+/// render layer when its measurements must exclude clouds.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct SkyClouds;
+
 /// The same packed field is bound to the sky and all terrain passes. Keeping
 /// the handle stable avoids rebuilding the material on every forecast update.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, TypedBuilder)]
@@ -486,6 +491,7 @@ impl CloudLayer {
         .with_inverted_winding()
         .expect("triangulated sky box");
         commands.spawn((
+            SkyClouds,
             Mesh3d(meshes.add(inside)),
             MeshMaterial3d(
                 clouds.add(

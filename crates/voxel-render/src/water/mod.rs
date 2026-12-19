@@ -16,6 +16,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::TextureUsages;
 use caustics::CausticsPipeline;
 pub use caustics::WaterCaustics;
+pub use pass::UNDERWATER_ATTENUATION_PASS;
 use pipeline::WaterPipeline;
 pub use pipeline::{WaterGpu, WaterPixelEstimates, WaterSceneBindings};
 use scene::WaterScene;

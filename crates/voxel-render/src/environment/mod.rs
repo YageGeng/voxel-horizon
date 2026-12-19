@@ -9,7 +9,7 @@ mod sky;
 mod weather;
 pub(crate) use weather::{CloudLayer, WeatherUpload};
 // The scene supplies the active forecast to the shared atmosphere bindings.
-pub use weather::{ForecastCache, WeatherFrame, WeatherMap};
+pub use weather::{ForecastCache, SkyClouds, WeatherFrame, WeatherMap};
 
 use bevy::camera::Exposure;
 use bevy::core_pipeline::prepass::DepthPrepass;
